@@ -5443,12 +5443,13 @@ impl App {
                     self.delete_word_before_cursor();
                     return true;
                 }
-                if m.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Delete {
-                    let cur = self.composer_cursor;
+                if word && key.code == KeyCode::Delete {
+                    let cur = self.composer_cursor.min(self.composer.chars().count());
                     let t = word_right(&self.composer, cur);
                     let sb = char_to_byte_idx(&self.composer, cur);
                     let eb = char_to_byte_idx(&self.composer, t);
                     self.composer.drain(sb..eb);
+                    self.composer_cursor = cur;
                     return true;
                 }
                 false
@@ -5462,6 +5463,13 @@ impl App {
             KeyCode::Enter if m.contains(KeyModifiers::ALT) || m.contains(KeyModifiers::SHIFT) => {
                 self.delete_composer_selection();
                 false
+            }
+            KeyCode::Char('h') if m == KeyModifiers::CONTROL => {
+                // Terminals/tmux under modifyOtherKeys=1 send Ctrl+Backspace as 0x08 (Ctrl+H).
+                if !self.delete_composer_selection() {
+                    self.delete_word_before_cursor();
+                }
+                true
             }
             KeyCode::Char('w' | 'u') if m.contains(KeyModifiers::CONTROL) => {
                 // With a selection these delete just the selection.
@@ -10474,6 +10482,49 @@ mod tests {
         app.composer_cursor = 3;
         app.handle_key(keym(KeyCode::Backspace, KeyModifiers::ALT));
         assert_eq!(app.composer, " \nef ");
+
+        // Alt+Delete deletes the word to the right of the cursor.
+        let mut app = composer_app("foo bar baz", ComposerMode::Insert);
+        app.composer_cursor = 0;
+        app.handle_key(keym(KeyCode::Delete, KeyModifiers::ALT));
+        assert_eq!(app.composer, " bar baz");
+        assert_eq!(app.composer_cursor, 0);
+
+        // Ctrl+H deletes the word before the cursor (Ctrl+Backspace under modifyOtherKeys=1).
+        let mut app = composer_app("one two three", ComposerMode::Insert);
+        app.composer_cursor = app.composer.chars().count();
+        app.handle_key(ctrl('h'));
+        assert_eq!(app.composer, "one two ");
+        assert_eq!(app.composer_cursor, 8);
+
+        // Ctrl+H deletes the active selection instead of the word before the cursor.
+        let mut app = composer_app("alpha beta", ComposerMode::Insert);
+        app.composer_cursor = 0;
+        for _ in 0..5 {
+            app.handle_key(keym(KeyCode::Right, KeyModifiers::SHIFT));
+        }
+        app.handle_key(ctrl('h'));
+        assert_eq!(app.composer, " beta");
+        assert_eq!(app.composer_cursor, 0);
+        assert_eq!(app.composer_selection(), None);
+
+        // Out-of-bounds cursor is clamped safely on Ctrl+Delete / Alt+Delete.
+        let mut app = composer_app("hi", ComposerMode::Insert);
+        app.composer_cursor = 99;
+        app.handle_key(keym(KeyCode::Delete, KeyModifiers::CONTROL));
+        assert_eq!(app.composer, "hi");
+        assert_eq!(app.composer_cursor, 2);
+        app.composer_cursor = 99;
+        app.handle_key(keym(KeyCode::Delete, KeyModifiers::ALT));
+        assert_eq!(app.composer, "hi");
+        assert_eq!(app.composer_cursor, 2);
+
+        // Multi-byte UTF-8 cursor clamping safety.
+        let mut app = composer_app("café latte", ComposerMode::Insert);
+        app.composer_cursor = 99;
+        app.handle_key(keym(KeyCode::Delete, KeyModifiers::CONTROL));
+        assert_eq!(app.composer, "café latte");
+        assert_eq!(app.composer_cursor, 10);
     }
 
     #[test]

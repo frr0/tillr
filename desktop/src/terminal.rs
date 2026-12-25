@@ -414,7 +414,14 @@ fn key_to_bytes(key: Key, mods: egui::Modifiers, app_cursor: bool) -> Option<Vec
             format!("\x1b[{c}").into_bytes()
         }
     };
-    let tilde = |n: u8| format!("\x1b[{n}~").into_bytes();
+    let tilde = |n: u8| -> Vec<u8> {
+        let m = 1 + u8::from(mods.shift) + 2 * u8::from(mods.alt) + 4 * u8::from(mods.ctrl);
+        if m > 1 {
+            format!("\x1b[{n};{m}~").into_bytes()
+        } else {
+            format!("\x1b[{n}~").into_bytes()
+        }
+    };
 
     let bytes = match key {
         Key::Enter => b"\r".to_vec(),
@@ -969,6 +976,22 @@ mod tests {
         assert_eq!(
             key_to_bytes(Key::Delete, none, false),
             Some(b"\x1b[3~".to_vec())
+        );
+        assert_eq!(
+            key_to_bytes(Key::Delete, egui::Modifiers::CTRL, false),
+            Some(b"\x1b[3;5~".to_vec())
+        );
+        assert_eq!(
+            key_to_bytes(Key::Delete, egui::Modifiers::ALT, false),
+            Some(b"\x1b[3;3~".to_vec())
+        );
+        assert_eq!(
+            key_to_bytes(Key::Delete, egui::Modifiers::SHIFT, false),
+            Some(b"\x1b[3;2~".to_vec())
+        );
+        assert_eq!(
+            key_to_bytes(Key::Backspace, egui::Modifiers::CTRL, false),
+            Some(b"\x1b\x7f".to_vec())
         );
         // Plain letters arrive as Text events, not keys.
         assert_eq!(key_to_bytes(Key::A, none, false), None);
