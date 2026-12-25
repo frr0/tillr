@@ -1,5 +1,8 @@
 import { afterAll, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { TerminalManager } from '../src/terminals.js';
 
 const waitFor = async (pred: () => boolean, timeoutMs = 8000) => {
@@ -10,12 +13,24 @@ const waitFor = async (pred: () => boolean, timeoutMs = 8000) => {
   }
 };
 
+function findNativeHelper(): string | undefined {
+  const exe = process.platform === 'win32' ? 'tillr-pty.exe' : 'tillr-pty';
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+  const candidates = [
+    process.env.TILLR_PTY_HELPER,
+    ...['debug', 'release'].map((p) => path.join(root, 'desktop', 'target', p, exe)),
+  ];
+  return candidates.find((p): p is string => Boolean(p) && fs.existsSync(p!));
+}
+
+const nativeHelper = findNativeHelper();
+
 describe('TerminalManager (python PTY helper)', () => {
   // Plain sh, not a login shell: the user's rc files may exec tmux or print banners.
   const mgr = new TerminalManager({ shell: '/bin/sh', login: false });
   afterAll(() => mgr.shutdownAll());
 
-  // POSIX-only by nature: python PTY helper (ConPTY comes later in #178)
+  // POSIX-only by nature: python PTY helper (Windows uses the native backend below)
   it.skipIf(process.platform === 'win32')('runs commands in a real tty, resizes, replays output and reports exit', async () => {
     const info = mgr.create(os.tmpdir(), 100, 30);
     let out = '';
@@ -62,5 +77,50 @@ describe('TerminalManager (python PTY helper)', () => {
     expect(mgr.get(info.id)?.exited).toBe(false);
     expect(mgr.kill(info.id)).toBe(true);
     expect(mgr.attach(info.id, { onData: () => {}, onExit: () => {} })).toBeUndefined();
+  });
+});
+
+describe.skipIf(!nativeHelper)('TerminalManager (native tillr-pty helper)', () => {
+  const win = process.platform === 'win32';
+  const mgr = new TerminalManager({
+    backend: 'native',
+    helperPath: nativeHelper,
+    shell: win ? undefined : '/bin/sh',
+    login: false,
+  });
+  afterAll(() => mgr.shutdownAll());
+
+  it('echoes input, survives resize and reports exit', async () => {
+    const info = mgr.create(os.tmpdir(), 100, 30);
+    let out = '';
+    let exitCode: number | null | undefined;
+    const a = mgr.attach(info.id, {
+      onData: (c) => {
+        out += c.toString('utf8');
+      },
+      onExit: (c) => {
+        exitCode = c;
+      },
+    })!;
+    a.write('echo marker-$((40+2))\r');
+    await waitFor(() => out.includes('marker-42'));
+    a.resize(120, 40);
+    a.write('echo after-resize\r');
+    await waitFor(() => out.includes('after-resize'));
+    a.write('exit 3\r');
+    await waitFor(() => exitCode !== undefined, 15000);
+    expect(exitCode).toBe(3);
+    expect(mgr.kill(info.id)).toBe(true);
+  });
+
+  it('kill ends a running shell', async () => {
+    const info = mgr.create(os.tmpdir(), 80, 24);
+    expect(mgr.kill(info.id)).toBe(true);
+  });
+
+  it('reports a clear error when the helper is missing', () => {
+    const bad = new TerminalManager({ backend: 'native', helperPath: path.join(os.tmpdir(), 'nope-tillr-pty') });
+    expect(() => bad.create(os.tmpdir(), 80, 24)).toThrow(/helper/);
+    bad.shutdownAll();
   });
 });

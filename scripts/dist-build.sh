@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build command used by `dist` (see packaging/dist.toml). Builds the Node SEA
-# daemon and both Rust clients, then places the three binaries in the package
+# daemon and both Rust clients, then places the four binaries in the package
 # directory (packaging/), which is where dist looks for generic-build binaries.
 # Run from any directory; builds natively for the host platform.
 set -euo pipefail
@@ -25,4 +25,5 @@ case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) exe=".exe" ;; esac
 
 install -m755 "desktop/target/release/tillr$exe" "$out/tillr$exe"
 install -m755 "tui/target/release/lazytillr$exe" "$out/lazytillr$exe"
+install -m755 "desktop/target/release/tillr-pty$exe" "$out/tillr-pty$exe"
 install -m755 "packages/daemon/dist-bin/tillr-daemon$exe" "$out/tillr-daemon$exe"

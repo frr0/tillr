@@ -186,6 +186,9 @@ jobs:
             tui
       - run: npm ci
       - run: npm run build
+      - name: Build tillr-pty (PTY helper used by the daemon terminal tests)
+        working-directory: desktop
+        run: cargo build --locked --bin tillr-pty
       - run: npm test -w @tillr/shared
       - run: npm test -w @tillr/daemon
       - name: Build single-file daemon binary (Node SEA)
