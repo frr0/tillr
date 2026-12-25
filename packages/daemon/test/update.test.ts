@@ -100,7 +100,7 @@ describe('runUpdate', () => {
   it('prints hints when updater is missing', async () => {
     const shell = mk({ probe: { isExecutable: () => false } });
     expect(await runUpdate({ check: false }, shell.deps)).toBe(1);
-    expect(shell.err[0]).toContain('tillr-installer.sh');
+    expect(shell.err[0]).toContain(process.platform === 'win32' ? 'tillr-installer.ps1' : 'tillr-installer.sh');
     const npm = mk({ probe: { isExecutable: () => false }, execPath: '/usr/lib/node_modules/tillr/bin/tillr-daemon' });
     expect(await runUpdate({ check: false }, npm.deps)).toBe(1);
     expect(npm.err[0]).toContain('npm i -g tillr');
