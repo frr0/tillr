@@ -47,6 +47,8 @@ export interface LinuxReadOptions {
   hwmonDir?: string;
   powerSupplyDir?: string;
   prevCpuTimes?: CpuTimes | null;
+  /** Injectable os.cpus() for hosts without /proc (Windows, macOS) and for tests. */
+  cpus?: () => os.CpuInfo[];
   onCpuTimes?: (times: CpuTimes) => void;
 }
 
@@ -85,6 +87,19 @@ export function parseCpuStatLine(line: string): CpuTimes | null {
   const idle = (nums[3] ?? 0) + (nums[4] ?? 0); // idle + iowait
   const total = nums.reduce((acc, v) => acc + v, 0);
   return { total, idle };
+}
+
+/** Aggregate CPU times from os.cpus(); portable fallback when /proc/stat is unavailable. */
+export function cpuTimesFromOs(cpus: os.CpuInfo[]): CpuTimes | null {
+  if (cpus.length === 0) return null;
+  let total = 0;
+  let idle = 0;
+  for (const c of cpus) {
+    const t = c.times;
+    total += t.user + t.nice + t.sys + t.idle + t.irq;
+    idle += t.idle;
+  }
+  return Number.isFinite(total) && total > 0 ? { total, idle } : null;
 }
 
 export function parseMemInfo(raw: string): {
@@ -140,23 +155,28 @@ export async function readLinuxHardwareSnapshot(
   const hwmonDir = options.hwmonDir ?? '/sys/class/hwmon';
   const psDir = options.powerSupplyDir ?? '/sys/class/power_supply';
 
-  // CPU usage from /proc/stat
+  // CPU usage from /proc/stat, falling back to os.cpus() deltas (Windows/macOS)
   let cpuUsagePercent: number | null = null;
   const statRaw = await readTextSafe(path.join(procDir, 'stat'));
-  if (statRaw) {
-    const firstLine = statRaw.split('\n')[0] ?? '';
-    const times = parseCpuStatLine(firstLine);
-    if (times) {
-      if (options.prevCpuTimes) {
-        const dTotal = times.total - options.prevCpuTimes.total;
-        const dIdle = times.idle - options.prevCpuTimes.idle;
-        if (dTotal > 0) {
-          cpuUsagePercent = Math.round(((dTotal - dIdle) / dTotal) * 1000) / 10;
-          cpuUsagePercent = Math.max(0, Math.min(100, cpuUsagePercent));
-        }
-      }
-      options.onCpuTimes?.(times);
+  let times: CpuTimes | null = null;
+  if (statRaw) times = parseCpuStatLine(statRaw.split('\n')[0] ?? '');
+  if (!times) {
+    try {
+      times = cpuTimesFromOs((options.cpus ?? os.cpus)());
+    } catch {
+      times = null;
     }
+  }
+  if (times) {
+    if (options.prevCpuTimes) {
+      const dTotal = times.total - options.prevCpuTimes.total;
+      const dIdle = times.idle - options.prevCpuTimes.idle;
+      if (dTotal > 0) {
+        cpuUsagePercent = Math.round(((dTotal - dIdle) / dTotal) * 1000) / 10;
+        cpuUsagePercent = Math.max(0, Math.min(100, cpuUsagePercent));
+      }
+    }
+    options.onCpuTimes?.(times);
   }
 
   // Memory from /proc/meminfo
