@@ -17,9 +17,9 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
   return stdout.trim();
 }
 
-// Every test drives several real git processes; process spawn on Windows runners is slow enough
-// that the default 5s timeout flakes there.
-describe('CheckpointStore', { timeout: process.platform === 'win32' ? 30_000 : 5_000 }, () => {
+// Every test drives several real git processes; on loaded CI runners (Windows and macOS above all)
+// process spawn is slow enough that the default 5s timeout flakes.
+describe('CheckpointStore', { timeout: 30_000 }, () => {
   let root: string;
   let cwd: string;
   let store: CheckpointStore;
