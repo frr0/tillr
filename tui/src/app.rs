@@ -4638,7 +4638,7 @@ impl App {
         }
 
         // Global Alt+s: open System/Settings modal from any pane/mode (Desktop parity).
-        if is_alt(key.modifiers) && matches!(key.code, KeyCode::Char('s' | 'S')) {
+        if is_alt_lower(key, 's') {
             self.pending_key = None;
             self.alt_pending_key = None;
             self.open_system_modal();
@@ -5034,7 +5034,8 @@ impl App {
         self.status_banner = if self.mouse_captured {
             "Mouse capture ON (hold Shift+drag to select text)".to_string()
         } else {
-            "Mouse capture OFF (free text selection enabled — press M to restore)".to_string()
+            "Mouse capture OFF (free text selection enabled — press M or Alt+M to restore)"
+                .to_string()
         };
     }
 
@@ -5109,10 +5110,24 @@ impl App {
             self.yank_last_assistant_message();
             return true;
         }
+        if is_alt_upper(key, 'S') {
+            if self.can_queue() {
+                self.interrupt_and_send_now();
+            } else {
+                self.open_system_modal();
+            }
+            return true;
+        }
         if is_alt_upper(key, 'Q') {
             if self.current_question().is_some() {
                 self.open_question_modal();
             }
+            return true;
+        }
+        if key.code == KeyCode::Char('?')
+            || (key.code == KeyCode::Char('/') && key.modifiers.contains(KeyModifiers::SHIFT))
+        {
+            self.modal = Some(Modal::Help);
             return true;
         }
 
@@ -5156,8 +5171,11 @@ impl App {
             KeyCode::Char('r') => self.refresh_all(),
             KeyCode::Char('c') => self.toggle_claude_chrome(),
             KeyCode::Char('x') => self.cancel_active_turn(),
-            KeyCode::Char('?') => self.modal = Some(Modal::Help),
-            KeyCode::Char(d) if ('1'..='9').contains(&d) => self.trigger_quick_reply(d),
+            KeyCode::Char(d)
+                if ('1'..='9').contains(&d) && !key.modifiers.contains(KeyModifiers::SHIFT) =>
+            {
+                self.trigger_quick_reply(d);
+            }
             _ => return false,
         }
         true
@@ -9882,6 +9900,22 @@ mod tests {
         app.composer_cursor = 3;
         app.handle_key(alt_enter());
         assert_eq!(app.composer, "now\n");
+        // Alt+s opens SystemDetail even while running (can_queue() is true).
+        app.composer = "now".into();
+        app.composer_cursor = 3;
+        app.handle_key(alt_s());
+        assert!(matches!(app.modal, Some(Modal::SystemDetail)));
+        assert_eq!(app.composer, "now");
+        app.modal = None;
+
+        // Alt+Shift+S is a legacy fallback for interrupt_and_send_now() while running.
+        app.handle_key(KeyEvent::new(
+            KeyCode::Char('S'),
+            KeyModifiers::ALT | KeyModifiers::SHIFT,
+        ));
+        assert!(app.composer.is_empty());
+        assert_eq!(app.status_banner, "Interrupting turn...");
+
         app.composer = "now".into();
         app.composer_cursor = 3;
         app.handle_key(ctrl_enter());
@@ -11900,9 +11934,15 @@ mod tests {
         assert_eq!(app.focus, Focus::Composer);
         assert_eq!(app.composer_mode, ComposerMode::Insert);
 
-        // Alt+? opens Help modal.
+        // Alt+? opens Help modal (both Char('?')+ALT|SHIFT and Kitty Char('/')+ALT|SHIFT).
         app.handle_key(KeyEvent::new(
             KeyCode::Char('?'),
+            KeyModifiers::ALT | KeyModifiers::SHIFT,
+        ));
+        assert!(matches!(app.modal, Some(Modal::Help)));
+        app.modal = None;
+        app.handle_key(KeyEvent::new(
+            KeyCode::Char('/'),
             KeyModifiers::ALT | KeyModifiers::SHIFT,
         ));
         assert!(matches!(app.modal, Some(Modal::Help)));
@@ -11916,8 +11956,16 @@ mod tests {
         app.handle_key(alt(KeyCode::Char('[')));
         assert_eq!(app.status_banner, "Nothing to expand yet");
 
-        // Alt+1 with a pending question opens the question modal; Alt+Q reopens it.
+        // Alt+Shift+7 (e.g. Alt+/ on EU layouts under Kitty) must not trigger quick reply 7 or type.
         app.pending_questions.push_back(pq(&["yes", "no"]));
+        app.handle_key(KeyEvent::new(
+            KeyCode::Char('7'),
+            KeyModifiers::ALT | KeyModifiers::SHIFT,
+        ));
+        assert!(app.modal.is_none());
+        assert_eq!(app.composer, "draft");
+
+        // Alt+1 with a pending question opens the question modal; Alt+Q reopens it.
         app.handle_key(alt(KeyCode::Char('1')));
         assert!(matches!(app.modal, Some(Modal::Question(_))));
         app.modal = None;
