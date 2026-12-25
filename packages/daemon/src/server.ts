@@ -124,6 +124,8 @@ export interface ServerDeps {
   tillrMcp?: Pick<TillrMcpHost, 'registry'>;
   /** True when this process serves loopback only (`--local-only` or remote access disabled). */
   localOnly?: boolean;
+  /** Graceful shutdown hook for remote-access handoff (avoids abrupt SIGTERM termination on Windows). */
+  onExit?: () => void;
   /** Overrides the remote-access controller (tests). */
   remoteAccess?: RemoteAccessController;
   quotaService?: QuotaService;
@@ -738,7 +740,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   const remoteAccess =
     deps.remoteAccess ??
-    createRemoteAccessController({ config, configPath, localOnly: deps.localOnly ?? false });
+    createRemoteAccessController({ config, configPath, localOnly: deps.localOnly ?? false, onExit: deps.onExit });
 
   const APK_LINK_TTL_MS = 10 * 60_000;
   const APK_LINK_MIN_REMAINING_MS = 2 * 60_000;

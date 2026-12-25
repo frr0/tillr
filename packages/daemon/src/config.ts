@@ -9,6 +9,7 @@ import { DEFAULT_PERMISSION_POLICY, NATIVE_BILLING_MODES } from '@tillr/shared';
 import { isAgentType } from './agents.js';
 import { validateManagedMcp, type ManagedMcpConfig } from './managedMcp.js';
 import { tillrConfigDir, tillrDataDir, tillrEnv } from './legacy.js';
+import { pathFor } from './platformDirs.js';
 
 export interface DaemonConfig {
   host: string;
@@ -77,14 +78,32 @@ function isFile(p: string): boolean {
 
 export const MAC_TAILSCALE_APP_CLI = '/Applications/Tailscale.app/Contents/MacOS/Tailscale';
 
-/** `tailscale` from PATH; on macOS falls back to the app bundle's CLI when the PATH one is absent. */
+/** `tailscale` from PATH; falls back to the macOS app bundle CLI or standard Windows install locations when absent from PATH. */
 export function resolveTailscaleBin(
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
   exists: (p: string) => boolean = isFile,
 ): string {
-  const onPath = (env.PATH ?? '').split(path.delimiter).some((d) => d && exists(path.join(d, 'tailscale')));
-  if (!onPath && platform === 'darwin' && exists(MAC_TAILSCALE_APP_CLI)) return MAC_TAILSCALE_APP_CLI;
+  const p = pathFor(platform);
+  // Windows process.env is case-insensitive, while plain test env objects may use PATH or Path.
+  const pathVal = platform === 'win32' ? (env.PATH ?? env.Path ?? '') : (env.PATH ?? '');
+  const names = platform === 'win32' ? ['tailscale.exe', 'tailscale'] : ['tailscale'];
+  const onPath = pathVal
+    .split(p.delimiter)
+    .some((d) => d && names.some((name) => exists(p.join(d, name))));
+  if (onPath) return 'tailscale';
+  if (platform === 'darwin' && exists(MAC_TAILSCALE_APP_CLI)) return MAC_TAILSCALE_APP_CLI;
+  if (platform === 'win32') {
+    const candidates = [
+      p.join(env.ProgramFiles || 'C:\\Program Files', 'Tailscale', 'tailscale.exe'),
+      ...(env['ProgramFiles(x86)']
+        ? [p.join(env['ProgramFiles(x86)'], 'Tailscale', 'tailscale.exe')]
+        : []),
+    ];
+    for (const candidate of candidates) {
+      if (exists(candidate)) return candidate;
+    }
+  }
   return 'tailscale';
 }
 

@@ -91,6 +91,7 @@ describe('runUpdate', () => {
       execPath: '/opt/x/tillr-daemon',
       home: '/home/u',
       pathEnv: '',
+      platform: 'linux',
       probe: { isExecutable: (p) => p === '/opt/x/tillr-update' },
       spawnUpdater: async () => 0,
       serviceManager: () => ({ unitPath: () => '/u', scheduleRestart }) as never,
@@ -110,7 +111,10 @@ describe('runUpdate', () => {
   it('prints hints when updater is missing', async () => {
     const shell = mk({ probe: { isExecutable: () => false } });
     expect(await runUpdate({ check: false }, shell.deps)).toBe(1);
-    expect(shell.err[0]).toContain(process.platform === 'win32' ? 'tillr-installer.ps1' : 'tillr-installer.sh');
+    expect(shell.err[0]).toContain('tillr-installer.sh');
+    const winShell = mk({ platform: 'win32', execPath: 'C:\\x\\tillr-daemon.exe', probe: { isExecutable: () => false } });
+    expect(await runUpdate({ check: false }, winShell.deps)).toBe(1);
+    expect(winShell.err[0]).toContain('tillr-installer.ps1');
     const npm = mk({ probe: { isExecutable: () => false }, execPath: '/usr/lib/node_modules/tillr/bin/tillr-daemon' });
     expect(await runUpdate({ check: false }, npm.deps)).toBe(1);
     expect(npm.err[0]).toContain('npm i -g tillr');
@@ -122,8 +126,7 @@ describe('runUpdate', () => {
     expect(spawnUpdater).not.toHaveBeenCalled();
     expect(t.err[0]).toContain('npm i -g tillr');
   });
-  // Windows gap (#178): updater lookup (~/.local/bin, PATH, shebang updater) is POSIX-only for now
-  it.skipIf(process.platform === 'win32')('handles a throwing updater spawn and a throwing restart', async () => {
+  it('handles a throwing updater spawn and a throwing restart', async () => {
     const s = mk({ spawnUpdater: async () => { throw new Error('boom'); } });
     expect(await runUpdate({ check: false }, s.deps)).toBe(1);
     expect(s.err[0]).toContain('boom');
@@ -132,14 +135,25 @@ describe('runUpdate', () => {
     expect(await runUpdate({ check: false }, t.deps)).toBe(0);
     expect(t.out.join('\n')).toContain('after it is restarted');
   });
-  // Windows gap (#178): updater lookup (~/.local/bin, PATH, shebang updater) is POSIX-only for now
-  it.skipIf(process.platform === 'win32')('restarts the service after a successful update', async () => {
+  it('restarts the service after a successful update', async () => {
     const t = mk();
     expect(await runUpdate({ check: false }, t.deps)).toBe(0);
     expect(t.scheduleRestart).toHaveBeenCalledWith(3);
   });
-  // Windows gap (#178): updater lookup (~/.local/bin, PATH, shebang updater) is POSIX-only for now
-  it.skipIf(process.platform === 'win32')('skips restart without service and propagates updater failure', async () => {
+  it('looks up tillr-update.exe on win32 and restarts the service', async () => {
+    const spawnUpdater = vi.fn(async () => 0);
+    const t = mk({
+      platform: 'win32',
+      execPath: 'C:\\x\\tillr-daemon.exe',
+      home: 'C:\\Users\\u',
+      probe: { isExecutable: (p) => p === 'C:\\x\\tillr-update.exe' },
+      spawnUpdater,
+    });
+    expect(await runUpdate({ check: false }, t.deps)).toBe(0);
+    expect(spawnUpdater).toHaveBeenCalledWith('C:\\x\\tillr-update.exe');
+    expect(t.scheduleRestart).toHaveBeenCalledWith(3);
+  });
+  it('skips restart without service and propagates updater failure', async () => {
     const t = mk({ serviceInstalled: () => false });
     expect(await runUpdate({ check: false }, t.deps)).toBe(0);
     expect(t.scheduleRestart).not.toHaveBeenCalled();

@@ -46,6 +46,14 @@ export function cacheBase(opts?: DirOptions): string {
   return r.env.XDG_CACHE_HOME || r.p.join(r.home, '.cache');
 }
 
+/** Per-user temporary image uploads directory: `%LOCALAPPDATA%\tillr\cache\uploads` on Windows, `<cacheBase>/tillr/uploads` elsewhere. */
+export function uploadsDir(opts?: DirOptions): string {
+  const r = resolve(opts);
+  return r.platform === 'win32'
+    ? r.p.join(cacheBase(opts), 'uploads')
+    : r.p.join(cacheBase(opts), 'tillr', 'uploads');
+}
+
 /** Where the dist installers / self-update put binaries (`install-path = "~/.local/bin"` in dist-workspace.toml), on every OS. */
 export function binDir(opts?: DirOptions): string {
   const r = resolve(opts);
