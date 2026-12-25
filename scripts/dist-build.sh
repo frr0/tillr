@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build command used by `dist` (see packaging/dist.toml). Builds the Node SEA
+# Build command used by `dist` via scripts/dist-build.mjs (see packaging/dist.toml). Builds the Node SEA
 # daemon and both Rust clients, then places the four binaries in the package
 # directory (packaging/), which is where dist looks for generic-build binaries.
 # Run from any directory; builds natively for the host platform.
