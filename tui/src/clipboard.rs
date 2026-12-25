@@ -27,21 +27,100 @@ const IMAGE_MIMES: [(&str, &str); 4] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Backend {
     /// `pbcopy`/`pbpaste` (macOS). Text only: image paste is unsupported there.
-    MacPasteboard,
+    MacOs,
+    /// `powershell.exe` `Get-Clipboard`/`Set-Clipboard` (Windows). Text only.
+    Windows,
     /// `wl-clipboard` with an `xclip` fallback.
     Linux,
 }
 
-fn backend_for(macos: bool) -> Backend {
+const WINDOWS_READ_SCRIPT: &str = "[Console]::OutputEncoding = (New-Object System.Text.UTF8Encoding $false); $t = Get-Clipboard -Raw; if ($null -ne $t) { [Console]::Out.Write($t) }";
+const WINDOWS_WRITE_SCRIPT: &str = "[Console]::InputEncoding = (New-Object System.Text.UTF8Encoding $false); Set-Clipboard -Value ([Console]::In.ReadToEnd())";
+
+fn normalize_windows_clipboard_text(raw: &str) -> String {
+    raw.strip_prefix('\u{FEFF}')
+        .unwrap_or(raw)
+        .replace("\r\n", "\n")
+}
+
+fn backend_for(macos: bool, windows: bool) -> Backend {
     if macos {
-        Backend::MacPasteboard
+        Backend::MacOs
+    } else if windows {
+        Backend::Windows
     } else {
         Backend::Linux
     }
 }
 
 fn backend() -> Backend {
-    backend_for(cfg!(target_os = "macos"))
+    backend_for(cfg!(target_os = "macos"), cfg!(target_os = "windows"))
+}
+
+#[cfg(windows)]
+fn hide_console_window(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn hide_console_window(_cmd: &mut Command) {}
+
+fn windows_command_args(script: &'static str) -> [&'static str; 4] {
+    ["-NoProfile", "-NonInteractive", "-Command", script]
+}
+
+fn build_windows_read_command() -> Command {
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args(windows_command_args(WINDOWS_READ_SCRIPT));
+    hide_console_window(&mut cmd);
+    cmd
+}
+
+fn build_windows_write_command() -> Command {
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args(windows_command_args(WINDOWS_WRITE_SCRIPT))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    hide_console_window(&mut cmd);
+    cmd
+}
+
+fn read_windows_text() -> Result<ClipboardContent> {
+    let out = build_windows_read_command()
+        .output()
+        .map_err(|e| anyhow!("powershell.exe unavailable: {e}"))?;
+    if !out.status.success() {
+        return Err(anyhow!("Get-Clipboard failed ({})", out.status));
+    }
+    let text = normalize_windows_clipboard_text(&String::from_utf8_lossy(&out.stdout));
+    if let Some((attachment, bytes_len)) = try_load_image_from_text(&text) {
+        return Ok(ClipboardContent::Image {
+            attachment,
+            bytes_len,
+        });
+    }
+    if text.is_empty() {
+        Err(anyhow!("Clipboard is empty"))
+    } else {
+        Ok(ClipboardContent::Text(text))
+    }
+}
+
+fn copy_windows_text(text: &str) -> Result<()> {
+    let mut child = build_windows_write_command()
+        .spawn()
+        .map_err(|e| anyhow!("powershell.exe unavailable: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(text.as_bytes());
+    }
+    if child.wait().map(|s| s.success()).unwrap_or(false) {
+        Ok(())
+    } else {
+        Err(anyhow!("Set-Clipboard failed"))
+    }
 }
 
 fn read_mac_text() -> Result<ClipboardContent> {
@@ -51,7 +130,7 @@ fn read_mac_text() -> Result<ClipboardContent> {
     if !out.status.success() {
         return Err(anyhow!("pbpaste failed ({})", out.status));
     }
-    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let text = normalize_windows_clipboard_text(&String::from_utf8_lossy(&out.stdout));
     if let Some((attachment, bytes_len)) = try_load_image_from_text(&text) {
         return Ok(ClipboardContent::Image {
             attachment,
@@ -83,8 +162,10 @@ fn copy_mac_text(text: &str) -> Result<()> {
 }
 
 pub fn read_clipboard(image_index: usize) -> Result<ClipboardContent> {
-    if backend() == Backend::MacPasteboard {
-        return read_mac_text();
+    match backend() {
+        Backend::MacOs => return read_mac_text(),
+        Backend::Windows => return read_windows_text(),
+        Backend::Linux => {}
     }
     // 1. Try Wayland wl-paste first
     if let Ok(types_out) = Command::new("wl-paste").arg("--list-types").output()
@@ -290,8 +371,10 @@ pub fn encode_base64(input: &[u8]) -> String {
 }
 
 pub fn copy_to_clipboard(text: &str) -> Result<()> {
-    if backend() == Backend::MacPasteboard {
-        return copy_mac_text(text);
+    match backend() {
+        Backend::MacOs => return copy_mac_text(text),
+        Backend::Windows => return copy_windows_text(text),
+        Backend::Linux => {}
     }
     // 1. Wayland wl-copy
     if let Ok(mut child) = Command::new("wl-copy")
@@ -403,7 +486,54 @@ mod backend_tests {
 
     #[test]
     fn backend_selected_by_os() {
-        assert_eq!(backend_for(true), Backend::MacPasteboard);
-        assert_eq!(backend_for(false), Backend::Linux);
+        assert_eq!(backend_for(true, false), Backend::MacOs);
+        assert_eq!(backend_for(false, true), Backend::Windows);
+        assert_eq!(backend_for(false, false), Backend::Linux);
+    }
+
+    #[test]
+    fn windows_read_command_uses_utf8_powershell_without_interpolation() {
+        let cmd = build_windows_read_command();
+        assert_eq!(cmd.get_program(), "powershell.exe");
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(
+            args,
+            [
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                WINDOWS_READ_SCRIPT
+            ]
+        );
+        assert!(WINDOWS_READ_SCRIPT.contains("(New-Object System.Text.UTF8Encoding $false)"));
+        assert!(WINDOWS_READ_SCRIPT.contains("Get-Clipboard -Raw"));
+    }
+
+    #[test]
+    fn windows_write_command_reads_utf8_from_stdin() {
+        let cmd = build_windows_write_command();
+        assert_eq!(cmd.get_program(), "powershell.exe");
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(
+            args,
+            [
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                WINDOWS_WRITE_SCRIPT
+            ]
+        );
+        assert!(WINDOWS_WRITE_SCRIPT.contains("(New-Object System.Text.UTF8Encoding $false)"));
+        assert!(WINDOWS_WRITE_SCRIPT.contains("Set-Clipboard -Value ([Console]::In.ReadToEnd())"));
+    }
+
+    #[test]
+    fn normalizes_windows_clipboard_bom_and_crlf() {
+        assert_eq!(
+            normalize_windows_clipboard_text("\u{FEFF}line1\r\nline2\nline3\r\n"),
+            "line1\nline2\nline3\n"
+        );
+        assert_eq!(normalize_windows_clipboard_text("\u{FEFF}"), "");
+        assert_eq!(normalize_windows_clipboard_text("plain"), "plain");
     }
 }
