@@ -177,6 +177,65 @@ impl eframe::App for TillrApp {
 
         // 4. Floating Frameless Modals with Backdrop Scrim
         draw_modals(self, ctx);
+
+        keep_prompt_focused(self, ctx);
+    }
+}
+
+fn stored_id(ctx: &egui::Context, key: &str) -> Option<egui::Id> {
+    ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::new(key)))
+}
+
+fn popup_open(app: &TillrApp, ctx: &egui::Context) -> bool {
+    app.home_folder_popup_was_open
+        || ctx.memory(|m| m.any_popup_open())
+        || ctx.is_context_menu_open()
+}
+
+/// True when nothing else wants the keyboard, so the prompt may take it.
+fn prompt_can_take_focus(app: &TillrApp, ctx: &egui::Context) -> bool {
+    app.modal.is_none()
+        && !popup_open(app, ctx)
+        && !app.focus_sidebar_search
+        && !app.focus_terminal_input
+        && ctx.memory(|m| m.focused().is_none())
+}
+
+/// Gives the prompt keyboard focus before the widgets of this frame read the input.
+fn focus_prompt(app: &mut TillrApp, ctx: &egui::Context) {
+    app.focus = Focus::Composer;
+    app.unfocus_composer = false;
+    if let Some(id) = stored_id(ctx, "tillr_composer_id") {
+        ctx.memory_mut(|m| m.request_focus(id));
+    }
+}
+
+/// End of frame: the prompt takes the keyboard back whenever no other text field, modal or
+/// popup owns it, and hands it over to an open modal.
+fn keep_prompt_focused(app: &mut TillrApp, ctx: &egui::Context) {
+    let Some(id) = stored_id(ctx, "tillr_composer_id") else {
+        return;
+    };
+    if app.modal.is_some() {
+        ctx.memory_mut(|m| m.surrender_focus(id));
+        return;
+    }
+    let search_focused =
+        stored_id(ctx, "tillr_sidebar_search_id").is_some_and(|id| ctx.memory(|m| m.has_focus(id)));
+    // Any mouse click leaves the keyboard-only sidebar state.
+    let clicked = ctx.input(|i| i.pointer.any_released());
+    if !app.show_sidebar || (clicked && !search_focused) {
+        app.focus = Focus::Composer;
+    }
+    // Wait for the button release so drags and clicks on other text fields are not disturbed.
+    let pointer_busy = ctx.input(|i| i.pointer.any_down() || i.pointer.any_pressed());
+    if app.focus == Focus::Composer
+        && !pointer_busy
+        && ctx.read_response(id).is_some()
+        && prompt_can_take_focus(app, ctx)
+    {
+        ctx.memory_mut(|m| m.request_focus(id));
+        ctx.request_repaint();
     }
 }
 
@@ -208,6 +267,19 @@ fn handle_keyboard(app: &mut TillrApp, ctx: &egui::Context) {
             ctx.memory_mut(|m| m.surrender_focus(crate::terminal::surface_id()));
         }
         return;
+    }
+
+    // Typed or pasted text is never lost when no widget holds the keyboard.
+    if app.focus == Focus::Composer
+        && prompt_can_take_focus(app, ctx)
+        && ctx.input(|i| {
+            !i.modifiers.alt
+                && i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::Text(_) | egui::Event::Paste(_)))
+        })
+    {
+        focus_prompt(app, ctx);
     }
 
     let wants_text = ctx.wants_keyboard_input();
@@ -431,52 +503,51 @@ fn handle_keyboard(app: &mut TillrApp, ctx: &egui::Context) {
         app.status_text = format!("Removed {}", removed.name);
     }
 
-    // Escape handling when no modal is open
+    // Escape handling when no modal is open: close what is open, never leave the prompt.
     let slash_popup_open =
         ctx.data(|d| d.get_temp::<bool>(slash_id().with("open")).unwrap_or(false));
-    if escape && app.modal.is_none() && !app.home_folder_popup_was_open && !slash_popup_open {
-        app.pending_key = None;
+    if escape && app.modal.is_none() && !slash_popup_open && !popup_open(app, ctx) {
         app.alt_pending_key = None;
-        // With vim mode on, Esc in the focused composer goes INSERT -> NORMAL and clears a
-        // pending operator. Otherwise it leaves the composer for the chat.
-        if app.connection.settings.vim_mode && wants_text && app.focus == Focus::Composer {
-            let id = ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::new("tillr_composer_id")));
-            if let Some(id) = id.filter(|&id| ctx.memory(|m| m.has_focus(id))) {
-                if !app.composer_vim.is_normal() {
-                    let cursor = composer_cursor(ctx, id, &app.composer);
-                    let new_cur = app.composer_vim.enter_normal(&app.composer, cursor);
-                    set_composer_cursor(ctx, id, new_cur);
-                    return;
-                }
-                if app.composer_vim.has_pending() {
-                    app.composer_vim.clear_pending();
-                    return;
-                }
-            }
-        }
-        if wants_text {
+        if wants_text && !composer_focused {
+            // Leave the other text field; the prompt takes over at the end of the frame.
             ctx.memory_mut(|m| {
                 if let Some(id) = m.focused() {
                     m.surrender_focus(id);
                 }
             });
-            app.unfocus_composer = true;
-            if app.focus == Focus::Composer {
-                app.focus = Focus::Chat;
-            }
             return;
-        } else if !app.sidebar_search.is_empty() {
+        }
+        if !app.sidebar_search.is_empty() {
             app.sidebar_search.clear();
             app.selected_conv_idx = 0;
             return;
-        } else if app.show_right_sidebar {
+        }
+        if app.focus == Focus::Sidebar {
+            focus_prompt(app, ctx);
+            return;
+        }
+        if app.show_right_sidebar {
             app.close_right_sidebar();
             return;
         }
+        // Only when the prompt kept the focus through this Esc, so that the Esc which leaves
+        // another field does not also change mode.
+        if composer_focused && let Some(id) = stored_id(ctx, "tillr_composer_id") {
+            let cursor = composer_cursor(ctx, id, &app.composer);
+            if !app.connection.settings.vim_mode {
+                set_composer_cursor(ctx, id, cursor);
+            } else if !app.composer_vim.is_normal() {
+                let cursor = app.composer_vim.enter_normal(&app.composer, cursor);
+                set_composer_cursor(ctx, id, cursor);
+            } else {
+                app.composer_vim.clear_pending();
+                set_composer_cursor(ctx, id, cursor);
+            }
+        }
     }
 
-    // Alt+ vim navigation & Normal-mode shortcuts (work in Composer INSERT/NORMAL,
-    // Chat, and Sidebar when no modal or sidebar search input has focus).
+    // Alt+ shortcuts (same in insert and normal mode, and from the sidebar) when no modal or
+    // other text field has focus.
     if app.modal.is_none()
         && !app.home_folder_popup_was_open
         && !sidebar_search_focused
@@ -493,11 +564,13 @@ fn handle_keyboard(app: &mut TillrApp, ctx: &egui::Context) {
     // even while the composer has keyboard focus.
     if app.modal.is_none()
         && !app.home_folder_popup_was_open
-        && wants_text
+        && app.focus == Focus::Composer
+        && (composer_focused || !wants_text)
+        && !popup_open(app, ctx)
         && app.active_session.is_some()
     {
         let mut scroll_delta = 0.0_f32;
-        let composer_empty = app.focus == Focus::Composer && app.composer.is_empty();
+        let composer_empty = app.composer.is_empty();
         ctx.input_mut(|i| {
             let no_ctrl_alt = !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.command;
             if !no_ctrl_alt {
@@ -563,55 +636,42 @@ fn handle_keyboard(app: &mut TillrApp, ctx: &egui::Context) {
         }
     }
 
-    // If a modal or folder picker popup is open, or user is typing in a TextEdit,
-    // skip single-key LazyTillr navigation
-    if app.modal.is_some() || app.home_folder_popup_was_open || wants_text {
+    // Keyboard navigation of the sidebar list.
+    if app.focus != Focus::Sidebar || app.modal.is_some() || popup_open(app, ctx) || wants_text {
         return;
     }
-
-    // LazyTillr Vim/Normal-mode keyboard handling
     let events: Vec<egui::Event> = ctx.input(|i| i.events.clone());
-    let mut consumed_slash = false;
-    for ev in events {
+    let mut handled = Vec::new();
+    for (idx, ev) in events.iter().enumerate() {
         match ev {
-            egui::Event::Text(ref t) => {
-                // Handle layout-independent punctuation like '/' and '?'
-                if t == "/" {
-                    app.pending_key = None;
-                    consumed_slash = true;
-                    if app.focus == Focus::Sidebar {
-                        app.show_sidebar = true;
-                        app.focus_sidebar_search = true;
-                    } else if app.active_session.is_none() {
-                        app.open_home_folder_popup = true;
-                    } else {
-                        app.show_sidebar = true;
-                        app.focus = Focus::Sidebar;
-                        app.focus_sidebar_search = true;
-                    }
-                    continue;
-                }
-                if t == "?" {
-                    app.pending_key = None;
-                    app.modal = Some(Modal::Help);
-                    continue;
-                }
+            // Typed or pasted text goes back to the prompt, which receives it this frame.
+            egui::Event::Text(t) | egui::Event::Paste(t) if !t.is_empty() => {
+                app.composer_vim.enter_insert();
+                focus_prompt(app, ctx);
+                break;
             }
             egui::Event::Key {
                 key,
                 pressed: true,
                 modifiers,
                 ..
-            } => {
-                handle_normal_key(app, key, modifiers);
+            } if handle_sidebar_key(app, *key, *modifiers) => {
+                handled.push(idx);
+                if app.focus != Focus::Sidebar {
+                    break;
+                }
             }
             _ => {}
         }
     }
-    if consumed_slash {
+    if !handled.is_empty() {
         ctx.input_mut(|i| {
-            i.events
-                .retain(|ev| !matches!(ev, egui::Event::Text(t) if t == "/"));
+            let mut idx = 0;
+            i.events.retain(|_| {
+                let keep = !handled.contains(&idx);
+                idx += 1;
+                keep
+            });
         });
     }
 }
@@ -635,8 +695,7 @@ fn is_alt_plain_key_pressed(ev: &egui::Event, frame_mods: egui::Modifiers, targe
     )
 }
 
-/// Handles `Alt+` vim navigation and Normal-mode shortcuts while keeping Composer INSERT
-/// focus intact for in-place actions. Returns `true` when an event was consumed and the
+/// Handles the `Alt+` shortcuts while keeping the prompt focus intact for in-place actions. Returns `true` when an event was consumed and the
 /// caller should stop processing keyboard input for this frame.
 fn handle_alt_shortcuts(app: &mut TillrApp, ctx: &egui::Context, composer_focused: bool) -> bool {
     #[derive(Clone, Copy)]
@@ -670,7 +729,6 @@ fn handle_alt_shortcuts(app: &mut TillrApp, ctx: &egui::Context, composer_focuse
     let mut matched: Option<(AltAction, Option<Key>, bool)> = None;
     let mut clear_pending = false;
     let pending_g = app.alt_pending_key == Some('g');
-    let composer_insert = composer_focused && !app.composer_vim.is_normal();
 
     ctx.input_mut(|i| {
         let frame_alt_only = i.modifiers.alt && !i.modifiers.ctrl && !i.modifiers.command;
@@ -802,7 +860,7 @@ fn handle_alt_shortcuts(app: &mut TillrApp, ctx: &egui::Context, composer_focuse
                         {
                             let is_letter = key.name().len() == 1
                                 && key.name().as_bytes()[0].is_ascii_alphabetic();
-                            if composer_insert && is_letter {
+                            if composer_focused && is_letter {
                                 Some(AltAction::SwallowUnmappedLetter)
                             } else {
                                 None
@@ -810,7 +868,6 @@ fn handle_alt_shortcuts(app: &mut TillrApp, ctx: &egui::Context, composer_focuse
                         }
                         #[cfg(target_os = "macos")]
                         {
-                            let _ = composer_insert;
                             None
                         }
                     }
@@ -886,14 +943,11 @@ fn handle_alt_shortcuts(app: &mut TillrApp, ctx: &egui::Context, composer_focuse
                 });
             }
         }
-        AltAction::FocusRight => match app.focus {
-            Focus::Sidebar => app.focus = Focus::Chat,
-            Focus::Chat => {
-                app.focus = Focus::Composer;
-                app.focus_composer = true;
+        AltAction::FocusRight => {
+            if app.focus == Focus::Sidebar {
+                focus_prompt(app, ctx);
             }
-            Focus::Composer => {}
-        },
+        }
         AltAction::ToggleSidebar => {
             app.toggle_sidebar();
             if app.show_sidebar {
@@ -947,7 +1001,7 @@ fn handle_alt_shortcuts(app: &mut TillrApp, ctx: &egui::Context, composer_focuse
         AltAction::ToggleDetails => {
             app.show_all_details = !app.show_all_details;
             app.status_text = if app.show_all_details {
-                "Expanded all details (press t or Alt+Shift+T to collapse)".to_string()
+                "Expanded all details (press Alt+Shift+T to collapse)".to_string()
             } else {
                 "Collapsed details".to_string()
             };
@@ -982,325 +1036,29 @@ fn handle_alt_shortcuts(app: &mut TillrApp, ctx: &egui::Context, composer_focuse
     true
 }
 
-fn handle_normal_key(app: &mut TillrApp, key: Key, mods: egui::Modifiers) {
-    let no_ctrl_alt = !mods.ctrl && !mods.alt && !mods.command;
-
-    // 1. Pending Ctrl+w window-switch chord
-    if app.pending_key == Some('w') {
-        app.pending_key = None;
-        match key {
-            Key::H | Key::ArrowLeft if app.show_sidebar => app.focus = Focus::Sidebar,
-            Key::L | Key::ArrowRight => app.focus = Focus::Chat,
-            Key::J | Key::ArrowDown => {
-                app.focus = Focus::Composer;
-                app.focus_composer = true;
-            }
-            Key::K | Key::ArrowUp => app.focus = Focus::Chat,
-            Key::W => {
-                app.focus = match app.focus {
-                    Focus::Sidebar => Focus::Chat,
-                    Focus::Chat => {
-                        app.focus_composer = true;
-                        Focus::Composer
-                    }
-                    Focus::Composer => {
-                        if app.show_sidebar {
-                            Focus::Sidebar
-                        } else {
-                            Focus::Chat
-                        }
-                    }
-                };
-            }
-            _ => {}
+/// List navigation while the sidebar has the keyboard. Returns `true` when the key was used.
+fn handle_sidebar_key(app: &mut TillrApp, key: Key, mods: egui::Modifiers) -> bool {
+    if mods.ctrl || mods.alt || mods.command || mods.shift {
+        return false;
+    }
+    let last = app.filtered_conversations().len().saturating_sub(1);
+    let idx = app.selected_conv_idx;
+    let next = match key {
+        Key::ArrowDown => (idx + 1).min(last),
+        Key::ArrowUp => idx.saturating_sub(1),
+        Key::PageDown => (idx + 10).min(last),
+        Key::PageUp => idx.saturating_sub(10),
+        Key::Home => 0,
+        Key::End => last,
+        Key::Enter => {
+            app.open_selected_conversation();
+            return true;
         }
-        return;
-    }
-
-    if mods.ctrl && key == Key::W {
-        app.pending_key = Some('w');
-        return;
-    }
-
-    // 2. Pending 'Z' chord (ZZ -> quit)
-    if app.pending_key == Some('Z') {
-        app.pending_key = None;
-        if key == Key::Z && mods.shift {
-            app.should_quit = true;
-            return;
-        }
-    }
-    if key == Key::Z && mods.shift && no_ctrl_alt {
-        app.pending_key = Some('Z');
-        return;
-    }
-
-    // 3. Pending 'g' chord (gg -> top)
-    if app.pending_key == Some('g') {
-        app.pending_key = None;
-        if key == Key::G && !mods.shift && no_ctrl_alt {
-            match app.focus {
-                Focus::Sidebar => {
-                    app.selected_conv_idx = 0;
-                    app.scroll_selected_conv = true;
-                }
-                Focus::Chat => {
-                    app.scroll_to_top = true;
-                }
-                Focus::Composer => {}
-            }
-            return;
-        }
-    }
-
-    // 4. Global single-key LazyTillr actions
-    if no_ctrl_alt && !mods.shift {
-        match key {
-            Key::Q => {
-                app.should_quit = true;
-                return;
-            }
-            Key::Tab => {
-                app.focus = match app.focus {
-                    Focus::Sidebar => Focus::Chat,
-                    Focus::Chat => {
-                        app.focus_composer = true;
-                        Focus::Composer
-                    }
-                    Focus::Composer => {
-                        if app.show_sidebar {
-                            Focus::Sidebar
-                        } else {
-                            Focus::Chat
-                        }
-                    }
-                };
-                return;
-            }
-            Key::B => {
-                app.toggle_sidebar();
-                return;
-            }
-            Key::I | Key::A | Key::O => {
-                app.focus = Focus::Composer;
-                app.focus_composer = true;
-                return;
-            }
-            Key::R => {
-                app.status_text = "Refreshing...".to_string();
-                app.fetch_conversations();
-                app.fetch_quota(true);
-                app.fetch_system();
-                return;
-            }
-            Key::T => {
-                app.show_all_details = !app.show_all_details;
-                app.status_text = if app.show_all_details {
-                    "Expanded all details (press t or Alt+Shift+T to collapse)".to_string()
-                } else {
-                    "Collapsed details".to_string()
-                };
-                return;
-            }
-            Key::N => {
-                app.go_home();
-                return;
-            }
-            Key::M => {
-                app.open_model_picker();
-                return;
-            }
-            Key::Y => {
-                app.yank_last_assistant_message();
-                return;
-            }
-            Key::C => {
-                app.toggle_claude_chrome();
-                return;
-            }
-            Key::X => {
-                app.cancel_active_turn();
-                return;
-            }
-            Key::S => {
-                app.toggle_right_sidebar();
-                return;
-            }
-            Key::U => {
-                app.fetch_quota(false);
-                app.modal = Some(Modal::QuotaDetail);
-                return;
-            }
-            Key::Num1
-            | Key::Num2
-            | Key::Num3
-            | Key::Num4
-            | Key::Num5
-            | Key::Num6
-            | Key::Num7
-            | Key::Num8
-            | Key::Num9 => {
-                let idx = match key {
-                    Key::Num1 => 0,
-                    Key::Num2 => 1,
-                    Key::Num3 => 2,
-                    Key::Num4 => 3,
-                    Key::Num5 => 4,
-                    Key::Num6 => 5,
-                    Key::Num7 => 6,
-                    Key::Num8 => 7,
-                    Key::Num9 => 8,
-                    _ => return,
-                };
-                if app.questions.current().is_some() {
-                    // The question card owns the digit keys; never fall through.
-                    return;
-                }
-                if let Some(opt) = app.latest_question_options().and_then(|o| o.get(idx)) {
-                    let val = opt.value.clone();
-                    app.send_text_and_images(val, None);
-                    return;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    // Shift-modified global keys
-    if no_ctrl_alt && mods.shift {
-        match key {
-            Key::N => {
-                app.new_chat_here();
-                return;
-            }
-            Key::Tab => {
-                app.focus = match app.focus {
-                    Focus::Sidebar => {
-                        app.focus_composer = true;
-                        Focus::Composer
-                    }
-                    Focus::Chat => {
-                        if app.show_sidebar {
-                            Focus::Sidebar
-                        } else {
-                            app.focus_composer = true;
-                            Focus::Composer
-                        }
-                    }
-                    Focus::Composer => Focus::Chat,
-                };
-                return;
-            }
-            Key::I | Key::A => {
-                app.focus = Focus::Composer;
-                app.focus_composer = true;
-                return;
-            }
-            Key::Y => {
-                app.yank_last_code_block();
-                return;
-            }
-            _ => {}
-        }
-    }
-
-    // 5. Pane-specific navigation (Sidebar / Chat)
-    match app.focus {
-        Focus::Sidebar => {
-            let len = app.filtered_conversations().len();
-            match key {
-                Key::J | Key::ArrowDown if no_ctrl_alt && !mods.shift => {
-                    if len > 0 {
-                        app.selected_conv_idx = (app.selected_conv_idx + 1).min(len - 1);
-                        app.scroll_selected_conv = true;
-                    }
-                }
-                Key::K | Key::ArrowUp if no_ctrl_alt && !mods.shift => {
-                    app.selected_conv_idx = app.selected_conv_idx.saturating_sub(1);
-                    app.scroll_selected_conv = true;
-                }
-                Key::D | Key::PageDown if mods.ctrl || key == Key::PageDown => {
-                    if len > 0 {
-                        app.selected_conv_idx = (app.selected_conv_idx + 10).min(len - 1);
-                        app.scroll_selected_conv = true;
-                    }
-                }
-                Key::U | Key::PageUp if mods.ctrl || key == Key::PageUp => {
-                    app.selected_conv_idx = app.selected_conv_idx.saturating_sub(10);
-                    app.scroll_selected_conv = true;
-                }
-                Key::G if no_ctrl_alt && !mods.shift => {
-                    app.pending_key = Some('g');
-                }
-                Key::Home if no_ctrl_alt => {
-                    app.selected_conv_idx = 0;
-                    app.scroll_selected_conv = true;
-                }
-                Key::G | Key::End if no_ctrl_alt && (mods.shift || key == Key::End) => {
-                    if len > 0 {
-                        app.selected_conv_idx = len - 1;
-                        app.scroll_selected_conv = true;
-                    }
-                }
-                Key::L | Key::ArrowRight if no_ctrl_alt => {
-                    app.focus = Focus::Chat;
-                }
-                Key::Enter if no_ctrl_alt => {
-                    app.open_selected_conversation();
-                }
-                _ => {}
-            }
-        }
-        Focus::Chat => match key {
-            Key::J | Key::ArrowDown if no_ctrl_alt && !mods.shift => {
-                app.chat_scroll_delta += 64.0;
-            }
-            Key::K | Key::ArrowUp if no_ctrl_alt && !mods.shift => {
-                app.chat_scroll_delta -= 64.0;
-            }
-            Key::D if mods.ctrl => {
-                app.chat_scroll_delta += 280.0;
-            }
-            Key::U if mods.ctrl => {
-                app.chat_scroll_delta -= 280.0;
-            }
-            Key::PageDown => {
-                app.chat_scroll_delta += 520.0;
-            }
-            Key::PageUp => {
-                app.chat_scroll_delta -= 520.0;
-            }
-            Key::Home if no_ctrl_alt => {
-                app.scroll_to_top = true;
-            }
-            Key::End if no_ctrl_alt => {
-                app.scroll_to_bottom = true;
-            }
-            Key::F if mods.ctrl => {
-                app.chat_scroll_delta += 520.0;
-            }
-            Key::B if mods.ctrl => {
-                app.chat_scroll_delta -= 520.0;
-            }
-            Key::G if no_ctrl_alt && !mods.shift => {
-                app.pending_key = Some('g');
-            }
-            Key::G if no_ctrl_alt && mods.shift => {
-                app.scroll_to_bottom = true;
-            }
-            Key::H | Key::ArrowLeft if no_ctrl_alt => {
-                if app.show_sidebar {
-                    app.focus = Focus::Sidebar;
-                }
-            }
-            Key::L | Key::ArrowRight | Key::Enter if no_ctrl_alt => {
-                app.focus = Focus::Composer;
-                app.focus_composer = true;
-            }
-            _ => {}
-        },
-        Focus::Composer => {}
-    }
+        _ => return false,
+    };
+    app.selected_conv_idx = next;
+    app.scroll_selected_conv = true;
+    true
 }
 
 fn handle_dropped_files(app: &mut TillrApp, ctx: &egui::Context) {
@@ -1336,7 +1094,7 @@ fn draw_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                 ui,
                 26.0,
                 theme::BG_ELEVATED,
-                "Close sidebar (b / Ctrl+B)",
+                "Close sidebar (Ctrl+B / Alt+B)",
                 icons::paint_close,
                 theme::TEXT_MUTED,
                 theme::TEXT_PRIMARY,
@@ -1350,7 +1108,7 @@ fn draw_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                 ui,
                 26.0,
                 theme::BG_ELEVATED,
-                "Refresh (r / Ctrl+R)",
+                "Refresh (Ctrl+R)",
                 icons::paint_refresh,
                 theme::TEXT_MUTED,
                 theme::TEXT_PRIMARY,
@@ -1467,7 +1225,7 @@ fn draw_sidebar(app: &mut TillrApp, ui: &mut Ui) {
         if new_btn.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        if new_btn.on_hover_text("New chat (n / Ctrl+N)").clicked() {
+        if new_btn.on_hover_text("New chat (Ctrl+N)").clicked() {
             app.go_home();
         }
     });
@@ -1667,7 +1425,7 @@ fn draw_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                         }
                     });
                     app.selected_conv_idx = idx;
-                    app.focus = Focus::Chat;
+                    app.focus = Focus::Composer;
                     clicked_conv = Some(conv.clone());
                 }
                 ui.add_space(2.0);
@@ -2903,7 +2661,7 @@ fn draw_terminal_toggle_button(app: &mut TillrApp, ui: &mut Ui) {
 
 /// "Tillr" wordmark shown top-left while the left sidebar is hidden; clicking it opens the sidebar.
 fn draw_open_sidebar_wordmark(ui: &mut Ui) -> egui::Response {
-    let resp = icons::draw_wordmark(ui, 20.0).on_hover_text("Show sidebar (b / Ctrl+B)");
+    let resp = icons::draw_wordmark(ui, 20.0).on_hover_text("Show sidebar (Ctrl+B / Alt+B)");
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Open sidebar"));
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -2981,7 +2739,7 @@ fn draw_session_header(app: &mut TillrApp, ui: &mut Ui) {
                     ui,
                     30.0,
                     theme::BG_ELEVATED,
-                    "New chat here: same folder and agent (N / Ctrl+Shift+N)",
+                    "New chat here: same folder and agent (Ctrl+Shift+N / Alt+N)",
                     icons::paint_plus,
                     theme::TEXT_MUTED,
                     theme::TEXT_PRIMARY,
@@ -3142,7 +2900,7 @@ fn draw_quota_pill(
         })
         .response
         .interact(Sense::click())
-        .on_hover_text("Click to compare all subscriptions & quotas (u)");
+        .on_hover_text("Click to compare all subscriptions & quotas (Alt+Shift+U)");
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -3276,7 +3034,7 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                             );
                             ui.add_space(10.0);
                             ui.label(
-                                RichText::new("Press i to message · m for model · n for New Chat · ? for keys")
+                                RichText::new("Type to message · Alt+M for model · Alt+N for New Chat · Alt+? for keys")
                                     .size(12.5)
                                     .color(theme::TEXT_DIM),
                             );
@@ -3983,21 +3741,6 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
             app.scroll_to_bottom = true;
             ui.ctx().request_repaint();
         }
-    }
-
-    // Clicking in chat canvas focuses Chat pane (and exits INSERT mode so Vim shortcuts work)
-    if scroll_out
-        .inner_rect
-        .contains(ui.input(|i| i.pointer.interact_pos().unwrap_or(pos2(-1.0, -1.0))))
-        && ui.input(|i| i.pointer.primary_clicked())
-        && app.modal.is_none()
-    {
-        ui.ctx().memory_mut(|m| {
-            if let Some(id) = m.focused() {
-                m.surrender_focus(id);
-            }
-        });
-        app.focus = Focus::Chat;
     }
 
     if let Some(code) = copied_code {
@@ -4968,8 +4711,9 @@ fn composer_normal_input(ctx: &egui::Context, app: &mut TillrApp, id: egui::Id) 
             egui::Event::Ime(_) => false,
             egui::Event::Key {
                 key: Key::Backspace | Key::Delete,
+                modifiers,
                 ..
-            } => false,
+            } => modifiers.command || modifiers.ctrl || modifiers.alt,
             egui::Event::Key {
                 key: Key::Enter,
                 modifiers,
@@ -4987,16 +4731,9 @@ fn composer_normal_input(ctx: &egui::Context, app: &mut TillrApp, id: egui::Id) 
     ctx.request_repaint();
 }
 
-/// Runs typed characters through the composer vim normal mode. `v` (with no pending
-/// operator) leaves the composer for the chat pane, scrolled to the latest response.
+/// Runs typed characters through the composer vim normal mode.
 fn apply_composer_normal_chars(app: &mut TillrApp, chars: &str, mut cursor: usize) -> usize {
     for c in chars.chars() {
-        if c == 'v' && app.composer_vim.is_normal() && !app.composer_vim.has_pending() {
-            app.focus = Focus::Chat;
-            app.unfocus_composer = true;
-            app.scroll_to_bottom = true;
-            break;
-        }
         let (text, cur) = app.composer_vim.apply(c, &app.composer, cursor);
         app.composer = text;
         cursor = cur;
@@ -5346,7 +5083,7 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
             let composer_row_h_id = ui.make_persistent_id("tillr_composer_row_h");
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("tillr_composer_id"), composer_id));
             let has_focus = ui.memory(|m| m.has_focus(composer_id));
-            if has_focus {
+            if has_focus && !app.unfocus_composer {
                 app.focus = Focus::Composer;
             }
             let prev_row_h = ui
@@ -5369,14 +5106,12 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                             .fill(theme::BG_SURFACE)
                             .stroke(Stroke::new(
                                 1.0_f32,
-                                // Chat focus, composer typing and vim NORMAL (only
-                                // with vim mode on) each have their own color.
+                                // Typing and vim NORMAL (only with vim mode on)
+                                // each have their own color.
                                 if has_focus && app.composer_vim.is_normal() {
                                     theme::GRAY_MODE
                                 } else if has_focus {
                                     theme::AMBER_MUTED
-                                } else if app.focus == Focus::Chat {
-                                    theme::SLATE_MUTED
                                 } else {
                                     theme::BORDER_STRONG
                                 },
@@ -5417,13 +5152,24 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                                         // - Shift+Enter or Alt+Enter inserts newline
                                         // Slash-command autocomplete (keys are consumed before the
                                         // text edit and the send logic see them).
-                                        if !has_focus || !app.connection.settings.vim_mode {
+                                        if !app.connection.settings.vim_mode {
                                             app.composer_vim.enter_insert();
                                         }
                                         if has_focus && app.composer_vim.is_normal() {
                                             composer_normal_input(ui.ctx(), app, composer_id);
                                         }
                                         let slash = slash_prepare(ui.ctx(), app, has_focus);
+                                        if has_focus {
+                                            // Tab never leaves the prompt nor inserts a tab.
+                                            ui.input_mut(|i| {
+                                                i.events.retain(|e| {
+                                                    !matches!(
+                                                        e,
+                                                        egui::Event::Key { key: Key::Tab, .. }
+                                                    )
+                                                })
+                                            });
+                                        }
                                         let ctrl_enter = ui.input(|i| {
                                             i.key_pressed(Key::Enter) && i.modifiers.command
                                         });
@@ -5539,8 +5285,13 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                                         );
                                         let input_rect = resp_opt.as_ref().map(|r| r.rect);
                                         if let Some(resp) = resp_opt {
+                                            if resp.clicked() {
+                                                app.composer_vim.enter_insert();
+                                            }
                                             if app.focus_composer {
                                                 resp.request_focus();
+                                                app.focus = Focus::Composer;
+                                                app.composer_vim.enter_insert();
                                                 app.focus_composer = false;
                                             }
                                             if app.composer_cursor_to_end {
@@ -5572,7 +5323,7 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                                                     m.set_focus_lock_filter(
                                                         composer_id,
                                                         egui::EventFilter {
-                                                            tab: false,
+                                                            tab: true,
                                                             horizontal_arrows: true,
                                                             vertical_arrows: true,
                                                             escape: true,
@@ -5585,18 +5336,6 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                                         if slash.open
                                             && let Some(r) = input_rect
                                         {
-                                            // Keep Tab/arrows inside the composer while the popup is open.
-                                            ui.memory_mut(|m| {
-                                                m.set_focus_lock_filter(
-                                                    composer_id,
-                                                    egui::EventFilter {
-                                                        tab: true,
-                                                        horizontal_arrows: true,
-                                                        vertical_arrows: true,
-                                                        escape: true,
-                                                    },
-                                                )
-                                            });
                                             slash_popup(ui.ctx(), app, &slash, r, card_w);
                                         }
 
@@ -5664,7 +5403,7 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                                                 btn_rect.shrink(9.0),
                                                 Color32::WHITE,
                                             );
-                                            if btn_resp.on_hover_text("Stop turn (x)").clicked() {
+                                            if btn_resp.on_hover_text("Stop turn (Alt+X)").clicked() {
                                                 app.cancel_active_turn();
                                             }
                                         } else {
@@ -6224,7 +5963,7 @@ fn draw_composer_controls(app: &mut TillrApp, ui: &mut Ui, chat: bool) {
                             if running {
                                 "Locked while turn is running"
                             } else {
-                                "Switch model (m / Ctrl+M)"
+                                "Switch model (Ctrl+M / Alt+M)"
                             },
                         );
                         if kind == ChipKind::Menu && resp.clicked() {
@@ -6547,7 +6286,7 @@ fn draw_home_model_chip(
         // Reset lives in the picker ("Default model (auto)"), so no clear (x) pill here.
         false,
         ChipKind::Menu,
-        "Select model (m)",
+        "Switch model (Ctrl+M / Alt+M)",
     );
     if cleared {
         *clear_launch_model = true;
@@ -7027,6 +6766,14 @@ fn draw_status_bar(app: &mut TillrApp, ui: &mut Ui) {
                 .size(11.2)
                 .color(theme::TEXT_MUTED),
         );
+        if app.connection.settings.vim_mode {
+            let (mode, color) = if app.composer_vim.is_normal() {
+                ("NORMAL", theme::GRAY_MODE)
+            } else {
+                ("INSERT", theme::AMBER_MUTED)
+            };
+            ui.label(RichText::new(mode).size(11.0).strong().color(color));
+        }
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
@@ -7059,7 +6806,7 @@ fn draw_status_bar(app: &mut TillrApp, ui: &mut Ui) {
                         ))
                         .frame(false),
                     )
-                    .on_hover_text("PC Status, Power & Settings (s)");
+                    .on_hover_text("PC Status, Power & Settings (Alt+S)");
                 if r.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
@@ -7073,7 +6820,7 @@ fn draw_status_bar(app: &mut TillrApp, ui: &mut Ui) {
                     egui::Button::new(RichText::new("? Keys").size(11.0).color(theme::TEXT_DIM))
                         .frame(false),
                 )
-                .on_hover_text("lazytillr Keybindings (?)");
+                .on_hover_text("lazytillr Keybindings (Alt+?)");
             if help_r.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
@@ -7152,7 +6899,7 @@ fn draw_status_bar(app: &mut TillrApp, ui: &mut Ui) {
 
                 let q_resp = ui
                     .add(egui::Label::new(job).sense(Sense::click()))
-                    .on_hover_text("5h / 7d remaining — click for full breakdown (u)");
+                    .on_hover_text("5h / 7d remaining — click for full breakdown (Alt+Shift+U)");
                 if q_resp.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
@@ -9739,35 +9486,33 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                         ui,
                         "NAVIGATION",
                         &[
-                            (
-                                "h / l  ·  Ctrl+w",
-                                "Switch panes (Sidebar / Chat / Composer)",
-                            ),
-                            ("Tab / Shift+Tab", "Cycle focus across panes"),
-                            ("j / k  ·  Up/Down", "Move selection or scroll chat"),
-                            ("PgUp / PgDn", "Page through the list or chat"),
-                            ("Home / End", "Jump to top / bottom"),
-                            ("Ctrl+d / Ctrl+u", "Half-page jump down / up"),
-                            ("Ctrl+f / Ctrl+b", "Full-page scroll down / up"),
-                            ("gg / G", "Jump to top / bottom"),
-                            (
-                                "/  ·  Esc",
-                                "Search folder (home) or chats (sidebar) / clear",
-                            ),
+                            ("Type", "Always goes to the prompt"),
+                            ("PgUp / PgDn", "Scroll the chat"),
+                            ("Up / Down", "Scroll the chat (empty prompt)"),
+                            ("Esc", "Close popup, search or settings; clear selection"),
+                        ],
+                    );
+                    section(
+                        ui,
+                        "SIDEBAR (after Ctrl+B / Alt+E / Alt+h)",
+                        &[
+                            ("Up/Down · PgUp/PgDn", "Move selection"),
+                            ("Home / End", "First / last conversation"),
+                            ("Enter", "Open conversation"),
+                            ("Esc / typing", "Back to the prompt"),
                         ],
                     );
 
                     let mut composer_keys: Vec<(&str, &str)> = if vim_mode {
                         vec![
-                            ("i / a / o", "Focus composer (INSERT mode)"),
-                            ("Esc", "Composer INSERT -> NORMAL -> chat pane"),
-                            ("v", "Composer NORMAL -> chat pane (latest response)"),
+                            ("Esc", "INSERT -> NORMAL"),
+                            (
+                                "i / a / I / A / o",
+                                "NORMAL -> INSERT (or click the prompt)",
+                            ),
                         ]
                     } else {
-                        vec![
-                            ("i / a / o", "Focus composer"),
-                            ("Esc", "Composer -> chat pane"),
-                        ]
+                        Vec::new()
                     };
                     composer_keys.extend([
                         (
@@ -9776,7 +9521,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                         ),
                         ("Ctrl+Enter", "Interrupt turn & send message immediately"),
                         ("Ctrl+v / Ctrl+x", "Paste image / remove last image"),
-                        ("y / Y", "Copy last reply / last code block"),
+                        ("Alt+y / Alt+Y", "Copy last reply / last code block"),
                     ]);
                     section(ui, "COMPOSER & CLIPBOARD", &composer_keys);
 
@@ -9784,37 +9529,33 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                         ui,
                         "ACTIONS",
                         &[
-                            ("n / Ctrl+N", "New chat modal"),
-                            ("N / Ctrl+Shift+N", "New chat in the current folder"),
+                            ("Ctrl+N / Alt+n", "New chat modal"),
+                            ("Ctrl+Shift+N / Alt+N", "New chat in the current folder"),
                             ("Ctrl+K / Ctrl+P", "Quick command palette"),
-                            ("b / Ctrl+B / Alt+E", "Toggle sidebar"),
-                            ("m / Ctrl+M", "Switch model"),
+                            ("Ctrl+B / Alt+E / Alt+b", "Toggle sidebar"),
+                            ("Ctrl+M / Alt+m", "Switch model"),
                             ("Ctrl+O", "Options (also /options)"),
                             ("/ in composer", "Open slash commands"),
-                            ("c", "Toggle Claude Chrome"),
-                            ("t", "Toggle all thinking & tool details"),
-                            ("1..9", "Send quick reply option"),
-                            ("x", "Cancel running turn"),
-                            ("r / Ctrl+R", "Refresh sessions, quota & system"),
-                            ("u", "All subscriptions & quotas overview"),
-                            ("s / Alt+S", "Toggle Settings & System right sidebar"),
-                            ("Alt+T", "Toggle bottom terminal (chat or selected folder)"),
-                            ("q / ZZ", "Quit tillr"),
+                            ("Alt+c", "Toggle Claude Chrome"),
+                            ("Alt+T", "Toggle all thinking & tool details"),
+                            ("Alt+1..9", "Send quick reply option"),
+                            ("Alt+x", "Cancel running turn"),
+                            ("Ctrl+R / Alt+r", "Refresh sessions, quota & system"),
+                            ("Alt+U", "All subscriptions & quotas overview"),
+                            ("Alt+s", "Toggle Settings & System right sidebar"),
+                            ("Alt+t", "Toggle bottom terminal (chat or selected folder)"),
+                            ("/quit", "Quit tillr"),
                         ],
                     );
 
                     section(
                         ui,
-                        if vim_mode {
-                            "ALT+ (INSERT MODE)"
-                        } else {
-                            "ALT+ (IN COMPOSER)"
-                        },
+                        "ALT+ (IN THE PROMPT)",
                         &[
                             ("Alt+j/k · Up/Down", "Scroll chat down / up"),
                             ("Alt+d/u · f/PgDn/Up", "Half- / full-page scroll chat"),
                             ("Alt+gg/Home · G/End", "Scroll chat to top / bottom"),
-                            ("Alt+h / Alt+l", "Focus sidebar / move focus right"),
+                            ("Alt+h / Alt+l", "Sidebar / back to the prompt"),
                             ("Alt+b / Alt+/ / Alt+?", "Toggle sidebar / search / help"),
                             (
                                 "Alt+m / p / r · n / N",
@@ -10285,7 +10026,7 @@ fn draw_vim_mode_row(app: &mut TillrApp, ui: &mut Ui) {
                 .color(theme::TEXT_BODY),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if draw_toggle_switch(ui, on, "Esc enters NORMAL mode in the prompt").clicked() {
+            if draw_toggle_switch(ui, on, "Adds NORMAL mode to the prompt (Esc)").clicked() {
                 app.set_vim_mode(!on);
             }
         });
@@ -11488,7 +11229,7 @@ fn draw_unified_options_body(
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.spacing_mut().item_spacing.x = 7.0;
-                                if draw_toggle_switch(ui, chrome_on, "Toggle Chrome MCP (c)")
+                                if draw_toggle_switch(ui, chrome_on, "Toggle Chrome MCP (Alt+C)")
                                     .clicked()
                                 {
                                     out.action = Some(SessionOptionsAction::ToggleChrome);
@@ -13934,41 +13675,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn composer_normal_v_enters_chat_at_latest_response() {
-        let cfg = crate::config::AppConfig {
-            base_url: "http://127.0.0.1:7890".into(),
-            auth_token: "test".into(),
-            projects_root: None,
-        };
-        let client = crate::client::DaemonClient::new(&cfg).unwrap();
-        let mut app = super::TillrApp::new(
-            tokio::runtime::Handle::current(),
-            client,
-            "/tmp".into(),
-            None,
-            None,
-        );
-        app.focus = super::Focus::Composer;
+    async fn composer_normal_v_is_a_no_op() {
+        let mut app = make_alt_test_app();
         app.composer = "hello".into();
         app.composer_vim.enter_normal("hello", 5);
         let cur = super::apply_composer_normal_chars(&mut app, "v", 4);
-        assert_eq!(app.focus, super::Focus::Chat);
-        assert!(app.scroll_to_bottom && app.unfocus_composer);
-        assert_eq!(cur, 4);
-        assert_eq!(app.composer, "hello");
-
-        // A pending operator swallows `v` instead of leaving the composer.
-        app.focus = super::Focus::Composer;
-        app.composer_vim.enter_normal("hello", 5);
-        super::apply_composer_normal_chars(&mut app, "dv", 0);
+        assert_eq!((app.composer.as_str(), cur), ("hello", 4));
         assert_eq!(app.focus, super::Focus::Composer);
-
-        // `i` then `v` in one frame types `v` in insert mode.
-        app.composer = String::new();
-        app.composer_vim.enter_normal("", 0);
-        super::apply_composer_normal_chars(&mut app, "iv", 0);
-        assert_eq!(app.focus, super::Focus::Composer);
-        assert!(!app.composer_vim.is_normal());
+        assert!(app.composer_vim.is_normal());
     }
 
     struct Ui2 {
@@ -13977,12 +13691,10 @@ mod tests {
     }
 
     impl Ui2 {
-        /// Real composer and chat, composer focused.
+        /// Real composer and chat, as at startup (the sidebar only when shown).
         fn new(vim_mode: bool) -> Self {
             let mut app = make_alt_test_app();
             app.connection.settings.vim_mode = vim_mode;
-            app.focus = super::Focus::Composer;
-            app.focus_composer = true;
             let mut t = Self {
                 app,
                 ctx: egui::Context::default(),
@@ -14005,13 +13717,52 @@ mod tests {
             let app = &mut self.app;
             self.ctx.run(raw, |ctx| {
                 super::handle_keyboard(app, ctx);
+                if app.show_sidebar {
+                    egui::SidePanel::left("sidebar").show(ctx, |ui| super::draw_sidebar(app, ui));
+                }
                 egui::CentralPanel::default().show(ctx, |ui| {
                     egui::TopBottomPanel::bottom("composer_panel")
                         .show_inside(ui, |ui| super::draw_composer(app, ui));
                     egui::CentralPanel::default()
                         .show_inside(ui, |ui| super::draw_chat_messages(app, ui));
                 });
+                super::keep_prompt_focused(app, ctx);
             })
+        }
+
+        fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+            self.frame(vec![key_event(key, modifiers)]);
+            self.frame(vec![]);
+        }
+
+        fn type_text(&mut self, text: &str) {
+            self.frame(vec![egui::Event::Text(text.into())]);
+            self.frame(vec![]);
+        }
+
+        fn click(&mut self, pos: egui::Pos2) {
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+            self.frame(vec![button(true)]);
+            self.frame(vec![button(false)]);
+            self.frame(vec![]);
+        }
+
+        fn with_conversations(&mut self, n: usize) {
+            self.app.conversations = (0..n)
+                .map(|i| {
+                    serde_json::from_value(serde_json::json!({
+                        "id": format!("c{i}"), "agent": "claude", "title": "t",
+                        "cwd": "/tmp", "updatedAt": ""
+                    }))
+                    .unwrap()
+                })
+                .collect();
         }
 
         fn composer_id(&self) -> egui::Id {
@@ -14082,43 +13833,264 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn esc_leaves_the_composer_when_vim_is_off() {
-        let mut t = Ui2::new(false);
-        t.esc();
-        assert!(!t.app.composer_vim.is_normal());
-        assert_eq!(t.app.focus, super::Focus::Chat);
-        assert!(!t.composer_focused());
-
-        // Normal is unreachable and typed keys are plain text.
-        t.app.focus_composer = true;
-        t.frame(vec![]);
-        t.frame(vec![egui::Event::Text("dv".into())]);
-        assert_eq!(t.app.composer, "dv");
-        assert!(!t.app.composer_vim.is_normal());
+    async fn startup_focus_is_the_prompt() {
+        for vim_mode in [false, true] {
+            let mut t = Ui2::new(vim_mode);
+            assert_eq!(t.app.focus, super::Focus::Composer);
+            assert!(!t.app.composer_vim.is_normal());
+            t.type_text("hi");
+            assert_eq!(t.app.composer, "hi");
+        }
     }
 
     #[tokio::test]
-    async fn esc_goes_insert_normal_chat_when_vim_is_on() {
+    async fn esc_keeps_typing_when_vim_is_off() {
+        let mut t = Ui2::new(false);
+        t.esc();
+        t.esc();
+        assert!(!t.app.composer_vim.is_normal());
+        assert_eq!(t.app.focus, super::Focus::Composer);
+        assert!(t.composer_focused());
+        t.type_text("dv");
+        assert_eq!(t.app.composer, "dv");
+
+        // Tab neither leaves the prompt nor inserts a tab.
+        t.key(egui::Key::Tab, egui::Modifiers::NONE);
+        assert!(t.composer_focused());
+        assert_eq!(t.app.composer, "dv");
+    }
+
+    #[tokio::test]
+    async fn esc_stays_in_normal_and_i_returns_to_insert() {
         let mut t = Ui2::new(true);
         t.esc();
         assert!(t.app.composer_vim.is_normal() && t.composer_focused());
 
         // Esc with a pending operator only clears it.
-        t.frame(vec![egui::Event::Text("d".into())]);
+        t.type_text("d");
         assert!(t.app.composer_vim.has_pending());
         t.esc();
         assert!(t.app.composer_vim.is_normal() && !t.app.composer_vim.has_pending());
-        assert!(t.composer_focused());
 
         t.esc();
-        assert_eq!(t.app.focus, super::Focus::Chat);
-        assert!(!t.composer_focused());
+        assert!(t.app.composer_vim.is_normal() && t.composer_focused());
+        assert_eq!(t.app.focus, super::Focus::Composer);
 
-        // Coming back starts in insert.
-        t.app.focus_composer = true;
-        t.frame(vec![]);
-        t.frame(vec![]);
+        t.type_text("i");
         assert!(!t.app.composer_vim.is_normal());
+        t.type_text("ok");
+        assert_eq!(t.app.composer, "ok");
+
+        // A click in the prompt also returns to insert.
+        t.esc();
+        let pos = t.text_rect("ok").center();
+        t.click(pos);
+        assert!(!t.app.composer_vim.is_normal() && t.composer_focused());
+    }
+
+    #[tokio::test]
+    async fn alt_and_page_keys_scroll_the_chat_in_insert_and_normal() {
+        use egui::{Key, Modifiers};
+        for (vim_mode, normal) in [(false, false), (true, false), (true, true)] {
+            let mut t = Ui2::new(vim_mode);
+            if normal {
+                t.esc();
+            }
+            for (key, modifiers, delta) in [
+                (Key::J, Modifiers::ALT, 64.0),
+                (Key::K, Modifiers::ALT, -64.0),
+                (Key::ArrowDown, Modifiers::ALT, 64.0),
+                (Key::ArrowUp, Modifiers::ALT, -64.0),
+                (Key::PageDown, Modifiers::ALT, 520.0),
+                (Key::PageUp, Modifiers::ALT, -520.0),
+                (Key::PageDown, Modifiers::NONE, 520.0),
+                (Key::PageUp, Modifiers::NONE, -520.0),
+            ] {
+                t.app.chat_scroll_delta = 0.0;
+                // Only the keyboard handler runs, so the delta is not consumed by the chat.
+                let raw = egui::RawInput {
+                    events: vec![key_event(key, modifiers)],
+                    modifiers,
+                    ..Default::default()
+                };
+                let app = &mut t.app;
+                let _ = t.ctx.run(raw, |ctx| super::handle_keyboard(app, ctx));
+                assert_eq!(
+                    t.app.chat_scroll_delta, delta,
+                    "vim={vim_mode} normal={normal} {modifiers:?}+{key:?}"
+                );
+                assert_eq!(t.app.composer_vim.is_normal(), normal);
+                t.frame(vec![]);
+                t.frame(vec![]);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn clicking_the_chat_keeps_typing_in_the_prompt() {
+        for (vim_mode, normal) in [(false, false), (true, false), (true, true)] {
+            let mut t = Ui2::new(vim_mode);
+            if normal {
+                t.esc();
+            }
+            t.click(egui::pos2(500.0, 100.0));
+            assert!(t.composer_focused());
+            assert_eq!(t.app.composer_vim.is_normal(), normal);
+            if !normal {
+                t.type_text("x");
+                assert_eq!(t.app.composer, "x");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn sidebar_keys_navigate_and_return_to_the_prompt() {
+        use egui::{Key, Modifiers};
+        let none = Modifiers::NONE;
+        for vim_mode in [false, true] {
+            let mut t = Ui2::new(vim_mode);
+            t.with_conversations(3);
+            t.key(Key::E, Modifiers::ALT);
+            assert_eq!(t.app.focus, super::Focus::Sidebar);
+            assert!(!t.composer_focused());
+
+            t.key(Key::ArrowDown, none);
+            t.key(Key::ArrowDown, none);
+            t.key(Key::ArrowUp, none);
+            assert_eq!(t.app.selected_conv_idx, 1);
+
+            t.key(Key::Escape, none);
+            assert_eq!(t.app.focus, super::Focus::Composer);
+            assert!(t.composer_focused());
+            assert!(!t.app.composer_vim.is_normal());
+
+            // A letter returns to the prompt and is inserted, even from normal mode.
+            if vim_mode {
+                t.esc();
+            }
+            t.app.focus = super::Focus::Sidebar;
+            t.app.unfocus_composer = true;
+            t.frame(vec![]);
+            assert!(!t.composer_focused());
+            t.type_text("j");
+            assert_eq!(t.app.composer, "j");
+            assert_eq!(t.app.focus, super::Focus::Composer);
+
+            t.app.focus = super::Focus::Sidebar;
+            t.app.unfocus_composer = true;
+            t.frame(vec![]);
+            t.key(Key::Enter, none);
+            assert!(t.app.opening_session);
+            assert_eq!(t.app.focus, super::Focus::Composer);
+            assert!(t.composer_focused());
+            assert_eq!(t.app.composer, "j", "Enter must not send or edit the draft");
+        }
+    }
+
+    /// Runs only the keyboard handler and returns the events it left for the widgets.
+    fn keys_left(t: &mut Ui2, key: egui::Key) -> usize {
+        let raw = egui::RawInput {
+            events: vec![key_event(key, egui::Modifiers::NONE)],
+            ..Default::default()
+        };
+        let mut left = 0;
+        let app = &mut t.app;
+        let _ = t.ctx.run(raw, |ctx| {
+            super::handle_keyboard(app, ctx);
+            left = ctx.input(|i| i.events.len());
+        });
+        left
+    }
+
+    const SCROLL_KEYS: [egui::Key; 4] = [
+        egui::Key::PageUp,
+        egui::Key::PageDown,
+        egui::Key::ArrowUp,
+        egui::Key::ArrowDown,
+    ];
+
+    #[tokio::test]
+    async fn scroll_keys_are_left_to_another_text_field() {
+        for key in SCROLL_KEYS {
+            let mut t = Ui2::new(false);
+            t.app.show_sidebar = true;
+            t.app.focus_sidebar_search = true;
+            for _ in 0..3 {
+                t.frame(vec![]);
+            }
+            assert_eq!(t.app.focus, super::Focus::Composer);
+            assert_eq!(keys_left(&mut t, key), 1, "{key:?}");
+            assert_eq!(t.app.chat_scroll_delta, 0.0, "{key:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn scroll_keys_are_left_to_an_open_popup() {
+        for key in SCROLL_KEYS {
+            let mut t = Ui2::new(false);
+            t.ctx
+                .memory_mut(|m| m.open_popup(egui::Id::new("test_popup")));
+            assert!(t.composer_focused());
+            assert_eq!(keys_left(&mut t, key), 1, "{key:?}");
+            assert_eq!(t.app.chat_scroll_delta, 0.0, "{key:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn paste_from_the_sidebar_returns_to_the_prompt() {
+        for vim_mode in [false, true] {
+            let mut t = Ui2::new(vim_mode);
+            if vim_mode {
+                t.esc();
+            }
+            t.key(egui::Key::E, egui::Modifiers::ALT);
+            assert_eq!(t.app.focus, super::Focus::Sidebar);
+            assert!(!t.composer_focused());
+            t.frame(vec![egui::Event::Paste("pasted".into())]);
+            t.frame(vec![]);
+            assert_eq!(t.app.composer, "pasted");
+            assert_eq!(t.app.focus, super::Focus::Composer);
+            assert!(t.composer_focused());
+        }
+    }
+
+    #[tokio::test]
+    async fn sidebar_search_focus_is_not_stolen() {
+        let mut t = Ui2::new(false);
+        t.app.show_sidebar = true;
+        t.app.focus_sidebar_search = true;
+        for _ in 0..3 {
+            t.frame(vec![]);
+        }
+        t.type_text("abc");
+        assert_eq!(t.app.sidebar_search, "abc");
+        assert_eq!(t.app.composer, "");
+
+        t.esc();
+        for _ in 0..2 {
+            t.frame(vec![]);
+        }
+        assert_eq!(t.app.sidebar_search, "");
+        assert!(t.composer_focused());
+    }
+
+    #[tokio::test]
+    async fn terminal_focus_is_not_stolen() {
+        let mut t = Ui2::new(false);
+        let term_id = crate::terminal::surface_id();
+        t.app.show_terminal = true;
+        let app = &mut t.app;
+        for _ in 0..3 {
+            let _ = t.ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let resp = ui.interact(ui.max_rect(), term_id, egui::Sense::click());
+                    resp.request_focus();
+                    super::draw_composer(app, ui);
+                });
+                super::keep_prompt_focused(app, ctx);
+            });
+        }
+        assert!(t.ctx.memory(|m| m.has_focus(term_id)));
     }
 
     #[tokio::test]
@@ -14241,7 +14213,7 @@ mod tests {
 
     #[tokio::test]
     async fn sidebar_page_and_home_end_keys() {
-        use super::{Focus, handle_normal_key};
+        use super::handle_sidebar_key;
         use egui::{Key, Modifiers};
         let mut app = make_alt_test_app();
         app.conversations = (0..25)
@@ -14252,51 +14224,19 @@ mod tests {
                 .unwrap()
             })
             .collect();
-        app.focus = Focus::Sidebar;
+        app.focus = super::Focus::Sidebar;
         let last = app.filtered_conversations().len() - 1;
         let none = Modifiers::NONE;
-        handle_normal_key(&mut app, Key::PageDown, none);
+        handle_sidebar_key(&mut app, Key::PageDown, none);
         assert_eq!(app.selected_conv_idx, 10);
-        handle_normal_key(&mut app, Key::End, none);
+        handle_sidebar_key(&mut app, Key::End, none);
         assert_eq!(app.selected_conv_idx, last);
-        handle_normal_key(&mut app, Key::PageUp, none);
+        handle_sidebar_key(&mut app, Key::PageUp, none);
         assert_eq!(app.selected_conv_idx, last - 10);
-        handle_normal_key(&mut app, Key::Home, none);
+        handle_sidebar_key(&mut app, Key::Home, none);
         assert_eq!(app.selected_conv_idx, 0);
-    }
-
-    #[tokio::test]
-    async fn chat_focus_vim_scroll_keys() {
-        use super::{Focus, handle_normal_key};
-        use egui::{Key, Modifiers};
-        let cfg = crate::config::AppConfig {
-            base_url: "http://127.0.0.1:7890".into(),
-            auth_token: "test".into(),
-            projects_root: None,
-        };
-        let client = crate::client::DaemonClient::new(&cfg).unwrap();
-        let mut app = super::TillrApp::new(
-            tokio::runtime::Handle::current(),
-            client,
-            "/tmp".into(),
-            None,
-            None,
-        );
-        app.focus = Focus::Chat;
-        let none = Modifiers::NONE;
-        handle_normal_key(&mut app, Key::J, none);
-        assert_eq!(app.chat_scroll_delta, 64.0);
-        handle_normal_key(&mut app, Key::K, none);
-        assert_eq!(app.chat_scroll_delta, 0.0);
-        handle_normal_key(&mut app, Key::PageDown, none);
-        assert_eq!(app.chat_scroll_delta, 520.0);
-        handle_normal_key(&mut app, Key::PageUp, none);
-        assert_eq!(app.chat_scroll_delta, 0.0);
-        handle_normal_key(&mut app, Key::G, none);
-        handle_normal_key(&mut app, Key::G, none);
-        assert!(app.scroll_to_top);
-        handle_normal_key(&mut app, Key::G, Modifiers::SHIFT);
-        assert!(app.scroll_to_bottom);
+        // Letters are left for the prompt.
+        assert!(!handle_sidebar_key(&mut app, Key::J, none));
     }
 
     fn make_alt_test_app() -> super::TillrApp {
@@ -14752,9 +14692,6 @@ mod tests {
         assert_eq!(app.focus, super::Focus::Sidebar);
         assert!(!ctx.memory(|m| m.has_focus(composer_id)));
 
-        let rem = run_keys(&mut app, &ctx, alt_key_events(Key::L, false, Some("l")));
-        assert!(rem.is_empty());
-        assert_eq!(app.focus, super::Focus::Chat);
         let rem = run_keys(&mut app, &ctx, alt_key_events(Key::L, false, Some("l")));
         assert!(rem.is_empty());
         assert_eq!(app.focus, super::Focus::Composer);
