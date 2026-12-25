@@ -27,6 +27,8 @@ pub struct ClientSettings {
     pub mode: Mode,
     pub remote_url: String,
     pub remote_token: String,
+    /// Vim keys in the prompt composer.
+    pub vim_mode: bool,
 }
 
 /// Where the active connection comes from.
@@ -108,8 +110,17 @@ impl ClientSettings {
         Ok(())
     }
 
-    pub fn save(&self) -> Result<()> {
-        self.save_to(
+    /// Saves the connection fields, keeping preferences changed on disk since `self`
+    /// was snapshotted.
+    pub fn save_connection_to(&mut self, path: &Path) -> Result<()> {
+        if path.exists() {
+            self.vim_mode = Self::load_from(path).vim_mode;
+        }
+        self.save_to(path)
+    }
+
+    pub fn save_connection(&mut self) -> Result<()> {
+        self.save_connection_to(
             &settings_path().ok_or_else(|| anyhow!("Cannot determine the home directory"))?,
         )
     }
@@ -270,6 +281,30 @@ impl ConnectionUi {
 }
 
 impl TillrApp {
+    pub fn set_vim_mode(&mut self, on: bool) {
+        match settings_path() {
+            Some(path) => self.set_vim_mode_at(on, &path),
+            None => self.status_text = "Cannot determine the home directory".to_string(),
+        }
+    }
+
+    /// Applies the preference immediately and rewrites only that field on disk.
+    fn set_vim_mode_at(&mut self, on: bool, path: &Path) {
+        self.connection.settings.vim_mode = on;
+        if !on {
+            self.composer_vim.enter_insert();
+        }
+        let mut saved = if path.exists() {
+            ClientSettings::load_from(path)
+        } else {
+            self.connection.settings.clone()
+        };
+        saved.vim_mode = on;
+        if let Err(e) = saved.save_to(path) {
+            self.status_text = format!("Cannot save settings: {e}");
+        }
+    }
+
     fn begin_connection_op(&mut self) -> u64 {
         self.connection.req_id = self.connection.req_id.wrapping_add(1);
         self.connection.busy = true;
@@ -321,7 +356,7 @@ impl TillrApp {
                         projects_root: None,
                     };
                     settings
-                        .save()
+                        .save_connection()
                         .map_err(|e| format!("Cannot save settings: {e}"))?;
                     return Ok((cfg, settings));
                 }
@@ -348,7 +383,7 @@ impl TillrApp {
                 test_connection(&cfg.base_url, &cfg.auth_token).await?;
                 settings.mode = Mode::Local;
                 settings
-                    .save()
+                    .save_connection()
                     .map_err(|e| format!("Cannot save settings: {e}"))?;
                 Ok((cfg, settings))
             }
@@ -458,6 +493,7 @@ mod tests {
             mode: Mode::Remote,
             remote_url: "http://100.1.2.3:7890".into(),
             remote_token: "tok".into(),
+            vim_mode: false,
         }
     }
 
@@ -590,5 +626,72 @@ mod tests {
         assert!(is_loopback_url("http://[::1]:7890"));
         assert!(is_loopback_url("http://127.0.0.1:7890"));
         assert!(!is_loopback_url("http://100.1.2.3:7890"));
+    }
+
+    #[test]
+    fn vim_mode_defaults_off_and_round_trips() {
+        assert!(!ClientSettings::default().vim_mode);
+        let old: ClientSettings = serde_json::from_str(r#"{"mode":"remote"}"#).unwrap();
+        assert!(!old.vim_mode);
+        let on = ClientSettings {
+            vim_mode: true,
+            ..remote()
+        };
+        let raw = serde_json::to_string(&on).unwrap();
+        assert_eq!(serde_json::from_str::<ClientSettings>(&raw).unwrap(), on);
+    }
+
+    #[test]
+    fn connection_save_keeps_vim_mode_from_disk() {
+        let dir = std::env::temp_dir().join(format!("tillr-vim-conn-{}", std::process::id()));
+        let path = dir.join("client.json");
+        let mut snapshot = remote();
+        ClientSettings {
+            vim_mode: true,
+            ..ClientSettings::default()
+        }
+        .save_to(&path)
+        .unwrap();
+        snapshot.save_connection_to(&path).unwrap();
+        let saved = ClientSettings::load_from(&path);
+        assert!(saved.vim_mode && snapshot.vim_mode);
+        assert_eq!(saved.remote_url, remote().remote_url);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn toggling_vim_mode_saves_only_that_field() {
+        let dir = std::env::temp_dir().join(format!("tillr-vim-toggle-{}", std::process::id()));
+        let path = dir.join("client.json");
+        remote().save_to(&path).unwrap();
+        let cfg = AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = crate::client::DaemonClient::new(&cfg).unwrap();
+        let mut app = TillrApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/tmp".into(),
+            None,
+            None,
+        );
+        app.set_vim_mode_at(true, &path);
+        let mut expected = remote();
+        expected.vim_mode = true;
+        assert_eq!(ClientSettings::load_from(&path), expected);
+
+        app.composer_vim.enter_normal("ab", 1);
+        app.composer_vim.apply('d', "ab", 0);
+        app.set_vim_mode_at(false, &path);
+        assert!(!app.composer_vim.is_normal() && !app.composer_vim.has_pending());
+        assert!(!ClientSettings::load_from(&path).vim_mode);
+
+        // A connection swap built from an older snapshot keeps the current preference.
+        app.connection.settings.vim_mode = true;
+        app.swap_client(&cfg, ClientSettings::default());
+        assert!(app.connection.settings.vim_mode);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
