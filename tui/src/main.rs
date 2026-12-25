@@ -208,9 +208,7 @@ async fn run_loop(
             }
         }
 
-        let want_bar = app.focus == crate::app::Focus::Composer
-            && app.composer_mode == crate::app::ComposerMode::Insert
-            && app.modal.is_none();
+        let want_bar = app.composer_mode == crate::app::ComposerMode::Insert && app.modal.is_none();
         if cursor_is_bar != Some(want_bar) {
             cursor_is_bar = Some(want_bar);
             let style = if want_bar {
