@@ -6022,11 +6022,24 @@ pub fn resolve_markdown_file_link(url: &str, base_cwd: Option<&str>) -> Option<S
 
 fn open_external_uri(uri: &str) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
-    let cmd = "open";
-    #[cfg(not(target_os = "macos"))]
-    let cmd = "xdg-open";
-    let mut child = std::process::Command::new(cmd)
-        .arg(uri)
+    let mut command = {
+        let mut c = std::process::Command::new("open");
+        c.arg(uri);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut c = std::process::Command::new("rundll32.exe");
+        c.args(["url.dll,FileProtocolHandler", uri]);
+        c
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let mut command = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(uri);
+        c
+    };
+    let mut child = command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
