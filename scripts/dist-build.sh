@@ -16,6 +16,11 @@ npm ci
 npm --workspace=@tillr/shared run build
 npm run build:daemon-bin
 
+# dist exports CC/CXX/CFLAGS/LDFLAGS for generic builds (CC=cl.exe on Windows without the
+# VS developer environment), which breaks cc-rs (e.g. ring). Let cargo/cc-rs pick the
+# toolchain itself, as in regular CI builds.
+unset CC CXX CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
+
 cargo build --release --locked --manifest-path desktop/Cargo.toml
 cargo build --release --locked --manifest-path tui/Cargo.toml
 
