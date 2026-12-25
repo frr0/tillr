@@ -2579,8 +2579,10 @@ impl TillrApp {
     pub fn swap_client(
         &mut self,
         cfg: &crate::config::AppConfig,
-        settings: crate::connection::ClientSettings,
+        mut settings: crate::connection::ClientSettings,
     ) {
+        // The snapshot may predate a toggle made while the connection was being applied.
+        settings.vim_mode = self.connection.settings.vim_mode;
         let req_id = self.connection.req_id;
         let client = match DaemonClient::new(cfg) {
             Ok(c) => c,

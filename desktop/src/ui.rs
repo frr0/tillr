@@ -437,19 +437,21 @@ fn handle_keyboard(app: &mut TillrApp, ctx: &egui::Context) {
     if escape && app.modal.is_none() && !app.home_folder_popup_was_open && !slash_popup_open {
         app.pending_key = None;
         app.alt_pending_key = None;
-        // Esc in the focused composer enters vim normal mode; in normal mode it is a
-        // no-op (the pending operator is cleared). `v` leaves the composer for the chat.
-        if wants_text && app.focus == Focus::Composer {
+        // With vim mode on, Esc in the focused composer goes INSERT -> NORMAL and clears a
+        // pending operator. Otherwise it leaves the composer for the chat.
+        if app.connection.settings.vim_mode && wants_text && app.focus == Focus::Composer {
             let id = ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::new("tillr_composer_id")));
-            if id.is_some_and(|id| ctx.memory(|m| m.has_focus(id))) {
-                if app.composer_vim.is_normal() {
-                    app.composer_vim.clear_pending();
-                } else {
-                    let cursor = composer_cursor(ctx, id.unwrap(), &app.composer);
+            if let Some(id) = id.filter(|&id| ctx.memory(|m| m.has_focus(id))) {
+                if !app.composer_vim.is_normal() {
+                    let cursor = composer_cursor(ctx, id, &app.composer);
                     let new_cur = app.composer_vim.enter_normal(&app.composer, cursor);
-                    set_composer_cursor(ctx, id.unwrap(), new_cur);
+                    set_composer_cursor(ctx, id, new_cur);
+                    return;
                 }
-                return;
+                if app.composer_vim.has_pending() {
+                    app.composer_vim.clear_pending();
+                    return;
+                }
             }
         }
         if wants_text {
@@ -1217,20 +1219,24 @@ fn handle_normal_key(app: &mut TillrApp, key: Key, mods: egui::Modifiers) {
                     app.selected_conv_idx = app.selected_conv_idx.saturating_sub(1);
                     app.scroll_selected_conv = true;
                 }
-                Key::D if mods.ctrl => {
+                Key::D | Key::PageDown if mods.ctrl || key == Key::PageDown => {
                     if len > 0 {
                         app.selected_conv_idx = (app.selected_conv_idx + 10).min(len - 1);
                         app.scroll_selected_conv = true;
                     }
                 }
-                Key::U if mods.ctrl => {
+                Key::U | Key::PageUp if mods.ctrl || key == Key::PageUp => {
                     app.selected_conv_idx = app.selected_conv_idx.saturating_sub(10);
                     app.scroll_selected_conv = true;
                 }
                 Key::G if no_ctrl_alt && !mods.shift => {
                     app.pending_key = Some('g');
                 }
-                Key::G if no_ctrl_alt && mods.shift => {
+                Key::Home if no_ctrl_alt => {
+                    app.selected_conv_idx = 0;
+                    app.scroll_selected_conv = true;
+                }
+                Key::G | Key::End if no_ctrl_alt && (mods.shift || key == Key::End) => {
                     if len > 0 {
                         app.selected_conv_idx = len - 1;
                         app.scroll_selected_conv = true;
@@ -4945,8 +4951,8 @@ fn set_composer_cursor(ctx: &egui::Context, id: egui::Id, idx: usize) {
 }
 
 /// Feeds typed characters to the composer vim normal mode and hides them (and
-/// text-mutating keys) from the `TextEdit`. Navigation keys, Ctrl/Cmd chords and
-/// Enter-to-send (consumed earlier) are untouched.
+/// text-mutating keys) from the `TextEdit`. Navigation keys, Ctrl/Cmd chords, Paste,
+/// Cut and Enter-to-send (consumed earlier) are untouched.
 fn composer_normal_input(ctx: &egui::Context, app: &mut TillrApp, id: egui::Id) {
     let mut chars = String::new();
     ctx.input_mut(|i| {
@@ -4955,7 +4961,11 @@ fn composer_normal_input(ctx: &egui::Context, app: &mut TillrApp, id: egui::Id) 
                 chars.push_str(t);
                 false
             }
-            egui::Event::Paste(_) | egui::Event::Cut | egui::Event::Ime(_) => false,
+            egui::Event::Paste(_) | egui::Event::Cut => {
+                app.composer_vim.clear_pending();
+                true
+            }
+            egui::Event::Ime(_) => false,
             egui::Event::Key {
                 key: Key::Backspace | Key::Delete,
                 ..
@@ -5359,8 +5369,8 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                             .fill(theme::BG_SURFACE)
                             .stroke(Stroke::new(
                                 1.0_f32,
-                                // Three vim modes, three colors: chat focus
-                                // (j/k scroll), NORMAL, INSERT.
+                                // Chat focus, composer typing and vim NORMAL (only
+                                // with vim mode on) each have their own color.
                                 if has_focus && app.composer_vim.is_normal() {
                                     theme::GRAY_MODE
                                 } else if has_focus {
@@ -5407,7 +5417,7 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                                         // - Shift+Enter or Alt+Enter inserts newline
                                         // Slash-command autocomplete (keys are consumed before the
                                         // text edit and the send logic see them).
-                                        if !has_focus {
+                                        if !has_focus || !app.connection.settings.vim_mode {
                                             app.composer_vim.enter_insert();
                                         }
                                         if has_focus && app.composer_vim.is_normal() {
@@ -5481,6 +5491,18 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                                             ((desired_rows as f32) * 20.0 + 4.0)
                                                 .min(MAX_COMPOSER_H)
                                         };
+                                        // Center a single line with margins: with
+                                        // `vertical_align` egui hit-tests the pointer
+                                        // against the top of the box, breaking mouse
+                                        // selection.
+                                        let pad_y = if is_single_line {
+                                            let font = egui::FontSelection::default()
+                                                .resolve(ui.style());
+                                            let row_h = ui.fonts(|f| f.row_height(&font));
+                                            ((input_h - row_h) * 0.5).max(2.0) as i8
+                                        } else {
+                                            2
+                                        };
                                         let mut resp_opt = None;
                                         ui.allocate_ui_with_layout(
                                             Vec2::new(input_w, prev_row_h),
@@ -5499,11 +5521,7 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                                                             TextEdit::multiline(&mut app.composer)
                                                                 .id(composer_id)
                                                                 .frame(false)
-                                                                .vertical_align(if is_single_line {
-                                                                    Align::Center
-                                                                } else {
-                                                                    Align::TOP
-                                                                })
+                                                                .margin(Margin::symmetric(4, pad_y))
                                                                 .hint_text(
                                                                     RichText::new(hint).color(
                                                                         Color32::from_rgb(
@@ -5549,7 +5567,7 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                                             if resp.has_focus() {
                                                 // Must run after the TextEdit is shown: it resets the
                                                 // focus filter (escape: false) every frame. Keeping Esc
-                                                // here lets the first Esc enter vim NORMAL mode.
+                                                // here lets `handle_keyboard` decide what Esc does.
                                                 ui.memory_mut(|m| {
                                                     m.set_focus_lock_filter(
                                                         composer_id,
@@ -9644,6 +9662,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
             }
         }
         Modal::Help => {
+            let vim_mode = app.connection.settings.vim_mode;
             let mut close = backdrop_clicked;
 
             egui::Window::new("help_modal")
@@ -9726,6 +9745,8 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                             ),
                             ("Tab / Shift+Tab", "Cycle focus across panes"),
                             ("j / k  ·  Up/Down", "Move selection or scroll chat"),
+                            ("PgUp / PgDn", "Page through the list or chat"),
+                            ("Home / End", "Jump to top / bottom"),
                             ("Ctrl+d / Ctrl+u", "Half-page jump down / up"),
                             ("Ctrl+f / Ctrl+b", "Full-page scroll down / up"),
                             ("gg / G", "Jump to top / bottom"),
@@ -9736,22 +9757,28 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                         ],
                     );
 
-                    section(
-                        ui,
-                        "COMPOSER & CLIPBOARD",
-                        &[
+                    let mut composer_keys: Vec<(&str, &str)> = if vim_mode {
+                        vec![
                             ("i / a / o", "Focus composer (INSERT mode)"),
-                            ("Esc", "Composer INSERT -> composer NORMAL mode"),
+                            ("Esc", "Composer INSERT -> NORMAL -> chat pane"),
                             ("v", "Composer NORMAL -> chat pane (latest response)"),
-                            (
-                                "Enter / Shift+Enter",
-                                "Send (or queue while running) / newline",
-                            ),
-                            ("Ctrl+Enter", "Interrupt turn & send message immediately"),
-                            ("Ctrl+v / Ctrl+x", "Paste image / remove last image"),
-                            ("y / Y", "Copy last reply / last code block"),
-                        ],
-                    );
+                        ]
+                    } else {
+                        vec![
+                            ("i / a / o", "Focus composer"),
+                            ("Esc", "Composer -> chat pane"),
+                        ]
+                    };
+                    composer_keys.extend([
+                        (
+                            "Enter / Shift+Enter",
+                            "Send (or queue while running) / newline",
+                        ),
+                        ("Ctrl+Enter", "Interrupt turn & send message immediately"),
+                        ("Ctrl+v / Ctrl+x", "Paste image / remove last image"),
+                        ("y / Y", "Copy last reply / last code block"),
+                    ]);
+                    section(ui, "COMPOSER & CLIPBOARD", &composer_keys);
 
                     section(
                         ui,
@@ -9778,7 +9805,11 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
 
                     section(
                         ui,
-                        "ALT+ (INSERT MODE)",
+                        if vim_mode {
+                            "ALT+ (INSERT MODE)"
+                        } else {
+                            "ALT+ (IN COMPOSER)"
+                        },
                         &[
                             ("Alt+j/k · Up/Down", "Scroll chat down / up"),
                             ("Alt+d/u · f/PgDn/Up", "Half- / full-page scroll chat"),
@@ -10243,6 +10274,22 @@ fn draw_copy_row(ui: &mut Ui, label: &str, value: &str) -> bool {
         });
     });
     clicked
+}
+
+fn draw_vim_mode_row(app: &mut TillrApp, ui: &mut Ui) {
+    let on = app.connection.settings.vim_mode;
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Vim mode in prompt")
+                .size(12.0)
+                .color(theme::TEXT_BODY),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if draw_toggle_switch(ui, on, "Esc enters NORMAL mode in the prompt").clicked() {
+                app.set_vim_mode(!on);
+            }
+        });
+    });
 }
 
 fn draw_toggle_switch(ui: &mut Ui, on: bool, tooltip: &str) -> egui::Response {
@@ -13547,6 +13594,10 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                             }
                         }
                     });
+                    ui.add_space(12.0);
+                    ui.separator();
+                    ui.add_space(12.0);
+                    draw_vim_mode_row(app, ui);
                 }
                 Some(SettingsSection::RemoteAccess) => {
                     draw_remote_access_card(ui, app);
@@ -13918,6 +13969,300 @@ mod tests {
         super::apply_composer_normal_chars(&mut app, "iv", 0);
         assert_eq!(app.focus, super::Focus::Composer);
         assert!(!app.composer_vim.is_normal());
+    }
+
+    struct Ui2 {
+        app: super::TillrApp,
+        ctx: egui::Context,
+    }
+
+    impl Ui2 {
+        /// Real composer and chat, composer focused.
+        fn new(vim_mode: bool) -> Self {
+            let mut app = make_alt_test_app();
+            app.connection.settings.vim_mode = vim_mode;
+            app.focus = super::Focus::Composer;
+            app.focus_composer = true;
+            let mut t = Self {
+                app,
+                ctx: egui::Context::default(),
+            };
+            t.frame(vec![]);
+            t.frame(vec![]);
+            assert!(t.composer_focused());
+            t
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+            let raw = egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 700.0),
+                )),
+                ..Default::default()
+            };
+            let app = &mut self.app;
+            self.ctx.run(raw, |ctx| {
+                super::handle_keyboard(app, ctx);
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::TopBottomPanel::bottom("composer_panel")
+                        .show_inside(ui, |ui| super::draw_composer(app, ui));
+                    egui::CentralPanel::default()
+                        .show_inside(ui, |ui| super::draw_chat_messages(app, ui));
+                });
+            })
+        }
+
+        fn composer_id(&self) -> egui::Id {
+            self.ctx
+                .data(|d| d.get_temp(egui::Id::new("tillr_composer_id")))
+                .unwrap()
+        }
+
+        fn composer_focused(&self) -> bool {
+            let id = self.composer_id();
+            self.ctx.memory(|m| m.has_focus(id))
+        }
+
+        fn esc(&mut self) {
+            self.frame(vec![key_event(egui::Key::Escape, egui::Modifiers::NONE)]);
+            self.frame(vec![]);
+        }
+
+        fn text_rect(&mut self, needle: &str) -> egui::Rect {
+            self.frame(vec![])
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text().contains(needle) => {
+                        Some(t.galley.rect.translate(t.pos.to_vec2()))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{needle} not painted"))
+        }
+
+        /// Drags across `needle`, presses Ctrl+C and returns what reached the clipboard.
+        fn drag_and_copy(&mut self, needle: &str) -> String {
+            let rect = self.text_rect(needle);
+            let from = egui::pos2(rect.left() + 0.5, rect.center().y);
+            let to = egui::pos2(rect.right() - 0.5, rect.center().y);
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            self.frame(vec![egui::Event::PointerMoved(from)]);
+            self.frame(vec![button(from, true)]);
+            self.frame(vec![egui::Event::PointerMoved(to)]);
+            self.frame(vec![button(to, false)]);
+            self.frame(vec![egui::Event::Copy])
+                .platform_output
+                .commands
+                .iter()
+                .rev()
+                .find_map(|c| match c {
+                    egui::OutputCommand::CopyText(t) => Some(t.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default()
+        }
+    }
+
+    fn key_event(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[tokio::test]
+    async fn esc_leaves_the_composer_when_vim_is_off() {
+        let mut t = Ui2::new(false);
+        t.esc();
+        assert!(!t.app.composer_vim.is_normal());
+        assert_eq!(t.app.focus, super::Focus::Chat);
+        assert!(!t.composer_focused());
+
+        // Normal is unreachable and typed keys are plain text.
+        t.app.focus_composer = true;
+        t.frame(vec![]);
+        t.frame(vec![egui::Event::Text("dv".into())]);
+        assert_eq!(t.app.composer, "dv");
+        assert!(!t.app.composer_vim.is_normal());
+    }
+
+    #[tokio::test]
+    async fn esc_goes_insert_normal_chat_when_vim_is_on() {
+        let mut t = Ui2::new(true);
+        t.esc();
+        assert!(t.app.composer_vim.is_normal() && t.composer_focused());
+
+        // Esc with a pending operator only clears it.
+        t.frame(vec![egui::Event::Text("d".into())]);
+        assert!(t.app.composer_vim.has_pending());
+        t.esc();
+        assert!(t.app.composer_vim.is_normal() && !t.app.composer_vim.has_pending());
+        assert!(t.composer_focused());
+
+        t.esc();
+        assert_eq!(t.app.focus, super::Focus::Chat);
+        assert!(!t.composer_focused());
+
+        // Coming back starts in insert.
+        t.app.focus_composer = true;
+        t.frame(vec![]);
+        t.frame(vec![]);
+        assert!(!t.app.composer_vim.is_normal());
+    }
+
+    #[tokio::test]
+    async fn turning_vim_off_leaves_normal_mode() {
+        let mut t = Ui2::new(true);
+        t.esc();
+        assert!(t.app.composer_vim.is_normal());
+        t.app.connection.settings.vim_mode = false;
+        t.frame(vec![]);
+        assert!(!t.app.composer_vim.is_normal());
+    }
+
+    #[tokio::test]
+    async fn paste_and_cut_work_in_normal_mode() {
+        let mut t = Ui2::new(true);
+        t.esc();
+        t.frame(vec![egui::Event::Paste("hello".into())]);
+        assert_eq!(t.app.composer, "hello");
+        assert!(t.app.composer_vim.is_normal());
+
+        let id = t.composer_id();
+        let mut state = egui::text_edit::TextEditState::load(&t.ctx, id).unwrap();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(3),
+            )));
+        state.store(&t.ctx, id);
+        t.frame(vec![egui::Event::Cut]);
+        assert_eq!(t.app.composer, "lo");
+    }
+
+    #[tokio::test]
+    async fn drag_selection_copies_chat_text_from_every_composer_state() {
+        let message = |id: &str, role, text: &str| crate::protocol::ChatMessage {
+            id: id.into(),
+            role,
+            text: text.into(),
+            images: None,
+            thinking: None,
+            tool_calls: None,
+            parts: None,
+            question_options: None,
+            created_at: Default::default(),
+            usage: None,
+        };
+        for (vim_mode, normal) in [(false, false), (true, false), (true, true)] {
+            for needle in ["plainquestion", "linked answer"] {
+                let mut t = Ui2::new(vim_mode);
+                t.app.messages = vec![
+                    message("u", crate::protocol::MessageRole::User, "plainquestion"),
+                    message(
+                        "a",
+                        crate::protocol::MessageRole::Assistant,
+                        "linked answer [docs](https://example.com)",
+                    ),
+                ];
+                if normal {
+                    t.esc();
+                }
+                t.frame(vec![]);
+                let copied = t.drag_and_copy(needle);
+                assert!(
+                    copied.contains(&needle[..needle.len() - 1]),
+                    "vim={vim_mode} normal={normal} {needle}: copied {copied:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn composer_selection_copies_and_wheel_scrolls_chat_in_every_mode() {
+        for (vim_mode, normal) in [(false, false), (true, false), (true, true)] {
+            let mut t = Ui2::new(vim_mode);
+            t.app.messages = vec![crate::protocol::ChatMessage {
+                id: "u".into(),
+                role: crate::protocol::MessageRole::User,
+                text: "line\n".repeat(200),
+                images: None,
+                thinking: None,
+                tool_calls: None,
+                parts: None,
+                question_options: None,
+                usage: None,
+                created_at: Default::default(),
+            }];
+            t.app.composer = "draftwords".into();
+            if normal {
+                t.esc();
+            }
+            for _ in 0..3 {
+                t.frame(vec![]);
+            }
+            let copied = t.drag_and_copy("draftwords");
+            assert!(
+                copied.contains("draftword"),
+                "vim={vim_mode} normal={normal}: copied {copied:?}"
+            );
+            assert!(t.composer_focused());
+
+            let before = t.app.chat_scroll_offset;
+            assert!(before > 0.0);
+            t.frame(vec![egui::Event::PointerMoved(egui::pos2(500.0, 200.0))]);
+            t.frame(vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 200.0),
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            for _ in 0..10 {
+                t.frame(vec![]);
+            }
+            assert!(
+                t.app.chat_scroll_offset < before,
+                "vim={vim_mode} normal={normal}: chat did not scroll"
+            );
+            assert!(t.composer_focused());
+        }
+    }
+
+    #[tokio::test]
+    async fn sidebar_page_and_home_end_keys() {
+        use super::{Focus, handle_normal_key};
+        use egui::{Key, Modifiers};
+        let mut app = make_alt_test_app();
+        app.conversations = (0..25)
+            .map(|i| {
+                serde_json::from_value(serde_json::json!({
+                    "id": format!("c{i}"), "agent": "claude", "title": "t", "cwd": "/tmp", "updatedAt": ""
+                }))
+                .unwrap()
+            })
+            .collect();
+        app.focus = Focus::Sidebar;
+        let last = app.filtered_conversations().len() - 1;
+        let none = Modifiers::NONE;
+        handle_normal_key(&mut app, Key::PageDown, none);
+        assert_eq!(app.selected_conv_idx, 10);
+        handle_normal_key(&mut app, Key::End, none);
+        assert_eq!(app.selected_conv_idx, last);
+        handle_normal_key(&mut app, Key::PageUp, none);
+        assert_eq!(app.selected_conv_idx, last - 10);
+        handle_normal_key(&mut app, Key::Home, none);
+        assert_eq!(app.selected_conv_idx, 0);
     }
 
     #[tokio::test]
