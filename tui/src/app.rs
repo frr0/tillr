@@ -568,6 +568,12 @@ pub struct App {
     pub composer: String,
     pub composer_cursor: usize,
     pub composer_mode: ComposerMode,
+    /// Submitted composer commands/prompts, oldest first (persisted in state.json).
+    pub composer_history: Vec<String>,
+    /// Index into `composer_history` currently being browsed, if any.
+    pub composer_history_index: Option<usize>,
+    /// Unsent composer text saved when entering history browsing.
+    pub composer_history_draft: Option<String>,
     /// Highlighted row of the slash autocomplete.
     pub slash_selected: usize,
     /// Composer text for which the user closed the autocomplete with Esc.
@@ -682,6 +688,9 @@ impl App {
             composer: String::new(),
             composer_cursor: 0,
             composer_mode: ComposerMode::Insert,
+            composer_history: Vec::new(),
+            composer_history_index: None,
+            composer_history_draft: None,
             models_cache: HashMap::new(),
             extensions_cache: None,
             options_in_flight: false,
@@ -823,12 +832,84 @@ impl App {
         self.start_draft(self.last_agent, cwd, None);
     }
 
-    /// Loads the persisted last used subscription and remembers where to save it.
+    /// Loads persisted state (last used subscription and command history) and remembers where to save it.
     pub fn set_state_path(&mut self, path: Option<std::path::PathBuf>) {
-        if let Some(agent) = path.as_deref().and_then(crate::config::load_last_agent) {
-            self.last_agent = agent;
+        if let Some(p) = path.as_deref() {
+            let state = crate::config::load_state(p);
+            if let Some(agent) = state.last_agent {
+                self.last_agent = agent;
+            }
+            self.composer_history = state.command_history;
         }
         self.state_path = path;
+    }
+
+    fn reset_composer_history_browse(&mut self) {
+        self.composer_history_index = None;
+        self.composer_history_draft = None;
+    }
+
+    fn record_composer_history(&mut self, text: &str) {
+        self.reset_composer_history_browse();
+        let entry = text.trim();
+        if entry.is_empty() || entry.len() > crate::config::MAX_COMMAND_HISTORY_ENTRY_BYTES {
+            return;
+        }
+        if let Some(ref path) = self.state_path {
+            match crate::config::append_command_history(path, entry) {
+                Ok(updated) => {
+                    self.composer_history = updated;
+                    return;
+                }
+                Err(err) => {
+                    self.status_banner = format!("Could not save command history: {err}");
+                }
+            }
+        }
+        crate::config::push_command_history(&mut self.composer_history, entry);
+    }
+
+    fn composer_on_first_line(&self) -> bool {
+        let byte_idx = char_to_byte_idx(&self.composer, self.composer_cursor);
+        !self.composer[..byte_idx].contains('\n')
+    }
+
+    fn composer_on_last_line(&self) -> bool {
+        let byte_idx = char_to_byte_idx(&self.composer, self.composer_cursor);
+        !self.composer[byte_idx..].contains('\n')
+    }
+
+    fn composer_history_up(&mut self) {
+        if self.composer_history.is_empty() {
+            return;
+        }
+        let next_idx = match self.composer_history_index {
+            None => {
+                self.composer_history_draft = Some(self.composer.clone());
+                self.composer_history.len() - 1
+            }
+            Some(idx) => idx.saturating_sub(1),
+        };
+        self.composer_history_index = Some(next_idx);
+        self.composer = self.composer_history[next_idx].clone();
+        self.composer_cursor = self.composer.chars().count();
+        self.composer_anchor = None;
+    }
+
+    fn composer_history_down(&mut self) {
+        let Some(idx) = self.composer_history_index else {
+            return;
+        };
+        if idx + 1 < self.composer_history.len() {
+            let next_idx = idx + 1;
+            self.composer_history_index = Some(next_idx);
+            self.composer = self.composer_history[next_idx].clone();
+        } else {
+            self.composer = self.composer_history_draft.take().unwrap_or_default();
+            self.composer_history_index = None;
+        }
+        self.composer_cursor = self.composer.chars().count();
+        self.composer_anchor = None;
     }
 
     /// Remembers the subscription in memory; with `persist` also writes it to disk.
@@ -1195,6 +1276,7 @@ impl App {
     fn save_handoff_request(&mut self, m: &crate::handoff::HandoffModal) {
         self.composer = m.next_request.clone();
         self.composer_cursor = self.composer.chars().count();
+        self.reset_composer_history_browse();
     }
 
     /// Starts a draft for the target subscription in the same folder and sends the handoff
@@ -1219,6 +1301,7 @@ impl App {
         self.composer.clear();
         self.composer_cursor = 0;
         self.slash_dismissed_for = None;
+        self.reset_composer_history_browse();
         let images = if images.is_empty() {
             None
         } else {
@@ -1494,6 +1577,7 @@ impl App {
         if text.is_empty() && self.pending_images.is_empty() {
             return;
         }
+        self.record_composer_history(&text);
         self.composer.clear();
         self.composer_cursor = 0;
         self.slash_dismissed_for = None;
@@ -1652,6 +1736,7 @@ impl App {
         }
         if self.focus == Focus::Composer {
             self.composer_mode = ComposerMode::Insert;
+            self.reset_composer_history_browse();
             self.delete_composer_selection();
             for c in text.replace("\r\n", "\n").replace('\r', "\n").chars() {
                 self.insert_composer_char(c);
@@ -1916,6 +2001,7 @@ impl App {
         if self.composer.is_empty() {
             self.composer = text;
             self.composer_cursor = self.composer.chars().count();
+            self.reset_composer_history_browse();
         }
     }
 
@@ -1972,6 +2058,7 @@ impl App {
         }
         let images: Vec<ImageAttachment> =
             self.pending_images.drain(..).map(|(img, _)| img).collect();
+        self.record_composer_history(&text);
         self.composer.clear();
         self.composer_cursor = 0;
         self.slash_dismissed_for = None;
@@ -2294,6 +2381,7 @@ impl App {
         self.focus == Focus::Composer
             && self.composer_mode == ComposerMode::Insert
             && self.modal.is_none()
+            && self.composer_history_index.is_none()
             && self.composer.starts_with('/')
             && !self.composer.contains(char::is_whitespace)
             && self.slash_dismissed_for.as_deref() != Some(self.composer.as_str())
@@ -2363,6 +2451,8 @@ impl App {
     fn run_slash_entry(&mut self, entry: CommandEntry) {
         match entry.action {
             EntryAction::Tillr(cmd) => {
+                let submitted = entry.label.clone();
+                self.record_composer_history(&submitted);
                 self.slash_dismissed_for = None;
                 self.composer.clear();
                 self.composer_cursor = 0;
@@ -2379,6 +2469,7 @@ impl App {
                     AgentCommandMode::Insert => {
                         self.composer = c.text.to_string();
                         self.composer_cursor = self.composer.chars().count();
+                        self.reset_composer_history_browse();
                     }
                 }
             }
@@ -3843,6 +3934,7 @@ impl App {
                         if self.composer.is_empty() {
                             self.composer = text;
                             self.composer_cursor = self.composer.chars().count();
+                            self.reset_composer_history_browse();
                         }
                         self.status_banner = format!("Failed to create session: {err}");
                     }
@@ -4249,6 +4341,7 @@ impl App {
             self.composer = format!("{text}\n{}", self.composer);
         }
         self.composer_cursor = self.composer.chars().count();
+        self.reset_composer_history_browse();
     }
 
     /// A `rewound` stream event. Our own rewind is handled via the HTTP response.
@@ -4827,6 +4920,7 @@ impl App {
                 self.composer_mode = ComposerMode::Insert;
                 if !self.composer.is_empty() && !self.composer.ends_with('\n') {
                     self.composer.push('\n');
+                    self.reset_composer_history_browse();
                 }
                 self.composer_cursor = self.composer.chars().count();
             }
@@ -5189,10 +5283,18 @@ impl App {
             return;
         }
         let before = self.composer.clone();
+        let history_before = self.composer_history_index;
         self.handle_composer_insert_key_inner(key);
         if self.composer != before {
             self.slash_selected = 0;
             self.slash_dismissed_for = None;
+            let is_history_nav = key.modifiers == KeyModifiers::NONE
+                && matches!(key.code, KeyCode::Up | KeyCode::Down)
+                && (history_before != self.composer_history_index
+                    || self.composer_history_index.is_some());
+            if !is_history_nav {
+                self.reset_composer_history_browse();
+            }
         }
     }
 
@@ -5284,6 +5386,14 @@ impl App {
     }
 
     fn handle_composer_normal_key(&mut self, key: KeyEvent) {
+        let before = self.composer.clone();
+        self.handle_composer_normal_key_inner(key);
+        if self.composer != before {
+            self.reset_composer_history_browse();
+        }
+    }
+
+    fn handle_composer_normal_key_inner(&mut self, key: KeyEvent) {
         self.composer_anchor = None;
         let had_pending = self.pending_key.is_some();
         if let Some(p) = self.pending_key.take() {
@@ -5586,6 +5696,16 @@ impl App {
             self.composer_anchor = None;
         }
         match (key.code, target) {
+            (KeyCode::Up, _) if m == KeyModifiers::NONE && self.composer_on_first_line() => {
+                self.composer_history_up();
+            }
+            (KeyCode::Down, _)
+                if m == KeyModifiers::NONE
+                    && self.composer_on_last_line()
+                    && self.composer_history_index.is_some() =>
+            {
+                self.composer_history_down();
+            }
             (KeyCode::Up, _) => self.move_composer_line(-1),
             (KeyCode::Down, _) => self.move_composer_line(1),
             (_, Some(t)) => self.composer_cursor = t,
@@ -12018,5 +12138,284 @@ mod tests {
         app.handle_key(ctrl_enter());
         assert_eq!(app.status_banner, "Interrupting turn...");
         assert!(app.composer.is_empty());
+    }
+
+    #[tokio::test]
+    async fn composer_history_records_normal_and_slash_dedups_and_caps() {
+        let path = temp_state_path();
+        let mut app = mk_app();
+        app.set_state_path(Some(path.clone()));
+        app.start_draft(AgentType::Claude, "/tmp/proj".into(), None);
+
+        // Empty / whitespace ignored.
+        app.composer = "   \n\t ".into();
+        app.send_composer_message();
+        assert!(app.composer_history.is_empty());
+
+        // Normal prompt recorded trimmed; consecutive duplicate skipped.
+        app.composer = "  hello world  ".into();
+        app.send_composer_message();
+        app.composer = "hello world".into();
+        app.send_composer_message();
+        assert_eq!(app.composer_history, vec!["hello world"]);
+
+        // Local slash command via send_composer_message.
+        app.composer = "/help".into();
+        app.send_composer_message();
+        assert_eq!(app.composer_history, vec!["hello world", "/help"]);
+        app.modal = None;
+
+        // Local slash command via autocomplete popup Enter records canonical command once.
+        app.composer = "/hel".into();
+        app.composer_cursor = 4;
+        assert!(app.slash_active());
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.composer_history, vec!["hello world", "/help"]);
+        app.modal = None;
+
+        // Non-consecutive duplicate allowed.
+        app.composer = "hello world".into();
+        app.send_composer_message();
+        assert_eq!(
+            app.composer_history,
+            vec!["hello world", "/help", "hello world"]
+        );
+
+        // Submitting resets browsing state.
+        app.composer_history_index = Some(0);
+        app.composer_history_draft = Some("draft".into());
+        app.composer = "again".into();
+        app.send_composer_message();
+        assert_eq!(app.composer_history_index, None);
+        assert_eq!(app.composer_history_draft, None);
+
+        // Persisted across a fresh App instance.
+        let mut reloaded = mk_app();
+        reloaded.set_state_path(Some(path.clone()));
+        assert_eq!(
+            reloaded.composer_history,
+            vec!["hello world", "/help", "hello world", "again"]
+        );
+
+        // Oversized entry (> MAX_COMMAND_HISTORY_ENTRY_BYTES) is skipped.
+        app.composer = "x".repeat(crate::config::MAX_COMMAND_HISTORY_ENTRY_BYTES + 1);
+        app.send_composer_message();
+        assert_eq!(
+            app.composer_history,
+            vec!["hello world", "/help", "hello world", "again"]
+        );
+
+        // Concurrent write from another instance on disk is preserved and synced.
+        crate::config::append_command_history(&path, "from-other-instance").unwrap();
+        app.composer = "from-this-instance".into();
+        app.send_composer_message();
+        assert_eq!(
+            app.composer_history,
+            vec![
+                "hello world",
+                "/help",
+                "hello world",
+                "again",
+                "from-other-instance",
+                "from-this-instance",
+            ]
+        );
+
+        // Cap eviction keeps newest MAX_COMMAND_HISTORY entries without 200 fsyncs.
+        let mut prefill = crate::config::load_state(&path);
+        prefill.command_history = (0..crate::config::MAX_COMMAND_HISTORY)
+            .map(|i| format!("msg-{i}"))
+            .collect();
+        crate::config::save_state(&path, &prefill).unwrap();
+        app.composer = "overflow-1".into();
+        app.send_composer_message();
+        app.composer = "overflow-2".into();
+        app.send_composer_message();
+        assert_eq!(
+            app.composer_history.len(),
+            crate::config::MAX_COMMAND_HISTORY
+        );
+        assert_eq!(app.composer_history[0], "msg-2");
+        assert_eq!(
+            app.composer_history.last().map(String::as_str),
+            Some("overflow-2")
+        );
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn composer_history_cycles_clamps_restores_draft_and_clears_anchor() {
+        let mut app = mk_app();
+        app.focus = Focus::Composer;
+        app.composer_mode = ComposerMode::Insert;
+        app.composer_history = vec!["first café".into(), "second".into()];
+        app.composer = "wip".into();
+        app.composer_cursor = 1;
+        app.composer_anchor = Some(0);
+
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(app.composer_history_index, Some(1));
+        assert_eq!(app.composer_history_draft.as_deref(), Some("wip"));
+        assert_eq!(app.composer, "second");
+        assert_eq!(app.composer_cursor, "second".chars().count());
+        assert_eq!(app.composer_anchor, None);
+
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(app.composer_history_index, Some(0));
+        assert_eq!(app.composer, "first café");
+        assert_eq!(app.composer_cursor, "first café".chars().count());
+
+        // Clamps at oldest entry.
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(app.composer_history_index, Some(0));
+        assert_eq!(app.composer, "first café");
+
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.composer_history_index, Some(1));
+        assert_eq!(app.composer, "second");
+
+        // Stepping past newest restores draft and clears browsing state.
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.composer_history_index, None);
+        assert_eq!(app.composer_history_draft, None);
+        assert_eq!(app.composer, "wip");
+        assert_eq!(app.composer_cursor, 3);
+        assert_eq!(app.composer_anchor, None);
+    }
+
+    #[test]
+    fn composer_history_edit_resets_browse_without_mutating_history() {
+        let mut app = mk_app();
+        app.focus = Focus::Composer;
+        app.composer_mode = ComposerMode::Insert;
+        app.composer_history = vec!["one".into(), "two".into()];
+        app.composer = "draft".into();
+
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(app.composer, "two");
+        assert_eq!(app.composer_history_index, Some(1));
+
+        app.handle_key(key(KeyCode::Char('!')));
+        assert_eq!(app.composer, "two!");
+        assert_eq!(app.composer_history_index, None);
+        assert_eq!(app.composer_history_draft, None);
+        assert_eq!(app.composer_history, vec!["one", "two"]);
+
+        // Paste also exits history browsing.
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(app.composer_history_index, Some(1));
+        app.handle_paste(" pasted".into());
+        assert_eq!(app.composer_history_index, None);
+        assert_eq!(app.composer_history_draft, None);
+        assert_eq!(app.composer_history, vec!["one", "two"]);
+
+        // Normal-mode mutation also exits history browsing.
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(app.composer_history_index, Some(1));
+        app.composer_mode = ComposerMode::Normal;
+        app.composer_cursor = 0;
+        app.handle_key(key(KeyCode::Char('x')));
+        assert_eq!(app.composer, "wo");
+        assert_eq!(app.composer_history_index, None);
+        assert_eq!(app.composer_history_draft, None);
+        assert_eq!(app.composer_history, vec!["one", "two"]);
+
+        // Opening a new line with `o` from chat focus resets history browsing.
+        app.composer_mode = ComposerMode::Insert;
+        app.composer = "draft".into();
+        app.composer_cursor = 5;
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(app.composer, "two");
+        assert_eq!(app.composer_history_index, Some(1));
+        app.focus = Focus::Chat;
+        app.handle_key(key(KeyCode::Char('o')));
+        assert_eq!(app.composer, "two\n");
+        assert_eq!(app.composer_history_index, None);
+        assert_eq!(app.composer_history_draft, None);
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.composer, "two\n");
+    }
+
+    #[test]
+    fn composer_history_slash_entry_does_not_trap_arrow_keys() {
+        let mut app = mk_app();
+        app.focus = Focus::Composer;
+        app.composer_mode = ComposerMode::Insert;
+        app.composer_history = vec!["older".into(), "/help".into()];
+        app.composer = "draft".into();
+
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(app.composer, "/help");
+        assert_eq!(app.composer_history_index, Some(1));
+        assert!(!app.slash_active());
+
+        // Arrow keys keep cycling history instead of moving slash popup selection.
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(app.composer, "older");
+        assert_eq!(app.composer_history_index, Some(0));
+
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.composer, "/help");
+        assert_eq!(app.composer_history_index, Some(1));
+        assert!(!app.slash_active());
+
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.composer, "draft");
+        assert_eq!(app.composer_history_index, None);
+
+        // Editing a recalled slash entry exits browsing and re-enables slash popup.
+        app.handle_key(key(KeyCode::Up));
+        assert!(!app.slash_active());
+        app.handle_key(key(KeyCode::Backspace));
+        assert_eq!(app.composer, "/hel");
+        assert_eq!(app.composer_history_index, None);
+        assert!(app.slash_active());
+    }
+
+    #[test]
+    fn composer_history_multiline_navigation_and_modifier_arrows() {
+        let mut app = mk_app();
+        app.focus = Focus::Composer;
+        app.composer_mode = ComposerMode::Insert;
+        app.composer_history = vec!["older".into(), "line1\nline2".into()];
+        app.composer = "top\nbottom".into();
+        app.composer_cursor = 6; // on "bottom"
+
+        // Alt+Up/Down scrolls chat instead of cycling history.
+        app.auto_scroll = true;
+        app.chat_scroll = 10;
+        app.handle_key(alt_key(KeyCode::Up, KeyModifiers::ALT));
+        assert_eq!(app.chat_scroll, 8);
+        assert_eq!(app.composer_history_index, None);
+
+        // Shift+Up selects and moves up without entering history mode.
+        app.handle_key(alt_key(KeyCode::Up, KeyModifiers::SHIFT));
+        assert_eq!(app.composer_anchor, Some(6));
+        assert_eq!(app.composer_cursor, 2); // on "top"
+        assert_eq!(app.composer_history_index, None);
+
+        // Plain Up on first line enters history mode.
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(app.composer_history_index, Some(1));
+        assert_eq!(app.composer_history_draft.as_deref(), Some("top\nbottom"));
+        assert_eq!(app.composer, "line1\nline2");
+        assert_eq!(app.composer_cursor, 11);
+        assert_eq!(app.composer_anchor, None);
+
+        // Plain Up inside multiline history entry moves up a line instead of cycling.
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(app.composer_history_index, Some(1));
+        assert_eq!(app.composer_cursor, 5); // end of "line1"
+
+        // Plain Down inside multiline history entry moves down a line instead of cycling.
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.composer_history_index, Some(1));
+        assert_eq!(app.composer_cursor, 11); // end of "line2"
+
+        // Plain Down on last line restores draft.
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.composer_history_index, None);
+        assert_eq!(app.composer, "top\nbottom");
     }
 }
