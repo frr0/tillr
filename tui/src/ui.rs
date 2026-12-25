@@ -1324,7 +1324,7 @@ fn build_composer_paragraph(app: &App, width: u16) -> (Paragraph<'static>, usize
         content.push(Line::from(chip_spans));
     }
 
-    const QUEUE_HINT: &str = "Enter queue · Ctrl+Enter / Alt+S send now · /queue manage";
+    const QUEUE_HINT: &str = "Enter queue · Ctrl+Enter / Alt+Shift+S send now · /queue manage";
     if app.composer.is_empty() && is_focused && app.can_queue() && app.pending_images.is_empty() {
         let inner = (width as usize).saturating_sub(2);
         let gap = inner.saturating_sub(QUEUE_HINT.chars().count());
@@ -3056,7 +3056,7 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
         Line::from("   Ctrl+w / Ctrl+u         Delete word / clear to start (INSERT)"),
         Line::from("   Ctrl+v / Ctrl+x         Paste image from clipboard / remove last image"),
         Line::from("   Enter                   Send (queue while the agent is running)"),
-        Line::from("   Ctrl+Enter / Alt+S      Send now, interrupting the running turn"),
+        Line::from("   Ctrl+Enter / Alt+Shift+S Send now, interrupting the running turn"),
         Line::from("   Shift/Alt+Enter, Ctrl+j Insert newline"),
         Line::from("   Up / Down (INSERT)      Move between composer lines"),
         Line::from("   /queue  /resume         Manage queued messages / continue"),
