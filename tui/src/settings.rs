@@ -120,6 +120,7 @@ pub struct SettingsData<'a> {
     pub remote: Option<&'a crate::protocol::RemoteAccessStatus>,
     pub conn: &'a crate::connection::ConnectionUi,
     pub ext: crate::extensions::ExtensionsData<'a>,
+    pub vim_mode: bool,
 }
 
 pub fn settings_popup(d: &SettingsData) -> Popup {
@@ -226,10 +227,14 @@ pub fn settings_popup(d: &SettingsData) -> Popup {
     let app = submenu(
         "App",
         None,
-        vec![info(
-            "Projects folder",
-            d.projects_root.unwrap_or("unknown"),
-        )],
+        vec![
+            info("Projects folder", d.projects_root.unwrap_or("unknown")),
+            PopupItem::action("Vim mode in prompt", "app:vim").with_value(if d.vim_mode {
+                "On"
+            } else {
+                "Off"
+            }),
+        ],
     );
     let notifications = submenu(
         "Notifications",
@@ -582,6 +587,7 @@ mod tests {
                     catalog: None,
                     config: None,
                 },
+                vim_mode: false,
             });
             let ItemKind::Submenu(items) = &p.items()[4].kind else {
                 panic!("remote access submenu");
@@ -657,6 +663,7 @@ mod tests {
                 catalog: None,
                 config: None,
             },
+            vim_mode: false,
         });
         let names: Vec<_> = p.items().iter().map(|i| i.label.as_str()).collect();
         assert_eq!(

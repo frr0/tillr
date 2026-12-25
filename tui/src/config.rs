@@ -82,6 +82,8 @@ pub struct StateFile {
     pub remote_token: String,
     #[serde(default)]
     pub command_history: Vec<String>,
+    #[serde(default)]
+    pub vim_mode: bool,
 }
 
 /// Drops oversized entries and trims oldest items past `MAX_COMMAND_HISTORY`.
@@ -162,6 +164,13 @@ pub fn load_last_agent(path: &Path) -> Option<AgentType> {
 pub fn save_last_agent(path: &Path, agent: AgentType) -> Result<()> {
     let mut state = load_state(path);
     state.last_agent = Some(agent);
+    save_state(path, &state)
+}
+
+/// Persists the composer vim-mode setting, keeping the rest of the state.
+pub fn save_vim_mode(path: &Path, on: bool) -> Result<()> {
+    let mut state = load_state(path);
+    state.vim_mode = on;
     save_state(path, &state)
 }
 
@@ -338,6 +347,20 @@ pub fn load_config_from_path(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn vim_mode_defaults_off_and_round_trips() {
+        let dir = std::env::temp_dir().join(format!("lazytillr-vimcfg-{}", std::process::id()));
+        let path = dir.join("state.json");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&path, r#"{"commandHistory":["a"]}"#).unwrap();
+        assert!(!load_state(&path).vim_mode);
+        save_vim_mode(&path, true).unwrap();
+        let state = load_state(&path);
+        assert!(state.vim_mode);
+        assert_eq!(state.command_history, ["a"]);
+        let _ = fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn legacy_env_fills_only_unset_options() {

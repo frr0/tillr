@@ -13,6 +13,7 @@ mod notify_claim;
 mod popup;
 mod protocol;
 mod remote;
+mod selection;
 mod settings;
 mod sys_notify;
 mod theme;
@@ -197,8 +198,7 @@ async fn run_loop(
     let mut cursor_is_bar: Option<bool> = None;
 
     loop {
-        let want_mouse =
-            crate::app::effective_mouse_capture(app.mouse_captured, app.composer_insert_active());
+        let want_mouse = app.wants_mouse_capture();
         if want_mouse != mouse_enabled {
             mouse_enabled = want_mouse;
             if mouse_enabled {
