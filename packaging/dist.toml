@@ -4,5 +4,5 @@ description = "tillr: daemon, desktop client and terminal UI for supervising cod
 version = "0.1.0"
 repository = "https://github.com/frr0/tillr"
 homepage = "https://github.com/frr0/tillr"
-binaries = ["tillr", "lazytillr", "tillr-daemon"]
+binaries = ["tillr", "lazytillr", "tillr-daemon", "tillr-pty"]
 build-command = ["bash", "../scripts/dist-build.sh"]

@@ -5,6 +5,7 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/frr0/tillr"
 homepage = "https://github.com/frr0/tillr"
+default-run = "tillr"
 description = "tillr Desktop — Fast native Rust GUI client for the tillr daemon"
 
 [[bin]]
