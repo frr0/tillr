@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -72,7 +72,10 @@ async function setup(handoff?: { mode: 'off' | 'ask' | 'auto'; thresholdPct: num
   return { vault, manager, hm, config };
 }
 const complete = (pct: number): StreamEventPayload => ({ type: 'turn_complete', contextTokens: pct * 10, contextWindow: 1000 });
-const flush = () => new Promise((r) => setTimeout(r, 10));
+const flushMicrotasks = async () => {
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+};
 
 afterEach(async () => {
   await Promise.all(dirs.splice(0).map((d) => fs.rm(d, { recursive: true, force: true })));
@@ -132,13 +135,14 @@ describe('HandoffManager thresholds', () => {
   it('auto mode runs the handoff', async () => {
     const f = await setup({ mode: 'auto', thresholdPct: 50 });
     f.manager.fire(complete(80));
-    await flush();
-    expect(f.manager.created).toHaveLength(1);
-    expect(f.manager.kinds()).toEqual(['handoff_completed']);
+    await vi.waitFor(() => {
+      expect(f.manager.created).toHaveLength(1);
+      expect(f.manager.kinds()).toEqual(['handoff_completed']);
+    });
     // A handed-off session never suggests or hands off again.
     f.manager.fire(complete(80));
     f.manager.fire(complete(90));
-    await flush();
+    await flushMicrotasks();
     expect(f.manager.created).toHaveLength(1);
     expect(f.manager.kinds()).toEqual(['handoff_completed']);
   });
@@ -202,7 +206,7 @@ describe('HandoffManager.handoff', () => {
     const auto = await setup({ mode: 'auto', thresholdPct: 60 });
     await auto.hm.recordNote('s1', 'my note');
     auto.manager.fire({ type: 'turn_complete' });
-    await flush();
+    await vi.waitFor(() => expect(auto.manager.sent).toHaveLength(1));
     expect(auto.manager.enqueued).toEqual([]);
     expect(auto.manager.sent[0].text).toContain('my note');
 
@@ -346,8 +350,7 @@ describe('handoff REST', () => {
     const { app } = await build(f.hm);
     const res = await app.inject({ method: 'POST', url: '/api/sessions/s1/handoff', headers, payload: { note: '# hi' } });
     expect(res.statusCode).toBe(202);
-    await flush();
-    expect(f.manager.kinds()).toEqual(['handoff_completed']);
+    await vi.waitFor(() => expect(f.manager.kinds()).toEqual(['handoff_completed']));
     await app.close();
   });
 });

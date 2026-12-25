@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs/promises';
@@ -17,24 +17,34 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
   return stdout.trim();
 }
 
-// Every test drives several real git processes; on loaded CI runners (Windows and macOS above all)
-// process spawn is slow enough that the default 5s timeout flakes.
-describe('CheckpointStore', { timeout: 30_000 }, () => {
+describe('CheckpointStore', { timeout: 15_000 }, () => {
+  let templateRoot: string;
+  let templateRepo: string;
   let root: string;
   let cwd: string;
   let store: CheckpointStore;
 
+  beforeAll(async () => {
+    templateRoot = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'helm-checkpoints-template-')));
+    templateRepo = path.join(templateRoot, 'repo');
+    await fs.mkdir(templateRepo);
+    await git(templateRepo, 'init', '-q');
+    await git(templateRepo, 'config', 'user.name', 'Test User');
+    await git(templateRepo, 'config', 'user.email', 'test@example.com');
+    await fs.writeFile(path.join(templateRepo, '.gitignore'), 'ignored.txt\n');
+    await fs.writeFile(path.join(templateRepo, 'base.txt'), 'base\n');
+    await git(templateRepo, 'add', '.');
+    await git(templateRepo, 'commit', '-qm', 'initial');
+  });
+
+  afterAll(async () => {
+    await fs.rm(templateRoot, { recursive: true, force: true, maxRetries: 5 });
+  });
+
   beforeEach(async () => {
     root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'helm-checkpoints-')));
     cwd = path.join(root, 'repo');
-    await fs.mkdir(cwd);
-    await git(cwd, 'init', '-q');
-    await git(cwd, 'config', 'user.name', 'Test User');
-    await git(cwd, 'config', 'user.email', 'test@example.com');
-    await fs.writeFile(path.join(cwd, '.gitignore'), 'ignored.txt\n');
-    await fs.writeFile(path.join(cwd, 'base.txt'), 'base\n');
-    await git(cwd, 'add', '.');
-    await git(cwd, 'commit', '-qm', 'initial');
+    await fs.cp(templateRepo, cwd, { recursive: true });
     store = new CheckpointStore();
   });
 
@@ -80,7 +90,7 @@ describe('CheckpointStore', { timeout: 30_000 }, () => {
   });
 
   // Windows gap (#178): git worktree/path handling assumes POSIX paths
-  it.skipIf(process.platform === 'win32')('handles git command output larger than the default exec buffer', async () => {
+  it.skipIf(process.platform === 'win32')('handles git command output larger than the default exec buffer', { timeout: 30_000 }, async () => {
     const many = path.join(cwd, 'many');
     await fs.mkdir(many);
     for (let i = 0; i < 20_000; i++) {
@@ -120,9 +130,9 @@ describe('CheckpointStore', { timeout: 30_000 }, () => {
       const prompt = `  ${'x'.repeat(250)}  `;
       manager.sendMessage(session.sessionId, prompt);
       await sentPrompt;
-      for (let i = 0; i < 50 && (await store.list(cwd, `claude:${session.sessionId}`)).length === 0; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
+      await vi.waitFor(async () => {
+        expect(await store.list(cwd, `claude:${session.sessionId}`)).toHaveLength(1);
+      }, { timeout: 5000 });
       const checkpoints = await store.list(cwd, `claude:${session.sessionId}`);
       expect(checkpoints).toMatchObject([{ seq: 1, label: 'x'.repeat(200) }]);
       expect(await git(cwd, 'ls-tree', '-r', '--name-only', checkpoints[0].commit)).not.toContain('agent-change.txt');
@@ -435,14 +445,11 @@ describe('CheckpointStore', { timeout: 30_000 }, () => {
       processes[1].emit({ type: 'text_delta', text: 'while rehoming' });
       releaseRehome();
 
-      let destinationEvents: Awaited<ReturnType<typeof log.read>> = [];
-      for (let i = 0; i < 50; i++) {
+      await vi.waitFor(async () => {
         await log.flush();
-        destinationEvents = await log.read('claude', 'new-conversation');
-        if (destinationEvents.some((record) => record.event.type === 'text_delta' && record.event.text === 'while rehoming')) break;
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-      expect(destinationEvents.some((record) => record.event.type === 'text_delta' && record.event.text === 'while rehoming')).toBe(true);
+        const destinationEvents = await log.read('claude', 'new-conversation');
+        expect(destinationEvents.some((record) => record.event.type === 'text_delta' && record.event.text === 'while rehoming')).toBe(true);
+      }, { timeout: 5000 });
     } finally {
       releaseRehome();
       manager.shutdownAll();
@@ -481,11 +488,8 @@ describe('CheckpointStore', { timeout: 30_000 }, () => {
       expect(forkCalls).toHaveLength(1);
       manager.sendMessage(session.sessionId, 'resume');
       processes[1].emit({ type: 'session_started', sessionId: 'same-conv', conversationId: 'same-conv' });
-      for (let i = 0; i < 20; i++) {
-        await log.flush();
-        if (forkCalls.length > 1) break;
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await log.flush();
       expect(forkCalls).toHaveLength(1);
     } finally {
       manager.shutdownAll();
