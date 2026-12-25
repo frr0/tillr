@@ -50,6 +50,10 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: android-actions/setup-android@v3
+        with:
+          # v3 defaults to "tools platform-tools"; the legacy `tools` package no longer
+          # exists for the current sdkmanager and fails the step.
+          packages: platform-tools
       - run: npm ci
       - name: Decode keystore
         run: |
