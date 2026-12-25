@@ -99,12 +99,11 @@ Tester instructions (replace the tag):
 - Homebrew: `brew upgrade tillr`.
 - Android: Obtainium or the APK on the release page.
 
-## cargo binstall
+## Cargo
 
-`desktop/Cargo.toml` has `[package.metadata.binstall]` pointing at the dist archives, so
-`cargo binstall --git https://github.com/frr0/tillr tillr` installs the `tillr` client from the
-release assets (binstall only installs the crate's own binary; the full set incl. the daemon comes from the
-shell installer or npm). Plain `cargo install` is not documented: it cannot ship the Node SEA daemon.
+Neither `cargo install` nor `cargo binstall` is supported: the crates are not on crates.io,
+`cargo binstall --git` needs a root workspace manifest (there is none), and both would install
+only the Rust client without the Node SEA daemon. Use the shell/PowerShell installer, npm or Homebrew.
 
 ## Verifying a release
 
@@ -112,8 +111,8 @@ shell installer or npm). Plain `cargo install` is not documented: it cannot ship
 release on clean runners. It runs automatically when a release is published and can be run on demand:
 `gh workflow run verify-release.yml -f tag=vX.Y.Z`. Jobs: shell/PowerShell installer on Linux
 (x86_64, aarch64), macOS (arm64, x86_64) and Windows, each followed by a daemon start and
-`/api/health` check in an isolated home; Homebrew (macOS), npm (3 OSes) and `cargo binstall`
-(without compiling) for stable tags only. Downloads are retried while assets propagate. Note: a release
+`/api/health` check in an isolated home; Homebrew (macOS) and npm (3 OSes)
+for stable tags only. Downloads are retried while assets propagate. Note: a release
 created with the default `GITHUB_TOKEN` does not trigger `release: published`; run it manually then.
 
 ## Notes
