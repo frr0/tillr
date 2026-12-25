@@ -1,6 +1,6 @@
 {
   "name": "@tillr/mobile",
-  "version": "0.2.0-beta.1",
+  "version": "0.2.0",
   "license": "GPL-3.0-or-later",
   "private": true,
   "type": "module",
@@ -16,7 +16,7 @@
     "@capacitor/core": "^7.1.0",
     "@capacitor/local-notifications": "^7.0.1",
     "@capacitor/preferences": "^7.0.1",
-    "@tillr/shared": "0.2.0-beta.1",
+    "@tillr/shared": "0.2.0",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "highlight.js": "^11.11.1",
