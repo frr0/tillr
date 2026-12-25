@@ -635,6 +635,12 @@ fn wrap_styled_spans(
         let tlen = tok.chars().count();
         if is_ws {
             if used == 0 {
+                // A hard break that turns out to precede whitespace joins with a space.
+                if let Some(last) = current.last_mut()
+                    && *last == soft_marker(false)
+                {
+                    *last = soft_marker(true);
+                }
                 continue; // Don't start wrapped lines with leading spaces
             }
             if used + tlen <= avail {
@@ -682,6 +688,19 @@ fn wrap_styled_spans(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_multiple_overlong_word_keeps_the_following_space() {
+        let body = vec![Span::raw(format!("{} tail", "a".repeat(24)))];
+        let lines = wrap_styled_spans(Vec::new(), Vec::new(), body, 12);
+        let text = crate::selection::ChatText::new(lines, 40);
+        let start = crate::selection::Point { row: 0, col: 0 };
+        let end = crate::selection::Point {
+            row: text.rows(),
+            col: 0,
+        };
+        assert_eq!(text.extract(start, end), format!("{} tail", "a".repeat(24)));
+    }
 
     #[test]
     fn renders_headings_lists_inline_and_code_blocks() {

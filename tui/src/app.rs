@@ -4729,6 +4729,9 @@ impl App {
         }
 
         match mouse.kind {
+            // The autocomplete overlays the chat: its clicks must not reach it.
+            MouseEventKind::Down(MouseButton::Left)
+                if self.slash_active() && self.slash_area.contains(pos) => {}
             MouseEventKind::Down(MouseButton::Left) => {
                 self.drag = None;
                 self.selection = None;
@@ -6114,11 +6117,15 @@ impl App {
                     return;
                 }
                 match key.code {
-                    KeyCode::Down | KeyCode::Char('j') => self.modal_scroll += 1,
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        self.modal_scroll = self.modal_scroll.saturating_add(1);
+                    }
                     KeyCode::Up | KeyCode::Char('k') => {
                         self.modal_scroll = self.modal_scroll.saturating_sub(1);
                     }
-                    KeyCode::PageDown => self.modal_scroll += 10,
+                    KeyCode::PageDown => {
+                        self.modal_scroll = self.modal_scroll.saturating_add(10);
+                    }
                     KeyCode::PageUp => {
                         self.modal_scroll = self.modal_scroll.saturating_sub(10);
                     }
@@ -11380,6 +11387,35 @@ mod tests {
             y - 1,
         );
         assert_eq!(app.composer_cursor, 5);
+    }
+
+    #[test]
+    fn click_on_slash_overlay_does_not_reach_the_chat() {
+        let mut app = chat_app("hello");
+        app.focus = Focus::Composer;
+        app.composer = "/".into();
+        app.composer_cursor = 1;
+        render(&mut app);
+        let area = app.slash_area;
+        assert!(area.height > 0);
+        mouse(
+            &mut app,
+            MouseEventKind::Down(MouseButton::Left),
+            area.x + 2,
+            area.y + 1,
+        );
+        assert_eq!(app.focus, Focus::Composer);
+        assert!(app.selection.is_none());
+    }
+
+    #[test]
+    fn help_scroll_keys_saturate() {
+        let mut app = mk_app();
+        app.modal = Some(Modal::Help);
+        app.modal_scroll = usize::MAX;
+        app.handle_key(key(KeyCode::Down));
+        app.handle_key(key(KeyCode::PageDown));
+        assert_eq!(app.modal_scroll, usize::MAX);
     }
 
     #[tokio::test]

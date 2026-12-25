@@ -210,7 +210,10 @@ impl ChatText {
                     .map(|s| s.style.add_modifier)
                     .collect();
                 if modifiers.iter().any(|m| m.contains(SOFT_SPACE)) {
-                    out.push(' ');
+                    // Nothing to join to (or with) means no space.
+                    if !piece.is_empty() && !out.is_empty() && !out.ends_with('\n') {
+                        out.push(' ');
+                    }
                 } else if !modifiers.iter().any(|m| m.contains(SOFT_DIRECT)) {
                     out.push('\n');
                 }
@@ -278,6 +281,18 @@ mod tests {
             .chain([Line::from(vec![Span::raw(" "), Span::raw("four")])])
             .collect();
         assert_eq!(all(&ChatText::new(lines, 40)), "one two three\nfour");
+    }
+
+    #[test]
+    fn empty_first_piece_adds_no_leading_space() {
+        let lines = vec![
+            Line::from("one"),
+            Line::from(vec![soft_marker(true), Span::raw("two")]),
+            Line::from(""),
+            Line::from("three"),
+        ];
+        let text = ChatText::new(lines, 20);
+        assert_eq!(text.extract(at(0, 10), at(3, 10)), "two\n\nthree");
     }
 
     #[test]
