@@ -97,9 +97,7 @@ impl PtyShell {
         let dir = if Path::new(cwd).is_dir() {
             cwd.to_string()
         } else {
-            dirs::home_dir()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|| "/".to_string())
+            fallback_cwd()
         };
         cmd.cwd(&dir);
         cmd.env("TERM", "xterm-256color");
@@ -180,16 +178,36 @@ impl PtyShell {
 
     /// Working directory of the foreground process (falls back to the shell itself).
     fn current_dir(&self) -> Option<String> {
+        #[cfg(unix)]
         let pid = self
             .master
             .process_group_leader()
             .map(|p| p as u32)
             .or_else(|| self.child.process_id())?;
+        #[cfg(not(unix))]
+        let pid = self.child.process_id()?;
         process_cwd(pid)
     }
 }
 
-/// Current working directory of `pid`: `/proc` on Linux, `lsof` elsewhere (macOS).
+fn fallback_cwd() -> String {
+    dirs::home_dir()
+        .or_else(|| std::env::current_dir().ok())
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| {
+            #[cfg(windows)]
+            {
+                "C:\\".to_string()
+            }
+            #[cfg(not(windows))]
+            {
+                "/".to_string()
+            }
+        })
+}
+
+/// Current working directory of `pid`: `/proc` on Linux, `lsof` on other Unixes (macOS),
+/// unavailable on Windows.
 fn process_cwd(pid: u32) -> Option<String> {
     #[cfg(target_os = "linux")]
     {
@@ -197,7 +215,12 @@ fn process_cwd(pid: u32) -> Option<String> {
             .ok()
             .map(|p| p.to_string_lossy().to_string())
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        let _ = pid;
+        None
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let out = std::process::Command::new("lsof")
             .args(["-a", "-d", "cwd", "-Fn", "-p"])
@@ -212,7 +235,7 @@ fn process_cwd(pid: u32) -> Option<String> {
 }
 
 /// Extracts the path from `lsof -Fn` output (the line prefixed with `n`).
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(dead_code))]
 fn parse_lsof_cwd(out: &str) -> Option<String> {
     out.lines()
         .find_map(|l| l.strip_prefix('n'))
@@ -1040,10 +1063,20 @@ mod tests {
     #[test]
     fn pty_shell_runs_command() {
         let ctx = egui::Context::default();
-        // Plain `sh`: the user's login shell rc may exec tmux or print banners.
-        let cmd = CommandBuilder::new("sh");
-        let mut sh = PtyShell::spawn_cmd(cmd, "/tmp", 10, 60, ctx).expect("spawn shell");
-        sh.write(b"echo tillr-pty-$((40+2))\r");
+        let cwd = std::env::temp_dir();
+        let cwd = cwd.to_string_lossy();
+        #[cfg(windows)]
+        let (cmd, input): (CommandBuilder, &[u8]) = {
+            // `^` escapes `4` so the echoed command line does not already contain `tillr-pty-42`.
+            (CommandBuilder::new("cmd.exe"), b"echo tillr-pty-^42\r")
+        };
+        #[cfg(not(windows))]
+        let (cmd, input): (CommandBuilder, &[u8]) = {
+            // Plain `sh`: the user's login shell rc may exec tmux or print banners.
+            (CommandBuilder::new("sh"), b"echo tillr-pty-$((40+2))\r")
+        };
+        let mut sh = PtyShell::spawn_cmd(cmd, &cwd, 10, 60, ctx).expect("spawn shell");
+        sh.write(input);
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let found = sh
@@ -1054,7 +1087,14 @@ mod tests {
             if found {
                 break;
             }
-            assert!(Instant::now() < deadline, "shell output not seen");
+            if Instant::now() >= deadline {
+                let screen = sh
+                    .parser
+                    .lock()
+                    .map(|p| p.screen().contents())
+                    .unwrap_or_default();
+                panic!("shell output not seen; screen:\n{screen}");
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
     }
