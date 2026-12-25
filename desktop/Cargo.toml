@@ -17,6 +17,9 @@ pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }{ archive-
 bin-dir = "{ name }-{ target }/{ bin }{ binary-ext }"
 pkg-fmt = "txz"
 
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
+
 [dependencies]
 anyhow = "1"
 base64 = "0.22"

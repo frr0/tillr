@@ -39,14 +39,14 @@ function targets() {
     }
   }
   for (const [dir, crate] of [['desktop', 'tillr'], ['tui', 'lazytillr']]) {
-    out.push(regexTarget(`${dir}/Cargo.toml`, /(\[package\]\n(?:(?!\n\[)[\s\S])*?\nversion = ")([^"]+)(")/, 'Cargo.toml'));
+    out.push(regexTarget(`${dir}/Cargo.toml`, /(\[package\]\r?\n(?:(?!\r?\n\[)[\s\S])*?\r?\nversion = ")([^"]+)(")/, 'Cargo.toml'));
     out.push(regexTarget(
       `${dir}/Cargo.lock`,
-      new RegExp(`(\\[\\[package\\]\\]\\nname = "${crate}"\\nversion = ")([^"]+)(")`),
+      new RegExp(`(\\[\\[package\\]\\]\\r?\\nname = "${crate}"\\r?\\nversion = ")([^"]+)(")`),
       'Cargo.lock',
     ));
   }
-  out.push(regexTarget('packaging/dist.toml', /(\[package\]\n(?:(?!\n\[)[\s\S])*?\nversion = ")([^"]+)(")/, 'dist.toml'));
+  out.push(regexTarget('packaging/dist.toml', /(\[package\]\r?\n(?:(?!\r?\n\[)[\s\S])*?\r?\nversion = ")([^"]+)(")/, 'dist.toml'));
   out.push(regexTarget('packages/daemon/src/version.ts', /(: '\s*)(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)(';)/, 'daemon version fallback'));
   out.push(regexTarget('packages/mobile/android/app/build.gradle', /(versionName ")([^"]+)(")/, 'versionName'));
   out.push({

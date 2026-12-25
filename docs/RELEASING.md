@@ -86,7 +86,7 @@ Tester instructions (replace the tag):
 - Linux: `curl --proto '=https' --tlsv1.2 -LsSf https://github.com/frr0/tillr/releases/download/vX.Y.Z-beta.N/tillr-installer.sh | sh`
 - Android: download `tillr-X.Y.Z-beta.N.apk` from the pre-release, or enable pre-releases for the
   repo in Obtainium.
-- macOS: the same installer script works (Apple Silicon and Intel). Windows: not available yet (#178).
+- macOS: the same installer script works (Apple Silicon and Intel). Windows (x86_64): `irm https://github.com/frr0/tillr/releases/latest/download/tillr-installer.ps1 | iex` (installs to `%USERPROFILE%\.local\bin`).
 
 ## How users update
 
@@ -125,4 +125,4 @@ shell installer or npm). Plain `cargo install` is not documented: it cannot ship
   quarantine attribute and Gatekeeper blocks them: run `xattr -d com.apple.quarantine <file>` (or
   `xattr -dr com.apple.quarantine <dir>`) after extracting. The shell installer (`curl ... | sh`) is not
   affected, since curl does not set the quarantine flag.
-- Windows/MSI are out of scope here (see issue #178).
+- Windows MSI and aarch64 Windows are out of scope here (see issue #178); only the x86_64 zip and the PowerShell installer ship.

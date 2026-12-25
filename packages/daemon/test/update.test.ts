@@ -4,6 +4,8 @@ import {
   checkForUpdate,
   compareVersions,
   isNpmInstall,
+  manualUpdateHint,
+  NPM_COMMAND,
   resolveUpdaterPath,
   runUpdate,
   type Fetcher,
@@ -46,21 +48,29 @@ describe('checkForUpdate', () => {
 
 describe('resolveUpdaterPath / isNpmInstall', () => {
   const probe = (set: string[]) => ({ isExecutable: (p: string) => set.includes(p) });
-  // Windows gap (#178): updater lookup (~/.local/bin, PATH, shebang updater) is POSIX-only for now
-  it.skipIf(process.platform === 'win32')('prefers sibling, then ~/.local/bin, then PATH', () => {
+  it('prefers sibling, then ~/.local/bin, then PATH', () => {
     const all = ['/opt/x/tillr-update', '/home/u/.local/bin/tillr-update', '/usr/bin/tillr-update'];
-    expect(resolveUpdaterPath('/opt/x/tillr-daemon', '/home/u', '/usr/bin', probe(all))).toBe('/opt/x/tillr-update');
-    expect(resolveUpdaterPath('/opt/x/tillr-daemon', '/home/u', '/usr/bin', probe(all.slice(1)))).toBe('/home/u/.local/bin/tillr-update');
-    expect(resolveUpdaterPath('/opt/x/tillr-daemon', '/home/u', '/bin:/usr/bin', probe(all.slice(2)))).toBe('/usr/bin/tillr-update');
-    expect(resolveUpdaterPath('/opt/x/tillr-daemon', '/home/u', '/usr/bin', probe([]))).toBeNull();
+    const r = (set: string[], pathEnv = '/usr/bin') => resolveUpdaterPath('/opt/x/tillr-daemon', '/home/u', pathEnv, probe(set), 'linux');
+    expect(r(all)).toBe('/opt/x/tillr-update');
+    expect(r(all.slice(1))).toBe('/home/u/.local/bin/tillr-update');
+    expect(r(all.slice(2), '/bin:/usr/bin')).toBe('/usr/bin/tillr-update');
+    expect(r([])).toBeNull();
   });
   it('looks for tillr-update.exe on Windows (the dist PowerShell installer ships an .exe)', () => {
     const seen: string[] = [];
-    const probe = { isExecutable: (p: string) => (seen.push(p), false) };
-    expect(resolveUpdaterPath('C:\\\\x\\tillr-daemon.exe', 'C:\\Users\\u', 'C:\\bin', probe, 'win32')).toBeNull();
-    expect(seen.length).toBeGreaterThan(1);
-    expect(seen.every((p) => p.endsWith('tillr-update.exe'))).toBe(true);
-    expect(seen.some((p) => p.includes('.local') && p.includes('bin'))).toBe(true);
+    const rec = { isExecutable: (p: string) => (seen.push(p), false) };
+    expect(resolveUpdaterPath('C:\\x\\tillr-daemon.exe', 'C:\\Users\\u', 'C:\\bin;D:\\tools', rec, 'win32')).toBeNull();
+    expect(seen).toEqual([
+      'C:\\x\\tillr-update.exe',
+      'C:\\Users\\u\\.local\\bin\\tillr-update.exe',
+      'C:\\bin\\tillr-update.exe',
+      'D:\\tools\\tillr-update.exe',
+    ]);
+  });
+  it('shows the platform-specific installer in the manual update hint', () => {
+    expect(manualUpdateHint('/opt/x/tillr-daemon', 'linux')).toContain('tillr-installer.sh');
+    expect(manualUpdateHint('C:\\x\\tillr-daemon.exe', 'win32')).toContain('tillr-installer.ps1');
+    expect(manualUpdateHint('/usr/lib/node_modules/tillr/bin', 'win32')).toContain(NPM_COMMAND);
   });
   it('detects npm installs', () => {
     expect(isNpmInstall('/usr/lib/node_modules/tillr/node_modules/.bin/tillr-daemon')).toBe(true);
