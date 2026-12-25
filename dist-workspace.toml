@@ -13,10 +13,9 @@ installers = ["shell", "powershell", "npm", "homebrew"]
 targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc"]
 # Homebrew formula is pushed to this tap (needs the HOMEBREW_TAP_TOKEN secret).
 tap = "frr0/homebrew-tillr"
-# Publish the Homebrew formula (needs the HOMEBREW_TAP_TOKEN secret, see docs/RELEASING.md).
-# dist skips it for prerelease tags. npm publishing is paused until the npm account and
-# the NPM_TOKEN secret exist: add "npm" back here to re-enable it.
-publish-jobs = ["homebrew"]
+# Publish the npm package and the Homebrew formula (need the NPM_TOKEN and
+# HOMEBREW_TAP_TOKEN secrets, see docs/RELEASING.md). dist skips both for prerelease tags.
+publish-jobs = ["npm", "homebrew"]
 # Custom jobs building the signed release APK and the macOS app bundles
 global-artifacts-jobs = ["./build-apk", "./build-macos-app"]
 # Extra steps run before `dist build` (Node toolchain for the daemon)

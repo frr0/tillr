@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 import { parseArgs, resolveExecStart, runCli } from '../src/cli.js';
@@ -36,7 +37,8 @@ describe('runCli', () => {
     const t = mk();
     expect(await runCli(['version'], t.deps)).toBe(0);
     expect(t.out).toEqual([`tillr-daemon ${DAEMON_VERSION}`]);
-    expect(DAEMON_VERSION).toBe('0.1.0');
+    const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+    expect(DAEMON_VERSION).toBe(pkg.version);
   });
   it('exits 2 with usage on unknown command', async () => {
     const t = mk();
