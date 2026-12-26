@@ -1,3 +1,4 @@
+import type { ReactElement } from 'react';
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ExtensionsCatalog } from '@tillr/shared';
@@ -28,6 +29,12 @@ function catalog(skillOn: boolean): ExtensionsCatalog {
 
 afterEach(() => vi.unstubAllGlobals());
 
+/** The initial tab is All: these tests exercise an engine tab. */
+function renderClaude(ui: ReactElement) {
+  render(ui);
+  fireEvent.click(screen.getByRole('tab', { name: 'Claude Code' }));
+}
+
 describe('ExtensionsSettingsCard', () => {
   it('lists catalog items, toggles a skill and refetches', async () => {
     let on = true;
@@ -47,7 +54,7 @@ describe('ExtensionsSettingsCard', () => {
         return new Response('{}', { status: 404 });
       }),
     );
-    render(<ExtensionsSettingsCard config={CONFIG} onCountChange={onCount} />);
+    renderClaude(<ExtensionsSettingsCard config={CONFIG} onCountChange={onCount} />);
     expect(await screen.findByText('obsidian')).toBeInTheDocument();
     expect(screen.getByText('Replaced by tillr-managed MCPs')).toBeInTheDocument();
     expect(screen.queryByRole('switch', { name: /old-native/ })).not.toBeInTheDocument();
@@ -66,12 +73,12 @@ describe('ExtensionsSettingsCard', () => {
           : new Response('{}', { status: 404 }),
       ),
     );
-    render(<ExtensionsSettingsCard config={CONFIG} />);
+    renderClaude(<ExtensionsSettingsCard config={CONFIG} />);
     expect(await screen.findByText(/No tillr-managed servers/)).toBeInTheDocument();
-    expect(screen.queryByLabelText('Engine')).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Claude Code' })).toHaveAttribute('aria-selected', 'true');
   });
 
-  it('shows non-404 catalog errors without hiding the engine selector', async () => {
+  it('shows non-404 catalog errors without hiding the tabs', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) =>
@@ -80,9 +87,9 @@ describe('ExtensionsSettingsCard', () => {
           : new Response('{}', { status: 200 }),
       ),
     );
-    render(<ExtensionsSettingsCard config={CONFIG} />);
+    renderClaude(<ExtensionsSettingsCard config={CONFIG} />);
     expect(await screen.findByRole('alert')).toBeInTheDocument();
-    expect(screen.getByLabelText('Engine')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Claude Code' })).toBeInTheDocument();
   });
 
   it('shows description alongside origin', async () => {
@@ -96,7 +103,7 @@ describe('ExtensionsSettingsCard', () => {
           : new Response('{}', { status: 200 }),
       ),
     );
-    render(<ExtensionsSettingsCard config={CONFIG} />);
+    renderClaude(<ExtensionsSettingsCard config={CONFIG} />);
     expect(await screen.findByText('Plans work')).toBeInTheDocument();
     expect(screen.getByText('~/.claude/skills')).toBeInTheDocument();
   });
@@ -131,11 +138,11 @@ describe('ExtensionsSettingsCard', () => {
         return new Response('{}', { status: 200 });
       }),
     );
-    render(<ExtensionsSettingsCard config={CONFIG} />);
+    renderClaude(<ExtensionsSettingsCard config={CONFIG} />);
     fireEvent.click(await screen.findByRole('switch', { name: 'Disable team-lead' }));
     await waitFor(() => expect(toggles).toHaveLength(1));
     expect(toggles[0]).toMatchObject({ agent: 'claude' });
-    fireEvent.change(screen.getByLabelText('Engine'), { target: { value: 'agy' } });
+    fireEvent.click(screen.getByRole('tab', { name: 'Antigravity' }));
     expect(screen.queryByText('team-lead')).not.toBeInTheDocument();
     expect(await screen.findByText('gskill')).toBeInTheDocument();
     await waitFor(() => expect(resolveClaude).toBeDefined());
@@ -161,7 +168,7 @@ describe('ExtensionsSettingsCard', () => {
         return new Response('{}', { status: 200 });
       }),
     );
-    render(<ExtensionsSettingsCard config={CONFIG} />);
+    renderClaude(<ExtensionsSettingsCard config={CONFIG} />);
     fireEvent.click(await screen.findByRole('switch', { name: 'Disable team-lead' }));
     await waitFor(() => expect(screen.getByRole('switch', { name: 'Disable team-lead' })).toBeDisabled());
     release!();

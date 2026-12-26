@@ -88,7 +88,9 @@ function draftFromEntry(e: McpEntry): Draft {
   };
 }
 
-function serverFromDraft(d: Draft): ManagedMcpServer {
+/** `enabled` comes from the stored entry, so editing never re-enables a disabled server. */
+function serverFromDraft(d: Draft, enabled: boolean | undefined): ManagedMcpServer {
+  const state = enabled === false ? { enabled: false } : {};
   if (d.type === 'http') {
     const headers = fromPairs(d.headers);
     return {
@@ -96,6 +98,7 @@ function serverFromDraft(d: Draft): ManagedMcpServer {
       url: d.url.trim(),
       ...(headers ? { headers } : {}),
       ...(d.autoAllow ? { autoAllow: true } : {}),
+      ...state,
     };
   }
   const args = d.args.filter((a) => a.trim() !== '');
@@ -106,6 +109,7 @@ function serverFromDraft(d: Draft): ManagedMcpServer {
     ...(args.length > 0 ? { args } : {}),
     ...(env ? { env } : {}),
     ...(d.autoAllow ? { autoAllow: true } : {}),
+    ...state,
   };
 }
 
@@ -242,7 +246,10 @@ export function McpServersSettingsCard({ config, cfg, target, onSaved, onClose }
       setFormError(`A server with ID "${id}" already exists in this scope.`);
       return;
     }
-    void persist(applyUpsert(cfg, draft.original, dest, serverFromDraft(draft)));
+    const stored = draft.original
+      ? entriesForScope(cfg, draft.original.scope).find((e) => e.id === draft.original?.id)?.server
+      : undefined;
+    void persist(applyUpsert(cfg, draft.original, dest, serverFromDraft(draft, stored?.enabled)));
   };
 
   const handleDelete = () => {
