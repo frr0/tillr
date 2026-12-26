@@ -12549,7 +12549,7 @@ fn ext_transport_control(ui: &mut Ui, http: &mut bool) {
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                let width = (ui.available_width() - 2.0) * 0.5;
+                let width = ((ui.available_width() - 2.0) * 0.5).max(0.0);
                 for (label, value) in [("stdio", false), ("http", true)] {
                     let selected = *http == value;
                     let (rect, resp) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click());
@@ -12662,21 +12662,29 @@ fn draw_ext_draft_form(ui: &mut Ui, app: &mut TillrApp, action: &mut Option<ExtA
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let label = "Allow all tools without prompting";
                     let on = d.auto_allow;
-                    let resp = draw_toggle_switch(ui, on, "");
+                    let resp =
+                        draw_toggle_switch(ui, on, "Skip approval for every tool of this server");
                     resp.widget_info(|| {
                         egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, label)
                     });
-                    if resp.clicked() {
+                    let label_resp = ui
+                        .with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(label).size(11.0).color(theme::TEXT_BODY),
+                                )
+                                .wrap()
+                                .selectable(false)
+                                .sense(Sense::click()),
+                            )
+                        })
+                        .inner;
+                    if label_resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if resp.clicked() || label_resp.clicked() {
                         d.auto_allow = !on;
                     }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(label).size(11.0).color(theme::TEXT_BODY),
-                            )
-                            .wrap(),
-                        );
-                    });
                 });
             });
             if let Some(ref e) = d.error {
