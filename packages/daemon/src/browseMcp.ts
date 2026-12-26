@@ -323,7 +323,7 @@ const DEFAULT_REGISTRY: Record<string, string | undefined> = {
 const COMMANDS: Record<string, string> = { npm: 'npx', pypi: 'uvx', oci: 'docker' };
 const OCI_PART = '[a-z0-9]+(?:(?:\\.|__|_|-+)[a-z0-9]+)*';
 const OCI_IMAGE = new RegExp(
-  `^(?:([a-z0-9]+(?:[.-][a-z0-9]+)*(?::\\d+)?)/)?${OCI_PART}(?:/${OCI_PART})*` +
+  `^(?:[a-z0-9]+(?:[.-][a-z0-9]+)*(?::\\d+)?/)?${OCI_PART}(?:/${OCI_PART})*` +
     '(?::([A-Za-z0-9_][A-Za-z0-9_.-]{0,127}))?(@sha256:[0-9a-f]{64})?$',
 );
 
@@ -347,7 +347,10 @@ function packageSpec(type: string, pkg: Json): string {
   }
   const m = OCI_IMAGE.exec(id);
   if (!m) throw invalid;
-  const [, first, tag, digest] = m;
+  const [, tag, digest] = m;
+  // Docker treats the first `/`-segment as the registry host when it contains `.` or `:` or equals `localhost`.
+  const slash = id.indexOf('/');
+  const first = slash > 0 ? id.slice(0, slash) : undefined;
   if (first && (first.includes('.') || first.includes(':') || first === 'localhost')) {
     let host: string;
     try {
