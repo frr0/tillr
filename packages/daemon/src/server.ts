@@ -1126,6 +1126,9 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     ) {
       return reply.code(400).send({ error: 'Invalid billingMode (native agent only: api-key | local)' });
     }
+    if (body.requireApprovals !== undefined && typeof body.requireApprovals !== 'boolean') {
+      return reply.code(400).send({ error: 'Invalid requireApprovals' });
+    }
     if (body.handoffFromSessionId !== undefined && typeof body.handoffFromSessionId !== 'string') {
       return reply.code(400).send({ error: 'Invalid handoffFromSessionId' });
     }

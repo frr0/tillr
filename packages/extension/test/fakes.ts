@@ -1,0 +1,76 @@
+import { vi } from 'vitest';
+import type { SequencedEvent, StreamEventPayload } from '@tillr/shared';
+
+export function fakeChrome(initial: Record<string, unknown> = {}) {
+  const data: Record<string, unknown> = { ...initial };
+  const chrome = {
+    storage: {
+      local: {
+        get: vi.fn(async (key: string) => (key in data ? { [key]: data[key] } : {})),
+        set: vi.fn(async (items: Record<string, unknown>) => void Object.assign(data, items)),
+        remove: vi.fn(async (keys: string | string[]) => {
+          for (const k of [keys].flat()) delete data[k];
+        }),
+      },
+      sync: { set: vi.fn(), get: vi.fn() },
+    },
+    permissions: { request: vi.fn(async () => true), remove: vi.fn(async () => true) },
+  };
+  vi.stubGlobal('chrome', chrome);
+  return { chrome, data };
+}
+
+export const seq = (n: number, event: StreamEventPayload): SequencedEvent => ({ seq: n, timestamp: '', event });
+
+export class FakeSocket {
+  onopen: (() => void) | null = null;
+  onmessage: ((e: { data: string }) => void) | null = null;
+  onclose: ((e: { code: number }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  constructor(public url: string) {}
+  emit(n: number, event: StreamEventPayload) {
+    this.onmessage?.({ data: JSON.stringify(seq(n, event)) });
+  }
+  close() {}
+}
+
+/** A daemon behind fetch and WebSocket: records requests and hands out sessions and tickets. */
+export function fakeDaemon() {
+  const requests: { method: string; path: string; body?: any }[] = [];
+  const sockets: FakeSocket[] = [];
+  const state = { sessions: 0, tickets: 0, health: 200, resumeFromSeq: 0, status: 'idle', history: [] as unknown[],
+    projects: [] as { name: string; path: string }[], conversations: [] as unknown[],
+    /** Responses for these paths wait for the promise. */
+    hold: {} as Record<string, Promise<void>> };
+  const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  const fetchImpl = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const url = new URL(String(input));
+    const method = init.method ?? 'GET';
+    const body = init.body ? JSON.parse(String(init.body)) : undefined;
+    requests.push({ method, path: url.pathname, body });
+    await state.hold[url.pathname];
+    if (url.pathname === '/api/health') {
+      return reply(state.health === 200 ? { ok: true, generalDir: '/general' } : { error: 'Unauthorized' }, state.health);
+    }
+    if (url.pathname === '/api/auth/ticket') return reply({ ticket: `t${++state.tickets}`, expiresInMs: 1 });
+    if (url.pathname === '/api/sessions') {
+      return reply({
+        sessionId: `s${++state.sessions}`, agent: body.agent, cwd: body.cwd, status: state.status,
+        latestSeq: state.resumeFromSeq, resumeFromSeq: state.resumeFromSeq,
+      });
+    }
+    if (url.pathname === '/api/projects') return reply(state.projects);
+    if (url.pathname === '/api/conversations') return reply(state.conversations);
+    if (url.pathname === '/api/native/config') return reply({ billingMode: 'local' });
+    if (url.pathname.endsWith('/events')) return reply({ events: [] });
+    if (url.pathname === '/api/models') return reply({ models: [] });
+    if (url.pathname.startsWith('/api/conversations/')) return reply(state.history);
+    return reply({ ok: true });
+  }) as unknown as typeof fetch;
+  const wsFactory = (url: string) => {
+    const socket = new FakeSocket(url);
+    sockets.push(socket);
+    return socket as unknown as WebSocket;
+  };
+  return { requests, sockets, state, options: { fetchImpl, wsFactory, reconnectDelayMs: 1 } };
+}

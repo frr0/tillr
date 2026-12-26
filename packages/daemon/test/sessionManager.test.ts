@@ -948,4 +948,88 @@ describe('SessionManager', () => {
       sm.shutdownAll();
     });
   });
+
+  describe('requireApprovals', () => {
+    const make = () => {
+      const adapter = new FakeAdapter();
+      const sm = new SessionManager(
+        { claude: adapter, native: adapter, agy: adapter, opencode: adapter, codex: adapter, copilot: adapter, kimi: adapter },
+        { permissions: { preset: 'bypass' } },
+      );
+      return { adapter, sm };
+    };
+    const lastSpawn = (adapter: FakeAdapter) => adapter.spawnCalls[adapter.spawnCalls.length - 1];
+
+    it('turns a bypass preset or permission mode into standard', async () => {
+      const { adapter, sm } = make();
+      for (const agent of ['claude', 'native'] as const) {
+        for (const permissionMode of [undefined, 'bypassPermissions'] as const) {
+          const s = await sm.createSession({ agent, cwd: tmpDir, permissionMode, requireApprovals: true });
+          sm.sendMessage(s.sessionId, 'hi');
+          expect(lastSpawn(adapter).permissionPolicy?.preset).toBe('standard');
+          expect(lastSpawn(adapter).permissionMode).toBeUndefined();
+        }
+      }
+      sm.shutdownAll();
+    });
+
+    it('forces plan mode on agents that cannot ask for approval', async () => {
+      const { adapter, sm } = make();
+      for (const agent of ['agy', 'codex', 'opencode', 'copilot', 'kimi'] as const) {
+        const s = await sm.createSession({ agent, cwd: tmpDir, permissionMode: 'bypassPermissions', requireApprovals: true });
+        sm.sendMessage(s.sessionId, 'hi');
+        expect(lastSpawn(adapter).permissionMode).toBe('plan');
+        expect(lastSpawn(adapter).permissionPolicy?.preset).toBe('standard');
+      }
+      sm.shutdownAll();
+    });
+
+    it('applies to an idle session on reattach and stays sticky', async () => {
+      const { adapter, sm } = make();
+      const s = await sm.createSession({ agent: 'claude', cwd: tmpDir, conversationId: 'conv-1' });
+      sm.sendMessage(s.sessionId, 'hi');
+      const first = adapter.lastProcess!;
+      expect(lastSpawn(adapter).permissionMode).toBe('bypassPermissions');
+      first.emit({ type: 'turn_complete' });
+      const again = await sm.createSession({ agent: 'claude', cwd: tmpDir, conversationId: 'conv-1', requireApprovals: true });
+      expect(again.sessionId).toBe(s.sessionId);
+      expect(first.killed).toBe(true);
+      await sm.createSession({ agent: 'claude', cwd: tmpDir, conversationId: 'conv-1' });
+      sm.sendMessage(s.sessionId, 'again');
+      expect(lastSpawn(adapter).permissionMode).toBeUndefined();
+      expect(lastSpawn(adapter).permissionPolicy?.preset).toBe('standard');
+      sm.shutdownAll();
+    });
+
+    it('never gives a new message to an unrestricted process of a running turn', async () => {
+      const { adapter, sm } = make();
+      const s = await sm.createSession({ agent: 'claude', cwd: tmpDir, conversationId: 'conv-2' });
+      sm.sendMessage(s.sessionId, 'hi');
+      const first = adapter.lastProcess!;
+      await sm.createSession({ agent: 'claude', cwd: tmpDir, conversationId: 'conv-2', requireApprovals: true });
+      expect(first.killed).toBe(false);
+      expect(() => sm.sendMessage(s.sessionId, 'now')).toThrow(SessionBusyError);
+      sm.enqueueMessage(s.sessionId, 'queued');
+      first.emit({ type: 'turn_complete' });
+      expect(first.killed).toBe(true);
+      expect(first.sentMessages).toEqual(['hi']);
+      expect(adapter.lastProcess!.sentMessages).toEqual(['queued']);
+      expect(lastSpawn(adapter).permissionPolicy?.preset).toBe('standard');
+      sm.shutdownAll();
+    });
+
+    it('is inherited by handoffs and delegated children', async () => {
+      const { adapter, sm } = make();
+      const s = await sm.createSession({ agent: 'claude', cwd: tmpDir, requireApprovals: true });
+      expect(sm.getHandoffInfo(s.sessionId).requireApprovals).toBe(true);
+      expect(sm.getSessionPermissions(s.sessionId, 'codex')).toMatchObject({
+        permissionMode: 'plan', permissionPolicy: { preset: 'standard' },
+      });
+      expect(sm.getSessionPermissions(s.sessionId, 'claude')?.permissionPolicy.preset).toBe('standard');
+      const next = await sm.createSession({ agent: 'agy', cwd: tmpDir, handoffFromSessionId: s.sessionId });
+      sm.sendMessage(next.sessionId, 'continue');
+      expect(lastSpawn(adapter).permissionMode).toBe('plan');
+      sm.shutdownAll();
+    });
+  });
 });

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { AuthTicketPurpose } from '@tillr/shared';
+import { CHROME_EXTENSION_ID, type AuthTicketPurpose } from '@tillr/shared';
 
 export function verifyBearerToken(expected: string, headerOrToken: unknown): boolean {
   if (!expected || typeof headerOrToken !== 'string' || !headerOrToken) return false;
@@ -24,6 +24,10 @@ export function isAllowedOrigin(origin: string | undefined): boolean {
     return false;
   }
   if (parsed.protocol === 'capacitor:' && parsed.hostname === 'localhost') {
+    return true;
+  }
+  // `URL.origin` is "null" for this scheme, so the parts are compared instead.
+  if (parsed.protocol === 'chrome-extension:' && parsed.hostname === CHROME_EXTENSION_ID && !parsed.port) {
     return true;
   }
   if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && LOCAL_HOSTS.has(parsed.hostname)) {
