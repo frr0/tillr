@@ -83,8 +83,8 @@ const defaultRegistry = () => [
   entry('io.github.acme/remote-mcp', 'acme/remote-mcp', {
     remotes: [{
       type: 'streamable-http',
-      url: 'https://mcp.acme.dev/{project}/mcp?key={query_token}',
-      variables: { project: { isRequired: true }, query_token: { isSecret: true, isRequired: true } },
+      url: 'https://mcp.acme.dev/{project}/mcp?region={region}',
+      variables: { project: { isRequired: true }, region: { isRequired: true } },
       headers: [
         { name: 'Authorization', value: 'Bearer {api_key}', variables: { api_key: { isSecret: true } }, isRequired: true },
         { name: 'X-Optional' },
@@ -128,8 +128,8 @@ let config: ManagedMcpConfig;
 let saved: [string, ManagedMcpServer][];
 let browser: McpBrowser;
 
-const make = (deadlineMs?: number) =>
-  new McpBrowser({ fetcher: fetcherFor(world), now: () => clock, servers: () => config, deadlineMs });
+const make = (deadlineMs?: number, maxMatches?: number) =>
+  new McpBrowser({ fetcher: fetcherFor(world), now: () => clock, servers: () => config, deadlineMs, maxMatches });
 
 beforeEach(() => {
   world = { registry: defaultRegistry(), requests: [] };
@@ -234,9 +234,9 @@ describe('preview', () => {
       'docker run -i --rm -e TOKEN -e DB ghcr.io/acme/oci-mcp:1.2.3 serve',
     ]);
     const remote = await preview('acme/remote-mcp');
-    expect(remote.commands).toEqual(['https://mcp.acme.dev/{project}/mcp?key={query_token}']);
+    expect(remote.commands).toEqual(['https://mcp.acme.dev/{project}/mcp?region={region}']);
     expect(remote.variables.map((v) => [v.name, v.required, v.editable])).toEqual([
-      ['project', true, true], ['query_token', true, true], ['api_key', true, true], ['X-Optional', false, true],
+      ['project', true, true], ['region', true, true], ['api_key', true, true], ['X-Optional', false, true],
       ['X-Client', undefined, false],
     ]);
     expect(remote.warnings.join()).toMatch(/sent to mcp\.acme\.dev/);
@@ -261,17 +261,36 @@ describe('preview', () => {
     ['positional runtime', arg({ type: 'positional', value: '-c' }), /does not allow/],
     ['PATH', env('PATH'), /changes how/],
     ['NODE_OPTIONS', env('NODE_OPTIONS'), /changes how/],
+    ['OPENSSL_CONF', env('OPENSSL_CONF'), /changes how/],
+    ['OPENSSL_ENGINES', env('OPENSSL_ENGINES'), /changes how/],
+    ['OPENSSL_MODULES', env('OPENSSL_MODULES'), /changes how/],
     ['npm_config', env('npm_config_registry'), /changes how/],
     ['LD_PRELOAD', env('LD_PRELOAD'), /changes how/],
+    ['private oci localhost', { packages: [stdio('oci', 'localhost:5000/org/img:1.0.0')] }, /private or local registry/],
+    ['private oci loopback', { packages: [stdio('oci', '127.0.0.1:5000/org/img:1.0.0')] }, /private or local registry/],
+    ['private oci .local', { packages: [stdio('oci', 'registry.local/org/img:1.0.0')] }, /private or local registry/],
     ['secret argument', npm({ packageArguments: [{ type: 'named', name: '--api-key', isRequired: true }] }), /secret on the command line/],
     ['secret variable in argument', npm({ packageArguments: [{ type: 'positional', value: '{x}', variables: { x: { isSecret: true } } }] }), /secret on the command line/],
     ['http', remote('http://a.dev/mcp'), /not https/],
     ['credentials', remote('https://u:p@a.dev/mcp'), /credentials/],
     ['loopback', remote('https://127.1/mcp'), /private/],
     ['private v6', remote('https://[fd00::1]/mcp'), /private/],
+    ['multicast v6', remote('https://[ff00::1]/mcp'), /private/],
+    ['nat64 v6', remote('https://[64:ff9b::127.0.0.1]/mcp'), /private/],
     ['localhost', remote('https://localhost/mcp'), /private/],
+    ['localhost trailing dots', remote('https://localhost.../mcp'), /private/],
     ['variable host', remote('https://{h}.dev/mcp', { variables: { h: {} } }), /choose the host/],
     ['secret in path', remote('https://a.dev/{token}/mcp', { variables: { token: {} } }), /secret in the address/],
+    ['secret in query', remote('https://a.dev/mcp?key={query_token}', { variables: { query_token: { isSecret: true } } }), /secret in the address/],
+    [
+      'url path var reused in secret header',
+      remote('https://a.dev/{x}/mcp', {
+        variables: { x: {} },
+        headers: [{ name: 'Authorization', value: 'Bearer {x}', isSecret: true }],
+      }),
+      /secret in the address/,
+    ],
+    ['invalid default in url', remote('https://a.dev/{project}/mcp', { variables: { project: { default: '..' } } }), /invalid default/],
     ['host header', remote('https://a.dev/mcp', { headers: [{ name: 'Host', value: 'x' }] }), /Unsupported header/],
     ['undeclared variable', remote('https://a.dev/{x}'), /undeclared/],
     ['control characters', npm({ packageArguments: [{ type: 'positional', value: 'a\nb' }] }), /shown safely/],
@@ -320,14 +339,152 @@ describe('install', () => {
 
   it('encodes URL variables and omits unfilled headers', async () => {
     const { previewId } = await preview('acme/remote-mcp');
-    const values = { project: 'a/b@evil.dev?x#', query_token: 't&u', api_key: SECRET };
+    const values = { project: 'a/b@evil.dev?x#', region: 'us&east', api_key: SECRET };
     expect(() => browser.install({ previewId, confirm: true, values: { ...values, project: '..' } }, save)).toThrow(/Invalid value/);
     browser.install({ previewId, confirm: true, values }, save);
     expect(saved[0]![1]).toEqual({
       type: 'http',
-      url: 'https://mcp.acme.dev/a%2Fb%40evil.dev%3Fx%23/mcp?key=t%26u',
+      url: 'https://mcp.acme.dev/a%2Fb%40evil.dev%3Fx%23/mcp?region=us%26east',
       headers: { Authorization: `Bearer ${SECRET}`, 'X-Client': 'tillr-client' },
     });
+  });
+
+  it('omits bare -e flags for blank or omitted optional OCI env vars and preserves metadata', async () => {
+    world.registry = [
+      entry('io.github.acme/oci-mcp', 'acme/oci-mcp', {
+        packages: [{
+          registryType: 'oci',
+          identifier: 'ghcr.io/acme/oci-mcp:1.2.3',
+          transport: { type: 'stdio' },
+          environmentVariables: [{ name: 'OPT_ENV' }],
+          runtimeArguments: [
+            { type: 'named', name: '-e', value: 'REQ_KEY', isSecret: true, isRequired: true, description: 'Secret key' },
+            { type: 'named', name: '-e', value: 'MODE', default: 'fast', choices: ['fast', 'slow'] },
+            { type: 'named', name: '-e', value: 'BARE_OPT' },
+          ],
+          packageArguments: [{ type: 'positional', value: 'serve' }],
+        }],
+      }),
+    ];
+    browser = make();
+    const p = await preview('acme/oci-mcp');
+    expect(p.commands).toEqual(['docker run -i --rm -e REQ_KEY -e MODE ghcr.io/acme/oci-mcp:1.2.3 serve']);
+    expect(p.variables).toContainEqual(expect.objectContaining({ name: 'REQ_KEY', secret: true, required: true, description: 'Secret key' }));
+    expect(p.variables).toContainEqual(expect.objectContaining({ name: 'MODE', default: 'fast', choices: ['fast', 'slow'], required: false }));
+
+    browser.install({ previewId: p.previewId, confirm: true, values: { REQ_KEY: SECRET, OPT_ENV: '', BARE_OPT: '' } }, save);
+    expect(saved[0]![1]).toEqual({
+      type: 'stdio',
+      command: 'docker',
+      args: ['run', '-i', '--rm', '-e', 'REQ_KEY', '-e', 'MODE', 'ghcr.io/acme/oci-mcp:1.2.3', 'serve'],
+      env: { REQ_KEY: SECRET, MODE: 'fast' },
+    });
+
+    saved = [];
+    const p2 = await preview('acme/oci-mcp');
+    browser.install({ previewId: p2.previewId, confirm: true, values: { REQ_KEY: SECRET, OPT_ENV: 'on' } }, save);
+    expect(saved[0]![1]).toEqual({
+      type: 'stdio',
+      command: 'docker',
+      args: ['run', '-i', '--rm', '-e', 'OPT_ENV', '-e', 'REQ_KEY', '-e', 'MODE', 'ghcr.io/acme/oci-mcp:1.2.3', 'serve'],
+      env: { OPT_ENV: 'on', REQ_KEY: SECRET, MODE: 'fast' },
+    });
+  });
+
+  it('prioritizes preview lookups ahead of queued search lookups and evicts LRU matches', async () => {
+    const names = Array.from({ length: 15 }, (_, i) => `o${String(i).padStart(2, '0')}/r${String(i).padStart(2, '0')}`);
+    const bigReadme = `# Awesome\n## Server Implementations\n### Cat\n${names.map((r) => bullet(r)).join('\n')}\n`;
+    const started: string[] = [];
+    const releases = new Map<string, () => void>();
+    const queuedFetcher: BrowseFetcher = async (href) => {
+      const url = new URL(href);
+      if (url.hostname === 'raw.githubusercontent.com') return new Response(bigReadme);
+      const search = url.searchParams.get('search')!;
+      started.push(search);
+      await new Promise<void>((resolve) => releases.set(search, resolve));
+      const servers = names
+        .map((n) => entry(`io.github.${n}`, n, npm()))
+        .filter((s) => s.server.name.toLowerCase().includes(search.toLowerCase()));
+      return Response.json({ servers, metadata: {} });
+    };
+    const b = new McpBrowser({ fetcher: queuedFetcher, now: () => clock, servers: () => config, deadlineMs: 5000 });
+    const idBrowser = new McpBrowser({ fetcher: async () => new Response(bigReadme), now: () => clock, servers: () => config, deadlineMs: 0 });
+    const r14Id = (await idBrowser.search('r14', 0, 1)).items[0]!.id;
+
+    // Fill all 10 concurrency slots with o00..o09.
+    const firstBatch = b.search('', 0, 10);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(started).toHaveLength(10);
+    // Queue search lookups for o10..o13.
+    const secondBatch = b.search('', 10, 4);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(started).toHaveLength(10);
+    // Preview o14; it should jump ahead of queued o10..o13 once a slot opens.
+    const previewPromise = b.preview(r14Id);
+    await new Promise((r) => setTimeout(r, 15));
+    releases.get(started[0]!)!();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(started[10]).toBe('io.github.o14/');
+
+    // Drain all remaining in-flight and queued requests cleanly.
+    const drain = setInterval(() => {
+      for (const [k, fn] of releases) {
+        fn();
+        releases.delete(k);
+      }
+    }, 5);
+    await Promise.all([firstBatch, secondBatch, previewPromise]);
+    clearInterval(drain);
+
+    // LRU cap via maxMatches.
+    browser = make(undefined, 2);
+    await browser.search('npm-mcp', 0, 1);
+    await browser.search('py-mcp', 0, 1);
+    expect(lookups()).toBe(2);
+    await browser.search('npm-mcp', 0, 1);
+    expect(lookups()).toBe(2);
+    await browser.search('oci-mcp', 0, 1);
+    expect(lookups()).toBe(3);
+    // py-mcp was least recently used and evicted; npm-mcp stays cached.
+    await browser.search('npm-mcp', 0, 1);
+    expect(lookups()).toBe(3);
+    await browser.search('py-mcp', 0, 1);
+    expect(lookups()).toBe(4);
+  });
+
+  it('stops enqueueing remaining search lookups once deadlineMs elapses', async () => {
+    const names = Array.from({ length: 15 }, (_, i) => `d${String(i).padStart(2, '0')}/s${String(i).padStart(2, '0')}`);
+    const bigReadme = `# Awesome\n## Server Implementations\n### Cat\n${names.map((r) => bullet(r)).join('\n')}\n`;
+    const started: string[] = [];
+    let releaseAll!: () => void;
+    const gate = new Promise<void>((resolve) => (releaseAll = resolve));
+    const slowFetcher: BrowseFetcher = async (href) => {
+      const url = new URL(href);
+      if (url.hostname === 'raw.githubusercontent.com') return new Response(bigReadme);
+      started.push(url.searchParams.get('search')!);
+      await gate;
+      return Response.json({ servers: [], metadata: {} });
+    };
+    const b = new McpBrowser({ fetcher: slowFetcher, now: () => clock, servers: () => config, deadlineMs: 25 });
+    await b.search('', 0, 15);
+    expect(started).toHaveLength(10);
+    releaseAll();
+    await new Promise((r) => setTimeout(r, 25));
+    expect(started.some((s) => /d1[0-4]|s1[0-4]/.test(s))).toBe(false);
+  });
+
+  it('does not mark reserved or empty derived ids as installable in search', async () => {
+    world.registry = [
+      entry('io.github.acme/tillr', 'acme/npm-mcp', npm()),
+      entry('io.github.acme/helm', 'acme/py-mcp', npm()),
+      entry('io.github.acme/---', 'acme/oci-mcp', npm()),
+    ];
+    browser = make();
+    const res = await browser.search('', 0, 10);
+    const byRepo = new Map(res.items.map((i) => [i.repo, i]));
+    expect(byRepo.get('acme/npm-mcp')!.installable).toBe(false);
+    expect(byRepo.get('acme/py-mcp')!.installable).toBe(false);
+    expect(byRepo.get('acme/oci-mcp')!.installable).toBe(false);
   });
 
   it('expires previews and re-checks the conflict', async () => {

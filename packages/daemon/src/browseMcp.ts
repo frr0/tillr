@@ -22,6 +22,8 @@ const MAX_NAMESPACE_PAGES = 3;
 const MAX_ITEMS = 50;
 const MAX_TEXT = 2000;
 const MAX_VALUE = 4096;
+const MAX_MATCHES = 2000;
+const RESERVED_IDS = new Set(['tillr', 'helm']);
 
 interface RepoRef {
   owner: string;
@@ -206,6 +208,8 @@ interface Plan {
   command?: string;
   /** Arguments before the package arguments, fixed. */
   prefix: string[];
+  /** OCI image reference; resolved `-e NAME` flags are inserted immediately before it. */
+  image?: string;
   args: Arg[];
   url?: Part[];
   env: [string, Part[]][];
@@ -226,6 +230,7 @@ const DENIED_ENV = new RegExp(
     '|PATH|PATHEXT|HOME|SHELL|ENV|BASH_ENV|ZDOTDIR|SHELLOPTS|BASHOPTS|IFS|PS4|CDPATH|COMSPEC|SYSTEMROOT|WINDIR' +
     '|USERPROFILE|APPDATA|LOCALAPPDATA|TMPDIR|TEMP|TMP|JAVA_TOOL_OPTIONS|GIT_SSH|GIT_SSH_COMMAND|GIT_EXEC_PATH|GIT_ASKPASS' +
     '|NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|NODE_TLS_REJECT_UNAUTHORIZED|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE' +
+    '|OPENSSL_CONF|OPENSSL_ENGINES|OPENSSL_MODULES' +
     '|HTTPS?_PROXY|ALL_PROXY|NO_PROXY)$',
   'i',
 );
@@ -318,7 +323,7 @@ const DEFAULT_REGISTRY: Record<string, string | undefined> = {
 const COMMANDS: Record<string, string> = { npm: 'npx', pypi: 'uvx', oci: 'docker' };
 const OCI_PART = '[a-z0-9]+(?:(?:\\.|__|_|-+)[a-z0-9]+)*';
 const OCI_IMAGE = new RegExp(
-  `^(?:[a-z0-9]+(?:[.-][a-z0-9]+)*(?::\\d+)?/)?${OCI_PART}(?:/${OCI_PART})*` +
+  `^(?:([a-z0-9]+(?:[.-][a-z0-9]+)*(?::\\d+)?)/)?${OCI_PART}(?:/${OCI_PART})*` +
     '(?::([A-Za-z0-9_][A-Za-z0-9_.-]{0,127}))?(@sha256:[0-9a-f]{64})?$',
 );
 
@@ -342,7 +347,16 @@ function packageSpec(type: string, pkg: Json): string {
   }
   const m = OCI_IMAGE.exec(id);
   if (!m) throw invalid;
-  const [, tag, digest] = m;
+  const [, first, tag, digest] = m;
+  if (first && (first.includes('.') || first.includes(':') || first === 'localhost')) {
+    let host: string;
+    try {
+      host = new URL(`https://${first}`).hostname;
+    } catch {
+      throw invalid;
+    }
+    if (isPrivateHost(host)) throw new Blocked('Its oci image comes from a private or local registry');
+  }
   if (!digest && !/^v?\d+\.\d+\.\d+([._-][A-Za-z0-9._-]+)?$/.test(tag ?? '')) throw unpinned;
   return id;
 }
@@ -371,17 +385,22 @@ function packagePlan(type: string, pkg: Json): Plan {
       const [, name, value] = /^([^=]*)(?:=(.*))?$/s.exec(arg.value) ?? [];
       // `-e NAME=value` becomes `-e NAME` with the value in the environment, where it stays masked.
       if (value !== undefined) addEnv(plan, name!, { ...arg, value });
-      else if (!plan.env.some(([n]) => n === name)) addEnv(plan, name ?? '', { description: arg.description });
+      else if (!plan.env.some(([n]) => n === name)) {
+        const { value: _unused, ...spec } = arg;
+        addEnv(plan, name ?? '', spec);
+      }
       continue;
     }
     throw new Blocked(`It passes an option to ${plan.command} that tillr does not allow: ${literal(word, 60)}`);
   }
-  plan.prefix =
-    type === 'npm'
-      ? ['-y', spec]
-      : type === 'pypi'
-        ? [spec]
-        : ['run', '-i', '--rm', ...plan.env.flatMap(([name]) => ['-e', name]), spec];
+  if (type === 'npm') {
+    plan.prefix = ['-y', spec];
+  } else if (type === 'pypi') {
+    plan.prefix = [spec];
+  } else {
+    plan.prefix = ['run', '-i', '--rm'];
+    plan.image = spec;
+  }
   extra.forEach((arg, i) => packageArgument(plan, arg, i));
   // Arguments are stored and listed unmasked.
   const secretArg = plan.args.some(
@@ -392,10 +411,10 @@ function packagePlan(type: string, pkg: Json): Plan {
 }
 
 function isPrivateHost(hostname: string): boolean {
-  const host = hostname.replace(/\.$/, '').toLowerCase();
+  const host = hostname.replace(/\.+$/, '').toLowerCase();
   if (host.startsWith('[')) {
-    // Loopback, unspecified and mapped IPv4 all start with `::`; fc00::/7 and fe80::/10.
-    return /^\[(::|f[cd]|fe[89a-f])/.test(host);
+    // Loopback, unspecified and mapped IPv4 all start with `::`; fc00::/7, fe80::/10, ff00::/8, 64:ff9b::/96.
+    return /^\[(::|f[cd]|fe[89a-f]|ff[0-9a-f]{2}:|0*64:0*ff9b:)/.test(host);
   }
   if (isIP(host) === 4) {
     const [a, b] = host.split('.').map(Number) as [number, number];
@@ -424,17 +443,12 @@ function remotePlan(remote: Json): Plan {
   if (isPrivateHost(url.hostname)) throw new Blocked('It connects to a private or local address');
   const variables = obj(remote.variables);
   plan.url = template(plan, raw, variables, { isRequired: true });
-  let before = '';
   for (const part of plan.url) {
-    if (typeof part !== 'string') {
-      const variable = plan.variables.get(part.ref)!;
-      if (part.def === undefined) variable.required = true;
-      // Only query values are masked when the address is listed.
-      if (variable.secret && !/\?([^#]*&)?[^=&#]*=[^&#]*$/.test(before)) {
-        throw new Blocked('It puts a secret in the address, where tillr cannot hide it');
-      }
+    if (typeof part === 'string') continue;
+    if (part.def === '.' || part.def === '..') {
+      throw new Blocked(`It has an invalid default value for ${part.ref}`);
     }
-    before += typeof part === 'string' ? part : 'x';
+    if (part.def === undefined) plan.variables.get(part.ref)!.required = true;
   }
   const headers = arr(remote.headers);
   if (headers.length > MAX_ITEMS) throw new Blocked('It declares too many headers');
@@ -445,6 +459,12 @@ function remotePlan(remote: Json): Plan {
     }
     const input = header.variables === undefined ? { ...header, variables } : header;
     plan.headers.push([name, fill(plan, input, name)]);
+  }
+  // Check after headers so variables upgraded to secret by a header are caught anywhere in the URL.
+  for (const part of plan.url) {
+    if (typeof part !== 'string' && plan.variables.get(part.ref)!.secret) {
+      throw new Blocked('It puts a secret in the address, where tillr cannot hide it');
+    }
   }
   return plan;
 }
@@ -507,7 +527,13 @@ function buildServerEntry(plan: Plan, values: ReadonlyMap<string, string>, previ
     const headers = record(plan.headers);
     return { type: 'http', url, ...(headers ? { headers } : {}) };
   }
+  const env = record(plan.env);
   const args = [...plan.prefix];
+  if (plan.image) {
+    // Emit `-e NAME` only when present in `env`; bare `-e NAME` forwards the host process env var.
+    if (env) for (const name of Object.keys(env)) args.push('-e', name);
+    args.push(plan.image);
+  }
   for (const arg of plan.args) {
     if (!arg.value) {
       args.push(...arg.head);
@@ -518,7 +544,6 @@ function buildServerEntry(plan: Plan, values: ReadonlyMap<string, string>, previ
     if (arg.head[0]?.endsWith('=')) args.push(arg.head[0] + text);
     else args.push(...arg.head, text);
   }
-  const env = record(plan.env);
   return { type: 'stdio', command: plan.command!, args, ...(env ? { env } : {}) };
 }
 
@@ -574,6 +599,8 @@ export interface McpBrowserOptions {
   now?: () => number;
   /** How long a page waits for registry lookups. */
   deadlineMs?: number;
+  /** Maximum cached registry match entries (LRU eviction). */
+  maxMatches?: number;
   /** The configured servers, read at call time. */
   servers: () => ManagedMcpConfig | undefined;
 }
@@ -582,11 +609,13 @@ export class McpBrowser {
   private readonly fetcher: BrowseFetcher;
   private readonly now: () => number;
   private readonly deadlineMs: number;
+  private readonly maxMatches: number;
   private readonly servers: McpBrowserOptions['servers'];
   private readonly catalog: CatalogCache<Catalog>;
   private readonly previews: PreviewStore<{ id: string; plan: Plan }>;
   private readonly matches = new Map<string, { match: Match | null; expires: number }>();
-  private readonly pending = new Map<string, Promise<Match | null>>();
+  private readonly pending = new Map<string, { promise: Promise<Match | null>; promote?: () => void }>();
+  private readonly highQueue: (() => void)[] = [];
   private readonly queue: (() => void)[] = [];
   private running = 0;
 
@@ -594,6 +623,7 @@ export class McpBrowser {
     this.fetcher = options.fetcher ?? ((url, init) => fetch(url, init));
     this.now = options.now ?? Date.now;
     this.deadlineMs = options.deadlineMs ?? DEADLINE_MS;
+    this.maxMatches = options.maxMatches ?? MAX_MATCHES;
     this.servers = options.servers;
     this.catalog = new CatalogCache(() => this.loadCatalog(), 'MCP server', this.now);
     this.previews = new PreviewStore(this.now);
@@ -611,45 +641,102 @@ export class McpBrowser {
   }
 
   private cached(ref: RepoRef): Match | null | undefined {
-    const hit = this.matches.get(this.key(ref));
-    return hit && hit.expires > this.now() ? hit.match : undefined;
+    const key = this.key(ref);
+    const hit = this.matches.get(key);
+    if (!hit) return undefined;
+    if (hit.expires <= this.now()) {
+      this.matches.delete(key);
+      return undefined;
+    }
+    this.matches.delete(key);
+    this.matches.set(key, hit);
+    return hit.match;
+  }
+
+  private setMatch(key: string, match: Match | null): void {
+    this.matches.delete(key);
+    this.matches.set(key, { match, expires: this.now() + LOOKUP_TTL_MS });
+    while (this.matches.size > this.maxMatches) {
+      const oldest = this.matches.keys().next().value;
+      if (oldest === undefined) break;
+      this.matches.delete(oldest);
+    }
   }
 
   /** Cached and shared by concurrent callers; failures are not cached. */
-  private lookup(ref: RepoRef): Promise<Match | null> {
+  private lookup(ref: RepoRef, high = false): Promise<Match | null> {
     const hit = this.cached(ref);
     if (hit !== undefined) return Promise.resolve(hit);
     const key = this.key(ref);
-    let promise = this.pending.get(key);
-    if (!promise) {
-      promise = this.limited(() => findServer(this.fetcher, ref))
-        .then((match) => {
-          this.matches.set(key, { match, expires: this.now() + LOOKUP_TTL_MS });
-          return match;
-        })
-        .finally(() => this.pending.delete(key));
-      this.pending.set(key, promise);
+    const existing = this.pending.get(key);
+    if (existing) {
+      if (high) existing.promote?.();
+      return existing.promise;
     }
-    return promise;
+    const entry: { promise?: Promise<Match | null>; promote?: () => void } = {};
+    entry.promise = this.limited(
+      () => findServer(this.fetcher, ref),
+      high,
+      (fn) => {
+        entry.promote = fn;
+      },
+    )
+      .then((match) => {
+        this.setMatch(key, match);
+        return match;
+      })
+      .finally(() => this.pending.delete(key));
+    this.pending.set(key, entry as { promise: Promise<Match | null>; promote?: () => void });
+    return entry.promise;
   }
 
-  private async limited<T>(run: () => Promise<T>): Promise<T> {
-    if (this.running >= CONCURRENCY) await new Promise<void>((resolve) => this.queue.push(resolve));
-    else this.running++;
+  private async limited<T>(
+    run: () => Promise<T>,
+    high: boolean,
+    onQueued?: (promote: (() => void) | undefined) => void,
+  ): Promise<T> {
+    if (this.running >= CONCURRENCY) {
+      await new Promise<void>((resolve) => {
+        const target = high ? this.highQueue : this.queue;
+        target.push(resolve);
+        if (!high && onQueued) {
+          onQueued(() => {
+            const idx = this.queue.indexOf(resolve);
+            if (idx !== -1) {
+              this.queue.splice(idx, 1);
+              this.highQueue.push(resolve);
+            }
+          });
+        }
+      });
+      onQueued?.(undefined);
+    } else {
+      this.running++;
+    }
     try {
       return await run();
     } finally {
-      const next = this.queue.shift();
+      const next = this.highQueue.shift() ?? this.queue.shift();
       if (next) next();
       else this.running--;
     }
   }
 
-  /** Looks up the repositories of one page, for at most `deadlineMs`; the rest finish in the background. */
+  /** Looks up the repositories of one page, for at most `deadlineMs`; remaining items are skipped after deadline. */
   private async matchPage(refs: RepoRef[]): Promise<void> {
-    const lookups = mapLimit(refs, refs.length, (ref) => this.lookup(ref).catch(() => null));
+    let expired = false;
     let timer: NodeJS.Timeout | undefined;
-    await Promise.race([lookups, new Promise<void>((resolve) => (timer = setTimeout(resolve, this.deadlineMs)))]);
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        expired = true;
+        resolve();
+      }, this.deadlineMs);
+    });
+    const lookups = mapLimit(refs, CONCURRENCY, (ref) => {
+      if (expired) return Promise.resolve(null);
+      return this.lookup(ref, false).catch(() => null);
+    });
+    await Promise.race([lookups, timeout]);
     clearTimeout(timer);
   }
 
@@ -661,9 +748,10 @@ export class McpBrowser {
     return {
       items: page.map(({ item, source }) => {
         const match = source && this.cached(source);
-        const installable = !!match && 'plan' in buildPlan(match.server);
         const id = source && managedId(match ? match.name : source.path || source.repo, source.owner);
-        return { ...item, installable, installed: !!id && taken(config, id) };
+        const validId = !!id && !RESERVED_IDS.has(id);
+        const installable = !!match && validId && 'plan' in buildPlan(match.server);
+        return { ...item, installable, installed: validId && taken(config, id) };
       }),
       total,
       source: SOURCE,
@@ -687,7 +775,7 @@ export class McpBrowser {
       warnings: [],
     };
     if (!source) return { ...base, blocked: 'tillr cannot install this entry: open its page instead.' };
-    const match = await this.lookup(source);
+    const match = await this.lookup(source, true);
     if (!match) return { ...base, blocked: 'No server in the official MCP Registry points at this repository.' };
 
     const { server, verified } = match;
@@ -720,7 +808,7 @@ export class McpBrowser {
       warnings.push("The package is downloaded and run on first use, with your user's permissions.");
     }
     warnings.push(...fixed);
-    if (!id || ['tillr', 'helm'].includes(id)) return { ...preview, blocked: 'No valid server id can be derived for it.' };
+    if (!id || RESERVED_IDS.has(id)) return { ...preview, blocked: 'No valid server id can be derived for it.' };
     if (taken(this.servers(), id)) return { ...preview, blocked: `An MCP server named "${id}" already exists` };
     return { previewId: this.previews.add({ id, plan }), ...preview };
   }
