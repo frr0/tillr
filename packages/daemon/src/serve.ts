@@ -22,6 +22,7 @@ import { SessionManager } from './sessions/sessionManager.js';
 import { TillrMcpHost } from './tillrMcp/host.js';
 import { createDefaultQuotaFetchers, QuotaService } from './quota.js';
 import { DelegationManager } from './delegation/delegationManager.js';
+import { SideAgentManager } from './delegation/sideAgentManager.js';
 import { SystemMonitor } from './systemMonitor.js';
 import { HandoffManager } from './handoff.js';
 import { buildServer } from './server.js';
@@ -115,6 +116,13 @@ export async function serve(options: ServeOptions): Promise<void> {
     emit: (sessionId, event) => sessionManager.emitSessionEvent(sessionId, event),
     updateSubagent: (sessionId, id, subagent) => sessionManager.updateExternalSubagent(sessionId, id, subagent),
   });
+  const sideAgentManager = new SideAgentManager({
+    adapters,
+    sessions: sessionManager,
+    tillrMcp,
+    checkpoints,
+    isAgyBusy: () => delegationManager?.agyBusy ?? false,
+  });
   handoffManager = new HandoffManager({ manager: sessionManager, getConfig: () => config });
   sessionManager.onSessionRemoved((sessionId) => delegationManager?.forgetSession(sessionId));
 
@@ -123,7 +131,7 @@ export async function serve(options: ServeOptions): Promise<void> {
 
   let shutdown: () => Promise<void> = async () => {};
   const localOnly = options.localOnly || config.remoteAccess === false;
-  const server = buildServer({ config, configPath, sessionManager, systemMonitor, modelService, harnessLog, tillrMcp, browserBridge: tillrMcp?.browser, quotaService, delegationManager, handoffManager, localOnly, onExit: () => void shutdown() });
+  const server = buildServer({ config, configPath, sessionManager, systemMonitor, modelService, harnessLog, tillrMcp, browserBridge: tillrMcp?.browser, quotaService, delegationManager, sideAgentManager, handoffManager, localOnly, onExit: () => void shutdown() });
   const bind = selectBindHosts(config.host, localOnly);
   await server.listen({ host: bind.primary, port: config.port });
   const extra = bind.extra ? listenExtraWithRetry(server.server, bind.extra, config.port) : undefined;

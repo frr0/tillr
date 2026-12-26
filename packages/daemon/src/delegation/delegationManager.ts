@@ -8,6 +8,7 @@ import {
 } from '../checkpoints.js';
 import type { TillrMcpHost } from '../tillrMcp/host.js';
 import type { QuotaService } from '../quota.js';
+import { FinalText, spawnChildAgent } from './childAgent.js';
 
 function summarizeTask(task: string): string {
   const clean = task.replace(/\s+/g, ' ').trim();
@@ -186,8 +187,7 @@ export class DelegationManager {
         delegationId: string; status: 'done' | 'failed' | 'cancelled'; summary?: string; error?: string;
         branch: string; worktreePath: string; changedFiles: string[];
       }>((resolve) => {
-        let summary = '';
-        let afterBreak = false;
+        const summary = new FinalText();
         let lastError: string | undefined;
         let lastProgressAt = 0;
         let currentActivity = 'Starting delegated task';
@@ -237,7 +237,7 @@ export class DelegationManager {
           const finalError = status === 'cancelled' ? (error ?? 'Cancelled') : error;
           info.status = status;
           info.endedAt = new Date().toISOString();
-          info.summary = summary.trim() || undefined;
+          info.summary = summary.value || undefined;
           info.error = finalError;
           try { info.changedFiles = await delegationChangedFiles(createdPath, baseSha); } catch { info.changedFiles = []; }
           this.options.emit(parentSessionId, {
@@ -275,23 +275,8 @@ export class DelegationManager {
         try {
           const parent = this.options.getParentPermissions?.(parentSessionId, agent);
           if (this.options.getParentPermissions && !parent) throw new Error('Parent session not found');
-          const mcp = this.options.tillrMcp;
-          // Same injection as SessionManager.ensureProcess: the child is policed by the parent's policy
-          // with its worktree as workspace; approvals surface on the parent session. No `delegate` tool.
-          const registration = mcp?.registerSession(childSessionId, {
-            ...(agent === 'claude' && parent ? { policy: parent.permissionPolicy } : {}),
-            workspace: createdPath,
-            allowDelegate: false,
-            parentSessionId,
-          });
-          const hookUrl = agent === 'claude' ? mcp?.hookUrl : agent === 'agy' ? mcp?.agyHookUrl : undefined;
-          process = adapter.spawn({
-            cwd: createdPath,
-            permissionMode: parent?.permissionMode,
-            ...(parent ? { permissionPolicy: parent.permissionPolicy, safeMode: parent.safeMode, disableSkills: parent.disableSkills } : {}),
-            ...(mcp && registration
-              ? { tillrMcp: { sessionId: childSessionId, ...registration, ...(hookUrl ? { hookUrl } : {}) } }
-              : {}),
+          process = spawnChildAgent({
+            adapter, agent, childSessionId, parentSessionId, cwd: createdPath, parent, mcp: this.options.tillrMcp,
           });
         } catch (error) {
           void finish('failed', (error as Error).message);
@@ -302,13 +287,8 @@ export class DelegationManager {
           if (record.settled) return;
           record.log.push({ timestamp: new Date().toISOString(), event });
           if (record.log.length > this.maxLogEntries) record.log.splice(0, record.log.length - this.maxLogEntries);
-          if (event.type === 'text_delta') {
-            if (afterBreak) summary = '';
-            afterBreak = false;
-            summary += event.text;
-          } else if (event.type === 'tool_use' || event.type === 'tool_result') {
-            afterBreak = true;
-          }
+          if (event.type === 'text_delta') summary.add(event.text);
+          else if (event.type === 'tool_use' || event.type === 'tool_result') summary.toolActivity();
           if (event.type === 'error') lastError = event.message;
           if (event.type === 'turn_complete') {
             void finish(lastError ? 'failed' : 'done', lastError);
@@ -357,6 +337,10 @@ export class DelegationManager {
       if (agent === 'agy') this.agyActive = false;
       throw error;
     }
+  }
+
+  get agyBusy(): boolean {
+    return this.agyActive;
   }
 
   list(parentSessionId: string): DelegationInfo[] {
