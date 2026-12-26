@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import type { PermissionPolicy, StreamEventPayload } from '@tillr/shared';
+import type { BrowserConfirm, PermissionPolicy, StreamEventPayload } from '@tillr/shared';
 import { DEFAULT_PERMISSION_POLICY } from '@tillr/shared';
 import { normalizeClaudeCall, evaluate, SessionGrants } from '../permissions/index.js';
 import { PendingRequestRegistry, type McpResolution } from './requestRegistry.js';
@@ -18,7 +18,7 @@ import {
   parseQuestionBatch,
 } from './questions.js';
 import type { ToolSpec } from '../native/modelProvider.js';
-import { BrowserBridge } from '../browserBridge.js';
+import { BrowserBridge, type BrowserConfirmation } from '../browserBridge.js';
 import { BROWSER_TOOLS } from './browserTools.js';
 
 export const TILLR_MCP_TIMEOUT_MS = 10 * 60 * 1000;
@@ -89,6 +89,38 @@ export class TillrMcpHost {
   constructor(private readonly opts: TillrMcpHostOptions) {
     this.timeoutMs = opts.requestTimeoutMs ?? TILLR_MCP_TIMEOUT_MS;
     this.interactiveApprovals = opts.interactiveApprovals ?? false;
+    this.browser.setConfirmer((sessionId, confirm, signal) => this.confirmBrowser(sessionId, confirm, signal));
+  }
+
+  /**
+   * A sensitive browser action, asked in the chat. It goes straight to the user: no policy, grant,
+   * preset or supervisor can answer it, and "for the session" never reaches the permission engine.
+   */
+  private confirmBrowser(sessionId: string, confirm: BrowserConfirm, signal: AbortSignal): BrowserConfirmation {
+    const requestId = crypto.randomUUID();
+    const target = `"${confirm.name || confirm.role}"`;
+    const details = [
+      ...(confirm.destination !== undefined ? [`Destination: ${confirm.destination}`] : []),
+      ...(confirm.text !== undefined ? [`Text: ${confirm.text}`] : []),
+      `Submit: ${confirm.submit ? 'yes' : 'no'}`,
+    ].join('\n');
+    const result = this.ask(sessionId, 'approval', {
+      type: 'approval_requested',
+      requestId,
+      action: `${confirm.verb === 'click' ? 'Press' : 'Type into'} ${target} on ${confirm.site}`,
+      details,
+      tool: confirm.verb === 'click' ? 'browser_click' : 'browser_type',
+      sessionGrantable: confirm.grantable,
+    }, signal).then((r) =>
+      r.outcome !== 'approved' ? 'deny' : r.scope === 'session' && confirm.grantable ? 'site' : 'once');
+    return {
+      result,
+      answer: (decision) => {
+        this.registry.resolve(this.owner(sessionId), requestId, decision === 'deny'
+          ? { outcome: 'denied' }
+          : { outcome: 'approved', scope: decision === 'site' ? 'session' : 'once' });
+      },
+    };
   }
 
   async start(): Promise<void> {
@@ -143,6 +175,7 @@ export class TillrMcpHost {
     if (!this.port) throw new Error('TillrMcpHost is not started');
     if (options?.allowDelegate === false) this.noDelegate.add(sessionId);
     if (options?.browserTools) this.browserSessions.add(sessionId);
+    else this.browserSessions.delete(sessionId);
     if (options?.parentSessionId) this.parents.set(sessionId, options.parentSessionId);
     if (options?.policy) this.policies.set(sessionId, options.policy);
     if (options?.workspace) this.workspaces.set(sessionId, options.workspace);

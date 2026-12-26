@@ -1,4 +1,14 @@
-import type { BrowserClientFrame, BrowserServerFrame } from './browser.js';
+import {
+  BROWSER_CLOSE_IN_USE,
+  BROWSER_CLOSE_REPLACED,
+  BROWSER_PING_INTERVAL_MS,
+  type BrowserClientFrame,
+  type BrowserLinkClientFrame,
+  type BrowserLinkServerFrame,
+  type BrowserServerFrame,
+  type SessionBrowserStatus,
+  type SetSessionBrowserRequest,
+} from './browser.js';
 import type {
   AgentType,
   AuthTicketPurpose,
@@ -96,6 +106,21 @@ export interface BrowserHandlers {
 export interface BrowserConnection {
   /** Dropped when the socket is not open. */
   send: (frame: BrowserClientFrame) => void;
+  close: () => void;
+}
+
+export interface BrowserLinkHandlers {
+  /** Every frame but the pongs. `browser_hello` comes first on each connection. */
+  onFrame: (frame: BrowserLinkServerFrame) => void;
+  /** The socket dropped: pending requests and confirmations will never be replayed. */
+  onDisconnect?: () => void;
+  /** No more reconnects: replaced, another Chrome holds the link (`takeover` to take it), or refused. */
+  onStop?: (reason: 'replaced' | 'in_use' | 'refused') => void;
+}
+
+export interface BrowserLinkConnection {
+  /** Dropped when the socket is not open. */
+  send: (frame: BrowserLinkClientFrame) => void;
   close: () => void;
 }
 
@@ -442,6 +467,18 @@ export class TillrClient {
     return this.request<SessionSettingsResponse>(`/api/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'PATCH',
       body: JSON.stringify(req),
+    });
+  }
+
+  getSessionBrowser(sessionId: string): Promise<SessionBrowserStatus> {
+    return this.request<SessionBrowserStatus>(`/api/sessions/${encodeURIComponent(sessionId)}/browser`);
+  }
+
+  setSessionBrowser(sessionId: string, enabled: boolean): Promise<SessionBrowserStatus> {
+    const body: SetSessionBrowserRequest = { enabled };
+    return this.request<SessionBrowserStatus>(`/api/sessions/${encodeURIComponent(sessionId)}/browser`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
     });
   }
 
@@ -831,6 +868,105 @@ export class TillrClient {
       },
       close: () => {
         closedByUser = true;
+        if (retryTimer) clearTimeout(retryTimer);
+        activeSocket?.close();
+      },
+    };
+  }
+
+  /**
+   * Holds the one browser link of this Chrome. Reconnects until closed, replaced (4000), refused
+   * because another Chrome holds it (4009) or by the daemon (1008, or a 4xx to the ticket request).
+   */
+  connectBrowserLink(
+    options: { clientId: string; takeover?: boolean },
+    handlers: BrowserLinkHandlers,
+  ): BrowserLinkConnection {
+    let closedByUser = false;
+    let activeSocket: WebSocket | null = null;
+    let ready = false;
+    // Taking over is a one-time choice: a later reconnect must not steal the link back.
+    let takeover = options.takeover === true;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
+    let attempt = 0;
+
+    const stopPing = () => {
+      if (pingTimer) clearInterval(pingTimer);
+      pingTimer = null;
+    };
+
+    const scheduleReconnect = () => {
+      if (closedByUser) return;
+      attempt++;
+      const delay = Math.min(this.reconnectDelayMs * Math.pow(1.5, attempt - 1), 10000);
+      retryTimer = setTimeout(() => {
+        void open();
+      }, delay);
+    };
+
+    const open = async () => {
+      if (closedByUser) return;
+      let ticket: string;
+      try {
+        ticket = (await this.createTicket('browser')).ticket;
+      } catch (err) {
+        const status = (err as { status?: number }).status ?? 0;
+        if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
+          if (!closedByUser) handlers.onStop?.('refused');
+          return;
+        }
+        scheduleReconnect();
+        return;
+      }
+      if (closedByUser) return;
+      const query = `ticket=${encodeURIComponent(ticket)}&clientId=${encodeURIComponent(options.clientId)}`;
+      const ws = this.wsFactory(`${this.wsBaseUrl}/api/browser/stream?${query}${takeover ? '&takeover=1' : ''}`);
+      activeSocket = ws;
+      ws.onopen = () => {
+        ready = true;
+        stopPing();
+        pingTimer = setInterval(() => {
+          if (ready) ws.send(JSON.stringify({ type: 'browser_ping' } satisfies BrowserLinkClientFrame));
+        }, BROWSER_PING_INTERVAL_MS);
+      };
+      ws.onmessage = (evt) => {
+        if (closedByUser) return;
+        let frame: BrowserLinkServerFrame;
+        try {
+          frame = JSON.parse(String(evt.data)) as BrowserLinkServerFrame;
+        } catch {
+          return;
+        }
+        if (typeof frame?.type !== 'string' || frame.type === 'browser_pong') return;
+        if (frame.type === 'browser_hello') {
+          attempt = 0;
+          takeover = false;
+        }
+        handlers.onFrame(frame);
+      };
+      ws.onclose = (evt) => {
+        ready = false;
+        stopPing();
+        handlers.onDisconnect?.();
+        if (closedByUser) return;
+        if (evt?.code === BROWSER_CLOSE_REPLACED) handlers.onStop?.('replaced');
+        else if (evt?.code === BROWSER_CLOSE_IN_USE) handlers.onStop?.('in_use');
+        else if (evt?.code === 1008) handlers.onStop?.('refused');
+        else scheduleReconnect();
+      };
+      ws.onerror = () => {};
+    };
+
+    void open();
+
+    return {
+      send: (frame) => {
+        if (ready && !closedByUser) activeSocket?.send(JSON.stringify(frame));
+      },
+      close: () => {
+        closedByUser = true;
+        stopPing();
         if (retryTimer) clearTimeout(retryTimer);
         activeSocket?.close();
       },

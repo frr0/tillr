@@ -69,6 +69,8 @@ import {
 } from './history/index.js';
 import {
   SessionBusyError,
+  BrowserUnavailableError,
+  BrowserGrantSaveError,
   InvalidMessageError,
   SessionManager,
   SessionNotFoundError,
@@ -219,8 +221,12 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   });
   const handoffManager = deps.handoffManager ?? new HandoffManager({ manager: sessionManager, getConfig: () => config });
   const ticketStore = new TicketStore();
-  /** Session of each authenticated browser stream request, taken from its ticket. */
-  const browserStreams = new WeakMap<object, string>();
+  /** Ticket of each authenticated browser stream request: a session, or none for the link. */
+  const browserStreams = new WeakMap<object, { sessionId?: string }>();
+  if (deps.browserBridge) {
+    sessionManager.attachBrowser(deps.browserBridge);
+    sessionManager.onBrowserRevoked((sessionId) => ticketStore.revoke('browser', sessionId));
+  }
   app.addHook('onClose', async () => {
     supervisor.dispose();
     if (!deps.handoffManager) handoffManager.dispose();
@@ -302,11 +308,11 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
     const pathname = new URL(request.url, 'http://localhost').pathname;
     const query = request.query as Record<string, unknown>;
-    // The ticket names the session, so it is consumed even next to a bearer token.
+    // The ticket names the session (or the link), so it is consumed even next to a bearer token.
     if (pathname === '/api/browser/stream') {
-      const sessionId = ticketStore.consumeBound(query?.ticket, 'browser');
-      if (sessionId) {
-        browserStreams.set(request.raw, sessionId);
+      const ticket = ticketStore.consumeBrowser(query?.ticket);
+      if (ticket) {
+        browserStreams.set(request.raw, ticket);
         return;
       }
     }
@@ -365,6 +371,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       return reply.code(201).send(ticketStore.issue('terminal', body.sessionId.trim()));
     }
     if (body.purpose === 'browser') {
+      // Without a session the ticket opens the browser link.
+      if (body.sessionId === undefined) return reply.code(201).send(ticketStore.issue('browser'));
       if (typeof body.sessionId !== 'string' || !sessionManager.hasBrowserTools(body.sessionId.trim())) {
         return reply.code(400).send({ error: 'A session with browser tools is required for browser tickets' });
       }
@@ -1705,6 +1713,37 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       return discarded ? { discarded: true } : reply.code(404).send({ error: 'Finished delegation not found' });
     }));
 
+  app.get('/api/sessions/:id/browser', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    try {
+      return sessionManager.getBrowserStatus(id);
+    } catch (err) {
+      if (err instanceof SessionNotFoundError) return reply.code(404).send({ error: err.message });
+      throw err;
+    }
+  });
+
+  app.put('/api/sessions/:id/browser', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const body = request.body as Record<string, unknown> | null | undefined;
+    if (
+      !body || typeof body !== 'object' || Array.isArray(body) ||
+      typeof body.enabled !== 'boolean' || Object.keys(body).length !== 1
+    ) {
+      return reply.code(400).send({ error: 'Expected { enabled: boolean }' });
+    }
+    try {
+      return await sessionManager.setBrowserGrant(id, body.enabled);
+    } catch (err) {
+      if (err instanceof SessionNotFoundError) return reply.code(404).send({ error: err.message });
+      if (err instanceof BrowserUnavailableError || err instanceof SessionBusyError) {
+        return reply.code(409).send({ error: err.message });
+      }
+      if (err instanceof BrowserGrantSaveError) return reply.code(500).send({ error: err.message });
+      throw err;
+    }
+  });
+
   app.post('/api/sessions/:id/mcp-requests/:requestId', async (request, reply) => {
     const { id, requestId } = request.params as { id: string; requestId: string };
     const body = (request.body ?? {}) as {
@@ -1833,7 +1872,13 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     });
 
     wsApp.get('/api/browser/stream', { websocket: true }, (socket, request) => {
-      const sessionId = browserStreams.get(request.raw);
+      const ticket = browserStreams.get(request.raw);
+      if (ticket && !ticket.sessionId && deps.browserBridge) {
+        const query = request.query as { clientId?: unknown; takeover?: unknown };
+        deps.browserBridge.attachLink(socket, query.clientId, query.takeover === '1');
+        return;
+      }
+      const sessionId = ticket?.sessionId;
       if (!sessionId || !deps.browserBridge || !sessionManager.hasBrowserTools(sessionId)) {
         socket.close(1008, 'Browser tools unavailable');
         return;

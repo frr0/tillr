@@ -46,7 +46,7 @@ describe('BrowserBridge', () => {
   };
 
   it('fails at once without a client', async () => {
-    await expect(new BrowserBridge().request('s', { action: 'back' })).rejects.toThrow(/tillr side panel/);
+    await expect(new BrowserBridge().request('s', { action: 'back' })).rejects.toThrow(/Chrome is not connected/);
   });
 
   it('serializes requests and resolves with the page, ignoring unknown ids', async () => {
@@ -341,17 +341,14 @@ describe('browser stream and session flag', () => {
     (ws as WebSocket).close();
   });
 
-  it('keeps the flag sticky, replaces an idle process and hands it over', async () => {
+  it('grants only on a new chat: re-attach and handoff never turn it on', async () => {
     const first = await manager.createSession({ agent: 'claude', cwd: dir, conversationId: 'c1', requireApprovals: true });
-    manager.sendMessage(first.sessionId, 'hi');
-    manager.cancelTurn(first.sessionId);
-    expect(manager.hasBrowserTools(first.sessionId)).toBe(false);
     await manager.createSession({ agent: 'claude', cwd: dir, conversationId: 'c1', requireApprovals: true, browserTools: true });
-    expect(manager.hasBrowserTools(first.sessionId)).toBe(true);
-    await manager.createSession({ agent: 'claude', cwd: dir, conversationId: 'c1' });
-    expect(manager.hasBrowserTools(first.sessionId)).toBe(true);
-    const next = await manager.createSession({ agent: 'claude', cwd: dir, handoffFromSessionId: first.sessionId });
-    expect(manager.hasBrowserTools(next.sessionId)).toBe(true);
+    expect(manager.hasBrowserTools(first.sessionId)).toBe(false);
+    const granted = await manager.createSession({ agent: 'claude', cwd: dir, requireApprovals: true, browserTools: true });
+    expect(manager.hasBrowserTools(granted.sessionId)).toBe(true);
+    const next = await manager.createSession({ agent: 'claude', cwd: dir, handoffFromSessionId: granted.sessionId });
+    expect(manager.hasBrowserTools(next.sessionId)).toBe(false);
     expect(manager.requiresApprovals(next.sessionId)).toBe(true);
   });
 });

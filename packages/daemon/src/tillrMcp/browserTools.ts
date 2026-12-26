@@ -76,7 +76,7 @@ function browserTool(
       } catch (error) {
         if (!(error instanceof BrowserBridgeError)) throw error;
         // Client messages may quote the page; only the daemon's own are trusted.
-        const local = error.code === 'no_client' || error.code === 'timeout';
+        const local = ['no_client', 'timeout', 'busy', 'no_grant'].includes(error.code);
         return {
           text: `Browser error (${error.code}): ${local ? error.message : `\n${untrusted(error.message)}`}`,
           isError: true,
