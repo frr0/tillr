@@ -409,6 +409,12 @@ pub enum StreamEventPayload {
         #[serde(default)]
         queue: Vec<QueuedMessageItem>,
     },
+    #[serde(rename = "side_started")]
+    SideStarted { side: Box<SideAgentInfo> },
+    #[serde(rename = "side_progress")]
+    SideProgress { id: String, output: String },
+    #[serde(rename = "side_finished")]
+    SideFinished { side: Box<SideAgentInfo> },
     #[serde(rename = "turn_interrupted")]
     TurnInterrupted {
         reason: InterruptionReason,
@@ -616,6 +622,79 @@ pub struct InterruptSendResponse {
     pub sent: bool,
     #[serde(default)]
     pub queue: Vec<QueuedMessageItem>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SideAgentStatus {
+    Running,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+/// A "Send now" message running in a parallel agent next to the session's main turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SideAgentInfo {
+    pub id: String,
+    pub session_id: String,
+    pub agent: AgentType,
+    #[serde(default)]
+    pub text: String,
+    pub status: SideAgentStatus,
+    pub started_at: String,
+    #[serde(default)]
+    pub ended_at: Option<String>,
+    #[serde(default)]
+    pub output: String,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub isolated: bool,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub worktree_path: Option<String>,
+    #[serde(default)]
+    pub files_changed: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SendSideOutcome {
+    Started,
+    Queued,
+    Sent,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SendSideResponse {
+    pub outcome: SendSideOutcome,
+    #[serde(default)]
+    pub side: Option<SideAgentInfo>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub queue: Vec<QueuedMessageItem>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CancelSideResponse {
+    #[serde(default)]
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SideDiffResponse {
+    #[serde(default)]
+    pub diff: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DiscardSideWorktreeResponse {
+    #[serde(default)]
+    pub discarded: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -874,6 +953,8 @@ pub struct CreateSessionResponse {
     pub interrupted: Option<TurnInterruption>,
     #[serde(default)]
     pub subagents: Option<Vec<SubagentInfo>>,
+    #[serde(default)]
+    pub side_agents: Vec<SideAgentInfo>,
     #[serde(default)]
     pub handoff_from_session_id: Option<String>,
 }
@@ -1562,5 +1643,76 @@ mod tests {
             StreamEventPayload::DelegationFinished { status: DelegationFinishStatus::Done, ref changed_files, .. }
                 if changed_files == &["tui/src/lib.rs"]
         ));
+    }
+
+    #[test]
+    fn decodes_side_agent_protocol_and_events() {
+        let side_json = r#"{
+            "id":"a1b2c3d4e5f6",
+            "sessionId":"s1",
+            "agent":"claude",
+            "text":"run tests",
+            "status":"running",
+            "startedAt":"2026-12-26T10:00:00Z",
+            "output":"ok",
+            "isolated":true,
+            "branch":"tillr/side-1",
+            "worktreePath":"/tmp/wt",
+            "filesChanged":3
+        }"#;
+        let info: SideAgentInfo = serde_json::from_str(side_json).unwrap();
+        assert_eq!(info.id, "a1b2c3d4e5f6");
+        assert_eq!(info.session_id, "s1");
+        assert_eq!(info.status, SideAgentStatus::Running);
+        assert!(info.isolated);
+        assert_eq!(info.branch.as_deref(), Some("tillr/side-1"));
+        assert_eq!(info.files_changed, Some(3));
+
+        let resp_started: SendSideResponse = serde_json::from_str(&format!(
+            r#"{{"outcome":"started","side":{side_json},"queue":[]}}"#
+        ))
+        .unwrap();
+        assert_eq!(resp_started.outcome, SendSideOutcome::Started);
+        assert!(resp_started.side.is_some());
+
+        let resp_queued: SendSideResponse =
+            serde_json::from_str(r#"{"outcome":"queued","reason":"limit reached","queue":[]}"#)
+                .unwrap();
+        assert_eq!(resp_queued.outcome, SendSideOutcome::Queued);
+        assert_eq!(resp_queued.reason.as_deref(), Some("limit reached"));
+
+        let resp_sent: SendSideResponse =
+            serde_json::from_str(r#"{"outcome":"sent","queue":[]}"#).unwrap();
+        assert_eq!(resp_sent.outcome, SendSideOutcome::Sent);
+
+        let cancel: CancelSideResponse = serde_json::from_str(r#"{"cancelled":true}"#).unwrap();
+        assert!(cancel.cancelled);
+        let diff: SideDiffResponse = serde_json::from_str(r#"{"diff":"+line"}"#).unwrap();
+        assert_eq!(diff.diff, "+line");
+        let disc: DiscardSideWorktreeResponse =
+            serde_json::from_str(r#"{"discarded":true}"#).unwrap();
+        assert!(disc.discarded);
+
+        let sess: CreateSessionResponse = serde_json::from_str(&format!(
+            r#"{{"sessionId":"s1","agent":"claude","cwd":"/","status":"running","sideAgents":[{side_json}]}}"#
+        ))
+        .unwrap();
+        assert_eq!(sess.side_agents.len(), 1);
+
+        let ev_started: StreamEventPayload =
+            serde_json::from_str(&format!(r#"{{"type":"side_started","side":{side_json}}}"#))
+                .unwrap();
+        assert!(matches!(ev_started, StreamEventPayload::SideStarted { .. }));
+        let ev_prog: StreamEventPayload =
+            serde_json::from_str(r#"{"type":"side_progress","id":"a1","output":"chunk"}"#).unwrap();
+        assert!(matches!(
+            ev_prog,
+            StreamEventPayload::SideProgress { ref id, ref output } if id == "a1" && output == "chunk"
+        ));
+        let ev_fin: StreamEventPayload = serde_json::from_str(&format!(
+            r#"{{"type":"side_finished","side":{side_json}}}"#
+        ))
+        .unwrap();
+        assert!(matches!(ev_fin, StreamEventPayload::SideFinished { .. }));
     }
 }

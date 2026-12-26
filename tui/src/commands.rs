@@ -25,6 +25,10 @@ pub enum TillrCommand {
     Queue,
     Resume,
     Rewind,
+    /// TUI-local: manage parallel side agents (stop, diff, discard).
+    Side,
+    /// TUI-local: explicitly interrupt the running turn and send a message.
+    StopSend,
 }
 
 /// Shared registry (`packages/shared/src/commands.json`): name, description and the clients
@@ -59,6 +63,20 @@ const HANDLERS: [(&str, TillrCommand); 19] = [
     ("queue", TillrCommand::Queue),
     ("resume", TillrCommand::Resume),
     ("rewind", TillrCommand::Rewind),
+];
+
+/// Commands implemented locally in the TUI without altering the shared registry.
+const LOCAL_COMMANDS: [(&str, &str, TillrCommand); 2] = [
+    (
+        "side",
+        "Manage parallel side agents (stop, diff, discard)",
+        TillrCommand::Side,
+    ),
+    (
+        "stop-send",
+        "Stop the running turn and send message now",
+        TillrCommand::StopSend,
+    ),
 ];
 
 /// Tillr commands exposed to this client, in registry order.
@@ -278,6 +296,8 @@ pub fn filter_commands(agent: Option<AgentType>, query: &str) -> Vec<CommandGrou
     let tillr = rank_sorted(
         tillr_commands()
             .iter()
+            .copied()
+            .chain(LOCAL_COMMANDS.iter().copied())
             .filter_map(|(name, desc, cmd)| {
                 match_rank(name, query).map(|r| {
                     (
@@ -285,7 +305,7 @@ pub fn filter_commands(agent: Option<AgentType>, query: &str) -> Vec<CommandGrou
                         CommandEntry {
                             label: format!("/{name}"),
                             description: desc,
-                            action: EntryAction::Tillr(*cmd),
+                            action: EntryAction::Tillr(cmd),
                         },
                     )
                 })
@@ -302,7 +322,10 @@ pub fn filter_commands(agent: Option<AgentType>, query: &str) -> Vec<CommandGrou
         let entries = rank_sorted(
             agent_commands(agent)
                 .iter()
-                .filter(|c| !tillr_commands().iter().any(|(n, _, _)| *n == c.id))
+                .filter(|c| {
+                    !tillr_commands().iter().any(|(n, _, _)| *n == c.id)
+                        && !LOCAL_COMMANDS.iter().any(|(n, _, _)| *n == c.id)
+                })
                 .filter_map(|c| {
                     match_rank(c.id, query).map(|r| {
                         (
@@ -352,8 +375,10 @@ pub fn parse_submission(text: &str) -> Parsed {
     let name = rest.split_whitespace().next().unwrap_or("");
     tillr_commands()
         .iter()
+        .copied()
+        .chain(LOCAL_COMMANDS.iter().copied())
         .find(|(n, _, _)| n.eq_ignore_ascii_case(name))
-        .map(|(_, _, c)| Parsed::Tillr(*c))
+        .map(|(_, _, c)| Parsed::Tillr(c))
         .unwrap_or(Parsed::Passthrough)
 }
 
@@ -367,7 +392,10 @@ mod tests {
         assert_eq!(g.len(), 2);
         assert_eq!(g[0].title, "TILLR");
         assert_eq!(g[1].title, "CLAUDE");
-        assert_eq!(g[0].entries.len(), tillr_commands().len());
+        assert_eq!(
+            g[0].entries.len(),
+            tillr_commands().len() + LOCAL_COMMANDS.len()
+        );
         assert_eq!(g[1].entries.len(), 12);
     }
 
@@ -481,6 +509,11 @@ mod tests {
         assert_eq!(
             parse_submission("/resume"),
             Parsed::Tillr(TillrCommand::Resume)
+        );
+        assert_eq!(parse_submission("/side"), Parsed::Tillr(TillrCommand::Side));
+        assert_eq!(
+            parse_submission("/stop-send fix it"),
+            Parsed::Tillr(TillrCommand::StopSend)
         );
         assert_eq!(parse_submission("/compact"), Parsed::Passthrough);
         assert_eq!(parse_submission("/xyz arg"), Parsed::Passthrough);

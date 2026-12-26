@@ -15,6 +15,7 @@ mod protocol;
 mod remote;
 mod selection;
 mod settings;
+mod side_agent;
 mod sys_notify;
 mod theme;
 mod ui;

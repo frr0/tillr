@@ -344,6 +344,51 @@ impl DaemonClient {
         Ok(r.queue)
     }
 
+    /// Runs the message in a parallel side agent, leaving the main turn alone.
+    pub async fn send_side(
+        &self,
+        session_id: &str,
+        text: String,
+        images: Option<Vec<ImageAttachment>>,
+    ) -> Result<SendSideResponse> {
+        let path = format!("/api/sessions/{session_id}/side");
+        let mut body = serde_json::Map::new();
+        body.insert("text".into(), serde_json::Value::String(text));
+        if let Some(imgs) = images
+            && !imgs.is_empty()
+        {
+            body.insert("images".into(), serde_json::to_value(imgs)?);
+        }
+        let resp = self.http.post(self.url(&path)).json(&body).send().await?;
+        Self::parse_response(resp).await
+    }
+
+    pub async fn cancel_side(
+        &self,
+        session_id: &str,
+        side_id: &str,
+    ) -> Result<CancelSideResponse> {
+        let path = format!("/api/sessions/{session_id}/side/{side_id}/cancel");
+        let resp = self.http.post(self.url(&path)).send().await?;
+        Self::parse_response(resp).await
+    }
+
+    pub async fn side_diff(&self, session_id: &str, side_id: &str) -> Result<SideDiffResponse> {
+        let path = format!("/api/sessions/{session_id}/side/{side_id}/diff");
+        let resp = self.http.get(self.url(&path)).send().await?;
+        Self::parse_response(resp).await
+    }
+
+    pub async fn discard_side_worktree(
+        &self,
+        session_id: &str,
+        side_id: &str,
+    ) -> Result<DiscardSideWorktreeResponse> {
+        let path = format!("/api/sessions/{session_id}/side/{side_id}/worktree");
+        let resp = self.http.delete(self.url(&path)).send().await?;
+        Self::parse_response(resp).await
+    }
+
     pub async fn get_models(&self, agent: AgentType) -> Result<ModelsResponse> {
         let resp = self
             .http
