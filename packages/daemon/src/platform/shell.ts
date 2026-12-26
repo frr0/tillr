@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { findMsysPs, listMsysProcesses, MsysTree } from './msysTree.js';
 
 export interface ShellSpec {
   command: string;
@@ -56,43 +57,87 @@ export function resolveShell(deps: ShellDeps = {}): ShellSpec {
 
 type Killable = { pid?: number; kill(sig?: NodeJS.Signals): boolean };
 
-/** Resolves once taskkill has finished (or failed / timed out), so callers can wait for the tree to be gone. */
-function taskkillTree(child: Killable, spawnFn: typeof spawn): Promise<void> {
-  const safeKill = () => {
-    try {
-      child.kill('SIGKILL');
-    } catch {
-      // Already exited.
-    }
-  };
-  return new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, 5000);
+/**
+ * Runs `taskkill /T /F` on the given PIDs. Resolves with its output once it has finished, failed or timed out, so
+ * callers can wait for the tree to be gone.
+ */
+function taskkill(pids: number[], spawnFn: typeof spawn, onFailure: () => void): Promise<string> {
+  return new Promise<string>((resolve) => {
+    let output = '';
+    const timer = setTimeout(() => resolve(output), 5000);
     timer.unref();
     const done = () => {
       clearTimeout(timer);
-      resolve();
+      resolve(output);
     };
     try {
-      const tk = spawnFn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+      const args = [...pids.flatMap((pid) => ['/PID', String(pid)]), '/T', '/F'];
+      const tk = spawnFn('taskkill', args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+      tk.stdout?.on('data', (d: Buffer) => { output += d.toString('latin1'); });
       tk.on('error', () => {
-        safeKill();
+        onFailure();
         done();
       });
       tk.on('close', done);
     } catch {
-      safeKill();
+      onFailure();
       done();
     }
   });
 }
 
+function taskkillTree(child: Killable, spawnFn: typeof spawn): Promise<string> {
+  return taskkill([child.pid!], spawnFn, () => {
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // Already exited.
+    }
+  });
+}
+
+const MAX_SURVIVOR_PASSES = 3;
+
+/** `taskkill /T`, then the Git Bash descendants it cannot reach because their Windows parent has already exited. */
+async function killGitBashTree(child: Killable, spawnFn: typeof spawn, psPath: string): Promise<void> {
+  // Must be taken before the kill: afterwards the shell is gone and nothing links it to its orphans.
+  const before = await listMsysProcesses(psPath, spawnFn);
+  const output = await taskkillTree(child, spawnFn);
+  if (!before) return;
+  // taskkill's text is localized, so read only the numbers: every PID it names is a killed process or the parent of
+  // one, and the only parent outside the tree is this process.
+  const killed = new Set((output.match(/\d+/g) ?? []).map(Number));
+  killed.delete(process.pid);
+  const tree = new MsysTree(before, killed);
+  if (tree.empty) return;
+  for (let pass = 0; pass < MAX_SURVIVOR_PASSES; pass++) {
+    const now = await listMsysProcesses(psPath, spawnFn);
+    const survivors = tree.members(now ?? before.filter((r) => !killed.has(r.winpid)));
+    if (survivors.length === 0) return;
+    await taskkill(survivors.map((r) => r.winpid), spawnFn, () => {});
+    if (!now) return;
+  }
+}
+
+function defaultMsysPs(): string | null {
+  const shell = resolveShell({ platform: 'win32' });
+  return shell.label === 'Git Bash' ? findMsysPs(shell.command, isFileSync) : null;
+}
+
 /**
- * Kills a child and its descendants: process group on POSIX (synchronous), `taskkill /T /F` on Windows, where the
- * returned promise resolves once taskkill has exited.
+ * Kills a shell and its descendants: process group on POSIX (synchronous), `taskkill /T /F` on Windows, where the
+ * returned promise resolves once the tree is gone. `msysPs` is Git Bash's `ps.exe`, or null when Git Bash is not used.
  */
-export function killProcessTree(child: Killable, platform: NodeJS.Platform = process.platform, spawnFn: typeof spawn = spawn): Promise<void> | void {
+export function killProcessTree(
+  child: Killable,
+  platform: NodeJS.Platform = process.platform,
+  spawnFn: typeof spawn = spawn,
+  msysPs: string | null = platform === 'win32' ? defaultMsysPs() : null,
+): Promise<void> | void {
   if (!child.pid) return;
-  if (platform === 'win32') return taskkillTree(child, spawnFn);
+  if (platform === 'win32') {
+    return msysPs ? killGitBashTree(child, spawnFn, msysPs) : taskkillTree(child, spawnFn).then(() => {});
+  }
   try {
     process.kill(-child.pid, 'SIGKILL');
   } catch {
@@ -111,6 +156,6 @@ export function killChild(
   spawnFn: typeof spawn = spawn,
 ): Promise<void> | void {
   if (!child) return;
-  if (platform === 'win32' && child.pid) return taskkillTree(child, spawnFn);
+  if (platform === 'win32' && child.pid) return taskkillTree(child, spawnFn).then(() => {});
   child.kill(signal);
 }
