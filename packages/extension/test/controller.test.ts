@@ -64,6 +64,18 @@ describe('site consent', () => {
     expect(t.state().controlling).toBe('example.com');
   });
 
+  it('asks before reading a site Chrome alone would allow, as after an activeTab grant', async () => {
+    const t = setup();
+    await t.open();
+    t.browser.tabs.set(100, { id: 100, url: 'https://other.example.org/', title: 'Other' });
+    const commands = t.browser.commands.length;
+    const result = t.call({ action: 'read' });
+    expect(await t.card()).toMatchObject({ kind: 'site', site: 'other.example.org' });
+    expect(t.browser.commands).toHaveLength(commands);
+    t.controller.respond((await t.card()).id, 'deny');
+    expect(code(await result)).toBe('denied');
+  });
+
   it('returns denied when the user refuses', async () => {
     const t = setup();
     const result = t.call({ action: 'open', url: 'https://example.com/' });

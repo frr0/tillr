@@ -19,7 +19,7 @@ describe('manifest', () => {
   });
 
   it('asks for exactly these permissions, and no host access at install', () => {
-    expect(manifest.permissions).toEqual(['sidePanel', 'storage', 'scripting', 'tabs', 'tabGroups']);
+    expect(manifest.permissions).toEqual(['sidePanel', 'storage', 'scripting', 'tabs', 'tabGroups', 'activeTab', 'contextMenus']);
     expect(manifest.optional_host_permissions).toEqual(['http://*/*', 'https://*/*']);
     expect(manifest).not.toHaveProperty('optional_permissions');
     expect(manifest).not.toHaveProperty('host_permissions');

@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { ConversationSummary } from '@tillr/shared';
 import type { TillrClient } from '@tillr/shared/client';
+import { captureScreenshot, captureSelection } from '../attachments/capture';
+import { composeMessage } from '../attachments/message';
+import { useAttachments, useInbox } from '../attachments/useAttachments';
 import { useBrowser } from '../browser/useBrowser';
 import { isReadOnlyAgent } from '../session';
 import { loadChoice, loadLocalChats, saveChoice, type LocalChat, type NewChatChoice } from '../storage';
-import { useChat } from '../useChat';
+import { chatDraftKey, useChat } from '../useChat';
+import { AttachmentChips } from './Attachments';
 import { BrowserBar, BrowserCard } from './BrowserCards';
 import { MessageView } from './MessageView';
 import { Pickers } from './Pickers';
@@ -27,7 +31,13 @@ const chatKey = (agent: string, id: string) => `${agent}:${id}`;
 const DOT = { online: 'bg-green-500', offline: 'bg-zinc-400', unauthorized: 'bg-red-500' } as const;
 
 export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisconnect: () => void }) {
-  const { state, chat, phase, connection, sending, open, follow, newChat, send, stop, resolve } = useChat(client);
+  const attachments = useAttachments();
+  const { state, chat, phase, restored, connection, sending, open, follow, newChat, send, stop, resolve } = useChat(client, {
+    onRename: attachments.rename,
+  });
+  const draftKey = chatDraftKey(chat);
+  const pending = attachments.drafts[draftKey] ?? [];
+  useInbox(draftKey, restored && (phase === 'new' || phase === 'ready'), attachments.add);
   // null until the saved choice is read, so that nothing overwrites it before.
   const [choice, setChoice] = useState<NewChatChoice | null>(null);
   const [chats, setChats] = useState<ConversationSummary[]>([]);
@@ -76,9 +86,18 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
     const text = draft.trim();
-    if (!text || !canSend) return;
+    const sent = pending;
+    if ((!text && !sent.length) || !canSend) return;
+    const message = composeMessage(text, sent);
     setDraft('');
-    if (!(await send(text, current))) setDraft(text);
+    if (await send(message.text, current, message.images, message.title)) attachments.remove(sent.map((a) => a.id));
+    else setDraft(text);
+  };
+
+  const attach = async (capture: typeof captureScreenshot) => {
+    const target = draftKey;
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    attachments.add(target, [await capture(tab)]);
   };
 
   return (
@@ -172,8 +191,21 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
         <div ref={bottom} />
       </main>
 
-      {browserSession && (
-        <BrowserBar state={browser.state} stopped={browser.stopped} onTakeBack={browser.takeBack} onShare={browser.share} onRevoke={browser.revoke} onStop={browser.stop} />
+      <div className="flex flex-wrap items-center gap-2 border-t border-zinc-200 px-2 py-1 text-xs dark:border-zinc-800">
+        <button type="button" className="btn" aria-label="Attach selection" title="Attach selection" onClick={() => void attach(captureSelection)}>
+          ❝
+        </button>
+        <button type="button" className="btn" aria-label="Attach screenshot" title="Attach screenshot" onClick={() => void attach(captureScreenshot)}>
+          🖼
+        </button>
+        {browserSession && (
+          <BrowserBar state={browser.state} stopped={browser.stopped} onTakeBack={browser.takeBack} onShare={browser.share} onRevoke={browser.revoke} onStop={browser.stop} />
+        )}
+        {attachments.notice && <p role="alert" className="w-full text-red-500">{attachments.notice}</p>}
+      </div>
+
+      {pending.length > 0 && (
+        <AttachmentChips attachments={pending} disabled={sending} onRemove={(id) => attachments.remove([id])} />
       )}
 
       <form className="flex items-end gap-2 border-t border-zinc-200 p-2 dark:border-zinc-800" onSubmit={(e) => void submit(e)}>
@@ -194,7 +226,7 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
         {state.running ? (
           <button type="button" className="btn-primary" onClick={() => { browser.abort(); void stop(); }}>Stop</button>
         ) : (
-          <button type="submit" className="btn-primary" disabled={!canSend || !draft.trim()}>Send</button>
+          <button type="submit" className="btn-primary" disabled={!canSend || (!draft.trim() && !pending.length)}>Send</button>
         )}
       </form>
     </div>

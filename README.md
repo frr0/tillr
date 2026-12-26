@@ -118,6 +118,10 @@ A side panel client for your daemon (Chrome 116 or later).
 
 The extension never runs an agent without approvals. Only `claude` and `native` can ask for approval; `agy`, `codex`, `opencode`, `copilot` and `kimi` are **read-only** (plan mode) there: they cannot change files or run commands, and their browser actions ask in the panel. Browser tools do not work with `agy` yet.
 
+### Attaching from the page
+
+The ❝ and 🖼 buttons attach the selected text or a screenshot of the visible tab to your next message; the right-click entries **Send selection to tillr** and **Send screenshot to tillr** do the same and open the panel. Nothing is sent until you press **Send**, and attaching gives the agent no access to the site. Only the visible area is captured, and Chrome allows the buttons only after you click the tillr icon on that tab (or use a right-click entry), until the tab moves to another site.
+
 ### Browser tools
 
 While a chat is shown in the side panel, its agent can open, read and operate one web page. Closing the panel or switching chat ends that control.

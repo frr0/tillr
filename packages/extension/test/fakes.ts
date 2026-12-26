@@ -3,8 +3,32 @@ import type { SequencedEvent, StreamEventPayload } from '@tillr/shared';
 
 export function fakeChrome(initial: Record<string, unknown> = {}) {
   const data: Record<string, unknown> = { ...initial };
+  const session: Record<string, unknown> = {};
+  const changed = new Set<(changes: Record<string, unknown>, area: string) => void>();
+  const tab = { id: 1, windowId: 7, title: 'Docs', url: 'https://user:pw@example.com/a/b?token=1#frag' };
   const chrome = {
+    windows: { getCurrent: vi.fn(async () => ({ id: tab.windowId })) },
+    tabs: {
+      query: vi.fn(async (_query: unknown) => [{ ...tab }]),
+      captureVisibleTab: vi.fn(async () => `data:image/jpeg;base64,${btoa('jpeg')}`),
+    },
+    scripting: { executeScript: vi.fn(async (_injection: unknown) => [{ result: 'first line\nsecond line' }]) },
     storage: {
+      onChanged: {
+        addListener: (listener: (changes: Record<string, unknown>, area: string) => void) => void changed.add(listener),
+        removeListener: (listener: (changes: Record<string, unknown>, area: string) => void) => void changed.delete(listener),
+      },
+      session: {
+        get: vi.fn(async (_keys: null) => ({ ...session })),
+        set: vi.fn(async (items: Record<string, unknown>) => {
+          Object.assign(session, items);
+          const changes = Object.fromEntries(Object.entries(items).map(([k, v]) => [k, { newValue: v }]));
+          for (const listener of changed) listener(changes, 'session');
+        }),
+        remove: vi.fn(async (keys: string | string[]) => {
+          for (const k of [keys].flat()) delete session[k];
+        }),
+      },
       local: {
         get: vi.fn(async (key: string) => (key in data ? { [key]: data[key] } : {})),
         set: vi.fn(async (items: Record<string, unknown>) => void Object.assign(data, items)),
@@ -17,7 +41,8 @@ export function fakeChrome(initial: Record<string, unknown> = {}) {
     permissions: { contains: vi.fn(async () => false), request: vi.fn(async () => true), remove: vi.fn(async () => true) },
   };
   vi.stubGlobal('chrome', chrome);
-  return { chrome, data };
+  vi.stubGlobal('createImageBitmap', vi.fn(async () => ({ width: 800, height: 600 })));
+  return { chrome, data, session, tab };
 }
 
 export const seq = (n: number, event: StreamEventPayload): SequencedEvent => ({ seq: n, timestamp: '', event });

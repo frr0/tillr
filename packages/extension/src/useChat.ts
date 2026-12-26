@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import type { AgentType, ChatMessage, ResolveMcpRequestBody, StreamEventPayload } from '@tillr/shared';
+import type { AgentType, ChatMessage, ImageAttachment, ResolveMcpRequestBody, StreamEventPayload } from '@tillr/shared';
 import type { TillrClient } from '@tillr/shared/client';
 import { chatReducer, initialChatState } from './chatState';
 import { buildSessionRequest, type SessionChoice } from './session';
@@ -26,7 +26,13 @@ async function loadHistory(
 
 export interface UseChatOptions {
   retryDelayMs?: number;
+  /** The key of the shown chat changed but it is the same chat. */
+  onRename?: (from: string, to: string) => void;
 }
+
+/** Identifies a chat in the panel, for what is kept per chat. */
+export const chatDraftKey = (chat: OpenChat | null) =>
+  !chat ? 'new' : chat.conversationId ? `${chat.agent}:${chat.conversationId}` : `session:${chat.sessionId}`;
 
 export function useChat(client: TillrClient, options: UseChatOptions = {}) {
   const retryDelayMs = options.retryDelayMs ?? 1500;
@@ -35,6 +41,10 @@ export function useChat(client: TillrClient, options: UseChatOptions = {}) {
   const [phase, setPhase] = useState<ChatPhase>('new');
   const [connection, setConnection] = useState<Connection>('online');
   const [sending, setSending] = useState(false);
+  // True once the saved chat, if any, has taken the panel.
+  const [restored, setRestored] = useState(false);
+  const onRename = useRef(options.onRename);
+  onRename.current = options.onRename;
   // Bumped whenever another chat takes over, so late results of the previous one are dropped.
   const generation = useRef(0);
   const stream = useRef<{ close: () => void } | null>(null);
@@ -48,6 +58,10 @@ export function useChat(client: TillrClient, options: UseChatOptions = {}) {
 
   const show = useCallback((next: OpenChat | null) => {
     if (next) remember(next);
+    const previous = chatRef.current;
+    if (next && previous?.sessionId && previous.sessionId === next.sessionId) {
+      onRename.current?.(chatDraftKey(previous), chatDraftKey(next));
+    }
     chatRef.current = next;
     setChat(next);
     void saveOpenChat(next);
@@ -178,9 +192,12 @@ export function useChat(client: TillrClient, options: UseChatOptions = {}) {
   useEffect(() => {
     let cancelled = false;
     void loadOpenChat().then((saved) => {
-      if (cancelled || !saved || generation.current !== 0) return;
-      if (saved.conversationId) void open({ ...saved, conversationId: saved.conversationId });
-      else follow(saved);
+      if (cancelled) return;
+      if (saved && generation.current === 0) {
+        if (saved.conversationId) void open({ ...saved, conversationId: saved.conversationId });
+        else follow(saved);
+      }
+      setRestored(true);
     });
     void probe();
     const timer = setInterval(() => void probe(), HEALTH_INTERVAL_MS);
@@ -194,7 +211,7 @@ export function useChat(client: TillrClient, options: UseChatOptions = {}) {
 
   /** Sends a message, creating the session first for a new chat. Resolves false when it failed. */
   const send = useCallback(
-    async (text: string, choice: SessionChoice): Promise<boolean> => {
+    async (text: string, choice: SessionChoice, images?: ImageAttachment[], title = text.slice(0, 60)): Promise<boolean> => {
       setSending(true);
       try {
         let current = chatRef.current;
@@ -202,13 +219,14 @@ export function useChat(client: TillrClient, options: UseChatOptions = {}) {
           const mine = takeOver();
           const session = await client.createSession(buildSessionRequest(choice));
           if (generation.current !== mine) return false;
-          current = { agent: choice.agent, cwd: session.cwd, sessionId: session.sessionId, title: text.slice(0, 60) };
+          current = { agent: choice.agent, cwd: session.cwd, sessionId: session.sessionId, title };
+          onRename.current?.(chatDraftKey(null), chatDraftKey(current));
           dispatch({ type: 'reset', resumeFromSeq: session.resumeFromSeq ?? 0 });
           show(current);
           setPhase('ready');
           connect(session.sessionId, session.resumeFromSeq ?? 0);
         }
-        await client.sendMessage(current.sessionId, text);
+        await client.sendMessage(current.sessionId, text, images);
         remember(chatRef.current ?? current);
         return true;
       } catch (err) {
@@ -248,5 +266,5 @@ export function useChat(client: TillrClient, options: UseChatOptions = {}) {
     [client],
   );
 
-  return { state, chat, phase, connection, sending, open, follow, newChat, send, stop, resolve };
+  return { state, chat, phase, restored, connection, sending, open, follow, newChat, send, stop, resolve };
 }

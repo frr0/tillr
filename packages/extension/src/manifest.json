@@ -4,7 +4,7 @@
   "description": "Side panel client for your own tillr daemon.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAooHf6PN4voxoyyKSM9dt9/5rOfCghMVyYhz+RlVuYv1QCWCIl58mnMQHJnRvhueHc8RogTU3QYOVUI0cAUGv7e/I8D6grgTj5C/9Np4p1w4sg2TUeUnySW+x/Em8KyhRWw47Wk8nIQ3JIdTeOqYHo7ImanPjzVMCxE+pK92wcnSNtiEd4/f3T2mxN/yoAUiiDKf65qrqE2szTBF9bbzJAfjs8jcCcpFtTiO7+ZbcOtiJdLXvoHhVvkbSQRg6hySQycCqcnMHiIPZAiMp60E/DjRxwvTDLpCaqjG3aGCY3rBwe/OthO0Tc2jOIiudgzBnER42rAyER0lCaZbqSCXCJQIDAQAB",
   "minimum_chrome_version": "116",
-  "permissions": ["sidePanel", "storage", "scripting", "tabs", "tabGroups"],
+  "permissions": ["sidePanel", "storage", "scripting", "tabs", "tabGroups", "activeTab", "contextMenus"],
   "optional_host_permissions": ["http://*/*", "https://*/*"],
   "background": { "service_worker": "background.js", "type": "module" },
   "side_panel": { "default_path": "sidepanel.html" },

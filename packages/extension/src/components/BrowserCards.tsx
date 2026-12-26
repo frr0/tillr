@@ -70,7 +70,7 @@ export function BrowserBar({
   onStop: () => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-2 border-t border-zinc-200 px-2 py-1 text-xs dark:border-zinc-800">
+    <>
       {stopped && (
         <p role="alert" className="flex w-full items-center gap-2">
           <span>
@@ -101,6 +101,6 @@ export function BrowserBar({
         </span>
       )}
       {state.notice && <p role="alert" className="w-full text-red-500">{state.notice}</p>}
-    </div>
+    </>
   );
 }
