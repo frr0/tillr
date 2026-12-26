@@ -843,6 +843,140 @@ pub struct CreateSharedSkillRequest {
     pub instructions: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BrowseKind {
+    #[default]
+    Skill,
+    Mcp,
+}
+
+impl BrowseKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BrowseKind::Skill => "skill",
+            BrowseKind::Mcp => "mcp",
+        }
+    }
+}
+
+/// One entry of a public catalog. Every text field is untrusted third-party content.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct BrowseItem {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub installable: bool,
+    #[serde(default)]
+    pub installed: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct BrowseSource {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub url: String,
+}
+
+/// `GET /api/browse/:kind`
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct BrowseResponse {
+    #[serde(default)]
+    pub items: Vec<BrowseItem>,
+    #[serde(default)]
+    pub total: usize,
+    #[serde(default)]
+    pub source: BrowseSource,
+    #[serde(default)]
+    pub stale: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct BrowsePreviewSource {
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct BrowsePreviewFile {
+    pub path: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub executable: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct BrowsePreviewVariable {
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub secret: bool,
+    #[serde(default)]
+    pub editable: bool,
+    #[serde(default)]
+    pub default: Option<String>,
+    #[serde(default)]
+    pub choices: Vec<String>,
+}
+
+/// `POST /api/browse/:kind/preview`: everything the user must see before confirming.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowsePreview {
+    /// Absent when it cannot be installed.
+    #[serde(default)]
+    pub preview_id: Option<String>,
+    #[serde(default)]
+    pub kind: BrowseKind,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub source: BrowsePreviewSource,
+    #[serde(default)]
+    pub destination: Option<String>,
+    #[serde(default)]
+    pub commands: Vec<String>,
+    #[serde(default)]
+    pub files: Vec<BrowsePreviewFile>,
+    #[serde(default)]
+    pub variables: Vec<BrowsePreviewVariable>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub blocked: Option<String>,
+}
+
+/// `POST /api/browse/:kind/install`
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowseInstallRequest {
+    pub preview_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub values: Option<BTreeMap<String, String>>,
+    pub confirm: bool,
+}
+
 /// `GET /api/extensions/catalog`: MCPs, plugins and skills of one engine.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

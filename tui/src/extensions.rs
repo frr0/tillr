@@ -606,40 +606,53 @@ fn popup_row(row: &ExtRow, cfg: Option<&ManagedMcpConfig>, name_w: usize) -> Pop
 pub const OLD_DAEMON: &str = "Update the daemon to see shared extensions.";
 
 /// Footer of the Extensions list.
-pub const LIST_HINT: &str = " space on/off · e edit · a add MCP · s new skill · tab engine";
+pub const LIST_HINT: &str = " space on/off · e edit · a add MCP · s new skill · tab view";
+
+/// Views of `/extensions`; Browse is its own modal, the others are the settings submenu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtView {
+    All,
+    Browse,
+    Engine,
+}
 
 /// Header of the Extensions list, with the selected view in brackets.
-pub fn view_title(all: bool, agent: AgentType) -> String {
-    let tabs = std::iter::once(("All", all))
-        .chain(
-            AgentType::ALL
-                .iter()
-                .map(|a| (a.as_str(), !all && *a == agent)),
-        )
-        .map(|(name, selected)| {
-            if selected {
-                format!("[{name}]")
-            } else {
-                name.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
+pub fn view_title(view: ExtView, agent: AgentType) -> String {
+    let tabs = [
+        ("All", view == ExtView::All),
+        ("Browse", view == ExtView::Browse),
+    ]
+    .into_iter()
+    .chain(
+        AgentType::ALL
+            .iter()
+            .map(|a| (a.as_str(), view == ExtView::Engine && *a == agent)),
+    )
+    .map(|(name, selected)| {
+        if selected {
+            format!("[{name}]")
+        } else {
+            name.to_string()
+        }
+    })
+    .collect::<Vec<_>>()
+    .join(" ");
     format!("Extensions   {tabs}")
 }
 
-/// Tab order: All, then each engine, then All again.
-pub fn cycle_view(all: bool, agent: AgentType, back: bool) -> (bool, AgentType) {
-    let n = AgentType::ALL.len() + 1;
-    let current = if all {
-        0
-    } else {
-        1 + AgentType::ALL.iter().position(|a| *a == agent).unwrap_or(0)
+/// Tab order: All, Browse, then each engine, then All again.
+pub fn cycle_view(view: ExtView, agent: AgentType, back: bool) -> (ExtView, AgentType) {
+    let n = AgentType::ALL.len() + 2;
+    let current = match view {
+        ExtView::All => 0,
+        ExtView::Browse => 1,
+        ExtView::Engine => 2 + AgentType::ALL.iter().position(|a| *a == agent).unwrap_or(0),
     };
     let next = (current + if back { n - 1 } else { 1 }) % n;
-    match next.checked_sub(1) {
-        None => (true, agent),
-        Some(i) => (false, AgentType::ALL[i]),
+    match next {
+        0 => (ExtView::All, agent),
+        1 => (ExtView::Browse, agent),
+        i => (ExtView::Engine, AgentType::ALL[i - 2]),
     }
 }
 
@@ -1084,22 +1097,35 @@ mod tests {
 
     #[test]
     fn view_cycle_and_title() {
-        let mut view = (true, AgentType::Claude);
+        let mut view = (ExtView::All, AgentType::Claude);
         let mut seen = Vec::new();
-        for _ in 0..6 {
+        for _ in 0..AgentType::ALL.len() + 2 {
             view = cycle_view(view.0, view.1, false);
-            seen.push(if view.0 { "All" } else { view.1.as_str() });
+            seen.push(view.0);
         }
+        assert_eq!(seen.first(), Some(&ExtView::Browse), "right after All");
+        assert_eq!(seen.last(), Some(&ExtView::All));
         assert_eq!(
-            seen,
-            ["agy", "claude", "opencode", "codex", "copilot", "All"]
+            seen.iter().filter(|v| **v == ExtView::Engine).count(),
+            AgentType::ALL.len()
         );
         assert_eq!(
-            cycle_view(true, AgentType::Claude, true),
-            (false, AgentType::Copilot)
+            cycle_view(ExtView::All, AgentType::Claude, true),
+            (ExtView::Engine, *AgentType::ALL.last().unwrap())
         );
-        assert!(view_title(true, AgentType::Claude).starts_with("Extensions   [All] agy"));
-        assert!(view_title(false, AgentType::Codex).contains("All agy claude opencode [codex]"));
+        assert_eq!(
+            cycle_view(ExtView::Engine, AgentType::ALL[0], true).0,
+            ExtView::Browse
+        );
+        assert!(
+            view_title(ExtView::All, AgentType::Claude)
+                .starts_with("Extensions   [All] Browse agy")
+        );
+        assert!(view_title(ExtView::Browse, AgentType::Claude).contains("All [Browse] agy"));
+        assert!(
+            view_title(ExtView::Engine, AgentType::Codex)
+                .contains("All Browse agy claude opencode [codex]")
+        );
     }
 
     #[test]

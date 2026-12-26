@@ -70,6 +70,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 rect
             }
             Modal::SideDiscard(ref m) => draw_side_discard_modal(frame, m),
+            Modal::Browse(ref m) => {
+                crate::browse::draw(frame, m, app.ext_agent, &mut app.modal_scroll)
+            }
         };
         app.layout.modal = Some(modal_rect);
     }
@@ -3658,7 +3661,10 @@ mod tests {
             id: "extshared:mcp:context7".into(),
             on: true,
         };
-        let title = crate::extensions::view_title(true, crate::protocol::AgentType::Claude);
+        let title = crate::extensions::view_title(
+            crate::extensions::ExtView::All,
+            crate::protocol::AgentType::Claude,
+        );
         let popup = Popup::new("Settings", vec![item]).with_level_header(
             Vec::new(),
             title.clone(),

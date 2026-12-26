@@ -278,7 +278,14 @@ pub fn settings_popup(d: &SettingsData) -> Popup {
             ],
         ),
     };
-    let ext_title = crate::extensions::view_title(d.ext.all, d.ext.agent);
+    let ext_title = crate::extensions::view_title(
+        if d.ext.all {
+            crate::extensions::ExtView::All
+        } else {
+            crate::extensions::ExtView::Engine
+        },
+        d.ext.agent,
+    );
     Popup::new(
         "Settings",
         vec![
