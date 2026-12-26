@@ -1,6 +1,6 @@
 /**
- * Serves the browser requests of one chat and owns its consent. Grants live in this object only:
- * a new chat or pairing gets a new controller, and `dispose` returns the host permissions.
+ * Serves the browser requests of one chat and owns its consent. A new chat or pairing gets a new
+ * controller, and `dispose` returns the host permissions.
  * The model and the page are both untrusted; nothing here takes their word for consent.
  */
 import {
@@ -10,6 +10,8 @@ import {
   BROWSER_REQUEST_TIMEOUT_MS,
   type BrowserAction,
   type BrowserClientFrame,
+  type BrowserConfirm,
+  type BrowserConfirmDecision,
   type BrowserErrorCode,
   type BrowserPage,
 } from '@tillr/shared';
@@ -19,7 +21,8 @@ import type { Driver } from './driver';
 import type { Descriptor, PageCommand, PageReply, Snapshot } from './page';
 import { checkUrl, siteOf, sitePatterns } from './urlRules';
 
-export type Choice = 'once' | 'site' | 'deny';
+/** `always` answers a site card only. */
+export type Choice = BrowserConfirmDecision | 'always';
 
 /** State of a card that needs Chrome's own permission dialog. */
 interface ChromeAccess {
@@ -46,6 +49,8 @@ export type Card =
       text?: string;
       submit: boolean;
       grantable: boolean;
+      /** Answered here; the daemon's result is still to come. */
+      answered?: boolean;
     };
 
 export interface BrowserState {
@@ -59,12 +64,37 @@ export interface BrowserState {
 
 export const emptyState: BrowserState = { card: null, shared: null, controlling: null, notice: null };
 
+/** What survives a restart of the service worker. Interaction consents do not. */
+export interface ChatGrants {
+  sites: string[];
+  tabId?: number;
+  /** The chat was driving its own tab. */
+  active: boolean;
+}
+
 export interface ControllerOptions {
   driver: Driver;
   daemonHost: string;
+  /** Asks, or checks, that Chrome gives access to the site. `failure` is what Chrome already said. */
+  requestAccess: (site: string, failure?: string) => Promise<boolean>;
+  /** The daemon arbitrates action confirmations: nothing is done before `confirmResult`. */
+  confirm: {
+    ask(requestId: string, confirmId: string, confirm: BrowserConfirm): void;
+    answer(confirmId: string, decision: BrowserConfirmDecision): void;
+  };
+  /** Gives host access back. The owner keeps what other chats still use. */
+  release?: (origins: string[]) => void;
+  /** Called before a card that leads to a temporary host permission is shown. */
+  record?: (site: string) => Promise<void>;
+  always?: { has(site: string): Promise<boolean>; add(site: string): void };
+  /** The request in flight waits for a site card; null once it is settled. */
+  siteAccess?: (requestId: string, site: string | null) => void;
   /** Agent tab of this chat, to reuse it when the chat comes back. */
   agentTab?: { get(): number | undefined; set(tabId: number): void };
+  restore?: ChatGrants;
   onChange?: (state: BrowserState) => void;
+  /** Something `grants()` returns may have changed. */
+  onGrants?: () => void;
 }
 
 class BrowserError extends Error {
@@ -95,6 +125,9 @@ interface Seen {
 const HREF_LIMIT = 1000;
 const POPUP_NOTE = '[tillr: the click opens a new tab or window, which is not followed]';
 
+// Unique across controllers and worker restarts: a late click must never answer another card.
+let cardIds = Math.floor(Math.random() * 1e12);
+
 export class BrowserController {
   private state: BrowserState = emptyState;
   private readonly sites = new Set<string>();
@@ -105,12 +138,40 @@ export class BrowserController {
   private target: { tabId: number; shared: boolean } | null = null;
   private seen: Seen | null = null;
   private answer: ((choice: Choice) => void) | null = null;
-  private cardIds = 0;
+  private confirming: { confirmId: string; grantable: boolean } | null = null;
+  /** Card whose Chrome access is being checked. */
+  private verifying: number | null = null;
+  /** Sites granted by Chrome whose grant is still being recorded. */
+  private readonly pending = new Set<string>();
+  private requestId = '';
   /** Bumped by Stop, so that a permission answered later is given back. */
   private epoch = 0;
   private disposed = false;
 
-  constructor(private readonly options: ControllerOptions) {}
+  constructor(private readonly options: ControllerOptions) {
+    const { restore } = options;
+    if (!restore) return;
+    // Restored grants are only a starting point: every use checks the address and Chrome again.
+    for (const site of restore.sites) this.grant(site);
+    if (restore.active && restore.tabId !== undefined) this.target = { tabId: restore.tabId, shared: false };
+  }
+
+  grants(): ChatGrants {
+    const tabId = this.options.agentTab?.get();
+    const active = !!this.target && !this.target.shared;
+    return { sites: [...this.sites], ...(tabId !== undefined ? { tabId } : {}), active };
+  }
+
+  /** Sites whose Chrome access this chat is using or about to use. */
+  holds(): string[] {
+    const { card } = this.state;
+    const waiting = card && card.kind !== 'action' && card.waiting ? [card.site] : [];
+    return [...this.sites, ...this.pending, ...waiting];
+  }
+
+  get current(): BrowserState {
+    return this.state;
+  }
 
   /** Handles requests one at a time. Resolves null when the daemon cancelled the request. */
   handle(requestId: string, action: BrowserAction): Promise<BrowserClientFrame | null> {
@@ -147,57 +208,110 @@ export class BrowserController {
   }
 
   /** Step one of sharing: show which tab would be handed over. */
-  async prepareShare(): Promise<void> {
-    const tab = await this.options.driver.activeTab().catch(() => null);
+  async prepareShare(tabId: number): Promise<void> {
+    const epoch = this.epoch;
+    const tab = await this.options.driver.get(tabId).catch(() => null);
     if (this.disposed) return;
     const url = tab && checkUrl(tab.url, this.options.daemonHost);
     if (!tab || !url) return this.update({ notice: 'This tab cannot be shared.' });
     // A pending request holds the card slot.
     if (this.state.card) return this.update({ notice: 'Answer the pending request first.' });
-    const id = ++this.cardIds;
-    this.update({ notice: null, card: { kind: 'share', id, url: url.href, site: siteOf(url), title: tab.title } });
+    await this.options.record?.(siteOf(url));
+    if (this.disposed || epoch !== this.epoch || this.state.card) return;
+    const id = ++cardIds;
     this.shareTab = tab.id;
+    this.update({ notice: null, card: { kind: 'share', id, url: url.href, site: siteOf(url), title: tab.title } });
   }
 
   private shareTab: number | null = null;
 
-  /**
-   * Answers the card. Must be called straight from the click: Chrome only shows its permission
-   * prompt during a user gesture, so the request starts before anything is awaited.
-   */
-  respond(cardId: number, choice: Choice): void {
+  /** Chrome's own dialog is open in the panel. */
+  asking(cardId: number): void {
+    const { card } = this.state;
+    if (card?.id !== cardId || card.kind === 'action') return;
+    this.update({ card: { ...card, waiting: true, error: undefined } });
+  }
+
+  /** Answers the card. `failure` is what Chrome said when the panel asked it for access. */
+  respond(cardId: number, choice: Choice, failure?: string): void {
     const card = this.state.card;
     if (!card || card.id !== cardId) return;
     if (card.kind !== 'action' && choice !== 'deny') {
-      if (!card.waiting) this.askChrome(card, choice);
+      if (choice === 'always' && card.kind !== 'site') return;
+      if (this.verifying !== card.id) this.askChrome(card, choice, failure);
+      return;
+    }
+    if (card.kind === 'action') {
+      const { confirming } = this;
+      if (!confirming || card.answered || choice === 'always') return;
+      const decision = choice === 'site' && !card.grantable ? 'once' : choice;
+      if (decision !== 'deny') this.update({ card: { ...card, answered: true } });
+      this.options.confirm.answer(confirming.confirmId, decision);
+      // A refusal needs no one's agreement.
+      if (decision === 'deny') this.confirmResult(confirming.confirmId, 'deny');
       return;
     }
     this.update({ card: null });
     if (card.kind !== 'share') this.answer?.(choice);
   }
 
+  /** `browser_confirm_result`: the only thing that lets a sensitive action through. */
+  confirmResult(confirmId: string, decision: BrowserConfirmDecision): void {
+    const { confirming } = this;
+    if (!confirming || confirming.confirmId !== confirmId) return;
+    this.confirming = null;
+    const choice = decision === 'site' ? (confirming.grantable ? 'site' : 'once') : decision === 'once' ? 'once' : 'deny';
+    this.update({ card: null });
+    this.answer?.(choice);
+  }
+
   /** The card stays until Chrome gives access or the user denies; a refusal can be retried. */
-  private askChrome(card: AccessCard, choice: Choice): void {
+  private askChrome(card: AccessCard, choice: Choice, failure?: string): void {
     const epoch = this.epoch;
     const tabId = this.shareTab!;
-    const access = this.requestAccess(card.site);
+    this.verifying = card.id;
+    for (const origin of sitePatterns(card.site)) this.origins.add(origin);
+    const access = this.options.requestAccess(card.site, failure);
     this.update({ card: { ...card, waiting: true, error: undefined } });
     const current = () => !this.disposed && epoch === this.epoch && this.state.card?.id === card.id;
+    const verified = () => {
+      if (this.verifying === card.id) this.verifying = null;
+    };
     const refused = (error: string) => {
       if (current()) this.update({ card: { ...card, waiting: false, error } });
       this.giveBack(card.site);
     };
     void access.then(
       (granted) => {
+        verified();
         // Stopped, denied or cancelled while Chrome was asking: give it back.
         if (!current()) return this.giveBack(card.site);
         if (!granted) return refused('Chrome did not grant access.');
+        this.pending.add(card.site);
         this.update({ card: null });
         if (card.kind === 'share') void this.share(card.site, tabId);
         else this.answer?.(choice);
       },
-      (err) => refused(`Chrome did not grant access: ${err instanceof Error ? err.message : String(err)}`),
+      (err) => {
+        verified();
+        refused(`Chrome did not grant access: ${err instanceof Error ? err.message : String(err)}`);
+      },
     );
+  }
+
+  /** The user removed an always-allowed site: it ends here too, unless this chat has its own grant. */
+  siteRevoked(site: string): void {
+    if (this.sites.has(site)) return;
+    this.interactions.delete(site);
+    if (this.state.controlling !== site) return;
+    this.abortAll();
+    this.release();
+  }
+
+  tabClosed(tabId: number): void {
+    if (this.target?.tabId !== tabId) return;
+    this.abortAll();
+    this.release();
   }
 
   revokeShare(): void {
@@ -210,22 +324,23 @@ export class BrowserController {
     const epoch = this.epoch;
     const tab = await this.options.driver.get(tabId);
     const url = tab && checkUrl(tab.url, this.options.daemonHost);
+    this.pending.delete(site);
     if (epoch !== this.epoch) return;
     if (!tab || !url || siteOf(url) !== site) {
       this.giveBack(site);
       return this.update({ notice: 'The tab changed; share it again.' });
     }
     this.abortAll();
-    this.sites.add(site);
+    this.grant(site);
     this.target = { tabId, shared: true };
     this.seen = null;
     this.update({ shared: tab.title || site, controlling: site, notice: null });
+    this.options.onGrants?.();
   }
 
-  private requestAccess(site: string): Promise<boolean> {
-    const origins = sitePatterns(site);
-    for (const origin of origins) this.origins.add(origin);
-    return chrome.permissions.request({ origins });
+  private grant(site: string): void {
+    this.sites.add(site);
+    for (const origin of sitePatterns(site)) this.origins.add(origin);
   }
 
   /** Returns the access of a site that ended up not granted, keeping what granted sites use. */
@@ -239,11 +354,12 @@ export class BrowserController {
     void this.removeOrigins(unused);
   }
 
-  private removeOrigins(origins: string[]): Promise<unknown> {
+  private removeOrigins(origins: string[]): void {
     const daemon = originPattern(this.options.daemonHost);
     const removable = origins.filter((origin) => origin !== daemon);
-    if (removable.length === 0) return Promise.resolve();
-    return chrome.permissions.remove({ origins: removable }).catch(() => false);
+    if (removable.length === 0) return;
+    if (this.options.release) return this.options.release(removable);
+    void chrome.permissions.remove({ origins: removable }).catch(() => false);
   }
 
   private release(): void {
@@ -251,13 +367,17 @@ export class BrowserController {
     this.seen = null;
     this.shareTab = null;
     this.update({ shared: null, controlling: null, card: null });
+    this.options.onGrants?.();
   }
 
   private forget(): void {
-    void this.removeOrigins([...this.origins]);
+    const origins = [...this.origins];
     this.origins.clear();
     this.sites.clear();
+    this.pending.clear();
     this.interactions.clear();
+    this.removeOrigins(origins);
+    this.options.onGrants?.();
   }
 
   private update(patch: Partial<BrowserState>): void {
@@ -275,6 +395,7 @@ export class BrowserController {
       // A share confirmation must not be answered in place of an agent's card.
       // One the user already answered stays while Chrome asks.
       if (this.state.card?.kind === 'share' && !this.state.card.waiting) this.update({ card: null });
+      this.requestId = run.requestId;
       const page = await this.perform(action, signal);
       this.check(signal);
       return { ...base, ok: true, page };
@@ -317,6 +438,7 @@ export class BrowserController {
     return new Promise((resolve, reject) => {
       const onAbort = () => {
         this.answer = null;
+        this.confirming = null;
         this.update({ card: null });
         reject(cancelled());
       };
@@ -343,14 +465,34 @@ export class BrowserController {
       const held = await this.step(signal, chrome.permissions.contains({ origins: [`${url.protocol}//${url.hostname}/*`] }));
       if (held) return;
     }
-    const choice = await this.ask(signal, { kind: 'site', id: ++this.cardIds, url: url.href, site });
+    if (this.options.always && (await this.step(signal, this.options.always.has(site)))) return;
+    if (this.options.record) await this.step(signal, this.options.record(site));
+    const { requestId } = this;
+    let choice: Choice;
+    const asked = this.ask(signal, { kind: 'site', id: ++cardIds, url: url.href, site });
+    this.options.siteAccess?.(requestId, site);
+    try {
+      choice = await asked;
+    } finally {
+      this.options.siteAccess?.(requestId, null);
+    }
     if (choice === 'deny') throw new BrowserError('denied', 'The user did not allow this site');
     // Cancelled right after Chrome granted: the access is not kept.
     if (signal.aborted || this.disposed) {
+      this.pending.delete(site);
       this.giveBack(site);
       throw cancelled();
     }
-    this.sites.add(site);
+    this.pending.delete(site);
+    // An always-allowed site is not a grant of this chat, so that removing it applies here too.
+    if (choice === 'always') {
+      this.options.always?.add(site);
+      this.sites.delete(site);
+      for (const origin of sitePatterns(site)) this.origins.delete(origin);
+    } else {
+      this.sites.add(site);
+    }
+    this.options.onGrants?.();
   }
 
   private currentTab(): number {
@@ -470,6 +612,7 @@ export class BrowserController {
     this.check(signal);
     this.target = { tabId, shared: false };
     this.update({ shared: null, controlling: siteOf(url) });
+    this.options.onGrants?.();
     await this.step(signal, driver.settle(tabId));
   }
 
@@ -501,19 +644,22 @@ export class BrowserController {
     const site = siteOf(url);
     const grantable = isGrantable(action.action, descriptor, { pageUrl: url, daemonHost, submit });
     if (!grantable || !this.interactions.has(site)) {
-      const choice = await this.ask(signal, {
-        kind: 'action',
-        id: ++this.cardIds,
-        site,
+      // The role can be claimed by the page; the element itself cannot.
+      const confirm: BrowserConfirm = {
         verb: action.action,
-        // The role can be claimed by the page; the element itself cannot.
+        site,
         role: `${descriptor.role} <${descriptor.tag}${descriptor.type ? ` type=${descriptor.type}` : ''}>`,
         name: descriptor.name,
-        destination,
+        ...(destination ? { destination } : {}),
         ...(typing ? { text: action.text } : {}),
         submit,
         grantable,
-      });
+      };
+      const asked = this.ask(signal, { kind: 'action', id: ++cardIds, ...confirm, destination });
+      const confirmId = crypto.randomUUID();
+      this.confirming = { confirmId, grantable };
+      this.options.confirm.ask(this.requestId, confirmId, confirm);
+      const choice = await asked;
       if (choice === 'deny') throw new BrowserError('denied', 'The user denied the action');
       if (choice === 'site' && grantable) this.interactions.add(site);
     }

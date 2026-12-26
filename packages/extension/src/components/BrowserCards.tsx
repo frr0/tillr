@@ -1,13 +1,29 @@
-import type { BrowserState, Card, Choice } from '../browser/controller';
+import type { SessionBrowserStatus } from '@tillr/shared';
+import type { Card, Choice } from '../browser/controller';
+import type { PanelMessage, PanelState } from '../browser/port';
 import { plainText } from '../browser/text';
 
 const TITLES = { site: 'Allow this site?', share: 'Share this tab?' } as const;
 
 /** Everything shown here may come from the page or the model: plain text, hidden characters escaped. */
-export function BrowserCard({ card, onRespond }: { card: Card; onRespond: (id: number, choice: Choice) => void }) {
-  const answer = (choice: Choice) => () => onRespond(card.id, choice);
+export function BrowserCard({
+  card,
+  otherChat,
+  asking,
+  onRespond,
+}: {
+  card: Card;
+  otherChat: boolean;
+  /** Chrome's dialog for this card is open. */
+  asking: boolean;
+  onRespond: (choice: Choice) => void;
+}) {
+  const answer = (choice: Choice) => () => onRespond(choice);
+  const answered = card.kind === 'action' && card.answered;
+  const waiting = card.kind !== 'action' && (asking || card.waiting);
   return (
     <section aria-label="Browser permission request" className="card border-amber-500!">
+      {otherChat && <p className="text-xs font-medium text-amber-600">Asked by another chat.</p>}
       {card.kind === 'action' ? (
         <>
           <h2 className="break-words font-medium">
@@ -26,26 +42,32 @@ export function BrowserCard({ card, onRespond }: { card: Card; onRespond: (id: n
           <p className="text-xs">The agent will be able to read pages on {plainText(card.site)}.</p>
           <pre className="code" aria-label="Address">{plainText(card.url)}</pre>
           <p className="text-xs">Chrome will ask next: choose Allow.</p>
-          {card.waiting && <p role="status" className="text-xs">Waiting for Chrome…</p>}
+          {waiting && <p role="status" className="text-xs">Waiting for Chrome…</p>}
           {card.error && <p role="alert" className="text-xs break-words text-red-500">{plainText(card.error)}</p>}
         </>
       )}
+      {answered && <p role="status" className="text-xs">Waiting for the daemon…</p>}
       <div className="mt-2 flex flex-wrap gap-2">
-        <button type="button" className="btn" onClick={answer('deny')}>
+        <button type="button" className="btn" disabled={answered} onClick={answer('deny')}>
           Deny
         </button>
         {card.kind === 'action' && (
-          <button type="button" className="btn-primary" onClick={answer('once')}>
+          <button type="button" className="btn-primary" disabled={answered} onClick={answer('once')}>
             Allow once
           </button>
         )}
         {card.kind !== 'action' && (
-          <button type="button" className="btn-primary" disabled={card.waiting} onClick={answer('site')}>
-            {card.error ? 'Try again' : card.kind === 'site' ? 'Allow site' : 'Share'}
+          <button type="button" className="btn-primary" disabled={asking} onClick={answer('site')}>
+            {card.kind === 'share' ? (card.error ? 'Try again' : 'Share') : 'Allow for this chat'}
+          </button>
+        )}
+        {card.kind === 'site' && (
+          <button type="button" className="btn" disabled={asking} onClick={answer('always')}>
+            Always allow
           </button>
         )}
         {card.kind === 'action' && card.grantable && (
-          <button type="button" className="btn" onClick={answer('site')}>
+          <button type="button" className="btn" disabled={answered} onClick={answer('site')}>
             Allow on this site
           </button>
         )}
@@ -54,53 +76,105 @@ export function BrowserCard({ card, onRespond }: { card: Card; onRespond: (id: n
   );
 }
 
+const LINK_PROBLEMS = {
+  in_use: ['Another Chrome is using the browser tools.', 'takeover', 'Use this Chrome'],
+  replaced: ['Browser control moved to another Chrome.', 'takeover', 'Use this Chrome'],
+  refused: ['The daemon refused the browser connection. It may need to be updated.', 'retry', 'Retry'],
+} as const;
+
+/** The Browser grant of the shown chat, and what any chat controls right now. */
 export function BrowserBar({
   state,
-  stopped,
-  onTakeBack,
+  sessionId,
+  grant,
+  error,
+  onToggle,
   onShare,
-  onRevoke,
   onStop,
+  onPost,
 }: {
-  state: BrowserState;
-  stopped: 'replaced' | 'refused' | null;
-  onTakeBack: () => void;
+  state: PanelState;
+  sessionId: string | null;
+  grant: { status?: SessionBrowserStatus; error?: string };
+  error: string | null;
+  onToggle: (enabled: boolean) => void;
   onShare: () => void;
-  onRevoke: () => void;
-  onStop: () => void;
+  onStop: (sessionId: string) => void;
+  onPost: (message: PanelMessage) => void;
 }) {
+  const { status } = grant;
+  const problem = state.status in LINK_PROBLEMS ? LINK_PROBLEMS[state.status as keyof typeof LINK_PROBLEMS] : null;
+  const other = (id: string) => (id === sessionId ? '' : ' (another chat)');
   return (
     <>
-      {stopped && (
+      {problem && (
         <p role="alert" className="flex w-full items-center gap-2">
-          <span>
-            {stopped === 'replaced' ? 'Browser control moved to another window.' : 'Browser tools are not available for this chat.'}
-          </span>
-          <button type="button" className="btn" onClick={onTakeBack}>
-            {stopped === 'replaced' ? 'Take it back' : 'Retry'}
+          <span>{problem[0]}</span>
+          <button type="button" className="btn" onClick={() => onPost({ type: problem[1] })}>
+            {problem[2]}
           </button>
         </p>
       )}
-      <button type="button" className="btn" onClick={onShare}>
-        Share this tab
-      </button>
-      {state.shared !== null && (
-        <span className="flex min-w-0 items-center gap-1 rounded-full border border-zinc-300 px-2 dark:border-zinc-700">
-          <span className="truncate">Shared: {plainText(state.shared)}</span>
-          <button type="button" className="cursor-pointer" aria-label="Stop sharing" onClick={onRevoke}>
+      {sessionId && (
+        <label className="flex items-center gap-1" title={status?.unavailableReason}>
+          <input
+            type="checkbox"
+            role="switch"
+            checked={status?.enabled ?? false}
+            disabled={!status?.available}
+            onChange={(e) => onToggle(e.target.checked)}
+          />
+          Browser
+        </label>
+      )}
+      {sessionId && status?.enabled && (
+        <button type="button" className="btn" disabled={state.status !== 'connected'} onClick={onShare}>
+          Share this tab
+        </button>
+      )}
+      {sessionId && status && !status.available && status.unavailableReason && (
+        <span className="text-zinc-500">{status.unavailableReason}</span>
+      )}
+      {sessionId && status?.approvalsRequired && <span className="text-zinc-500">Approvals required</span>}
+      {state.shared.map((s) => (
+        <span key={s.sessionId} className="flex min-w-0 items-center gap-1 rounded-full border border-zinc-300 px-2 dark:border-zinc-700">
+          <span className="truncate">Shared: {plainText(s.title)}{other(s.sessionId)}</span>
+          <button type="button" className="cursor-pointer" aria-label="Stop sharing" onClick={() => onPost({ type: 'revoke', sessionId: s.sessionId })}>
             ×
           </button>
         </span>
-      )}
-      {state.controlling !== null && !stopped && (
-        <span className="ml-auto flex items-center gap-2">
-          <span className="break-all">Controlling: {plainText(state.controlling)}</span>
-          <button type="button" className="btn" aria-label="Stop browser control" onClick={onStop}>
+      ))}
+      {state.controlled.map((c) => (
+        <span key={c.sessionId} className="ml-auto flex items-center gap-2">
+          <span className="break-all">Controlling: {plainText(c.site)}{other(c.sessionId)}</span>
+          <button type="button" className="btn" aria-label="Stop browser control" onClick={() => onStop(c.sessionId)}>
             Stop
           </button>
         </span>
-      )}
-      {state.notice && <p role="alert" className="w-full text-red-500">{state.notice}</p>}
+      ))}
+      {state.notice && <p role="alert" className="w-full text-red-500">{state.notice.message}</p>}
+      {grant.error && <p role="alert" className="w-full text-red-500">{plainText(grant.error)}</p>}
+      {error && <p role="alert" className="w-full text-red-500">{plainText(error)}</p>}
     </>
+  );
+}
+
+/** Sites allowed for every chat. */
+export function AlwaysSites({ sites, onRemove }: { sites: string[]; onRemove: (site: string) => void }) {
+  return (
+    <section aria-label="Always allowed sites" className="border-b border-zinc-200 p-2 text-xs dark:border-zinc-800">
+      <h2 className="font-medium">Always allowed sites</h2>
+      {sites.length === 0 && <p className="text-zinc-500">None.</p>}
+      <ul>
+        {sites.map((site) => (
+          <li key={site} className="flex items-center justify-between gap-2">
+            <span className="break-all">{plainText(site)}</span>
+            <button type="button" className="btn" aria-label={`Remove ${plainText(site)}`} onClick={() => onRemove(site)}>
+              Remove
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }

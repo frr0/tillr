@@ -6,6 +6,10 @@ import {
   SELECTION_MENU,
   type Captured,
 } from './attachments/capture';
+import { startBrowserHost } from './browser/linkHost';
+
+// The browser tools of every chat live here, so that they work with the panel closed.
+startBrowserHost();
 
 // A toolbar click has to reach `action.onClicked`: only then does Chrome grant `activeTab`.
 // Set explicitly because Chrome remembers the value an earlier version chose.

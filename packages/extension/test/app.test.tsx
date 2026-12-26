@@ -1,6 +1,11 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { TillrClient } from '@tillr/shared/client';
 import { App } from '../src/App';
+import { startBrowserHost } from '../src/browser/linkHost';
+import { useBrowserGrant } from '../src/browser/useBrowser';
+import { sitePatterns } from '../src/browser/urlRules';
+import { fakeBrowser } from './browserFakes';
 import { loadLocalChats } from '../src/storage';
 import { fakeChrome, fakeDaemon } from './fakes';
 
@@ -66,87 +71,169 @@ describe('chat', () => {
     return daemon.sockets[0];
   };
 
-  it('connects the browser bridge to the shown chat and asks in the panel', async () => {
-    paired();
+  /** The panel together with the service worker that holds the browser link. */
+  const browsing = async () => {
+    const fake = paired();
     const daemon = fakeDaemon();
+    daemon.state.browser.enabled = true;
+    const browser = fakeBrowser();
+    startBrowserHost({ driver: browser.driver, clientOptions: daemon.options });
     await sendFirst(daemon);
     await waitFor(() => expect(daemon.browserSockets).toHaveLength(1));
-    expect(daemon.requests.map((r) => r.body)).toContainEqual({ purpose: 'browser', sessionId: 's1' });
     const bridge = daemon.browserSockets[0];
     bridge.onopen?.();
-    expect(bridge.url).toBe('ws://100.100.1.2:7890/api/browser/stream?ticket=browser');
-    const request = { type: 'browser_request', requestId: 'b1', request: { action: 'open', url: 'https://example.com/a' } };
-    act(() => bridge.onmessage?.({ data: JSON.stringify(request) }));
+    const frame = (value: unknown) => act(() => bridge.onmessage?.({ data: JSON.stringify(value) }));
+    frame({ type: 'browser_hello', sessions: ['s1', 'other'] });
+    const open = (requestId: string, sessionId = 's1') =>
+      frame({ type: 'browser_request', requestId, sessionId, request: { action: 'open', url: 'https://example.com/a' } });
+    const sent = (type: string) => bridge.sent.map((raw) => JSON.parse(raw)).filter((f) => f.type === type);
+    return { ...fake, daemon, browser, bridge, frame, open, sent };
+  };
+
+  it('asks in the panel, for any chat, and requests the access from the click itself', async () => {
+    const t = await browsing();
+    t.open('b1');
     expect((await screen.findByLabelText('Address')).textContent).toBe('https://example.com/a');
-    fireEvent.click(screen.getByText('Deny'));
-    await waitFor(() => expect(JSON.parse(bridge.sent[0])).toMatchObject({ requestId: 'b1', ok: false, code: 'denied' }));
+    expect(screen.queryByText('Asked by another chat.')).toBeNull();
+    expect(t.chrome.permissions.request).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Allow for this chat' }));
+    expect(t.chrome.permissions.request).toHaveBeenCalledWith({ origins: sitePatterns('example.com') });
+    await waitFor(() => expect(t.sent('browser_result')).toMatchObject([{ requestId: 'b1', ok: true }]));
+    expect(await screen.findByText('Controlling: example.com')).toBeTruthy();
 
-    act(() => bridge.onmessage?.({ data: JSON.stringify({ ...request, requestId: 'b2' }) }));
-    await screen.findByLabelText('Address');
-    act(() => bridge.onmessage?.({ data: JSON.stringify({ type: 'browser_cancel', requestId: 'b2' }) }));
-    expect(screen.queryByLabelText('Address')).toBeNull();
-
-    act(() => bridge.onmessage?.({ data: JSON.stringify({ ...request, requestId: 'b3' }) }));
-    await screen.findByLabelText('Address');
+    // Switching chat ends neither the control nor the cards.
     fireEvent.click(screen.getByLabelText('New chat'));
-    expect(screen.queryByLabelText('Address')).toBeNull();
+    expect(screen.getByText('Controlling: example.com (another chat)')).toBeTruthy();
+    t.frame({ type: 'browser_request', requestId: 'b2', sessionId: 'other', request: { action: 'open', url: 'https://other.test/' } });
+    expect(await screen.findByText('Asked by another chat.')).toBeTruthy();
+    fireEvent.click(screen.getByText('Deny'));
+    await waitFor(() => expect(t.sent('browser_result')[1]).toMatchObject({ requestId: 'b2', code: 'denied' }));
+    fireEvent.click(screen.getByLabelText('Stop browser control'));
+    await waitFor(() => expect(t.sent('browser_stop')).toEqual([{ type: 'browser_stop', sessionId: 's1' }]));
+    expect(screen.queryByText(/Controlling/)).toBeNull();
+    expect(t.daemon.requests.filter((r) => r.method === 'PUT')).toEqual([]);
   });
 
   it('keeps the site card while Chrome asks and offers a retry', async () => {
-    const chrome = paired().chrome;
-    const daemon = fakeDaemon();
-    await sendFirst(daemon);
-    await waitFor(() => expect(daemon.browserSockets).toHaveLength(1));
-    const bridge = daemon.browserSockets[0];
-    bridge.onopen?.();
+    const t = await browsing();
     let fail!: (err: Error) => void;
-    chrome.permissions.request.mockImplementation(() => new Promise<boolean>((_, reject) => (fail = reject)));
-    const request = { type: 'browser_request', requestId: 'b1', request: { action: 'open', url: 'https://example.com/a' } };
-    act(() => bridge.onmessage?.({ data: JSON.stringify(request) }));
+    t.chrome.permissions.request.mockImplementation(() => new Promise<boolean>((_, reject) => (fail = reject)));
+    t.open('b1');
     expect(await screen.findByText('Chrome will ask next: choose Allow.')).toBeTruthy();
-    const allow = screen.getByRole('button', { name: 'Allow site' }) as HTMLButtonElement;
+    const allow = screen.getByRole('button', { name: 'Allow for this chat' }) as HTMLButtonElement;
     fireEvent.click(allow);
     expect(screen.getByText('Waiting for Chrome…').getAttribute('role')).toBe('status');
     expect(allow.disabled).toBe(true);
     expect((screen.getByText('Deny') as HTMLButtonElement).disabled).toBe(false);
     await act(async () => fail(new Error('bad\u202egesture')));
-    expect(screen.getByRole('alert').textContent).toBe('Chrome did not grant access: bad\\u{202e}gesture');
+    expect((await screen.findByRole('alert')).textContent).toBe('Chrome did not grant access: bad\\u{202e}gesture');
     expect(screen.queryByText('Waiting for Chrome…')).toBeNull();
-    const retry = screen.getByRole('button', { name: 'Try again' }) as HTMLButtonElement;
-    expect(retry.disabled).toBe(false);
-    expect(bridge.sent).toEqual([]);
+    expect(allow.disabled).toBe(false);
+    expect(t.sent('browser_result')).toEqual([]);
     fireEvent.click(screen.getByText('Deny'));
-    await waitFor(() => expect(JSON.parse(bridge.sent[0])).toMatchObject({ requestId: 'b1', code: 'denied' }));
+    await waitFor(() => expect(t.sent('browser_result')).toMatchObject([{ requestId: 'b1', code: 'denied' }]));
   });
 
-  it('stops when another window takes the browser over, and takes it back on demand', async () => {
+  it('lists always-allowed sites in settings and removes them', async () => {
+    const t = await browsing();
+    t.open('b1');
+    fireEvent.click(await screen.findByRole('button', { name: 'Always allow' }));
+    fireEvent.click(screen.getByLabelText('Settings'));
+    fireEvent.click(await screen.findByLabelText('Remove example.com'));
+    await waitFor(() => expect(screen.queryByLabelText('Remove example.com')).toBeNull());
+    expect(t.granted.has('https://example.com/*')).toBe(false);
+  });
+
+  it('shares the tab of its own window', async () => {
+    const t = await browsing();
+    t.chrome.tabs.query.mockClear();
+    fireEvent.click(await screen.findByText('Share this tab'));
+    expect(await screen.findByText('Share this tab?')).toBeTruthy();
+    expect(t.chrome.tabs.query).toHaveBeenCalledWith({ active: true, currentWindow: true });
+  });
+
+  it('turns the grant off from the switch, and Stop without a link goes through the daemon', async () => {
+    const t = await browsing();
+    const toggle = (await screen.findByRole('switch')) as HTMLInputElement;
+    await waitFor(() => expect(toggle.checked).toBe(true));
+    t.open('b1');
+    fireEvent.click(await screen.findByRole('button', { name: 'Allow for this chat' }));
+    await screen.findByLabelText('Stop browser control');
+    t.daemon.state.browserStatus = 500;
+    act(() => t.bridge.onclose?.({ code: 1006 }));
+    fireEvent.click(screen.getByLabelText('Stop browser control'));
+    expect(await screen.findByText(/Could not turn the browser off/)).toBeTruthy();
+    expect(t.daemon.requests.find((r) => r.method === 'PUT')).toMatchObject({ path: '/api/sessions/s1/browser', body: { enabled: false } });
+    t.daemon.state.browserStatus = 200;
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle.checked).toBe(false));
+    expect(screen.queryByText('Share this tab')).toBeNull();
+  });
+
+  it('ignores a late answer for a chat no longer shown', async () => {
+    const status = { available: true, enabled: true, connected: true, approvalsRequired: true };
+    let fail!: (err: Error) => void;
+    const client = {
+      getSessionBrowser: async () => status,
+      setSessionBrowser: () => new Promise((_, reject) => (fail = reject)),
+    } as unknown as TillrClient;
+    const { result, rerender } = renderHook(({ id }) => useBrowserGrant(client, id, undefined), { initialProps: { id: 'a' } });
+    await waitFor(() => expect(result.current.status).toBeDefined());
+    act(() => void result.current.set(false));
+    rerender({ id: 'b' });
+    await waitFor(() => expect(result.current.status).toBeDefined());
+    await act(async () => fail(new Error('late')));
+    expect(result.current).toMatchObject({ status, error: undefined });
+  });
+
+  it('follows browser_status events of the chat', async () => {
     paired();
     const daemon = fakeDaemon();
-    await sendFirst(daemon);
-    await waitFor(() => expect(daemon.browserSockets).toHaveLength(1));
-    act(() => daemon.browserSockets[0].onclose?.({ code: 4000 }));
-    expect(await screen.findByText('Browser control moved to another window.')).toBeTruthy();
-    await new Promise((r) => setTimeout(r, 20));
-    expect(daemon.browserSockets).toHaveLength(1);
-    fireEvent.click(screen.getByText('Take it back'));
-    await waitFor(() => expect(daemon.browserSockets).toHaveLength(2));
-    expect(screen.queryByText('Browser control moved to another window.')).toBeNull();
+    const socket = await sendFirst(daemon);
+    const toggle = (await screen.findByRole('switch')) as HTMLInputElement;
+    act(() => socket.emit(1, {
+      type: 'browser_status',
+      browser: { available: false, unavailableReason: 'No approvals', enabled: false, connected: false, approvalsRequired: false },
+    }));
+    expect(toggle.disabled).toBe(true);
+    expect(screen.getByText('No approvals')).toBeTruthy();
   });
 
-  it('stops asking for a browser ticket the daemon refuses', async () => {
+  it('says that an older daemon must be updated', async () => {
     paired();
     const daemon = fakeDaemon();
-    daemon.state.browserTicketStatus = 400;
+    daemon.state.browserStatus = 404;
     await sendFirst(daemon);
-    await screen.findByText('Browser tools are not available for this chat.');
-    await new Promise((r) => setTimeout(r, 20));
-    expect(daemon.requests.filter((r) => r.body?.purpose === 'browser')).toHaveLength(1);
+    expect(await screen.findByText('The daemon must be updated to use the browser.')).toBeTruthy();
+    expect((screen.getByRole('switch') as HTMLInputElement).disabled).toBe(true);
   });
 
-  it('offers no browser bar for agy', async () => {
+  it('turns the browser on for a new chat only when asked', async () => {
+    paired();
+    const daemon = fakeDaemon();
+    render(<App clientOptions={daemon.options} />);
+    await screen.findByRole('option', { name: 'General' });
+    const box = screen.getByRole('checkbox', { name: 'Browser' }) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    fireEvent.click(box);
+    type('Message', 'hello');
+    fireEvent.click(screen.getByText('Send'));
+    await waitFor(() => expect(daemon.sockets).toHaveLength(1));
+    expect(daemon.requests.find((r) => r.path === '/api/sessions')?.body).toMatchObject({ browserTools: true });
+    fireEvent.click(screen.getByLabelText('New chat'));
+    expect((screen.getByRole('checkbox', { name: 'Browser' }) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it('offers neither the new chat option nor the grant to agy', async () => {
     paired({ 'tillr.newChat': { agent: 'agy', cwd: '/general' } });
     const daemon = fakeDaemon();
-    await sendFirst(daemon);
+    daemon.state.browser = { available: false, enabled: false, connected: false, approvalsRequired: false };
+    render(<App clientOptions={daemon.options} />);
+    await screen.findByRole('option', { name: 'General' });
+    expect(screen.queryByRole('checkbox', { name: 'Browser' })).toBeNull();
+    type('Message', 'hello');
+    fireEvent.click(screen.getByText('Send'));
+    await waitFor(() => expect((screen.getByRole('switch') as HTMLInputElement).disabled).toBe(true));
     expect(screen.queryByText('Share this tab')).toBeNull();
     expect(daemon.requests.some((r) => r.body?.purpose === 'browser')).toBe(false);
   });
@@ -156,7 +243,7 @@ describe('chat', () => {
     const daemon = fakeDaemon();
     const socket = await sendFirst(daemon);
     expect(daemon.requests.find((r) => r.path === '/api/sessions')?.body).toEqual({
-      agent: 'claude', cwd: '/general', requireApprovals: true, browserTools: true,
+      agent: 'claude', cwd: '/general', requireApprovals: true,
     });
     act(() => {
       socket.emit(1, { type: 'approval_requested', requestId: 'r1', action: 'Run', tool: 'Bash', preview: 'ls' });

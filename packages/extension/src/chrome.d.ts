@@ -13,8 +13,8 @@ declare namespace chrome {
       remove(keys: string | string[]): Promise<void>;
     };
     const onChanged: {
-      addListener(listener: (changes: Record<string, unknown>, area: string) => void): void;
-      removeListener(listener: (changes: Record<string, unknown>, area: string) => void): void;
+      addListener(listener: (changes: Record<string, { newValue?: unknown }>, area: string) => void): void;
+      removeListener(listener: (changes: Record<string, { newValue?: unknown }>, area: string) => void): void;
     };
   }
   namespace windows {
@@ -22,8 +22,28 @@ declare namespace chrome {
   }
   namespace runtime {
     const onInstalled: { addListener(listener: () => void): void };
+    const onStartup: { addListener(listener: () => void): void };
+    const id: string;
+    function getURL(path: string): string;
+    interface Port {
+      name: string;
+      sender?: { id?: string; url?: string; tab?: unknown };
+      postMessage(message: unknown): void;
+      disconnect(): void;
+      onMessage: { addListener(listener: (message: unknown) => void): void };
+      onDisconnect: { addListener(listener: () => void): void };
+    }
+    function connect(info: { name: string }): Port;
+    const onConnect: { addListener(listener: (port: Port) => void): void };
+  }
+  namespace alarms {
+    function get(name: string): Promise<unknown>;
+    function create(name: string, info: { periodInMinutes: number }): void;
+    function clear(name: string): Promise<boolean>;
+    const onAlarm: { addListener(listener: (alarm: { name: string }) => void): void };
   }
   namespace action {
+    function setBadgeText(details: { text: string }): Promise<void>;
     const onClicked: { addListener(listener: (tab: tabs.Tab) => void): void };
   }
   namespace contextMenus {
@@ -67,6 +87,7 @@ declare namespace chrome {
       addListener(listener: (tab: Tab) => void): void;
       removeListener(listener: (tab: Tab) => void): void;
     };
+    const onRemoved: { addListener(listener: (tabId: number) => void): void };
   }
   namespace tabGroups {
     function update(groupId: number, properties: { title: string }): Promise<unknown>;

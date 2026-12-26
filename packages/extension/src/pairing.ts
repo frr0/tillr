@@ -1,5 +1,6 @@
 import { parsePairingUri } from '@tillr/shared';
 import { TillrClient, type ClientOptions, type ConnectionConfig } from '@tillr/shared/client';
+import { wipeSites } from './browser/sites';
 import { clearAll, saveConnection } from './storage';
 
 export interface PairingForm {
@@ -65,5 +66,7 @@ async function verify(client: TillrClient): Promise<void> {
 
 export async function unpair(config: ConnectionConfig): Promise<void> {
   await clearAll();
+  // Also done by the worker; here it does not depend on the worker being up.
+  await wipeSites(config.host);
   await chrome.permissions.remove({ origins: [originPattern(config.host)] }).catch(() => false);
 }

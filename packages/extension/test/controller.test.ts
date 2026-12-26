@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { BrowserAction, BrowserClientFrame } from '@tillr/shared';
+import type { BrowserAction, BrowserClientFrame, BrowserConfirm } from '@tillr/shared';
 import { BrowserController, emptyState, type BrowserState, type Card } from '../src/browser/controller';
+import { sitePatterns } from '../src/browser/urlRules';
 import { element, fakeBrowser } from './browserFakes';
 import { fakeChrome } from './fakes';
 
@@ -12,16 +13,24 @@ const send = element({ tag: 'button', type: 'button', role: 'button', name: 'Sen
 const name = element({ tag: 'input', type: 'text', role: 'textbox', name: 'City', editable: true });
 const password = element({ tag: 'input', type: 'password', role: 'textbox', name: 'Password', editable: true });
 
-function setup(options: { granted?: boolean } = {}) {
+function setup(options: { granted?: boolean; always?: { has: (site: string) => Promise<boolean>; add: (site: string) => void } } = {}) {
   const { chrome } = fakeChrome();
   chrome.permissions.contains.mockResolvedValue(true);
   chrome.permissions.request.mockResolvedValue(options.granted ?? true);
   const browser = fakeBrowser({ link, send, name, password });
   let state: BrowserState = emptyState;
   let tab: number | undefined;
-  const controller = new BrowserController({
+  const asked: { requestId: string; confirmId: string; confirm: BrowserConfirm }[] = [];
+  const controller: BrowserController = new BrowserController({
     driver: browser.driver,
     daemonHost: '100.100.1.2',
+    requestAccess: (site) => chrome.permissions.request({ origins: sitePatterns(site) }),
+    always: options.always,
+    // A daemon that agrees with every answer given here.
+    confirm: {
+      ask: (requestId, confirmId, confirm) => void asked.push({ requestId, confirmId, confirm }),
+      answer: (confirmId, decision) => controller.confirmResult(confirmId, decision),
+    },
     agentTab: { get: () => tab, set: (id) => void (tab = id) },
     onChange: (s) => (state = s),
   });
@@ -42,7 +51,7 @@ function setup(options: { granted?: boolean } = {}) {
     await answer('site');
     return result;
   };
-  return { chrome, browser, controller, call, card, answer, acted, open, state: () => state };
+  return { asked, chrome, browser, controller, call, card, answer, acted, open, state: () => state };
 }
 
 const code = (result: BrowserClientFrame | null) => (result?.type === 'browser_result' && !result.ok ? result.code : 'ok');
@@ -137,7 +146,6 @@ describe('owned tab', () => {
       expect(code(await t.call(action))).toBe('no_tab');
     }
     expect(t.browser.driver.get).not.toHaveBeenCalled();
-    expect(t.browser.driver.activeTab).not.toHaveBeenCalled();
   });
 
   it('never touches another tab', async () => {
@@ -152,7 +160,7 @@ describe('owned tab', () => {
 
   it('shares the active tab on two clicks and revokes it', async () => {
     const t = setup();
-    await t.controller.prepareShare();
+    await t.controller.prepareShare(1);
     const card = await t.card();
     expect(card).toMatchObject({ kind: 'share', site: 'private.example.net', title: 'Inbox' });
     expect(t.chrome.permissions.request).not.toHaveBeenCalled();
@@ -170,7 +178,7 @@ describe('aborted share', () => {
 
   it('gives back the access just granted', async () => {
     const t = setup();
-    await t.controller.prepareShare();
+    await t.controller.prepareShare(1);
     const card = await t.card();
     t.browser.tabs.delete(1);
     t.controller.respond(card.id, 'site');
@@ -182,7 +190,7 @@ describe('aborted share', () => {
     const t = setup();
     await t.open();
     t.browser.tabs.set(1, { id: 1, url: 'https://example.com/', title: 'x' });
-    await t.controller.prepareShare();
+    await t.controller.prepareShare(1);
     const card = await t.card();
     t.browser.tabs.delete(1);
     t.controller.respond(card.id, 'site');
@@ -460,6 +468,22 @@ describe('waiting for Chrome', () => {
     expect(t.browser.driver.create).not.toHaveBeenCalled();
   });
 
+  it('does not remember an always-allowed site when cancelled right after the grant', async () => {
+    const always = { has: async () => false, add: vi.fn() };
+    const t = setup({ always });
+    const result = t.call({ action: 'open', url: 'https://example.com/' });
+    const card = await t.card();
+    let grant!: (value: boolean) => void;
+    const dialog = new Promise<boolean>((resolve) => (grant = resolve));
+    t.chrome.permissions.request.mockReturnValue(dialog);
+    t.controller.respond(card.id, 'always');
+    void dialog.then(() => t.controller.abortAll());
+    grant(true);
+    expect(code(await result)).toBe('cancelled');
+    expect(always.add).not.toHaveBeenCalled();
+    expect(t.chrome.permissions.remove).toHaveBeenCalledWith({ origins: sitePatterns('example.com') });
+  });
+
   it.each(['example.com', 'other.test'])('leaves a newer card for %s alone on a late grant', async (site) => {
     const { t, dialogs, result } = await asked();
     t.controller.abortAll();
@@ -484,7 +508,7 @@ describe('waiting for Chrome', () => {
     await t.open();
     const dialogs = chromeDialog(t);
     t.browser.tabs.set(1, { id: 1, url: 'https://example.com/', title: 'x' });
-    await t.controller.prepareShare();
+    await t.controller.prepareShare(1);
     const card = await t.answer('site');
     t.controller.respond(card.id, 'deny');
     dialogs[0]!.grant(true);
@@ -497,7 +521,7 @@ describe('share consent', () => {
   const asked = async () => {
     const t = setup();
     const dialogs = chromeDialog(t);
-    await t.controller.prepareShare();
+    await t.controller.prepareShare(1);
     const card = await t.answer('site');
     return { t, dialogs, card };
   };
