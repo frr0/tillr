@@ -20,17 +20,31 @@ pub struct Target {
     pub url: String,
 }
 
+/// An install error inside the confirmation modal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallError {
+    pub message: String,
+    /// Terminal errors (`409`, `410`) invalidate the preview and require previewing again.
+    pub terminal: bool,
+}
+
+/// Whether an install HTTP status invalidates the active preview.
+pub fn is_terminal_install_status(status: Option<u16>) -> bool {
+    matches!(status, Some(409 | 410))
+}
+
 #[derive(Debug, Clone, Default)]
 pub enum InstallStep {
     #[default]
     Idle,
     Previewing(Target),
     PreviewFailed(Target, String),
-    /// The confirmation modal. After an install error only a new preview is offered.
+    /// The confirmation modal. Terminal errors (`409`/`410`) require a new preview;
+    /// recoverable errors (`400`, network) keep variable values editable for retry.
     Confirm {
         target: Target,
         preview: Box<BrowsePreview>,
-        error: Option<String>,
+        error: Option<InstallError>,
     },
 }
 
@@ -97,8 +111,13 @@ impl BrowseState {
         self.var_reveal.clear();
         for v in &preview.variables {
             if v.editable {
-                self.var_values
-                    .insert(v.name.clone(), v.default.clone().unwrap_or_default());
+                let initial = v
+                    .default
+                    .as_ref()
+                    .filter(|def| v.choices.is_empty() || v.choices.contains(def))
+                    .cloned()
+                    .unwrap_or_default();
+                self.var_values.insert(v.name.clone(), initial);
             }
         }
     }
@@ -265,15 +284,9 @@ fn clean_preview(p: &mut BrowsePreview) {
         f.path = clean(&f.path);
     }
     for v in &mut p.variables {
-        v.name = clean(&v.name);
+        // Keep `name`, `choices`, and `default` raw for exact daemon round-tripping;
+        // sanitize only at display time.
         clean_opt(&mut v.description);
-        clean_opt(&mut v.default);
-        v.choices = v
-            .choices
-            .drain(..)
-            .map(|c| clean(&c))
-            .filter(|c| !c.is_empty())
-            .collect();
     }
     for w in &mut p.warnings {
         *w = clean(w);
@@ -405,11 +418,14 @@ impl TillrApp {
             let InstallStep::Confirm {
                 target,
                 preview,
-                error: None,
+                error,
             } = &browse.step
             else {
                 return;
             };
+            if error.as_ref().is_some_and(|e| e.terminal) {
+                return;
+            }
             let Some(preview_id) = preview
                 .preview_id
                 .clone()
@@ -431,6 +447,9 @@ impl TillrApp {
         }) else {
             return;
         };
+        if let InstallStep::Confirm { error, .. } = &mut browse.step {
+            *error = None;
+        }
         browse.installing = Some(id.clone());
         let client = self.client.clone();
         let tx = self.action_tx.clone();
@@ -534,11 +553,12 @@ impl TillrApp {
             }
             Err(e) => {
                 let message = clean(&e.message);
+                let terminal = is_terminal_install_status(e.status);
                 match &mut self.ext_settings.browse.step {
                     InstallStep::Confirm { error, .. }
                         if matches!(self.modal, Some(Modal::BrowseInstall)) =>
                     {
-                        *error = Some(message)
+                        *error = Some(InstallError { message, terminal })
                     }
                     _ => self.status_text = format!("Install failed: {message}"),
                 }
@@ -895,7 +915,7 @@ mod tests {
         });
         assert!(matches!(
             &app.ext_settings.browse.step,
-            InstallStep::Confirm { error: Some(e), .. } if e.contains("410")
+            InstallStep::Confirm { error: Some(e), .. } if e.terminal && e.message.contains("410")
         ));
         app.confirm_browse_install();
         assert!(app.ext_settings.browse.installing.is_none());
@@ -911,5 +931,163 @@ mod tests {
         });
         app.confirm_browse_install();
         assert!(app.ext_settings.browse.installing.is_none());
+    }
+
+    #[tokio::test]
+    async fn recoverable_400_and_network_errors_keep_values_and_allow_retry() {
+        let mut app = app();
+        let mcp_preview: Box<BrowsePreview> = Box::new(
+            serde_json::from_value(serde_json::json!({
+                "previewId": "p-mcp",
+                "kind": "mcp",
+                "name": "srv",
+                "variables": [
+                    { "name": "API_KEY", "required": true, "editable": true }
+                ]
+            }))
+            .unwrap(),
+        );
+        app.preview_browse(target());
+        let seq = app.ext_settings.browse.preview_seq;
+        app.handle_browse(BrowseAction::Previewed {
+            seq,
+            result: Ok(mcp_preview),
+        });
+        app.ext_settings
+            .browse
+            .var_values
+            .insert("API_KEY".into(), "bad-val".into());
+        app.confirm_browse_install();
+
+        // HTTP 400 keeps preview alive and values intact for editing and retry.
+        app.handle_browse(BrowseAction::Installed {
+            kind: BrowseKind::Mcp,
+            id: "a".into(),
+            name: "srv".into(),
+            result: Err(failure(400)),
+        });
+        assert!(matches!(
+            &app.ext_settings.browse.step,
+            InstallStep::Confirm { error: Some(e), .. } if !e.terminal && e.message.contains("400")
+        ));
+        assert_eq!(
+            app.ext_settings
+                .browse
+                .var_values
+                .get("API_KEY")
+                .map(String::as_str),
+            Some("bad-val")
+        );
+
+        // User fixes the value and retries: error clears and install starts.
+        app.ext_settings
+            .browse
+            .var_values
+            .insert("API_KEY".into(), "good-val".into());
+        app.confirm_browse_install();
+        assert_eq!(app.ext_settings.browse.installing.as_deref(), Some("a"));
+        assert!(matches!(
+            &app.ext_settings.browse.step,
+            InstallStep::Confirm { error: None, .. }
+        ));
+
+        // Network error (status None) is also recoverable.
+        app.handle_browse(BrowseAction::Installed {
+            kind: BrowseKind::Mcp,
+            id: "a".into(),
+            name: "srv".into(),
+            result: Err(BrowseError {
+                status: None,
+                message: "timeout".into(),
+            }),
+        });
+        assert!(matches!(
+            &app.ext_settings.browse.step,
+            InstallStep::Confirm { error: Some(e), .. } if !e.terminal
+        ));
+        app.confirm_browse_install();
+        assert_eq!(app.ext_settings.browse.installing.as_deref(), Some("a"));
+
+        // HTTP 409 is terminal and blocks retry until re-preview.
+        app.handle_browse(BrowseAction::Installed {
+            kind: BrowseKind::Mcp,
+            id: "a".into(),
+            name: "srv".into(),
+            result: Err(failure(409)),
+        });
+        assert!(matches!(
+            &app.ext_settings.browse.step,
+            InstallStep::Confirm { error: Some(e), .. } if e.terminal
+        ));
+        app.confirm_browse_install();
+        assert!(app.ext_settings.browse.installing.is_none());
+    }
+
+    #[tokio::test]
+    async fn raw_var_names_and_choices_round_trip_and_invalid_default_skipped() {
+        let mut app = app();
+        let raw_choice = "a\u{200B}b";
+        let raw_name = "VAR\u{200B}_X";
+        let mcp_preview: Box<BrowsePreview> = Box::new(
+            serde_json::from_value(serde_json::json!({
+                "previewId": "p-raw",
+                "kind": "mcp",
+                "name": "srv",
+                "variables": [
+                    {
+                        "name": raw_name,
+                        "required": true,
+                        "editable": true,
+                        "default": raw_choice,
+                        "choices": [raw_choice, "other"]
+                    },
+                    {
+                        "name": "BAD_DEF",
+                        "required": true,
+                        "editable": true,
+                        "default": "not-a-choice",
+                        "choices": ["x", "y"]
+                    }
+                ]
+            }))
+            .unwrap(),
+        );
+        app.preview_browse(target());
+        let seq = app.ext_settings.browse.preview_seq;
+        app.handle_browse(BrowseAction::Previewed {
+            seq,
+            result: Ok(mcp_preview),
+        });
+        let InstallStep::Confirm { preview, .. } = &app.ext_settings.browse.step else {
+            panic!("expected Confirm");
+        };
+        // `name` and `choices` remain raw so round-trip matches the daemon.
+        assert_eq!(preview.variables[0].name, raw_name);
+        assert_eq!(preview.variables[0].choices[0], raw_choice);
+        // Valid raw default is prefilled unchanged.
+        assert_eq!(
+            app.ext_settings
+                .browse
+                .var_values
+                .get(raw_name)
+                .map(String::as_str),
+            Some(raw_choice)
+        );
+        // Invalid default outside `choices` is NOT prefilled.
+        assert_eq!(
+            app.ext_settings
+                .browse
+                .var_values
+                .get("BAD_DEF")
+                .map(String::as_str),
+            Some("")
+        );
+        assert_eq!(
+            missing_required_vars(preview, &app.ext_settings.browse.var_values),
+            vec!["BAD_DEF"]
+        );
+        let collected =
+            collect_install_values(preview, &app.ext_settings.browse.var_values).unwrap();
+        assert_eq!(collected.get(raw_name).map(String::as_str), Some(raw_choice));
     }
 }

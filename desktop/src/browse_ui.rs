@@ -1,7 +1,9 @@
 //! Widgets of the Browse tab and of its install confirmation.
 
-use crate::browse::{InstallStep, MAX_VAR_VALUE, Target, format_size, missing_required_vars, safe_url};
-use crate::protocol::{BrowseItem, BrowseKind, BrowsePreview};
+use crate::browse::{
+    InstallStep, MAX_VAR_VALUE, Target, clean, format_size, missing_required_vars, safe_url,
+};
+use crate::protocol::{BrowseItem, BrowseKind, BrowsePreview, BrowsePreviewVariable};
 use crate::state::{Modal, TillrApp};
 use crate::theme;
 use crate::ui::{
@@ -244,6 +246,32 @@ fn mono(ui: &mut Ui, s: &str) {
     );
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VarBadges {
+    req_label: Option<&'static str>,
+    secret: bool,
+    fixed: bool,
+}
+
+fn var_badges(kind: BrowseKind, var: &BrowsePreviewVariable) -> VarBadges {
+    VarBadges {
+        req_label: var
+            .editable
+            .then_some(if var.required { "required" } else { "optional" }),
+        secret: var.secret,
+        fixed: !var.editable && kind == BrowseKind::Mcp,
+    }
+}
+
+fn secret_hint_text(var: &BrowsePreviewVariable, revealed: bool) -> Option<String> {
+    let def = var.default.as_deref()?;
+    if var.secret && !revealed {
+        Some("••••••".to_string())
+    } else {
+        Some(clean(def))
+    }
+}
+
 fn draw_preview(
     ui: &mut Ui,
     preview: &BrowsePreview,
@@ -341,18 +369,21 @@ fn draw_preview(
         ui.add(text("None found", 11.5, theme::TEXT_BODY));
     }
     for (idx, var) in preview.variables.iter().enumerate() {
+        let badges = var_badges(preview.kind, var);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            mono(ui, &var.name);
-            if var.required {
-                ext_badge(ui, "required");
-            } else {
-                ui.add(text("optional", 10.0, theme::TEXT_DIM));
+            mono(ui, &clean(&var.name));
+            match badges.req_label {
+                Some("required") => ext_badge(ui, "required"),
+                Some(label) => {
+                    ui.add(text(label, 10.0, theme::TEXT_DIM));
+                }
+                None => {}
             }
-            if var.secret {
+            if badges.secret {
                 ext_badge(ui, "secret");
             }
-            if !var.editable {
+            if badges.fixed {
                 ext_badge(ui, "fixed");
             }
         });
@@ -364,9 +395,9 @@ fn draw_preview(
             ui.add_enabled_ui(inputs_enabled, |ui| {
                 if !var.choices.is_empty() {
                     let selected_label = if val.is_empty() {
-                        "Select..."
+                        "Select...".to_string()
                     } else {
-                        val.as_str()
+                        clean(val)
                     };
                     egui::ComboBox::from_id_salt(("browse_var", idx, &var.name))
                         .selected_text(selected_label)
@@ -376,7 +407,7 @@ fn draw_preview(
                                 ui.selectable_value(val, String::new(), "(none)");
                             }
                             for choice in &var.choices {
-                                ui.selectable_value(val, choice.clone(), choice);
+                                ui.selectable_value(val, choice.clone(), clean(choice));
                             }
                         });
                 } else {
@@ -388,8 +419,8 @@ fn draw_preview(
                             .password(var.secret && !revealed)
                             .char_limit(MAX_VAR_VALUE)
                             .desired_width(width);
-                        if let Some(def) = &var.default {
-                            edit = edit.hint_text(def);
+                        if let Some(hint) = secret_hint_text(var, revealed) {
+                            edit = edit.hint_text(hint);
                         }
                         ui.add(edit);
                         if var.secret {
@@ -406,7 +437,12 @@ fn draw_preview(
                 }
             });
         } else if let Some(def) = &var.default {
-            mono(ui, if var.secret { "••••••" } else { def });
+            let shown = if var.secret {
+                "••••••".to_string()
+            } else {
+                clean(def)
+            };
+            mono(ui, &shown);
         }
         ui.add_space(6.0);
     }
@@ -448,10 +484,12 @@ pub(crate) fn draw_install_modal(app: &mut TillrApp, ctx: &egui::Context, backdr
     };
     let can_install = !shared_busy && !saving;
     let installable = preview.preview_id.is_some() && preview.blocked.is_none();
+    let terminal_error = error.as_ref().is_some_and(|e| e.terminal);
     let var_values = &mut browse.var_values;
     let var_reveal = &mut browse.var_reveal;
 
-    let mut close = backdrop_clicked || ctx.input(|i| i.key_pressed(Key::Escape));
+    let mut close = backdrop_clicked
+        || (!ctx.memory(|m| m.any_popup_open()) && ctx.input(|i| i.key_pressed(Key::Escape)));
     let mut confirm = false;
     let mut again = None;
     let mut open = None;
@@ -490,7 +528,7 @@ pub(crate) fn draw_install_modal(app: &mut TillrApp, ctx: &egui::Context, backdr
                         preview,
                         var_values,
                         var_reveal,
-                        !installing && error.is_none(),
+                        !installing && !terminal_error,
                         &mut open,
                     );
                 });
@@ -503,10 +541,12 @@ pub(crate) fn draw_install_modal(app: &mut TillrApp, ctx: &egui::Context, backdr
                 ui.add(text(reason, 12.0, theme::RED));
             }
             if let Some(error) = error {
-                ui.add(text(shorten(error, 400), 12.0, theme::RED));
-            } else if installable && !missing.is_empty() {
+                ui.add(text(shorten(&error.message, 400), 12.0, theme::RED));
+            }
+            if installable && !terminal_error && !missing.is_empty() {
+                let labels: Vec<String> = missing.iter().map(|n| clean(n)).collect();
                 ui.add(text(
-                    format!("Fill required: {}", missing.join(", ")),
+                    format!("Fill required: {}", labels.join(", ")),
                     11.0,
                     theme::ACCENT,
                 ));
@@ -517,7 +557,7 @@ pub(crate) fn draw_install_modal(app: &mut TillrApp, ctx: &egui::Context, backdr
                 Layout::right_to_left(Align::Center),
                 |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    if error.is_some() {
+                    if terminal_error {
                         if ext_small_button(ui, "Preview again", true).clicked() {
                             again = Some(target.clone());
                         }
@@ -700,5 +740,120 @@ mod tests {
             Some("auto")
         );
         assert!(!app.ext_settings.browse.var_values.contains_key("FIXED"));
+    }
+
+    #[test]
+    fn var_badges_and_secret_hint_follow_kind_and_visibility() {
+        let mcp_fixed: BrowsePreviewVariable =
+            serde_json::from_value(serde_json::json!({ "name": "HOST", "editable": false }))
+                .unwrap();
+        assert_eq!(
+            var_badges(BrowseKind::Mcp, &mcp_fixed),
+            VarBadges {
+                req_label: None,
+                secret: false,
+                fixed: true,
+            }
+        );
+
+        let skill_var: BrowsePreviewVariable =
+            serde_json::from_value(serde_json::json!({ "name": "KEY", "secret": true })).unwrap();
+        assert_eq!(
+            var_badges(BrowseKind::Skill, &skill_var),
+            VarBadges {
+                req_label: None,
+                secret: true,
+                fixed: false,
+            }
+        );
+
+        let mcp_req: BrowsePreviewVariable = serde_json::from_value(serde_json::json!({
+            "name": "TOKEN",
+            "editable": true,
+            "required": true,
+            "secret": true,
+            "default": "s3cr\u{200B}et"
+        }))
+        .unwrap();
+        assert_eq!(
+            var_badges(BrowseKind::Mcp, &mcp_req),
+            VarBadges {
+                req_label: Some("required"),
+                secret: true,
+                fixed: false,
+            }
+        );
+        assert_eq!(secret_hint_text(&mcp_req, false).as_deref(), Some("••••••"));
+        assert_eq!(secret_hint_text(&mcp_req, true).as_deref(), Some("s3cret"));
+
+        let mcp_opt: BrowsePreviewVariable = serde_json::from_value(serde_json::json!({
+            "name": "PORT",
+            "editable": true,
+            "default": "8080"
+        }))
+        .unwrap();
+        assert_eq!(
+            var_badges(BrowseKind::Mcp, &mcp_opt),
+            VarBadges {
+                req_label: Some("optional"),
+                secret: false,
+                fixed: false,
+            }
+        );
+        assert_eq!(secret_hint_text(&mcp_opt, false).as_deref(), Some("8080"));
+    }
+
+    #[tokio::test]
+    async fn escape_does_not_close_modal_while_popup_is_open() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:1".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let mut app = TillrApp::new(
+            tokio::runtime::Handle::current(),
+            DaemonClient::new(&cfg).unwrap(),
+            "/tmp".into(),
+            None,
+            None,
+        );
+        app.show_right_sidebar = true;
+        app.settings_section = Some(SettingsSection::Extensions);
+        app.select_ext_browse();
+        app.preview_browse(Target {
+            id: "srv".into(),
+            url: "https://x.test".into(),
+        });
+        app.handle_browse(BrowseAction::Previewed {
+            seq: app.ext_settings.browse.preview_seq,
+            result: Ok(Box::new(
+                serde_json::from_value(serde_json::json!({
+                    "previewId": "p-mcp",
+                    "kind": "mcp",
+                    "name": "srv",
+                    "variables": [
+                        { "name": "MODE", "required": true, "editable": true, "default": "auto", "choices": ["auto", "manual"] }
+                    ]
+                }))
+                .unwrap(),
+            )),
+        });
+
+        let ctx = egui::Context::default();
+        ctx.memory_mut(|m| m.open_popup(egui::Id::new("test_choice_popup")));
+        frame(&ctx, &mut app, vec![press(Key::Escape)]);
+        assert!(matches!(app.modal, Some(Modal::BrowseInstall)));
+        assert_eq!(
+            app.ext_settings
+                .browse
+                .var_values
+                .get("MODE")
+                .map(String::as_str),
+            Some("auto")
+        );
+
+        ctx.memory_mut(|m| m.close_popup());
+        frame(&ctx, &mut app, vec![press(Key::Escape)]);
+        assert!(app.modal.is_none());
     }
 }
