@@ -6,7 +6,9 @@ import {
   validateManagedMcp,
 } from './managedMcp.js';
 import { listSharedExtensionItems, managedSummary, stillLoadsMcpReason, stillLoadsNativeMcp } from './sharedExtensions.js';
-import { createSharedSkill, SHARED_SKILLS_ORIGIN, SharedSkillError } from './sharedSkills.js';
+import { createSharedSkill, linkClaudeSkills, SHARED_SKILLS_ORIGIN, SharedSkillError } from './sharedSkills.js';
+import { BrowseError, type BrowseFetcher } from './browseGithub.js';
+import { SkillBrowser } from './browseSkills.js';
 import { DAEMON_VERSION } from './version.js';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
@@ -125,6 +127,8 @@ export interface ServerDeps {
   agySummariesDbPath?: string;
   /** Home directory whose agent configs back `/api/extensions`. Defaults to os.homedir(). */
   extensionsHomeDir?: string;
+  /** Network access of `/api/browse` (tests). */
+  browseFetcher?: BrowseFetcher;
   /** Chats whose cwd is inside it count as automated probes. Defaults to os.tmpdir(). */
   tmpDir?: string;
   maxAuthFailuresPerMin?: number;
@@ -853,6 +857,50 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     }
     return sharedExtensionsResponse();
   });
+
+  // Only skills can be browsed for now; other kinds answer 404.
+  const skillBrowser = new SkillBrowser({ fetcher: deps.browseFetcher, homeDir: extensionsHomeDir });
+  const browse = async (request: { params: unknown }, reply: FastifyReply, run: () => unknown) => {
+    if ((request.params as { kind: string }).kind !== 'skill') {
+      return reply.code(404).send({ error: 'Nothing to browse for this kind' });
+    }
+    try {
+      return await run();
+    } catch (err) {
+      if (err instanceof BrowseError || err instanceof SharedSkillError) {
+        return reply.code(err.status).send({ error: err.message });
+      }
+      throw err;
+    }
+  };
+
+  app.get('/api/browse/:kind', async (request, reply) =>
+    browse(request, reply, () => {
+      const { q = '', offset = '0', limit = '50' } = request.query as Record<string, unknown>;
+      const count = (v: unknown) => (typeof v === 'string' && /^\d{1,9}$/.test(v) ? Number(v) : NaN);
+      if (typeof q !== 'string' || q.length > 200) throw new BrowseError(400, 'q must be at most 200 characters');
+      if (Number.isNaN(count(offset))) throw new BrowseError(400, 'offset must be a non-negative integer');
+      if (!(count(limit) >= 1 && count(limit) <= 100)) throw new BrowseError(400, 'limit must be between 1 and 100');
+      return skillBrowser.search(q, count(offset), count(limit));
+    }),
+  );
+
+  app.post('/api/browse/:kind/preview', async (request, reply) =>
+    browse(request, reply, () => {
+      const id = (request.body as { id?: unknown } | null | undefined)?.id;
+      if (typeof id !== 'string' || !id) throw new BrowseError(400, 'id is required');
+      return skillBrowser.preview(id);
+    }),
+  );
+
+  app.post('/api/browse/:kind/install', async (request, reply) =>
+    browse(request, reply, () => {
+      const name = skillBrowser.install(request.body);
+      if (config.disabledSharedSkills?.includes(name)) setSkillDisabled(name, false);
+      linkClaudeSkills(extensionsHomeDir, process.platform, config.disabledSharedSkills);
+      return sharedExtensionsResponse();
+    }),
+  );
 
   app.post('/api/extensions/toggle', async (request, reply) => {
     const body = request.body as Partial<ToggleExtensionRequest> | undefined;

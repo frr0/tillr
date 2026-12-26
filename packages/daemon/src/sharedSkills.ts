@@ -436,11 +436,14 @@ const SKILL_NAME_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const MAX_DESCRIPTION = 1024;
 const MAX_INSTRUCTIONS_BYTES = 100 * 1024;
 
+export const isValidSkillName = (name: string) =>
+  name.length <= 64 && SKILL_NAME_RE.test(name) && !/^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/.test(name);
+
 /** Creates `~/.agents/skills/<name>/SKILL.md`; never overwrites anything. */
 export function createSharedSkill(body: unknown, homeDir: string = os.homedir()): string {
   const bad = (message: string) => new SharedSkillError(400, message);
   const { name, description, instructions } = (body ?? {}) as Record<string, unknown>;
-  if (typeof name !== 'string' || name.length > 64 || !SKILL_NAME_RE.test(name)) {
+  if (typeof name !== 'string' || !isValidSkillName(name)) {
     throw bad('name must be lowercase letters, digits and single hyphens, at most 64 characters');
   }
   if (
@@ -490,4 +493,63 @@ export function createSharedSkill(body: unknown, homeDir: string = os.homedir())
     if (fd !== undefined) fs.closeSync(fd);
   }
   return name;
+}
+
+export function sharedSkillExists(name: string, homeDir: string = os.homedir()): boolean {
+  return (
+    exists(path.join(homeDir, '.agents', 'skills', name)) ||
+    discoverSharedSkills(homeDir).some((s) => s.name === name)
+  );
+}
+
+export interface SkillFile {
+  /** Relative, `/`-separated, already validated by the caller. */
+  path: string;
+  data: Buffer;
+  executable?: boolean;
+}
+
+/** The name discovery reports for a skill folder holding this SKILL.md. */
+export function discoveredSkillName(dirName: string, skillMd: Buffer): string {
+  return parseSkillFrontmatter(skillMd.toString('utf8', 0, FRONTMATTER_BYTES)).name?.trim() || dirName;
+}
+
+/**
+ * Writes a whole skill folder, staged outside `skills/` so it appears complete or not at all.
+ * Returns the name the skill is listed under.
+ */
+export function installSharedSkill(name: string, files: readonly SkillFile[], homeDir: string = os.homedir()): string {
+  if (!isValidSkillName(name)) throw new SharedSkillError(400, 'Invalid skill name');
+  const main = files.find((f) => f.path === 'SKILL.md');
+  const listedName = main ? discoveredSkillName(name, main.data) : name;
+  const conflict = (taken: string) => new SharedSkillError(409, `A shared skill named "${taken}" already exists`);
+  const exists409 = () => conflict(name);
+  const taken = [name, listedName].find((n) => sharedSkillExists(n, homeDir));
+  if (taken !== undefined) throw conflict(taken);
+  const agents = path.join(homeDir, '.agents');
+  const target = path.join(agents, 'skills', name);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const staging = fs.mkdtempSync(path.join(agents, '.install-'));
+  try {
+    for (const file of files) {
+      const out = path.resolve(staging, file.path);
+      if (!out.startsWith(staging + path.sep)) throw new SharedSkillError(400, 'Unsafe file path');
+      const mode = file.executable ? 0o755 : 0o644;
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      fs.writeFileSync(out, file.data, { flag: 'wx', mode });
+      fs.chmodSync(out, mode);
+    }
+    fs.chmodSync(staging, 0o755);
+    // rename would silently replace an empty folder.
+    if (exists(target)) throw exists409();
+    try {
+      fs.renameSync(staging, target);
+    } catch (err) {
+      if (['EEXIST', 'ENOTEMPTY', 'ENOTDIR'].includes((err as NodeJS.ErrnoException).code ?? '')) throw exists409();
+      throw err;
+    }
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
+  }
+  return listedName;
 }

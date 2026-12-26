@@ -10,6 +10,10 @@ import {
   type SetSessionBrowserRequest,
 } from './browser.js';
 import type {
+  BrowseInstallRequest,
+  BrowseKind,
+  BrowsePreview,
+  BrowseResponse,
   AgentType,
   AuthTicketPurpose,
   AuthTicketResponse,
@@ -458,6 +462,32 @@ export class TillrClient {
 
   createSharedSkill(req: CreateSharedSkillRequest): Promise<SharedExtensionsResponse> {
     return this.request<SharedExtensionsResponse>('/api/skills', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  }
+
+  browseExtensions(
+    kind: BrowseKind,
+    opts: { q?: string; offset?: number; limit?: number } = {},
+  ): Promise<BrowseResponse> {
+    const params = new URLSearchParams();
+    if (opts.q) params.set('q', opts.q);
+    if (opts.offset) params.set('offset', String(opts.offset));
+    if (opts.limit) params.set('limit', String(opts.limit));
+    const query = params.toString();
+    return this.request<BrowseResponse>(`/api/browse/${kind}${query ? `?${query}` : ''}`);
+  }
+
+  previewExtension(kind: BrowseKind, id: string): Promise<BrowsePreview> {
+    return this.request<BrowsePreview>(`/api/browse/${kind}/preview`, {
+      method: 'POST',
+      body: JSON.stringify({ id }),
+    });
+  }
+
+  installExtension(kind: BrowseKind, req: BrowseInstallRequest): Promise<SharedExtensionsResponse> {
+    return this.request<SharedExtensionsResponse>(`/api/browse/${kind}/install`, {
       method: 'POST',
       body: JSON.stringify(req),
     });
