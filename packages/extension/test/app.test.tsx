@@ -1,13 +1,16 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
+import { loadLocalChats } from '../src/storage';
 import { fakeChrome, fakeDaemon } from './fakes';
 
 const connection = { host: '100.100.1.2', port: 7890, token: 'super-secret' };
 const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  // Queued storage reads still need the fake `chrome`; this one runs after them.
+  await loadLocalChats().catch(() => {});
   vi.unstubAllGlobals();
 });
 
