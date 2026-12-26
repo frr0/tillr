@@ -73,6 +73,8 @@ describe('discovery', () => {
     expect(parseSkillEngines(fm('claude, native'))).toEqual(['claude', 'native']);
     expect(parseSkillEngines(fm('codex kimi'))).toEqual(['codex', 'kimi']);
     expect(parseSkillEngines(fm('["agy", \'copilot\']'))).toEqual(['agy', 'copilot']);
+    expect(parseSkillEngines(fm('\n    - claude\n    # why\n    - "native" # codex'))).toEqual(['claude', 'native']);
+    expect(parseSkillEngines(fm('# only these\n  - kimi\n  another: codex'))).toEqual(['kimi']);
     expect(parseSkillEngines(fm('nonsense'))).toHaveLength(ALL.length);
     expect(parseSkillEngines('---\nname: x\n---\n')).toHaveLength(ALL.length);
     expect(parseSkillEngines('---\ntillr-engines: claude\n---\n')).toHaveLength(ALL.length);

@@ -71,7 +71,15 @@ export function parseSkillEngines(text: string): readonly AgentType[] {
   for (let i = start + 1; i < lines.length && /^(\s|$)/.test(lines[i]); i++) {
     const m = /^\s+tillr-engines:\s*(.*)$/.exec(lines[i]);
     if (!m) continue;
-    const words = new Set(m[1].toLowerCase().split(/[\s,[\]"']+/));
+    let value = m[1];
+    // Block list: `- claude` lines, blank and comment lines allowed in between.
+    if (/^(#.*)?$/.test(value)) {
+      value = '';
+      while (i + 1 < lines.length && /^\s*(-\s.*|#.*)?$/.test(lines[i + 1])) {
+        value += ` ${/^\s*-\s+([^#]*)/.exec(lines[++i])?.[1] ?? ''}`;
+      }
+    }
+    const words = new Set(value.toLowerCase().split(/[\s,[\]"']+/));
     const known = ENGINES.filter((e) => words.has(e));
     return known.length > 0 ? known : ENGINES;
   }
@@ -274,6 +282,7 @@ export function mergeSharedSkills(
       }
     }
   } else {
+    const engineDirs = (ENGINE_SKILL_DIRS[agent] ?? []).map((dir) => ({ dir, entries: readSkillDir(path.join(homeDir, dir)) }));
     for (const skill of discoverSharedSkills(homeDir)) {
       const own = items.find((i) => i.name === skill.name);
       if (own) {
@@ -286,12 +295,10 @@ export function mergeSharedSkills(
         }
         continue;
       }
-      const clash = (ENGINE_SKILL_DIRS[agent] ?? []).find((dir) =>
-        readSkillDir(path.join(homeDir, dir)).some(
-          (e) => (e.name === skill.name || e.dirName === skill.dirName) && e.realPath !== skill.realPath,
-        ),
+      const clash = engineDirs.find(({ entries }) =>
+        entries.some((e) => (e.name === skill.name || e.dirName === skill.dirName) && e.realPath !== skill.realPath),
       );
-      if (clash) items.push(conflictItem(agent, skill, `~/${clash}`));
+      if (clash) items.push(conflictItem(agent, skill, `~/${clash.dir}`));
       else if (skill.engines.includes(agent)) items.push(sharedItem(skill));
       else items.push(inactiveItem(skill, incompatibleReason(agent), { enabled: !ENFORCED.includes(agent) }));
     }
