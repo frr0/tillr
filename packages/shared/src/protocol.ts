@@ -125,6 +125,8 @@ export interface ConversationSummary {
   running: boolean;
   /** Background subagents still working in this conversation. Omitted when there are none. */
   runningSubagents?: number;
+  /** Background shell tasks still running, which may wake the chat later. Omitted when there are none. */
+  backgroundTasks?: number;
   /** Started by automation (a subagent, an automated review, a headless probe), not by the user. Omitted otherwise. */
   automated?: boolean;
 }

@@ -948,6 +948,82 @@ describe('SessionManager', () => {
       expect(proc.killed).toBe(true);
       sm.shutdownAll();
     });
+
+    const background = (id: string, status: 'running' | 'done' = 'running') => ({
+      ...agent(id, status),
+      kind: 'background' as const,
+    });
+    const stopped = { status: 'error', activity: 'Stopped: the agent process ended', error: 'Stopped: the agent process ended', endedAt: expect.any(String) };
+    const reattach = (sm: SessionManager) => sm.createSession({ agent: 'claude', cwd: tmpDir, conversationId: 'conv-1' });
+
+    it('counts running background tasks per conversation', async () => {
+      const { sm, proc } = await setup();
+      proc.emit({ type: 'subagents_updated', subagents: [background('a'), background('b', 'done'), agent('c')] });
+      expect([...sm.getBackgroundTaskCounts()]).toEqual([['conv-1', 1]]);
+      sm.shutdownAll();
+    });
+
+    it('evicts a session without background tasks before an older one that has them', async () => {
+      const { adapter, sm, proc } = await setup({ maxRunningProcesses: 2 });
+      proc.emit({ type: 'subagents_updated', subagents: [background('a')] });
+      proc.emit({ type: 'turn_complete' });
+      const second = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+      sm.sendMessage(second.sessionId, 'second');
+      const secondProc = adapter.lastProcess!;
+      secondProc.emit({ type: 'turn_complete' });
+      const third = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+      sm.sendMessage(third.sessionId, 'third');
+      expect(secondProc.killed).toBe(true);
+      expect(proc.killed).toBe(false);
+      sm.shutdownAll();
+    });
+
+    it('keeps killed background tasks as stopped after a settings change, until the next turn', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const { sm, session, proc } = await setup();
+      proc.emit({ type: 'subagents_updated', subagents: [background('a'), background('b', 'done'), agent('c')] });
+      proc.emit({ type: 'turn_complete' });
+      sm.updateSession(session.sessionId, { model: 'haiku' });
+
+      expect((await reattach(sm)).subagents).toMatchObject([{ id: 'a', ...stopped }]);
+      expect(sm.getBackgroundTaskCounts().size).toBe(0);
+      expect(warn).toHaveBeenCalledWith(
+        `[sessions] ${session.sessionId}: settings changed, killed 1 running background task(s)`,
+      );
+
+      sm.sendMessage(session.sessionId, 'next');
+      expect((await reattach(sm)).subagents).toEqual([]);
+      warn.mockRestore();
+      sm.shutdownAll();
+    });
+
+    it('keeps background tasks as stopped when the process empties its list and exits', async () => {
+      const { sm, session, proc } = await setup();
+      proc.emit({ type: 'subagents_updated', subagents: [background('a')] });
+      proc.emit({ type: 'turn_complete' });
+      // The real adapter clears its tracker before reporting the exit.
+      proc.emit({ type: 'subagents_updated', subagents: [] });
+      proc.triggerExit(1);
+      expect((await reattach(sm)).subagents).toMatchObject([{ id: 'a', ...stopped }]);
+
+      sm.sendMessage(session.sessionId, 'next');
+      expect((await reattach(sm)).subagents).toEqual([]);
+      sm.shutdownAll();
+    });
+
+    it('keeps stopped entries across a cancel followed by the exit', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const { sm, session, proc } = await setup();
+      proc.emit({ type: 'subagents_updated', subagents: [background('a')] });
+      sm.cancelTurn(session.sessionId);
+      proc.triggerExit(0);
+      expect((await reattach(sm)).subagents).toMatchObject([{ id: 'a', ...stopped }]);
+      expect(warn).toHaveBeenCalledWith(
+        `[sessions] ${session.sessionId}: turn cancelled, killed 1 running background task(s)`,
+      );
+      warn.mockRestore();
+      sm.shutdownAll();
+    });
   });
 
   describe('requireApprovals', () => {

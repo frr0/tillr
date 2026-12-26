@@ -1347,6 +1347,7 @@ impl TillrApp {
         c.automated
             && !c.running
             && c.running_subagents == 0
+            && c.background_tasks == 0
             && self.open_conversation_id() != Some(c.id.as_str())
     }
 
@@ -4726,6 +4727,7 @@ impl TillrApp {
                             updated_at: String::new(),
                             running: false,
                             running_subagents: 0,
+                            background_tasks: 0,
                             automated: false,
                         };
                         self.open_conversation(&summary);
@@ -5055,6 +5057,7 @@ impl TillrApp {
                                 updated_at: String::new(),
                                 running: false,
                                 running_subagents: 0,
+                                background_tasks: 0,
                                 automated: false,
                             };
                             self.open_conversation(&summary);
@@ -5349,6 +5352,7 @@ impl TillrApp {
             updated_at: String::new(),
             running: false,
             running_subagents: 0,
+            background_tasks: 0,
             automated: false,
         };
         self.open_conversation_impl(&summary, true);
@@ -7069,6 +7073,7 @@ mod tests {
                 updated_at: "2026-12-15T09:00:00Z".into(),
                 running: false,
                 running_subagents: 0,
+                background_tasks: 0,
                 automated: false,
             },
         ])));
@@ -7287,6 +7292,7 @@ mod tests {
                 updated_at: "2026-12-15T09:00:00Z".into(),
                 running: false,
                 running_subagents: 0,
+                background_tasks: 0,
                 automated: false,
             })
             .collect();
@@ -7330,6 +7336,7 @@ mod tests {
             updated_at: "2026-12-15T09:00:00Z".into(),
             running,
             running_subagents: 0,
+            background_tasks: 0,
             automated,
         };
         let mut convs: Vec<_> = (0..17).map(|i| mk(format!("n{i}"), false, false)).collect();
@@ -7531,6 +7538,7 @@ mod tests {
             updated_at: updated_at.into(),
             running: false,
             running_subagents: 0,
+            background_tasks: 0,
             automated: false,
         }
     }
@@ -7721,6 +7729,7 @@ mod tests {
             updated_at: "2026-12-15T09:00:00Z".into(),
             running: false,
             running_subagents: 0,
+            background_tasks: 0,
             automated: false,
         };
         app.open_conversation(&conv);

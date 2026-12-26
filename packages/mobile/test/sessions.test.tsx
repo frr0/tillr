@@ -112,4 +112,23 @@ describe('SessionsScreen', () => {
       enabledMcps: [],
     });
   });
+
+  it('shows the background tasks an idle chat is waiting on', () => {
+    render(
+      <SessionsScreen
+        conversations={[
+          { ...conversations[1], backgroundTasks: 2 },
+          { ...conversations[0], backgroundTasks: 1 },
+        ]}
+        projects={projects}
+        loading={false}
+        onRefresh={() => {}}
+        onOpenConversation={() => {}}
+        onCreateSession={() => {}}
+        onOpenSettings={() => {}}
+      />,
+    );
+    expect(screen.getByText('Waiting on 2 background tasks')).toHaveClass('text-amber-400');
+    expect(screen.queryByText('Waiting on 1 background task')).not.toBeInTheDocument();
+  });
 });

@@ -270,6 +270,9 @@ pub struct ConversationSummary {
     /// Number of background subagents currently running in this chat.
     #[serde(default)]
     pub running_subagents: u32,
+    /// Number of background shell tasks still running, which may wake the chat later.
+    #[serde(default)]
+    pub background_tasks: u32,
     /// Started by automation (subagent, automated review, headless probe), not by the user.
     #[serde(default)]
     pub automated: bool,
@@ -1413,6 +1416,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(a.running_subagents, 2);
+        assert_eq!(a.background_tasks, 0);
         let b: ConversationSummary = serde_json::from_str(
             r#"{"id":"1","agent":"claude","title":"t","cwd":"/x","updatedAt":"u"}"#,
         )

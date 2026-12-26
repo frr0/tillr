@@ -230,6 +230,11 @@ export function SessionsScreen({
                         ? `Running, ${conv.runningSubagents} ${conv.runningSubagents === 1 ? 'subagent' : 'subagents'}`
                         : 'Running'}
                     </span>
+                  ) : conv.backgroundTasks ? (
+                    <span className="inline-flex items-center gap-1.5 text-[11px] text-amber-400 font-medium">
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+                      {`Waiting on ${conv.backgroundTasks} background ${conv.backgroundTasks === 1 ? 'task' : 'tasks'}`}
+                    </span>
                   ) : (
                     <span className="text-[11px] text-zinc-500">{formatRelativeTime(conv.updatedAt)}</span>
                   )}
