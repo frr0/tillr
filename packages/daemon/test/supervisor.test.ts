@@ -182,7 +182,9 @@ describe('Supervisor', () => {
     } finally { watchdog.supervisor.dispose(); await fs.rm(watchdog.root, { recursive: true, force: true }); }
   });
 
-  it('kills the whole verification process group when cancelled', async () => {
+  // Skipped on Windows: Git Bash children outlive taskkill /T (#296), and `$!` is an MSYS PID there, so this
+  // would check an unrelated process.
+  it.skipIf(process.platform === 'win32')('kills the whole verification process group when cancelled', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-kill-'));
     const pidFile = path.join(root, 'child.pid');
     const controller = new AbortController();
