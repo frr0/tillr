@@ -176,6 +176,11 @@ export interface BrowsePreviewVariable {
   description?: string;
   required?: boolean;
   secret?: boolean;
+  /** MCP only: the user can type a value, sent back in `BrowseInstallRequest.values`. */
+  editable?: boolean;
+  default?: string;
+  /** Allowed values, when the server restricts them. */
+  choices?: string[];
 }
 
 /**
@@ -197,7 +202,7 @@ export interface BrowsePreview {
   };
   /** Folder it is written to; absent for MCP servers. */
   destination?: string;
-  /** Commands that would run by themselves once installed; empty when there are none. */
+  /** Commands that would run by themselves once installed, or the URL a remote MCP server connects to. */
   commands: string[];
   files: BrowsePreviewFile[];
   /** Skills: environment variables mentioned in the files. MCP: the ones the server declares. */
@@ -211,6 +216,8 @@ export interface BrowsePreview {
 /** `POST /api/browse/:kind/install`; answers with the updated `SharedExtensionsResponse`. */
 export interface BrowseInstallRequest {
   previewId: string;
+  /** Values of the `editable` variables, by name. */
+  values?: Record<string, string>;
   /** Must be true: set only after the user has seen the preview and explicitly agreed. */
   confirm: true;
 }
