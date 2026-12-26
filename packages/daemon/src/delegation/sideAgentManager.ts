@@ -195,7 +195,6 @@ export class SideAgentManager {
         info.output = output;
         info.endedAt = new Date().toISOString();
         if (error) info.error = error;
-        record.completed = true;
         const written = emitFinished({ ...info });
         if (!record.silent) {
           this.options.sessions.addSideReport(sessionId, {
@@ -207,6 +206,7 @@ export class SideAgentManager {
           });
         }
         await written;
+        record.completed = true;
         this.evictFinished();
       });
     };

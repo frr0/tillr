@@ -643,15 +643,17 @@ export class SessionManager {
     session.browserStatus = JSON.stringify(this.browserStatusOf(session));
     if (interruptedSides.length > 0 || loggedSides.length > 0) {
       session.interruptedSides = [...loggedSides, ...interruptedSides];
-      const logId = resolvedHeadId ?? req.conversationId!;
-      // A history request may have closed them since `priorEvents` was read.
-      await withSideClosureLock(`${req.agent}:${logId}`, async () => {
-        const events = await this.harnessLog!.read!(req.agent, logId, { hydrateImages: false });
-        const open = new Set(orphanedSides(events, (id) => this.sideAgents?.knows(id) ?? false).map((side) => side.id));
-        for (const side of interruptedSides) {
-          if (open.has(side.id)) this.pushEvent(session, { type: 'side_finished', side: { ...side } });
-        }
-      }).catch((err) => console.warn(`[harness-log] ${sessionId}: could not close side agents:`, (err as Error).message));
+      if (interruptedSides.length > 0) {
+        const logId = resolvedHeadId ?? req.conversationId!;
+        // A history request may have closed them since `priorEvents` was read.
+        await withSideClosureLock(`${req.agent}:${logId}`, async () => {
+          const events = await this.harnessLog!.read!(req.agent, logId, { hydrateImages: false });
+          const open = new Set(orphanedSides(events, (id) => this.sideAgents?.knows(id) ?? false).map((side) => side.id));
+          for (const side of interruptedSides) {
+            if (open.has(side.id)) this.pushEvent(session, { type: 'side_finished', side: { ...side } });
+          }
+        }).catch((err) => console.warn(`[harness-log] ${sessionId}: could not close side agents:`, (err as Error).message));
+      }
     }
     if (req.chrome !== undefined) this.syncChrome(session, true);
     else if (session.chrome) session.chromePersistedId = session.conversationId;
@@ -1443,14 +1445,12 @@ export class SessionManager {
       }
       const logId = session.harnessConversationId ?? session.conversationId;
       if (!logId || !this.harnessLog?.read) return;
-      try {
-        const events = await this.harnessLog.read(session.agent, logId, { hydrateImages: false });
+      await withSideClosureLock(`${session.agent}:${logId}`, async () => {
+        const events = await this.harnessLog!.read!(session.agent, logId, { hydrateImages: false });
         if (orphanedSides(events).some((open) => open.id === side.id)) {
-          await this.harnessLog.append(session.agent, logId, sessionId, event);
+          await this.harnessLog!.append!(session.agent, logId, sessionId, event);
         }
-      } catch (err) {
-        console.warn(`[harness-log] ${sessionId}: could not log a closed side agent:`, (err as Error).message);
-      }
+      }).catch((err) => console.warn(`[harness-log] ${sessionId}: could not log a closed side agent:`, (err as Error).message));
     };
   }
 

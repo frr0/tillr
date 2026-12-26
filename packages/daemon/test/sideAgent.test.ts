@@ -425,10 +425,15 @@ describe('SideAgentManager', () => {
 });
 
 describe('side agent closure', () => {
-  const app = (t: Awaited<ReturnType<typeof setup>>, harnessLog: Pick<HarnessEventLog, 'read' | 'append'> = t.log) => buildServer({
+  const app = (
+    t: Awaited<ReturnType<typeof setup>>,
+    harnessLog: Pick<HarnessEventLog, 'read' | 'append'> = t.log,
+    sideAgentManager?: Pick<SideAgentManager, 'start' | 'cancel' | 'diff' | 'discard' | 'knows'>,
+  ) => buildServer({
     config: { host: '127.0.0.1', port: 0, authToken: 'tok', projectsRoot: t.dir },
     configPath: path.join(t.dir, 'config.json'),
     sessionManager: new SessionManager({} as never),
+    ...(sideAgentManager ? { sideAgentManager } : {}),
     systemMonitor: new SystemMonitor({ statePath: path.join(t.dir, 'energy.json') }),
     harnessLog,
   });
@@ -500,11 +505,13 @@ describe('side agent closure', () => {
 
   it('logs a side agent stopped by closing its session as cancelled', async () => {
     const { t, id } = await running();
+    const server = app(t, t.log, t.side);
     removeSession(t);
-    const server = app(t);
     // A request racing the close must not report an interruption either.
+    const racing = get(server);
     await waitFor(() => !t.side.knows(id));
-    const finished = await get(server);
+    const [raced, finished] = await Promise.all([racing, get(server)]);
+    expect(raced).not.toMatchObject([{ event: { side: { error: 'Interrupted by a daemon restart' } } }]);
     expect(finished).toMatchObject([{ event: { side: { id, status: 'cancelled' } } }]);
     expect(await logged(t)).toHaveLength(1);
     await server.close();
