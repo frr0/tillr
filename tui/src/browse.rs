@@ -18,6 +18,12 @@ use unicode_width::UnicodeWidthChar;
 
 pub const PAGE: usize = 50;
 const MAX_WIDTH: u16 = 80;
+/// Matches daemon `q.length > 200` (`server.ts`).
+const MAX_QUERY_UTF16: usize = 200;
+/// Matches daemon `MAX_VALUE` (`browseMcp.ts`).
+const MAX_VAR_UTF16: usize = 4096;
+/// Matches `MANAGED_MCP_REDACTED` (`packages/shared/src/protocol.ts`).
+const REDACTED: &str = "********";
 const TRUST_NOTE: &str =
     "Skills are instructions your agents will follow. Install only what you trust.";
 const NOTHING_RUNS: &str = "Nothing runs by itself";
@@ -30,6 +36,15 @@ pub enum Choice {
     Cancel,
     /// "Install", or "Open repo" when it cannot be installed.
     Proceed,
+}
+
+#[derive(Debug, Clone)]
+pub struct ConfirmResume {
+    pub id: String,
+    pub preview: Box<BrowsePreview>,
+    pub choice: Choice,
+    pub values: BTreeMap<String, String>,
+    pub var_selected: Option<usize>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -57,6 +72,8 @@ pub enum Screen {
     Installing {
         seq: u64,
         name: String,
+        /// Preserved confirm state so recoverable errors (e.g. HTTP 400) keep entered values.
+        resume: Option<Box<ConfirmResume>>,
     },
     /// A preview or install failed; the preview can be requested again.
     Failed {
@@ -126,12 +143,45 @@ pub fn installable(p: &BrowsePreview) -> bool {
     p.blocked.is_none() && p.preview_id.as_deref().is_some_and(|i| !i.is_empty())
 }
 
-/// Initializes editable variable values from their declared defaults.
+fn push_capped_utf16(target: &mut String, ch: char, cap: usize) {
+    if target.encode_utf16().count() + ch.len_utf16() <= cap {
+        target.push(ch);
+    }
+}
+
+fn push_str_capped_utf16(target: &mut String, text: &str, cap: usize) {
+    let mut used = target.encode_utf16().count();
+    for c in text.chars() {
+        let len = c.len_utf16();
+        if used + len > cap {
+            break;
+        }
+        target.push(c);
+        used += len;
+    }
+}
+
+fn is_valid_default(v: &BrowsePreviewVariable, val: &str) -> bool {
+    if val.is_empty() {
+        return true;
+    }
+    val.encode_utf16().count() <= MAX_VAR_UTF16
+        && val != REDACTED
+        && !val.chars().any(is_hidden)
+        && (v.choices.is_empty() || v.choices.iter().any(|c| c == val))
+}
+
+/// Initializes editable variable values from their declared defaults when valid for daemon `checkValues`.
 pub fn initial_values(p: &BrowsePreview) -> BTreeMap<String, String> {
     let mut values = BTreeMap::new();
     for v in &p.variables {
         if v.editable {
-            values.insert(v.name.clone(), v.default.clone().unwrap_or_default());
+            let def = v
+                .default
+                .as_deref()
+                .filter(|d| is_valid_default(v, d))
+                .unwrap_or("");
+            values.insert(v.name.clone(), def.to_string());
         }
     }
     values
@@ -155,21 +205,37 @@ pub fn build_install_values(
     (!map.is_empty()).then_some(map)
 }
 
-/// Finds the first `editable && required` variable with an empty value.
-fn missing_required_index<'a>(
-    p: &'a BrowsePreview,
+/// Validates editable variable values against daemon `checkValues` rules.
+fn validate_values(
+    p: &BrowsePreview,
     values: &BTreeMap<String, String>,
-) -> Option<(usize, &'a str)> {
+) -> Option<(usize, String)> {
     p.variables
         .iter()
         .filter(|v| v.editable)
         .enumerate()
         .find_map(|(idx, v)| {
-            if v.required && values.get(&v.name).is_none_or(String::is_empty) {
-                Some((idx, v.name.as_str()))
-            } else {
-                None
+            let val = values.get(&v.name).map_or("", String::as_str);
+            let name = clean(&v.name);
+            if val.is_empty() {
+                return v.required.then(|| (idx, format!("{name} is required")));
             }
+            if val.encode_utf16().count() > MAX_VAR_UTF16 {
+                return Some((idx, format!("{name} is too long (max {MAX_VAR_UTF16})")));
+            }
+            if val == REDACTED || val.chars().any(is_hidden) {
+                return Some((idx, format!("Invalid value for {name}")));
+            }
+            if !v.choices.is_empty() && !v.choices.iter().any(|c| c == val) {
+                let allowed = v
+                    .choices
+                    .iter()
+                    .map(|c| clean(c))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Some((idx, format!("{name} must be one of: {allowed}")));
+            }
+            None
         })
 }
 
@@ -307,35 +373,73 @@ impl BrowseState {
     }
 
     pub fn start_install(&mut self, seq: u64, name: String) {
-        self.screen = Screen::Installing { seq, name };
+        let resume = match std::mem::take(&mut self.screen) {
+            Screen::Confirm {
+                id,
+                preview,
+                choice,
+                values,
+                var_selected,
+                ..
+            } => Some(Box::new(ConfirmResume {
+                id,
+                preview,
+                choice,
+                values,
+                var_selected,
+            })),
+            _ => None,
+        };
+        self.screen = Screen::Installing { seq, name, resume };
     }
 
-    pub fn finish_install(&mut self, seq: u64, kind: BrowseKind, id: &str, error: Option<&str>) {
+    pub fn finish_install(
+        &mut self,
+        seq: u64,
+        kind: BrowseKind,
+        id: &str,
+        error: Option<&BrowseError>,
+    ) {
         if error.is_none() && kind == self.kind {
             for item in self.items.iter_mut().filter(|i| i.id == id) {
                 item.installed = true;
             }
         }
-        let Screen::Installing {
-            seq: want, name, ..
-        } = &self.screen
-        else {
+        let Screen::Installing { seq: want, .. } = &self.screen else {
             return;
         };
         if *want != seq {
             return;
         }
-        let name = name.clone();
+        let Screen::Installing { name, resume, .. } = std::mem::take(&mut self.screen) else {
+            unreachable!()
+        };
         match error {
             None => {
                 self.notice = Some(format!("Installed {}", clean(&name)));
                 self.screen = Screen::List;
             }
-            Some(message) => {
+            // HTTP 400 validation errors and transient transport errors leave `previewId` alive;
+            // restore Confirm so the user does not lose entered variable values.
+            Some(err)
+                if matches!(err.status, Some(400) | None)
+                    && let Some(r) = resume =>
+            {
+                self.screen = Screen::Confirm {
+                    id: r.id,
+                    preview: r.preview,
+                    choice: r.choice,
+                    values: r.values,
+                    var_selected: r.var_selected,
+                    var_editing: false,
+                    error: Some(clean(&err.message)),
+                };
+            }
+            Some(err) => {
                 self.screen = Screen::Failed {
                     id: id.to_string(),
                     name,
-                    message: message.to_string(),
+                    message: err.message.clone(),
                 };
             }
         }
@@ -352,7 +456,7 @@ impl BrowseState {
 
     pub fn paste(&mut self, text: &str) {
         if self.editing {
-            self.query.push_str(&clean(text));
+            push_str_capped_utf16(&mut self.query, &clean(text), MAX_QUERY_UTF16);
             return;
         }
         if let Screen::Confirm {
@@ -363,10 +467,13 @@ impl BrowseState {
             error,
             ..
         } = &mut self.screen
+            && installable(preview)
             && let Some(v) = editable_var(preview, *idx)
             && v.choices.is_empty()
         {
-            values.entry(v.name.clone()).or_default().push_str(&clean(text));
+            let cleaned = clean_value_paste(text);
+            let entry = values.entry(v.name.clone()).or_default();
+            push_str_capped_utf16(entry, &cleaned, MAX_VAR_UTF16);
             *error = None;
         }
     }
@@ -436,7 +543,9 @@ impl BrowseState {
             KeyCode::Backspace => {
                 self.query.pop();
             }
-            KeyCode::Char(c) if !is_hidden(c) => self.query.push(c),
+            KeyCode::Char(c) if !is_hidden(c) => {
+                push_capped_utf16(&mut self.query, c, MAX_QUERY_UTF16);
+            }
             _ => {}
         }
         Effect::None
@@ -523,6 +632,11 @@ impl BrowseState {
         else {
             return Effect::None;
         };
+        let can_edit = installable(preview);
+        if !can_edit {
+            *var_selected = None;
+            *var_editing = false;
+        }
         if *var_editing {
             let Some(idx) = *var_selected else {
                 *var_editing = false;
@@ -539,14 +653,19 @@ impl BrowseState {
                     *error = None;
                 }
                 KeyCode::Char(c) if !is_hidden(c) => {
-                    values.entry(v.name.clone()).or_default().push(c);
+                    let entry = values.entry(v.name.clone()).or_default();
+                    push_capped_utf16(entry, c, MAX_VAR_UTF16);
                     *error = None;
                 }
                 _ => {}
             }
             return Effect::None;
         }
-        let edit_count = preview.variables.iter().filter(|v| v.editable).count();
+        let edit_count = if can_edit {
+            preview.variables.iter().filter(|v| v.editable).count()
+        } else {
+            0
+        };
         match key.code {
             KeyCode::Tab if edit_count > 0 => {
                 *var_selected = match *var_selected {
@@ -630,8 +749,8 @@ impl BrowseState {
                     if !installable(preview) {
                         return open_effect(&preview.source.url);
                     }
-                    if let Some((idx, name)) = missing_required_index(preview, values) {
-                        *error = Some(format!("{} is required", clean(name)));
+                    if let Some((idx, msg)) = validate_values(preview, values) {
+                        *error = Some(msg);
                         *var_selected = Some(idx);
                         return Effect::None;
                     }
@@ -714,8 +833,17 @@ fn is_hidden(c: char) -> bool {
         )
 }
 
-/// Prose: drops ANSI escapes, control and bidi characters.
+/// Prose: drops ANSI escapes, control and bidi characters; converts line breaks and tabs to spaces.
 pub fn clean(text: &str) -> String {
+    clean_inner(text, true)
+}
+
+/// Variable value paste: strips ANSI escapes, line breaks, tabs, and hidden chars without inserting spaces.
+fn clean_value_paste(text: &str) -> String {
+    clean_inner(text, false)
+}
+
+fn clean_inner(text: &str, breaks_to_space: bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -724,7 +852,9 @@ pub fn clean(text: &str) -> String {
             '\u{9b}' => Some('['),
             '\u{9d}' => Some(']'),
             '\n' | '\r' | '\t' => {
-                out.push(' ');
+                if breaks_to_space {
+                    out.push(' ');
+                }
                 continue;
             }
             c => {
@@ -935,13 +1065,14 @@ fn preview_lines(
     if p.variables.is_empty() {
         push(&mut l, "None found", width, "  ", dim);
     }
+    let can_edit = installable(p);
     let mut edit_idx = 0usize;
     for v in &p.variables {
         let tags: Vec<&str> = [(v.required, "required"), (v.secret, "secret")]
             .iter()
             .filter_map(|(on, t)| on.then_some(*t))
             .collect();
-        if v.editable {
+        if v.editable && can_edit {
             let is_sel = var_selected == Some(edit_idx);
             let is_edit = is_sel && var_editing;
             let start = l.len();
@@ -1211,7 +1342,8 @@ pub fn draw(frame: &mut Frame, s: &BrowseState, agent: AgentType, scroll: &mut u
         } => {
             let (lines, focus_range) = preview_lines(preview, values, *var_selected, *var_editing, w);
             body = lines;
-            let has_editable = preview.variables.iter().any(|v| v.editable);
+            let has_editable =
+                installable(preview) && preview.variables.iter().any(|v| v.editable);
             if let Some(msg) = error {
                 push(&mut footer, &clean(msg), w, "", bold(theme::RED));
             }
@@ -1530,7 +1662,8 @@ mod tests {
         let (mut s, mut seq) = loaded(&["a"], 1);
         press(&mut s, KeyCode::Enter, &mut seq);
         s.start_install(seq, "a".into());
-        s.finish_install(seq, BrowseKind::Skill, "a", Some("HTTP 410: expired"));
+        let err = error(410);
+        s.finish_install(seq, BrowseKind::Skill, "a", Some(&err));
         assert!(matches!(&s.screen, Screen::Failed { message, .. } if message.contains("410")));
         assert!(matches!(
             press(&mut s, KeyCode::Enter, &mut seq),
@@ -1699,5 +1832,188 @@ mod tests {
             assert!(!allowed_url(bad), "{bad}");
             assert!(open_url(bad).is_err());
         }
+    }
+
+    #[test]
+    fn variable_paste_strips_whitespace_control_and_caps_utf16() {
+        let (mut s, mut seq) = loaded(&["demo"], 1);
+        press(&mut s, KeyCode::Enter, &mut seq);
+        s.apply_preview(seq, Ok(mcp_preview_with_vars()));
+        press(&mut s, KeyCode::Tab, &mut seq);
+        press(&mut s, KeyCode::Enter, &mut seq);
+
+        s.paste("\tsk-\u{1b}[31m123\r\n\u{200b}456\n");
+        let Screen::Confirm { values, .. } = &s.screen else {
+            panic!("expected confirm")
+        };
+        assert_eq!(values.get("API_KEY").map(String::as_str), Some("sk-123456"));
+
+        // Clear and test 4096 UTF-16 code unit cap with surrogate pairs (2 UTF-16 units each).
+        values_mut_clear(&mut s, "API_KEY");
+        let many = format!("{}{}", "a".repeat(4095), "😀");
+        s.paste(&many);
+        let Screen::Confirm { values, .. } = &s.screen else {
+            panic!("expected confirm")
+        };
+        assert_eq!(values["API_KEY"].encode_utf16().count(), 4095);
+        assert!(values["API_KEY"].chars().all(|c| c == 'a'));
+
+        // Exact fit reaches 4096 and blocks further typing.
+        press(&mut s, KeyCode::Char('z'), &mut seq);
+        press(&mut s, KeyCode::Char('!'), &mut seq);
+        let Screen::Confirm { values, .. } = &s.screen else {
+            panic!("expected confirm")
+        };
+        assert_eq!(values["API_KEY"].encode_utf16().count(), MAX_VAR_UTF16);
+        assert!(values["API_KEY"].ends_with('z'));
+    }
+
+    fn values_mut_clear(s: &mut BrowseState, key: &str) {
+        if let Screen::Confirm { values, .. } = &mut s.screen {
+            values.insert(key.to_string(), String::new());
+        }
+    }
+
+    #[test]
+    fn variable_validation_rejects_redacted_and_invalid_choices_and_defaults() {
+        let mut p = mcp_preview_with_vars();
+        p.variables[2].default = Some("invalid-choice".into());
+        let init = initial_values(&p);
+        assert_eq!(
+            init.get("MODE").map(String::as_str),
+            Some(""),
+            "invalid default is not prefilled"
+        );
+
+        let (mut s, mut seq) = loaded(&["demo"], 1);
+        s.screen = confirm_screen("demo", p, Choice::Proceed);
+
+        // Enter REDACTED placeholder into API_KEY.
+        press(&mut s, KeyCode::Tab, &mut seq);
+        press(&mut s, KeyCode::Enter, &mut seq);
+        s.paste(REDACTED);
+        press(&mut s, KeyCode::Enter, &mut seq);
+        // Tab back to Proceed button and try installing.
+        press(&mut s, KeyCode::Tab, &mut seq);
+        press(&mut s, KeyCode::Tab, &mut seq);
+        press(&mut s, KeyCode::Tab, &mut seq);
+        assert_eq!(press(&mut s, KeyCode::Enter, &mut seq), Effect::None);
+        let Screen::Confirm {
+            var_selected,
+            error,
+            ..
+        } = &s.screen
+        else {
+            panic!("expected confirm")
+        };
+        assert_eq!(*var_selected, Some(0));
+        assert_eq!(error.as_deref(), Some("Invalid value for API_KEY"));
+
+        // Fix API_KEY and force an invalid choice value in MODE.
+        if let Screen::Confirm {
+            values,
+            var_selected,
+            ..
+        } = &mut s.screen
+        {
+            values.insert("API_KEY".into(), "real-key".into());
+            values.insert("MODE".into(), "bogus".into());
+            *var_selected = None;
+        }
+        assert_eq!(press(&mut s, KeyCode::Enter, &mut seq), Effect::None);
+        let Screen::Confirm {
+            var_selected,
+            error,
+            ..
+        } = &s.screen
+        else {
+            panic!("expected confirm")
+        };
+        assert_eq!(*var_selected, Some(1));
+        assert_eq!(
+            error.as_deref(),
+            Some("MODE must be one of: read, write")
+        );
+    }
+
+    #[test]
+    fn recoverable_install_error_restores_confirm_with_values() {
+        let (mut s, _seq) = loaded(&["demo"], 1);
+        s.screen = confirm_screen("demo", mcp_preview_with_vars(), Choice::Proceed);
+        if let Screen::Confirm {
+            values,
+            var_selected,
+            ..
+        } = &mut s.screen
+        {
+            values.insert("API_KEY".into(), "my-secret".into());
+            *var_selected = Some(0);
+        }
+
+        s.start_install(42, "demo-mcp".into());
+        let bad_req = BrowseError {
+            status: Some(400),
+            message: "HTTP 400: bad value".into(),
+        };
+        s.finish_install(42, BrowseKind::Mcp, "demo", Some(&bad_req));
+        let Screen::Confirm {
+            values,
+            choice,
+            var_selected,
+            var_editing,
+            error: err_msg,
+            ..
+        } = &s.screen
+        else {
+            panic!("400 should restore confirm")
+        };
+        assert_eq!(values.get("API_KEY").map(String::as_str), Some("my-secret"));
+        assert_eq!(*choice, Choice::Proceed);
+        assert_eq!(*var_selected, Some(0));
+        assert!(!*var_editing);
+        assert_eq!(err_msg.as_deref(), Some("HTTP 400: bad value"));
+
+        // Non-recoverable 410 still transitions to Failed.
+        s.start_install(43, "demo-mcp".into());
+        let gone = error(410);
+        s.finish_install(43, BrowseKind::Mcp, "demo", Some(&gone));
+        assert!(matches!(&s.screen, Screen::Failed { message, .. } if message.contains("410")));
+    }
+
+    #[test]
+    fn blocked_preview_disables_variable_editing() {
+        let mut blocked = mcp_preview_with_vars();
+        blocked.blocked = Some("policy blocked".into());
+        let mut s = BrowseState {
+            screen: confirm_screen("demo", blocked.clone(), Choice::Cancel),
+            ..Default::default()
+        };
+        let mut seq = 0;
+        press(&mut s, KeyCode::Tab, &mut seq);
+        let Screen::Confirm {
+            var_selected,
+            var_editing,
+            ..
+        } = &s.screen
+        else {
+            panic!("expected confirm")
+        };
+        assert_eq!(*var_selected, None);
+        assert!(!*var_editing);
+        let shown = text(&preview_lines(&blocked, &initial_values(&blocked), None, false, 80).0);
+        assert!(shown.contains("MODE (required) = read"));
+        assert!(!shown.contains("‹ read ›"));
+    }
+
+    #[test]
+    fn search_query_is_capped_at_200_utf16_units() {
+        let (mut s, mut seq) = loaded(&["a"], 1);
+        press(&mut s, KeyCode::Char('/'), &mut seq);
+        s.paste(&format!("{}{}", "q".repeat(199), "😀"));
+        assert_eq!(s.query.encode_utf16().count(), 199);
+        press(&mut s, KeyCode::Char('x'), &mut seq);
+        press(&mut s, KeyCode::Char('y'), &mut seq);
+        assert_eq!(s.query.encode_utf16().count(), MAX_QUERY_UTF16);
+        assert!(s.query.ends_with('x'));
     }
 }

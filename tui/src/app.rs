@@ -3766,11 +3766,11 @@ impl App {
             }
             Err(err) => {
                 self.status_banner = format!("Install failed: {}", browse::clean(&err.message));
-                Some(err.message)
+                Some(err)
             }
         };
         if let Some(Modal::Browse(state)) = &mut self.modal {
-            state.finish_install(seq, kind, id, error.as_deref());
+            state.finish_install(seq, kind, id, error.as_ref());
         }
     }
 
