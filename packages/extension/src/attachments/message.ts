@@ -42,7 +42,7 @@ export function composeMessage(typed: string, attachments: Attachment[]): Outgoi
   const body = typed || (quotes.length ? '' : shots.length ? IMAGE_ONLY_TEXT : '');
   const about = quotes[0]
     ? `Selection: ${oneLine(quotes[0].title || quotes[0].text)}`
-    : `Screenshot: ${oneLine(shots[0]?.title ?? '')}`;
+    : `Screenshot: ${oneLine(shots[0]?.title || 'web page')}`;
   return {
     text: [...quotes.map(quoteBlock), body].filter(Boolean).join('\n\n'),
     ...(shots.length

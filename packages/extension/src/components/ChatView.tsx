@@ -201,7 +201,9 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
         {browserSession && (
           <BrowserBar state={browser.state} stopped={browser.stopped} onTakeBack={browser.takeBack} onShare={browser.share} onRevoke={browser.revoke} onStop={browser.stop} />
         )}
-        {attachments.notice && <p role="alert" className="w-full text-red-500">{attachments.notice}</p>}
+        {attachments.notice?.chat === draftKey && (
+          <p role="alert" className="w-full text-red-500">{attachments.notice.message}</p>
+        )}
       </div>
 
       {pending.length > 0 && (

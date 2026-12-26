@@ -83,6 +83,14 @@ describe('attachments', () => {
     expect(chips()).toBe(0);
   });
 
+  it('shows a notice only in the chat it belongs to', async () => {
+    const { put } = await panel({ 'tillr.openChat': { agent: 'claude', conversationId: 'c1', cwd: '/p' } });
+    await put('tillr.attach.7.1', { kind: 'notice', message: 'Not on this page.' });
+    expect(await screen.findByText('Not on this page.')).toBeTruthy();
+    await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'New chat' })));
+    expect(screen.queryByText('Not on this page.')).toBeNull();
+  });
+
   it('keeps them when sending fails, also for a chat the send created, and shows thumbnails', async () => {
     const { daemon, put, click, chips, sent } = await panel();
     await put('tillr.attach.7.1', quote);

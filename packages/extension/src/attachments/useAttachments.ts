@@ -7,7 +7,7 @@ export const MAX_IMAGES = 5;
 interface State {
   /** Pending attachments of each chat, so that they never follow the user to another one. */
   drafts: Record<string, Attachment[]>;
-  notice: string | null;
+  notice: { chat: string; message: string } | null;
   lastId: number;
 }
 
@@ -19,16 +19,16 @@ type Action =
 function reducer(state: State, action: Action): State {
   switch (action.type) {
     case 'add': {
-      let { notice, lastId } = state;
+      let { lastId } = state;
       const list = [...(state.drafts[action.chat] ?? [])];
-      notice = null;
+      let message: string | null = null;
       for (const item of action.items) {
-        if (item.kind === 'notice') notice = item.message;
+        if (item.kind === 'notice') message = item.message;
         else if (item.kind === 'image' && list.filter((a) => a.kind === 'image').length >= MAX_IMAGES) {
-          notice = `At most ${MAX_IMAGES} images per message.`;
+          message = `At most ${MAX_IMAGES} images per message.`;
         } else list.push({ ...item, id: ++lastId });
       }
-      return { drafts: { ...state.drafts, [action.chat]: list }, notice, lastId };
+      return { drafts: { ...state.drafts, [action.chat]: list }, notice: message ? { chat: action.chat, message } : null, lastId };
     }
     case 'remove':
       return {
@@ -41,7 +41,8 @@ function reducer(state: State, action: Action): State {
     case 'rename': {
       const { [action.from]: moved, ...drafts } = state.drafts;
       if (!moved || action.from === action.to) return state;
-      return { ...state, drafts: { ...drafts, [action.to]: [...(drafts[action.to] ?? []), ...moved] } };
+      const notice = state.notice?.chat === action.from ? { ...state.notice, chat: action.to } : state.notice;
+      return { ...state, notice, drafts: { ...drafts, [action.to]: [...(drafts[action.to] ?? []), ...moved] } };
     }
   }
 }
