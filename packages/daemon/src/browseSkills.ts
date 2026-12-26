@@ -19,6 +19,7 @@ import {
   type TreeEntry,
 } from './browseGithub.js';
 import {
+  discoveredSkillName,
   discoverSharedSkills,
   installSharedSkill,
   isValidSkillName,
@@ -39,6 +40,7 @@ const MAX_FILES = 300;
 const MAX_BYTES = 10 * 1024 * 1024;
 const MAX_README_BYTES = 2 * 1024 * 1024;
 const MAX_COMMAND = 4000;
+const MAX_FRONTMATTER_SHOWN = 64 * 1024;
 const CONCURRENCY = 6;
 const PROBE_TIMEOUT_MS = 5000;
 
@@ -177,10 +179,12 @@ const isFile = (e: TreeEntry) => e.type === 'blob' && (e.mode === '100644' || e.
 
 async function loadCatalog(fetcher: BrowseFetcher, now: () => number): Promise<Catalog> {
   const sha = await resolveCommit(fetcher, OWNER, REPO, 'HEAD');
-  const [{ entries: tree }, readme] = await Promise.all([
+  const [{ entries: tree, truncated }, readme] = await Promise.all([
     fetchTree(fetcher, OWNER, REPO, sha),
     download(fetcher, rawUrl(OWNER, REPO, sha, 'README.md'), MAX_README_BYTES),
   ]);
+  // A partial tree would silently drop skills.
+  if (truncated) throw new BrowseError(502, 'GitHub returned an incomplete list of the skill catalog');
   const skillDirs = tree.filter((e) => isFile(e) && e.path.endsWith('/SKILL.md')).map((e) => e.path.slice(0, -9));
   const hasSkill = new Set(skillDirs);
   const paths = new Set(tree.map((e) => e.path));
@@ -291,16 +295,17 @@ function checkTree(files: TreeEntry[]): string | undefined {
 function splitFrontmatter(text: string): { lines: string[]; unterminated: boolean } {
   const all = text.replace(/^\ufeff/, '').split(/\r\n|\r|\n/);
   if (!/^---\s*$/.test(all[0] ?? '')) return { lines: [], unterminated: false };
-  const end = all.findIndex((l, i) => i > 0 && /^(---|\.\.\.)\s*$/.test(l));
+  const end = all.findIndex((l, i) => i > 0 && /^---\s*$/.test(l));
   return end === -1 ? { lines: all.slice(1), unterminated: true } : { lines: all.slice(1, end), unterminated: false };
 }
 
 const indentOf = (line: string) => line.length - line.trimStart().length;
 
-/** Value of a top-level frontmatter key: what follows the colon, plus the more indented lines. */
-function frontmatterBlock(lines: string[], key: string): { inline: string; block: string[] } | undefined {
+/** Every top-level occurrence of a frontmatter key: what follows the colon, plus the more indented lines. */
+function frontmatterBlocks(lines: string[], key: string): { inline: string; block: string[] }[] {
   const base = Math.min(...lines.filter((l) => l.trim() && !l.trimStart().startsWith('#')).map(indentOf));
   const re = new RegExp(`^(["']?)${key}\\1\\s*:(.*)$`);
+  const out: { inline: string; block: string[] }[] = [];
   for (let i = 0; i < lines.length; i++) {
     const m = indentOf(lines[i]!) === base ? re.exec(lines[i]!.slice(base)) : null;
     if (!m) continue;
@@ -310,38 +315,40 @@ function frontmatterBlock(lines: string[], key: string): { inline: string; block
       if (l.trim() && !l.trimStart().startsWith('#') && indentOf(l) <= base && !(indentOf(l) === base && /^\s*-(\s|$)/.test(l))) break;
       block.push(l);
     }
-    return { inline: m[2]!.trim(), block };
+    out.push({ inline: m[2]!.trim(), block });
   }
-  return undefined;
+  return out;
 }
+
+const QUOTED = /^("(\\.|[^"\\])*"|'(''|[^'])*')$/;
 
 function scalar(value: string): string {
-  if (value.length > 1 && value.startsWith('"') && value.endsWith('"')) {
-    try {
-      return JSON.parse(value) as string;
-    } catch {
-      return value;
-    }
+  if (!QUOTED.test(value)) return value;
+  if (value.startsWith("'")) return value.slice(1, -1).replace(/''/g, "'");
+  try {
+    return JSON.parse(value) as string;
+  } catch {
+    return value;
   }
-  return value.replace(/^'(.*)'$/, (_, v: string) => v.replace(/''/g, "'"));
 }
 
+// YAML that can declare or override a key without a plain `key:` line: flow mappings, explicit,
+// escaped and merge keys, document markers, anchors, aliases, tags, exotic line breaks.
+const ODD_YAML = [
+  /^\s*([{?[]|<<|\.\.\.\s*$|"[^"]*\\)/m,
+  /(^\s*(-\s+)?|:\s+|[[{,]\s*)([&*][^\s&*,[\]{}]+|![^\s`])/m,
+  /[\u0085\u2028\u2029]/,
+];
+
 /**
- * The `command:` values under `hooks`. There is no YAML parser here, so anything beyond the plain
- * documented shape also returns the raw block: a hook must never go unnoticed.
+ * The `command:` values under `hooks`; undefined when they are not in the plain documented shape.
+ * There is no YAML parser here, and a hook must never go unnoticed.
  */
-function hookCommands(lines: string[]): string[] {
-  const hooks = frontmatterBlock(lines, 'hooks');
-  if (!hooks) {
-    // Unusual YAML (flow mapping, explicit or escaped keys, merge keys) could still declare hooks.
-    const raw = lines.join('\n');
-    const odd = lines.some((l) => /^\s*([{?]|<<|"[^"]*\\)/.test(l));
-    return odd && /hook|\\[uxU]/i.test(raw) ? [`frontmatter that may declare hooks:\n${raw}`] : [];
-  }
-  const { inline, block } = hooks;
-  if (/^(\{\s*\}|\[\s*\]|null|~)?$/.test(inline) && !block.some((l) => l.trim())) return [];
+function hookCommands({ inline, block }: { inline: string; block: string[] }): string[] | undefined {
+  const empty = !block.some((l) => l.trim() && !l.trimStart().startsWith('#'));
+  if (empty && /^(\{\s*\}|\[\s*\]|null|~)?$/.test(inline)) return [];
+  if (inline) return undefined;
   const commands: string[] = [];
-  let understood = inline === '';
   for (let i = 0; i < block.length; i++) {
     const line = block[i]!;
     if (!line.trim() || line.trimStart().startsWith('#')) continue;
@@ -354,21 +361,38 @@ function hookCommands(lines: string[]): string[] {
           parts.push(block[++i]!.trim());
         }
         commands.push(parts.join(value.startsWith('|') ? '\n' : ' ').trim());
-      } else if (value && !/^[&*!{[]/.test(value) && (!/^["']/.test(value) || value.endsWith(value[0]!))) {
+      } else if (value && !/^[&*!{[]/.test(value) && (!/^["']/.test(value) || QUOTED.test(value))) {
         commands.push(scalar(value));
       } else {
-        understood = false;
+        return undefined;
       }
     } else if (!/^\s*(-\s*)?([A-Za-z]+\s*:|(matcher|type|timeout|statusMessage|once|async)\s*:\s*(?![&*{[|>])("[^"]*"|'[^']*'|[^"'#{}[\]]*))\s*$/.test(line) && !/^\s*-\s*$/.test(line)) {
-      understood = false;
+      return undefined;
     }
   }
-  if (!understood || commands.length === 0) {
-    const raw = `hooks:${inline ? ` ${inline}` : ''}\n${block.join('\n').trimEnd()}`;
-    // An alias points outside the block, so only the whole frontmatter shows what it runs.
-    commands.push(/(^|[\s[{,])\*[^\s*]/.test(raw) ? `frontmatter with aliased hooks:\n${lines.join('\n')}` : raw);
-  }
-  return commands;
+  return commands.length ? commands : undefined;
+}
+
+/** What frontmatter runs or pre-approves. `ambiguous`: only reading all of it tells. */
+function readFrontmatter(lines: string[]): { commands: string[]; allowedTools: string; ambiguous: boolean } {
+  const raw = lines.join('\n');
+  const odd = ODD_YAML.some((re) => re.test(raw));
+  const hooks = frontmatterBlocks(lines, 'hooks');
+  const tools = frontmatterBlocks(lines, 'allowed-tools');
+  // An escape can spell a key without its letters appearing.
+  const oddlyDeclared = (key: string) => odd && (raw.includes(key) || /\\[xuU]/.test(raw));
+  let ambiguous = hooks.length > 1 || tools.length > 1 || oddlyDeclared('hook') || oddlyDeclared('allowed-tools');
+  ambiguous ||= tools.some((t) => /^\{|^\[(?!.*\]$)/.test(t.inline));
+  const commands = hooks[0] && !ambiguous ? hookCommands(hooks[0]) : [];
+  ambiguous ||= commands === undefined;
+  return {
+    commands: ambiguous ? [] : commands!,
+    allowedTools: tools
+      .flatMap((t) => [t.inline, ...t.block.map((l) => l.replace(/^\s*-\s+/, ''))])
+      .filter(Boolean)
+      .join(', '),
+    ambiguous,
+  };
 }
 
 /** Claude dynamic context: inline !`cmd` and fenced ```! blocks, run when the skill is loaded. */
@@ -416,36 +440,52 @@ const isScript = (f: SkillFile) =>
   f.executable || /\.(sh|bash|zsh|py|js|mjs|cjs|ts|rb|pl|php|ps1|bat|cmd|exe)$/i.test(f.path) || f.data.subarray(0, 2).toString() === '#!';
 
 function inspect(files: SkillFile[], fallbackName: string) {
-  const main = files.find((f) => f.path === 'SKILL.md')!.data.toString('utf8');
-  const { lines, unterminated } = splitFrontmatter(main);
+  const main = files.find((f) => f.path === 'SKILL.md')!.data;
+  const { lines, unterminated } = splitFrontmatter(main.toString('utf8'));
   const fm = parseSkillFrontmatter(`---\n${lines.join('\n')}\n---`);
   const warnings: string[] = [];
   const declared = fm.name?.trim();
   const name = declared && isValidSkillName(declared) ? declared : slugify(fallbackName);
+  const listedName = discoveredSkillName(name, main);
   if (!lines.length || unterminated) warnings.push('SKILL.md has no complete frontmatter.');
-  if (declared && declared !== name) warnings.push(`The name in SKILL.md is not valid: it is installed as "${name}".`);
+  if (listedName !== name) {
+    warnings.push(
+      `The name in SKILL.md is not valid: the folder is "${name}" and the list shows it as "${literal(listedName, 100)}".`,
+    );
+  }
   const summary = plain(fm.description ?? '', 500);
   if (!summary) warnings.push('SKILL.md has no description, so agents may not know when to use it.');
 
-  const commands: string[] = [];
+  // Entries are [text, limit]: an ambiguous frontmatter is shown (practically) whole.
+  const commands: [string, number][] = [];
+  const allowed = new Set<string>();
+  let ambiguous = false;
   for (const file of files.filter((f) => /(^|\/)skill\.md$/i.test(f.path))) {
     const text = file.data.toString('utf8');
-    commands.push(...hookCommands(splitFrontmatter(text).lines), ...dynamicCommands(text));
+    const front = splitFrontmatter(text).lines;
+    const read = readFrontmatter(front);
+    if (read.ambiguous) {
+      ambiguous = true;
+      commands.push([`frontmatter of ${file.path}:\n${front.join('\n')}`, MAX_FRONTMATTER_SHOWN]);
+    }
+    for (const c of [...read.commands, ...dynamicCommands(text)]) commands.push([c, MAX_COMMAND]);
+    if (file.path === 'SKILL.md' && read.allowedTools) allowed.add(literal(read.allowedTools, MAX_COMMAND));
   }
-  const shown = commands.map((c) => c.replace(UNSAFE_CHARS, ''));
-  if (shown.some((c) => c.length > MAX_COMMAND)) warnings.push('Some commands are too long to be shown in full.');
-
-  const tools = frontmatterBlock(lines, 'allowed-tools');
-  const allowed = tools && literal([tools.inline, ...tools.block.map((l) => l.replace(/^\s*-\s+/, ''))].filter(Boolean).join(', '), 1000);
-  if (allowed) warnings.push(`Tools pre-approved while the skill is in use: ${allowed}`);
+  const shown = commands.map(([c, max]) => [c.replace(UNSAFE_CHARS, ''), max] as const);
+  if (ambiguous) {
+    warnings.push('The frontmatter is ambiguous about what it runs or pre-approves: read it in full among the commands.');
+  }
+  if (shown.some(([c, max]) => c.length > max)) warnings.push('Some commands are too long to be shown in full.');
+  for (const tools of allowed) warnings.push(`Tools pre-approved while the skill is in use: ${tools}`);
   const scripts = files.filter(isScript).length;
   if (scripts) warnings.push(`${scripts} bundled script(s) or executable(s): the agent may run them.`);
 
   return {
     name,
+    listedName,
     summary,
     warnings,
-    commands: shown.map((c) => (c.length > MAX_COMMAND ? `${c.slice(0, MAX_COMMAND)}…` : c)),
+    commands: shown.map(([c, max]) => (c.length > max ? `${c.slice(0, max)}…` : c)),
     variables: findVariables(files),
   };
 }
@@ -464,6 +504,8 @@ export class SkillBrowser {
   private failedAt?: number;
   private refreshing?: Promise<Catalog>;
   private readonly previews = new Map<string, StoredPreview>();
+  /** Folder and listed name of the entries previewed so far, which may differ from the guess. */
+  private readonly knownNames = new Map<string, string[]>();
 
   constructor(options: SkillBrowserOptions = {}) {
     this.fetcher = options.fetcher ?? ((url, init) => fetch(url, init));
@@ -510,7 +552,9 @@ export class SkillBrowser {
     return {
       items: matches.slice(offset, offset + limit).map(({ entry }) => ({
         ...entry.item,
-        installed: !!entry.source && installed.has(targetName(entry.source)),
+        installed:
+          !!entry.source &&
+          [targetName(entry.source), ...(this.knownNames.get(entry.item.id) ?? [])].some((n) => installed.has(n)),
       })),
       total: matches.length,
       source: SOURCE,
@@ -570,7 +614,7 @@ export class SkillBrowser {
       return { path: e.path, data, executable: e.mode === '100755' };
     });
 
-    const { name, summary, warnings, commands, variables } = inspect(files, dir.split('/').pop() || repo);
+    const { name, listedName, summary, warnings, commands, variables } = inspect(files, dir.split('/').pop() || repo);
     const preview: BrowsePreview = {
       ...base,
       name: name || item.name,
@@ -581,7 +625,9 @@ export class SkillBrowser {
     };
     if (!isValidSkillName(name)) return { ...preview, blocked: 'No valid skill name can be derived for it.' };
     preview.destination = path.join(this.homeDir, '.agents', 'skills', name);
-    if (sharedSkillExists(name, this.homeDir)) return { ...preview, blocked: `A shared skill named "${name}" already exists` };
+    this.knownNames.set(id, [name, listedName]);
+    const taken = [name, listedName].find((n) => sharedSkillExists(n, this.homeDir));
+    if (taken !== undefined) return { ...preview, blocked: `A shared skill named "${literal(taken, 100)}" already exists` };
 
     this.prunePreviews();
     const previewId = randomBytes(24).toString('base64url');
@@ -594,7 +640,10 @@ export class SkillBrowser {
     for (const [id, p] of this.previews) if (p.expires <= this.now()) this.previews.delete(id);
   }
 
-  /** Writes the previewed bytes; synchronous, so one preview cannot be installed twice. */
+  /**
+   * Writes the previewed bytes and returns the name the skill is listed under. Synchronous, so one
+   * preview cannot be installed twice.
+   */
   install(body: unknown): string {
     const { previewId, confirm } = (body ?? {}) as Record<string, unknown>;
     if (typeof previewId !== 'string' || !previewId || confirm !== true) {
@@ -603,8 +652,8 @@ export class SkillBrowser {
     this.prunePreviews();
     const preview = this.previews.get(previewId);
     if (!preview) throw new BrowseError(410, 'This preview has expired: open it again');
-    installSharedSkill(preview.name, preview.files, this.homeDir);
+    const listedName = installSharedSkill(preview.name, preview.files, this.homeDir);
     this.previews.delete(previewId);
-    return preview.name;
+    return listedName;
   }
 }

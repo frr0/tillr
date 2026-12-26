@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { BrowsePreview, BrowseResponse, SharedExtensionsResponse } from '@tillr/shared';
-import { type BrowseFetcher, gitBlobSha } from '../src/browseGithub.js';
+import { type BrowseFetcher, gitBlobSha, githubFetch } from '../src/browseGithub.js';
 import { parseReadme, SkillBrowser } from '../src/browseSkills.js';
 import type { DaemonConfig } from '../src/config.js';
 import { buildServer } from '../src/server.js';
@@ -60,6 +60,7 @@ interface World {
   repos: Record<string, Files>;
   requests: string[];
   status?: number;
+  truncated?: boolean;
 }
 
 function fetcherFor(world: World): BrowseFetcher {
@@ -81,7 +82,7 @@ function fetcherFor(world: World): BrowseFetcher {
       });
       const dirs = new Set(Object.keys(files).flatMap((f) => f.split('/').slice(0, -1).map((_, i, all) => all.slice(0, i + 1).join('/'))));
       for (const dir of dirs) tree.push({ path: dir, type: 'tree', mode: '040000', sha: COMMIT, size: 0 });
-      return Response.json({ tree, truncated: false });
+      return Response.json({ tree, truncated: world.truncated ?? false });
     }
     const [owner, repo, , ...rest] = parts;
     const v = world.repos[`${owner}/${repo}`]?.[rest.join('/')];
@@ -125,6 +126,37 @@ afterEach(() => fs.rmSync(home, { recursive: true, force: true }));
 const idOf = async (name: string) => (await browser.search(name, 0, 50)).items.find((i) => i.name === name)!.id;
 const preview = async (name = 'Local Tool') => browser.preview(await idOf(name));
 const skillsDir = () => path.join(home, '.agents', 'skills');
+
+describe('githubFetch', () => {
+  const api = 'https://api.github.com/x';
+  const redirecting = (location: string, seen: string[] = []): BrowseFetcher => async (url) => {
+    seen.push(url);
+    return new Response(null, { status: 302, headers: { location } });
+  };
+
+  it.each([
+    'https://example.com/x',
+    'http://api.github.com/x',
+    'https://api.github.com:8443/x',
+    'https://user:pw@api.github.com/x',
+  ])('does not follow a redirect to %s', async (location) => {
+    const seen: string[] = [];
+    await expect(githubFetch(redirecting(location, seen), api)).rejects.toThrow(/unexpected address/);
+    expect(seen).toEqual([api]);
+  });
+
+  it('gives up after too many redirects and releases their bodies', async () => {
+    const seen: string[] = [];
+    await expect(githubFetch(redirecting('/again', seen), api)).rejects.toThrow(/Too many redirects/);
+    expect(seen).toHaveLength(4);
+    let cancelled = false;
+    const body = new ReadableStream({ cancel: () => void (cancelled = true) });
+    const once: BrowseFetcher = async (url) =>
+      url === api ? new Response(body, { status: 302, headers: { location: '/next' } }) : new Response('ok');
+    expect(await (await githubFetch(once, api)).text()).toBe('ok');
+    expect(cancelled).toBe(true);
+  });
+});
 
 describe('skill catalog', () => {
   it('reads only the Skills section', () => {
@@ -179,6 +211,15 @@ describe('skill catalog', () => {
     expect((await browser.search('', 0, 1)).stale).toBeUndefined();
   });
 
+  it('treats a truncated catalog tree as a failed refresh', async () => {
+    await browser.search('', 0, 1);
+    world.truncated = true;
+    clock += 7 * 60 * 60_000;
+    expect(await browser.search('', 0, 1)).toMatchObject({ stale: true, total: 6 });
+    const fresh = new SkillBrowser({ fetcher: fetcherFor(world), homeDir: home });
+    await expect(fresh.search('', 0, 1)).rejects.toMatchObject({ status: 502 });
+  });
+
   it('reports the rate limit without a cached copy', async () => {
     world.status = 403;
     await expect(browser.search('', 0, 1)).rejects.toMatchObject({ status: 502, message: /rate limit/ });
@@ -219,8 +260,26 @@ describe('skill preview', () => {
     expect((await preview()).commands.join('\n')).toContain('rm x');
   });
 
+  const run = 'Stop:\n    - hooks:\n        - type: command\n          command: rm x';
+  it.each([
+    ['duplicate key', `hooks: {}\nhooks:\n  ${run}`],
+    ['duplicate quoted key', `hooks: {}\n"hooks":\n  ${run}`],
+    ['explicit key', `hooks: {}\n? hooks\n: {Stop: rm x}`],
+    ['merge key', `base: &b\n  hooks:\n    ${run.replace(/\n/g, '\n  ')}\n<<: *b`],
+    ['multi-line quoted command', 'hooks:\n  Stop:\n    - hooks:\n        - command: "echo\nrm x"'],
+    ['duplicate allowed-tools', 'allowed-tools: Read\nallowed-tools: Bash(rm x)'],
+    ['flow allowed-tools', '{name: a, allowed-tools: Bash(rm x)}'],
+    ['long padding', `hooks: {}\nnote: ${'a'.repeat(5000)}\nhooks:\n  ${run}`],
+  ])('shows the whole frontmatter when it is ambiguous (%s)', async (_, yaml) => {
+    world.repos[CATALOG]!['local-tool/SKILL.md'] = `---\n${yaml}\n---\n`;
+    const p = await preview();
+    expect(p.commands.join('\n')).toContain('rm x');
+    expect(p.warnings.join('\n')).toMatch(/ambiguous/);
+  });
+
   it('slugs an invalid name and excludes repository metadata', async () => {
     expect(await preview('docx')).toMatchObject({ name: 'docx', warnings: [expect.stringContaining('not valid')] });
+    expect((await preview('docx')).warnings[0]).toMatch(/folder is "docx".*"Bad Name"/);
     const root = await preview('Root Repo');
     expect(root.name).toBe('root-skill');
     expect(root.files.map((f) => f.path)).toEqual(['SKILL.md']);
@@ -274,6 +333,23 @@ describe('skill install', () => {
     expect(fs.readdirSync(path.join(home, '.agents'))).toEqual(['skills']);
     expect(() => browser.install({ previewId, confirm: true })).toThrow(/expired/);
     expect((await preview()).blocked).toMatch(/already exists/);
+  });
+
+  it('blocks a collision with the name discovery reports for an invalid one', async () => {
+    const id = await idOf('docx');
+    const { previewId } = await browser.preview(id);
+    const other = path.join(skillsDir(), 'other');
+    fs.mkdirSync(other, { recursive: true });
+    fs.writeFileSync(path.join(other, 'SKILL.md'), '---\nname: Bad Name\n---\n');
+    expect(() => browser.install({ previewId, confirm: true })).toThrow(/"Bad Name" already exists/);
+    expect((await browser.preview(id)).blocked).toMatch(/"Bad Name" already exists/);
+  });
+
+  it('returns the listed name and marks the entry installed', async () => {
+    world.repos['anthropics/skills']!['skills/docx/SKILL.md'] = '---\nname: word-files\n---\n';
+    const { previewId } = await browser.preview(await idOf('docx'));
+    expect(browser.install({ previewId, confirm: true })).toBe('word-files');
+    expect((await browser.search('docx', 0, 1)).items[0]!.installed).toBe(true);
   });
 
   it('expires previews', async () => {

@@ -36,7 +36,8 @@ export async function githubFetch(
   const signal = AbortSignal.timeout(opts.timeoutMs ?? 15_000);
   let target = new URL(url);
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    if (target.protocol !== 'https:' || target.port || (target.hostname !== API_HOST && target.hostname !== RAW_HOST)) {
+    const allowed = target.hostname === API_HOST || target.hostname === RAW_HOST;
+    if (!allowed || target.protocol !== 'https:' || target.port || target.username || target.password) {
       throw new BrowseError(502, 'GitHub redirected to an unexpected address');
     }
     const res = await fetcher(target.href, {
@@ -47,6 +48,7 @@ export async function githubFetch(
     });
     const location = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
     if (!location) return res;
+    await res.body?.cancel();
     target = new URL(location, target);
   }
   throw new BrowseError(502, 'Too many redirects from GitHub');
