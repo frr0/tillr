@@ -8,9 +8,11 @@ use crate::markdown::{MarkdownAction, render_markdown};
 use crate::protocol::{
     AGENT_ORDER, ActivityKind, AgentType, BrowserActivity, ChatMessage, ClaudePermissionMode,
     EffortLevel, ExtensionItem, ExtensionsResponse, MarkNotificationsReadRequest, MessagePart,
-    MessageRole, ModelOption, NativeBillingMode, SessionBrowserStatus, SessionStatus, SubagentInfo,
-    SubagentStatus, ToolCallBlock, ToolStatus, UpdateEnergySettingsRequest, UpdateSessionRequest,
+    MessageRole, ModelOption, NativeBillingMode, SessionBrowserStatus, SessionStatus,
+    SideAgentStatus, SubagentInfo, SubagentStatus, ToolCallBlock, ToolStatus,
+    UpdateEnergySettingsRequest, UpdateSessionRequest,
 };
+use crate::side_agent::{SideEntry, side_elapsed_ms};
 use crate::state::{
     ActiveSession, Focus, HandoffStep, LaunchOptions, LaunchPreset, McpSelectionMode, Modal,
     NATIVE_NO_KEY_WARNING, SettingsSection, TillrApp, detect_launch_preset_for,
@@ -2984,6 +2986,7 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
     let mut copied_msg: Option<(String, String)> = None;
     let mut rewind_request: Option<u64> = None;
     let mut cancel_delegation_request: Option<String> = None;
+    let mut side_action: Option<SideCardAction> = None;
     let can_rewind = app.can_rewind();
     let active_sid = app.active_session.as_ref().map(|s| s.session_id.clone());
     let last_copied_snapshot = app.last_copied.clone();
@@ -3137,6 +3140,23 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
 
                 for (msg_idx, msg) in app.messages.iter().enumerate() {
                     draw_rewind_notices(ui, &app.rewind, active_sid.as_deref(), msg_idx);
+                    for entry in app.sides.entries_at(msg_idx, app.messages.len()) {
+                        if let Some(act) = draw_side_agent_card(
+                            ui,
+                            entry,
+                            app.side_cancel_pending.contains(&entry.info.id),
+                            app.side_discard_pending.contains(&entry.info.id),
+                            app.side_confirm_discard.as_deref() == Some(entry.info.id.as_str()),
+                            app.side_errors.get(&entry.info.id).map(String::as_str),
+                        ) {
+                            match act {
+                                SideCardAction::CopyCode(c) => copied_code = Some(c),
+                                SideCardAction::OpenLink(u) => clicked_link = Some(u),
+                                other => side_action = Some(other),
+                            }
+                        }
+                        ui.add_space(8.0);
+                    }
                     match msg.role {
                         MessageRole::User => {
                             let checkpoint = app.rewind.checkpoint_for(&msg.id);
@@ -3710,6 +3730,23 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                     ui.add_space(14.0);
                 }
                 draw_rewind_notices(ui, &app.rewind, active_sid.as_deref(), app.messages.len());
+                for entry in app.sides.entries_at(app.messages.len(), app.messages.len()) {
+                    if let Some(act) = draw_side_agent_card(
+                        ui,
+                        entry,
+                        app.side_cancel_pending.contains(&entry.info.id),
+                        app.side_discard_pending.contains(&entry.info.id),
+                        app.side_confirm_discard.as_deref() == Some(entry.info.id.as_str()),
+                        app.side_errors.get(&entry.info.id).map(String::as_str),
+                    ) {
+                        match act {
+                            SideCardAction::CopyCode(c) => copied_code = Some(c),
+                            SideCardAction::OpenLink(u) => clicked_link = Some(u),
+                            other => side_action = Some(other),
+                        }
+                    }
+                    ui.add_space(8.0);
+                }
 
                 if !app.delegations.is_empty() {
                     ui.add_space(4.0);
@@ -3804,6 +3841,16 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
     }
     if let Some(id) = cancel_delegation_request {
         app.cancel_delegation(&id);
+    }
+    if let Some(act) = side_action {
+        match act {
+            SideCardAction::Cancel(id) => app.cancel_side(&id),
+            SideCardAction::OpenDiff(id) => app.open_side_diff(&id),
+            SideCardAction::RequestDiscard(id) => app.side_confirm_discard = Some(id),
+            SideCardAction::CancelDiscard => app.side_confirm_discard = None,
+            SideCardAction::ConfirmDiscard(id) => app.discard_side_worktree(&id),
+            SideCardAction::CopyCode(_) | SideCardAction::OpenLink(_) => {}
+        }
     }
 }
 
@@ -4524,6 +4571,354 @@ fn draw_delegation_card(
     cancel_clicked
 }
 
+enum SideCardAction {
+    Cancel(String),
+    OpenDiff(String),
+    RequestDiscard(String),
+    CancelDiscard,
+    ConfirmDiscard(String),
+    CopyCode(String),
+    OpenLink(String),
+}
+
+/// Inline card for one parallel "Send now" side agent in the chat timeline.
+fn draw_side_agent_card(
+    ui: &mut Ui,
+    entry: &SideEntry,
+    cancel_pending: bool,
+    discard_pending: bool,
+    confirm_discard: bool,
+    inline_error: Option<&str>,
+) -> Option<SideCardAction> {
+    let running = entry.info.status == SideAgentStatus::Running;
+    if running {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs(1));
+    }
+    let elapsed = format_elapsed_ms(side_elapsed_ms(entry, chrono::Utc::now()));
+    let (border, status_color, status_word) = match entry.info.status {
+        SideAgentStatus::Running => (theme::BORDER, theme::TEXT_MUTED, "running"),
+        SideAgentStatus::Done => (theme::EMERALD, theme::EMERALD_SOFT, "done"),
+        SideAgentStatus::Failed => (theme::RED, theme::RED, "failed"),
+        SideAgentStatus::Cancelled => (theme::RED, theme::RED, "cancelled"),
+    };
+    let busy = cancel_pending || discard_pending;
+    let files = entry.info.files_changed.unwrap_or(0);
+    let gone = entry.discarded || entry.info.branch.is_none();
+    let mut action = None;
+
+    egui::Frame::new()
+        .fill(theme::BG_SUBTLE)
+        .stroke(Stroke::new(1.0_f32, border))
+        .corner_radius(CornerRadius::same(theme::RADIUS_LG))
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 7.0;
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("⚡ Your message")
+                            .size(12.5)
+                            .color(theme::TEXT_BODY),
+                    )
+                    .truncate(),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("{status_word} {elapsed}"))
+                            .size(11.5)
+                            .color(status_color),
+                    );
+                    match entry.info.status {
+                        SideAgentStatus::Running => {
+                            icons::draw_icon(ui, 7.0, theme::AMBER, icons::paint_dot);
+                        }
+                        SideAgentStatus::Done => {
+                            icons::draw_icon(ui, 12.0, status_color, icons::paint_check);
+                        }
+                        SideAgentStatus::Failed | SideAgentStatus::Cancelled => {
+                            icons::draw_icon(ui, 12.0, status_color, icons::paint_close);
+                        }
+                    }
+                });
+            });
+
+            ui.add_space(2.0);
+            let snippet = if entry.info.text.trim().is_empty() {
+                "[image]".to_string()
+            } else {
+                format!("“{}”", entry.info.text)
+            };
+            ui.add(
+                egui::Label::new(RichText::new(snippet).size(11.5).color(theme::TEXT_MUTED)).wrap(),
+            );
+
+            if !entry.info.output.is_empty() {
+                ui.add_space(6.0);
+                egui::Frame::new()
+                    .fill(theme::BG_BASE)
+                    .corner_radius(CornerRadius::same(theme::RADIUS_SM))
+                    .inner_margin(Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        if let Some(md_act) = render_markdown(ui, &entry.info.output) {
+                            match md_act {
+                                MarkdownAction::CopyCode(code) => {
+                                    action = Some(SideCardAction::CopyCode(code));
+                                }
+                                MarkdownAction::OpenLink(url) => {
+                                    action = Some(SideCardAction::OpenLink(url));
+                                }
+                            }
+                        }
+                    });
+            }
+
+            if running {
+                ui.add_space(4.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let btn = ui.add_enabled(
+                        !busy,
+                        egui::Button::new(
+                            RichText::new(if cancel_pending { "Stopping…" } else { "Stop" })
+                                .size(11.5)
+                                .color(theme::TEXT_PRIMARY),
+                        )
+                        .fill(theme::BG_ELEVATED)
+                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+                    );
+                    if btn.hovered() && !busy {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if btn.clicked() {
+                        action = Some(SideCardAction::Cancel(entry.info.id.clone()));
+                    }
+                });
+            } else {
+                if entry.info.status != SideAgentStatus::Done {
+                    let reason = entry
+                        .info
+                        .error
+                        .as_deref()
+                        .filter(|e| !e.trim().is_empty())
+                        .unwrap_or(if entry.info.status == SideAgentStatus::Cancelled {
+                            "Cancelled"
+                        } else {
+                            "Parallel agent failed"
+                        });
+                    ui.add_space(3.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("✕ {reason}"))
+                                .size(11.5)
+                                .color(theme::RED),
+                        )
+                        .wrap(),
+                    );
+                }
+                if files > 0 {
+                    ui.add_space(4.0);
+                    let branch_label = if gone {
+                        "discarded".to_string()
+                    } else {
+                        entry.info.branch.clone().unwrap_or_default()
+                    };
+                    ui.label(
+                        RichText::new(format!(
+                            "{files} {} changed · {branch_label}",
+                            if files == 1 { "file" } else { "files" },
+                        ))
+                        .monospace()
+                        .size(11.0)
+                        .color(theme::TEXT_DIM),
+                    );
+                    if !gone {
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if confirm_discard {
+                                ui.label(
+                                    RichText::new("Discard this worktree?")
+                                        .size(11.5)
+                                        .color(theme::TEXT_MUTED),
+                                );
+                                let yes_btn = ui.add_enabled(
+                                    !busy,
+                                    egui::Button::new(
+                                        RichText::new(if discard_pending {
+                                            "Discarding…"
+                                        } else {
+                                            "Confirm"
+                                        })
+                                        .size(11.5)
+                                        .color(Color32::WHITE),
+                                    )
+                                    .fill(theme::RED)
+                                    .stroke(Stroke::NONE)
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+                                );
+                                if yes_btn.hovered() && !busy {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if yes_btn.clicked() {
+                                    action =
+                                        Some(SideCardAction::ConfirmDiscard(entry.info.id.clone()));
+                                }
+                                let keep_btn = ui.add_enabled(
+                                    !busy,
+                                    egui::Button::new(
+                                        RichText::new("Cancel")
+                                            .size(11.5)
+                                            .color(theme::TEXT_BODY),
+                                    )
+                                    .fill(theme::BG_ELEVATED)
+                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+                                );
+                                if keep_btn.clicked() {
+                                    action = Some(SideCardAction::CancelDiscard);
+                                }
+                            } else {
+                                let diff_btn = ui.add_enabled(
+                                    !busy,
+                                    egui::Button::new(
+                                        RichText::new("View diff")
+                                            .size(11.5)
+                                            .color(theme::TEXT_PRIMARY),
+                                    )
+                                    .fill(theme::BG_ELEVATED)
+                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+                                );
+                                if diff_btn.hovered() && !busy {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if diff_btn.clicked() {
+                                    action = Some(SideCardAction::OpenDiff(entry.info.id.clone()));
+                                }
+                                let discard_btn = ui.add_enabled(
+                                    !busy,
+                                    egui::Button::new(
+                                        RichText::new("Discard worktree")
+                                            .size(11.5)
+                                            .color(theme::TEXT_PRIMARY),
+                                    )
+                                    .fill(theme::BG_ELEVATED)
+                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+                                );
+                                if discard_btn.hovered() && !busy {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if discard_btn.clicked() {
+                                    action =
+                                        Some(SideCardAction::RequestDiscard(entry.info.id.clone()));
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+
+            if let Some(err) = inline_error {
+                ui.add_space(3.0);
+                ui.add(egui::Label::new(RichText::new(err).size(11.5).color(theme::RED)).wrap());
+            }
+        });
+    action
+}
+
+/// Compact overflow `⋯` trigger with a popup menu containing "Stop & send".
+fn draw_send_options_menu(ui: &mut Ui, id: egui::Id, enabled: bool) -> bool {
+    let open_id = id.with("open");
+    let mut open = ui.ctx().data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+    let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+    if resp.hovered() && enabled {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let p = ui.painter();
+    if open || (resp.hovered() && enabled) {
+        p.rect_filled(
+            rect,
+            CornerRadius::same(theme::RADIUS_MD),
+            theme::BG_ELEVATED,
+        );
+    }
+    let dot_color = if !enabled {
+        theme::TEXT_DIM
+    } else if open || resp.hovered() {
+        theme::TEXT_PRIMARY
+    } else {
+        theme::TEXT_MUTED
+    };
+    let cy = rect.center().y;
+    for dx in [-5.0_f32, 0.0, 5.0] {
+        p.circle_filled(pos2(rect.center().x + dx, cy), 1.4, dot_color);
+    }
+    let resp_hovered = resp.hovered();
+    if enabled && resp.on_hover_text("More send options").clicked() {
+        open = !open;
+    }
+
+    let mut stop_and_send = false;
+    if open && enabled {
+        let mut close = ui.input(|i| i.key_pressed(Key::Escape));
+        let area_resp = egui::Area::new(id.with("popup"))
+            .order(egui::Order::Foreground)
+            .pivot(egui::Align2::RIGHT_BOTTOM)
+            .fixed_pos(pos2(rect.right(), rect.top() - 4.0))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::new()
+                    .fill(theme::BG_SURFACE)
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                    .shadow(theme::modal_shadow())
+                    .inner_margin(Margin::same(4))
+                    .show(ui, |ui| {
+                        let btn = ui.add(
+                            egui::Button::new(
+                                RichText::new("Stop & send")
+                                    .size(12.0)
+                                    .color(theme::TEXT_PRIMARY),
+                            )
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(theme::RADIUS_SM))
+                            .min_size(vec2(124.0, 28.0)),
+                        );
+                        if btn.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if btn.clicked() {
+                            stop_and_send = true;
+                            close = true;
+                        }
+                    });
+            });
+        if ui.input(|i| i.pointer.any_click())
+            && !resp_hovered
+            && !area_resp.response.hovered()
+        {
+            close = true;
+        }
+        if close {
+            open = false;
+        }
+    } else if !enabled {
+        open = false;
+    }
+    ui.ctx().data_mut(|d| {
+        if open {
+            d.insert_temp(open_id, true);
+        } else {
+            d.remove_temp::<bool>(open_id);
+        }
+    });
+    stop_and_send
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_tool_call_card(
     ui: &mut Ui,
@@ -4948,10 +5343,53 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                 }
             }
 
+            // Side agent notice (e.g. fell back to queue or outdated daemon)
+            if let Some(notice) = app.side_notice.clone() {
+                let mut dismiss = false;
+                egui::Frame::new()
+                    .fill(theme::BG_SUBTLE)
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                    .inner_margin(Margin::symmetric(12, 6))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&notice)
+                                        .size(11.5)
+                                        .color(theme::TEXT_BODY),
+                                )
+                                .wrap(),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if icons::icon_button(
+                                    ui,
+                                    18.0,
+                                    theme::BG_ELEVATED,
+                                    "Dismiss",
+                                    icons::paint_close,
+                                    theme::TEXT_DIM,
+                                    theme::TEXT_PRIMARY,
+                                )
+                                .clicked()
+                                {
+                                    dismiss = true;
+                                }
+                            });
+                        });
+                    });
+                if dismiss {
+                    app.side_notice = None;
+                }
+                ui.add_space(6.0);
+            }
+
             // Queued messages banner (when user sends while agent is running)
             if !app.queued_messages.is_empty() {
                 let mut remove_q_idx = None;
-                let mut send_now_clicked = false;
+                let mut send_side_q_id: Option<String> = None;
+                let mut stop_send_q_id: Option<String> = None;
                 egui::Frame::new()
                     .fill(theme::BG_SUBTLE)
                     .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
@@ -4967,35 +5405,16 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                                     .strong()
                                     .color(theme::AMBER_SOFT),
                             );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let send_now_btn = egui::Frame::new()
-                                    .fill(theme::ACCENT_SOFT)
-                                    .stroke(Stroke::new(1.0_f32, theme::ACCENT))
-                                    .corner_radius(CornerRadius::same(theme::RADIUS_SM))
-                                    .inner_margin(Margin::symmetric(8, 3))
-                                    .show(ui, |ui| {
-                                        ui.label(
-                                            RichText::new("Send now · Ctrl+Enter")
-                                                .size(11.0)
-                                                .strong()
-                                                .color(theme::ACCENT),
-                                        );
-                                    })
-                                    .response
-                                    .interact(Sense::click())
-                                    .on_hover_text(
-                                        "Interrupt current turn and send queued message immediately (Ctrl+Enter)",
-                                    );
-                                if send_now_btn.hovered() {
-                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                }
-                                if send_now_btn.clicked() {
-                                    send_now_clicked = true;
-                                }
-                            });
+                            ui.label(
+                                RichText::new("Ctrl+Enter runs the next item in parallel")
+                                    .size(11.0)
+                                    .color(theme::TEXT_DIM),
+                            );
                         });
                         ui.add_space(4.0);
                         for (idx, q) in app.queued_messages.iter().enumerate() {
+                            let is_pending = q.id.starts_with("pending-")
+                                || app.queued_sending.contains(&q.id);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 let preview = if q.text.trim().is_empty() {
@@ -5009,10 +5428,13 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                                         clipped
                                     }
                                 };
-                                ui.label(
-                                    RichText::new(format!("{}. {}", idx + 1, preview))
-                                        .size(12.0)
-                                        .color(theme::TEXT_BODY),
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("{}. {}", idx + 1, preview))
+                                            .size(12.0)
+                                            .color(theme::TEXT_BODY),
+                                    )
+                                    .truncate(),
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if icons::icon_button(
@@ -5028,6 +5450,39 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                                     {
                                         remove_q_idx = Some(idx);
                                     }
+                                    if draw_send_options_menu(
+                                        ui,
+                                        ui.make_persistent_id(("queued_send_menu", &q.id)),
+                                        !is_pending,
+                                    ) {
+                                        stop_send_q_id = Some(q.id.clone());
+                                    }
+                                    let send_btn = ui
+                                        .add_enabled(
+                                            !is_pending,
+                                            egui::Button::new(
+                                                RichText::new("⚡ Send now")
+                                                    .size(11.0)
+                                                    .strong()
+                                                    .color(if is_pending {
+                                                        theme::TEXT_DIM
+                                                    } else {
+                                                        theme::ACCENT
+                                                    }),
+                                            )
+                                            .fill(theme::ACCENT_SOFT)
+                                            .stroke(Stroke::new(1.0_f32, theme::ACCENT))
+                                            .corner_radius(CornerRadius::same(theme::RADIUS_SM)),
+                                        )
+                                        .on_hover_text(
+                                            "Run this queued message in a parallel agent",
+                                        );
+                                    if send_btn.hovered() && !is_pending {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if send_btn.clicked() {
+                                        send_side_q_id = Some(q.id.clone());
+                                    }
                                 });
                             });
                         }
@@ -5035,8 +5490,11 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                 if let Some(idx) = remove_q_idx {
                     app.remove_queued_message(idx);
                 }
-                if send_now_clicked {
-                    app.interrupt_and_send_now();
+                if let Some(id) = send_side_q_id {
+                    app.send_queued_side(&id);
+                }
+                if let Some(id) = stop_send_q_id {
+                    app.interrupt_and_send_queued(&id);
                 }
                 ui.add_space(6.0);
             }
@@ -5240,19 +5698,19 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                                         let desired_rows =
                                             app.composer.lines().count().clamp(1, 6);
                                         let right_controls_w =
-                                            if is_running && has_draft { 82.0 } else { 42.0 };
+                                            if is_running && has_draft { 216.0 } else { 42.0 };
                                         let input_w =
                                             (ui.available_width() - right_controls_w).max(80.0);
 
-                                        let should_interrupt_send = ctrl_enter
+                                        let should_send_side = ctrl_enter
                                             && app.modal.is_none()
                                             && app.active_session.is_some()
                                             && (has_focus || !app.queued_messages.is_empty());
                                         let should_send = has_focus
                                             && enter_send
-                                            && !should_interrupt_send
+                                            && !should_send_side
                                             && app.modal.is_none();
-                                        if should_interrupt_send {
+                                        if should_send_side {
                                             ui.input_mut(|i| {
                                                 i.consume_key(
                                                     egui::Modifiers::COMMAND,
@@ -5266,7 +5724,7 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                                         }
 
                                         let hint = if is_running {
-                                            "Queue message... (Enter queue · Ctrl+Enter send now)"
+                                            "Queue message... (Enter queue · Ctrl+Enter parallel)"
                                                 .to_string()
                                         } else if app.active_session.is_some() {
                                             "Message agent...".to_string()
@@ -5395,45 +5853,72 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                                             slash_popup(ui.ctx(), app, &slash, r, card_w);
                                         }
 
-                                        if should_interrupt_send && !app.opening_session {
-                                            app.interrupt_and_send_now();
+                                        if should_send_side && !app.opening_session {
+                                            app.send_side_now();
                                         } else if should_send && !app.opening_session {
                                             app.send_composer();
                                         }
 
-                                        // When running with a draft, show Queue button next to Stop button
+                                        // When running with a draft, show Queue, ⚡ Send now (parallel),
+                                        // and overflow ⋯ (Stop & send) next to Stop.
                                         if is_running && has_draft {
-                                            let (q_rect, q_resp) = ui.allocate_exact_size(
-                                                Vec2::splat(34.0),
-                                                Sense::click(),
-                                            );
-                                            if q_resp.hovered() {
+                                            let q_btn = ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new("Queue")
+                                                            .size(11.5)
+                                                            .color(theme::TEXT_BODY),
+                                                    )
+                                                    .fill(theme::BG_ELEVATED)
+                                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                                    .corner_radius(CornerRadius::same(
+                                                        theme::RADIUS_MD,
+                                                    ))
+                                                    .min_size(vec2(52.0, 32.0)),
+                                                )
+                                                .on_hover_text("Queue message for next turn (Enter)");
+                                            if q_btn.hovered() {
                                                 ui.ctx().set_cursor_icon(
                                                     egui::CursorIcon::PointingHand,
                                                 );
                                             }
-                                            let p = ui.painter();
-                                            p.rect_filled(
-                                                q_rect,
-                                                CornerRadius::same(theme::RADIUS_MD),
-                                                if q_resp.hovered() {
-                                                    theme::ACCENT_HOVER
-                                                } else {
-                                                    theme::ACCENT
-                                                },
-                                            );
-                                            icons::paint_send_arrow(
-                                                p,
-                                                q_rect.shrink(8.0),
-                                                theme::BG_BASE,
-                                            );
-                                            if q_resp
-                                                .on_hover_text(
-                                                    "Queue message (Enter) · Send immediately (Ctrl+Enter)",
-                                                )
-                                                .clicked()
-                                            {
+                                            if q_btn.clicked() {
                                                 app.send_composer();
+                                            }
+
+                                            let side_btn = ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new("⚡ Send now")
+                                                            .size(11.5)
+                                                            .strong()
+                                                            .color(theme::BG_BASE),
+                                                    )
+                                                    .fill(theme::ACCENT)
+                                                    .stroke(Stroke::NONE)
+                                                    .corner_radius(CornerRadius::same(
+                                                        theme::RADIUS_MD,
+                                                    ))
+                                                    .min_size(vec2(88.0, 32.0)),
+                                                )
+                                                .on_hover_text(
+                                                    "Send in a parallel agent without stopping the current turn (Ctrl+Enter)",
+                                                );
+                                            if side_btn.hovered() {
+                                                ui.ctx().set_cursor_icon(
+                                                    egui::CursorIcon::PointingHand,
+                                                );
+                                            }
+                                            if side_btn.clicked() {
+                                                app.send_side_now();
+                                            }
+
+                                            if draw_send_options_menu(
+                                                ui,
+                                                ui.make_persistent_id("composer_send_options"),
+                                                true,
+                                            ) {
+                                                app.interrupt_and_send_now();
                                             }
                                         }
 
@@ -9347,6 +9832,117 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                 app.modal = None;
             }
         }
+        Modal::SideDiff(diff_modal) => {
+            let mut close = backdrop_clicked || ctx.input(|i| i.key_pressed(Key::Escape));
+            let modal_w = (ctx.screen_rect().width() - 48.0).clamp(360.0, 760.0);
+            let modal_h = (ctx.screen_rect().height() - 96.0).clamp(240.0, 560.0);
+
+            egui::Window::new("side_diff_modal")
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(false)
+                .order(egui::Order::Foreground)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .default_width(modal_w)
+                .min_width(modal_w)
+                .max_width(modal_w)
+                .frame(modal_frame())
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new("Parallel agent diff")
+                                    .size(15.5)
+                                    .strong()
+                                    .color(theme::TEXT_PRIMARY),
+                            );
+                            if let Some(branch) = diff_modal.branch.as_deref() {
+                                ui.label(
+                                    RichText::new(branch)
+                                        .monospace()
+                                        .size(11.5)
+                                        .color(theme::TEXT_DIM),
+                                );
+                            }
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if icons::icon_button(
+                                ui,
+                                24.0,
+                                theme::BG_ELEVATED,
+                                "Close (Esc)",
+                                icons::paint_close,
+                                theme::TEXT_MUTED,
+                                theme::TEXT_PRIMARY,
+                            )
+                            .clicked()
+                            {
+                                close = true;
+                            }
+                        });
+                    });
+                    ui.add_space(10.0);
+                    egui::Frame::new()
+                        .fill(theme::BG_BASE)
+                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ScrollArea::both()
+                                .id_salt("side_diff_scroll")
+                                .max_height(modal_h)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    if diff_modal.loading {
+                                        ui.label(
+                                            RichText::new("Loading diff…")
+                                                .size(12.0)
+                                                .color(theme::TEXT_MUTED),
+                                        );
+                                    } else if let Some(err) = diff_modal.error.as_deref() {
+                                        ui.label(
+                                            RichText::new(err).size(12.0).color(theme::RED),
+                                        );
+                                    } else {
+                                        let text = diff_modal
+                                            .diff
+                                            .as_deref()
+                                            .filter(|d| !d.is_empty())
+                                            .unwrap_or("No changes");
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(text)
+                                                    .monospace()
+                                                    .size(11.5)
+                                                    .color(theme::TEXT_BODY),
+                                            )
+                                            .selectable(true),
+                                        );
+                                    }
+                                });
+                        });
+                    ui.add_space(12.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let btn = ui.add(
+                            egui::Button::new(
+                                RichText::new("Close")
+                                    .size(12.0)
+                                    .color(theme::TEXT_PRIMARY),
+                            )
+                            .fill(theme::BG_ELEVATED)
+                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                            .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                            .min_size(vec2(72.0, 28.0)),
+                        );
+                        if btn.clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            if close {
+                app.modal = None;
+            }
+        }
         Modal::QuotaDetail => {
             let mut close = backdrop_clicked;
             let mut do_refresh = false;
@@ -9591,7 +10187,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                             "Enter / Shift+Enter",
                             "Send (or queue while running) / newline",
                         ),
-                        ("Ctrl+Enter", "Interrupt turn & send message immediately"),
+                        ("Ctrl+Enter", "Send now in a parallel agent"),
                         ("Ctrl+v / Ctrl+x", "Paste image / remove last image"),
                         ("Alt+y / Alt+Y", "Copy last reply / last code block"),
                     ]);

@@ -751,6 +751,12 @@ impl Default for SettingsSidebarState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueuedSendAction {
+    ParallelSide,
+    StopAndSend,
+}
+
 #[derive(Debug, Clone)]
 pub enum Modal {
     NewChat(NewChatModal),
@@ -762,6 +768,7 @@ pub enum Modal {
     CommandPalette(CommandPaletteModal),
     Handoff(HandoffModal),
     Rewind(crate::rewind::RewindModal),
+    SideDiff(crate::side_agent::SideDiffModal),
     QuotaDetail,
     Help,
 }
@@ -855,6 +862,50 @@ pub enum AppAction {
     DelegationCancelled {
         session_id: String,
         delegation_id: String,
+        result: Result<bool, String>,
+    },
+    /// Result of sending a message to a parallel side agent (`POST /side`).
+    SideSent {
+        session_id: String,
+        restore_draft: Option<(String, Vec<(ImageAttachment, usize)>)>,
+        re_enqueue_on_fail: Option<QueuedMessage>,
+        result: Result<SendSideResponse, String>,
+    },
+    /// Result of removing a queued message before promoting it to parallel or Stop & send.
+    QueuedItemRemovedForAction {
+        session_id: String,
+        item: QueuedMessage,
+        action: QueuedSendAction,
+        result: Result<RemoveQueuedResponse, String>,
+    },
+    /// Result of Stop & send invoked for a previously-removed queued item.
+    InterruptQueuedSent {
+        session_id: String,
+        item: QueuedMessage,
+        result: Result<Vec<QueuedMessageItem>, String>,
+    },
+    /// Result of re-enqueuing a removed queued item after a failed send attempt.
+    QueuedReenqueued {
+        session_id: String,
+        fallback_item: QueuedMessage,
+        result: Result<Vec<QueuedMessageItem>, String>,
+    },
+    /// Result of cancelling a running parallel side agent.
+    SideCancelled {
+        session_id: String,
+        side_id: String,
+        result: Result<bool, String>,
+    },
+    /// Result of fetching a side agent's worktree diff.
+    SideDiffLoaded {
+        session_id: String,
+        side_id: String,
+        result: Result<String, String>,
+    },
+    /// Result of discarding a finished side agent's worktree.
+    SideWorktreeDiscarded {
+        session_id: String,
+        side_id: String,
         result: Result<bool, String>,
     },
     /// Retry opening a chat the daemon forgot (restart), once the daemon may be back.
@@ -1028,6 +1079,20 @@ pub struct TillrApp {
     pub expanded_activity_ids: HashSet<String>,
     /// Cross-agent delegations of the active chat, built from `delegation_*` events.
     pub delegations: Vec<crate::delegation::DelegationEntry>,
+    /// Parallel "Send now" side agents of the active chat.
+    pub sides: crate::side_agent::SideState,
+    /// Notice displayed above the composer (e.g. side agent fell back to queue).
+    pub side_notice: Option<String>,
+    /// Side agent ids with a cancel request currently in flight.
+    pub side_cancel_pending: HashSet<String>,
+    /// Side agent ids with a discard-worktree request currently in flight.
+    pub side_discard_pending: HashSet<String>,
+    /// Side agent id currently showing inline discard confirmation.
+    pub side_confirm_discard: Option<String>,
+    /// Inline errors keyed by side agent id.
+    pub side_errors: HashMap<String, String>,
+    /// Queued message ids currently being removed for parallel / Stop & send dispatch.
+    pub queued_sending: HashSet<String>,
     /// Permission requests of the active chat awaiting the user's answer.
     pub approvals: crate::approval::ApprovalState,
     /// Browser grant of the open chat.
@@ -1187,6 +1252,13 @@ impl TillrApp {
             activity_panel_had_running: false,
             expanded_activity_ids: HashSet::new(),
             delegations: Vec::new(),
+            sides: crate::side_agent::SideState::default(),
+            side_notice: None,
+            side_cancel_pending: HashSet::new(),
+            side_discard_pending: HashSet::new(),
+            side_confirm_discard: None,
+            side_errors: HashMap::new(),
+            queued_sending: HashSet::new(),
             approvals: crate::approval::ApprovalState::default(),
             browser: crate::browser::BrowserGrant::default(),
             questions: crate::question::QuestionState::default(),
@@ -2049,6 +2121,7 @@ impl TillrApp {
             self.queued_messages = self.queued_by_conv.remove(&conv.id).unwrap_or_default();
             self.clear_activity_state();
             self.clear_delegations();
+            self.clear_sides();
             self.approvals.clear();
             self.questions.clear();
             self.last_dispatched_queued = None;
@@ -2533,6 +2606,7 @@ impl TillrApp {
         self.queued_messages.clear();
         self.clear_activity_state();
         self.clear_delegations();
+        self.clear_sides();
         self.browser.reset("");
         self.approvals.clear();
         self.questions.clear();
@@ -2708,6 +2782,7 @@ impl TillrApp {
         self.queued_messages.clear();
         self.clear_activity_state();
         self.clear_delegations();
+        self.clear_sides();
         self.browser.reset("");
         self.approvals.clear();
         self.questions.clear();
@@ -3118,7 +3193,13 @@ impl TillrApp {
     pub fn close_transient_modals(&mut self) {
         if matches!(
             self.modal,
-            Some(Modal::AgentPicker | Modal::Options(_) | Modal::Commands(_) | Modal::Rewind(_))
+            Some(
+                Modal::AgentPicker
+                    | Modal::Options(_)
+                    | Modal::Commands(_)
+                    | Modal::Rewind(_)
+                    | Modal::SideDiff(_)
+            )
         ) {
             self.modal = None;
         }
@@ -3462,7 +3543,7 @@ impl TillrApp {
                 images: raw_images.clone(),
             });
             self.status_text = format!(
-                "Message queued ({}) · Ctrl+Enter to send immediately",
+                "Message queued ({}) · Ctrl+Enter to send in parallel",
                 self.queued_messages.len()
             );
             let restore_draft = Some((text.clone(), raw_images));
@@ -3538,6 +3619,236 @@ impl TillrApp {
                 session_id,
                 pending_id: None,
                 restore_draft,
+                result,
+            });
+            if let Some(ctx) = repaint {
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    /// Sends the composer draft in a parallel side agent without interrupting the running turn.
+    /// When the draft is empty, promotes the first non-pending queued message instead.
+    pub fn send_side_now(&mut self) {
+        let Some(session_id) = self.active_session.as_ref().map(|s| s.session_id.clone()) else {
+            return;
+        };
+        let draft_text = self.composer.trim().to_string();
+        let has_draft = !draft_text.is_empty() || !self.pending_images.is_empty();
+        if !has_draft {
+            if let Some(first_id) = self
+                .queued_messages
+                .iter()
+                .find(|m| !m.id.starts_with("pending-"))
+                .map(|m| m.id.clone())
+            {
+                self.send_queued_side(&first_id);
+            }
+            return;
+        }
+        let raw_images: Vec<(ImageAttachment, usize)> = std::mem::take(&mut self.pending_images);
+        let images: Vec<ImageAttachment> = raw_images.iter().map(|(img, _)| img.clone()).collect();
+        let images_opt = (!images.is_empty()).then_some(images);
+        self.composer.clear();
+        self.side_notice = None;
+        self.status_text = "Sending message to parallel agent...".to_string();
+        let restore_draft = Some((draft_text.clone(), raw_images));
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let result = client
+                .send_side(&session_id, draft_text, images_opt)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::SideSent {
+                session_id,
+                restore_draft,
+                re_enqueue_on_fail: None,
+                result,
+            });
+            if let Some(ctx) = repaint {
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    /// Removes a queued item first, then sends it to a parallel side agent.
+    pub fn send_queued_side(&mut self, queue_id: &str) {
+        self.dispatch_queued_action(queue_id, QueuedSendAction::ParallelSide);
+    }
+
+    /// Removes a queued item first, then sends it via Stop & send (interrupting the main turn).
+    pub fn interrupt_and_send_queued(&mut self, queue_id: &str) {
+        self.dispatch_queued_action(queue_id, QueuedSendAction::StopAndSend);
+    }
+
+    fn dispatch_queued_action(&mut self, queue_id: &str, action: QueuedSendAction) {
+        if queue_id.starts_with("pending-") || self.queued_sending.contains(queue_id) {
+            return;
+        }
+        let Some(session_id) = self.active_session.as_ref().map(|s| s.session_id.clone()) else {
+            return;
+        };
+        let Some(pos) = self.queued_messages.iter().position(|m| m.id == queue_id) else {
+            return;
+        };
+        let item = self.queued_messages.remove(pos);
+        self.queued_sending.insert(item.id.clone());
+        self.side_notice = None;
+        self.status_text = match action {
+            QueuedSendAction::ParallelSide => "Sending queued message in parallel...".to_string(),
+            QueuedSendAction::StopAndSend => {
+                "Interrupting turn to send queued message...".to_string()
+            }
+        };
+        let qid = item.id.clone();
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let result = client
+                .remove_queued_message_status(&session_id, &qid)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::QueuedItemRemovedForAction {
+                session_id,
+                item,
+                action,
+                result,
+            });
+            if let Some(ctx) = repaint {
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn spawn_reenqueue_queued_item(&self, session_id: String, fallback_item: QueuedMessage) {
+        let images: Vec<ImageAttachment> = fallback_item
+            .images
+            .iter()
+            .map(|(img, _)| img.clone())
+            .collect();
+        let images_opt = (!images.is_empty()).then_some(images);
+        let text = fallback_item.text.clone();
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let result = client
+                .enqueue_message(&session_id, text, images_opt)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::QueuedReenqueued {
+                session_id,
+                fallback_item,
+                result,
+            });
+            if let Some(ctx) = repaint {
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn restore_draft_if_empty(&mut self, text: String, images: Vec<(ImageAttachment, usize)>) {
+        if self.composer.trim().is_empty() && self.pending_images.is_empty() {
+            self.composer = text;
+            self.pending_images = images;
+        }
+    }
+
+    pub fn cancel_side(&mut self, side_id: &str) {
+        let Some(session_id) = self.active_session.as_ref().map(|s| s.session_id.clone()) else {
+            return;
+        };
+        let side_id = side_id.to_string();
+        if self.side_cancel_pending.contains(&side_id) {
+            return;
+        }
+        self.side_cancel_pending.insert(side_id.clone());
+        self.side_errors.remove(&side_id);
+        self.status_text = "Stopping parallel agent...".to_string();
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let result = client
+                .cancel_side(&session_id, &side_id)
+                .await
+                .map(|r| r.cancelled)
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::SideCancelled {
+                session_id,
+                side_id,
+                result,
+            });
+            if let Some(ctx) = repaint {
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    pub fn open_side_diff(&mut self, side_id: &str) {
+        let Some(session_id) = self.active_session.as_ref().map(|s| s.session_id.clone()) else {
+            return;
+        };
+        let branch = self
+            .sides
+            .find(side_id)
+            .and_then(|entry| entry.info.branch.clone());
+        let side_id = side_id.to_string();
+        self.side_errors.remove(&side_id);
+        self.modal = Some(Modal::SideDiff(crate::side_agent::SideDiffModal {
+            side_id: side_id.clone(),
+            branch,
+            loading: true,
+            diff: None,
+            error: None,
+        }));
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let result = client
+                .side_diff(&session_id, &side_id)
+                .await
+                .map(|r| r.diff)
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::SideDiffLoaded {
+                session_id,
+                side_id,
+                result,
+            });
+            if let Some(ctx) = repaint {
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    pub fn discard_side_worktree(&mut self, side_id: &str) {
+        let Some(session_id) = self.active_session.as_ref().map(|s| s.session_id.clone()) else {
+            return;
+        };
+        let side_id = side_id.to_string();
+        if self.side_discard_pending.contains(&side_id) {
+            return;
+        }
+        self.side_confirm_discard = None;
+        self.side_discard_pending.insert(side_id.clone());
+        self.side_errors.remove(&side_id);
+        self.status_text = "Discarding parallel agent worktree...".to_string();
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let result = client
+                .discard_side_worktree(&session_id, &side_id)
+                .await
+                .map(|r| r.discarded)
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::SideWorktreeDiscarded {
+                session_id,
+                side_id,
                 result,
             });
             if let Some(ctx) = repaint {
@@ -3810,6 +4121,16 @@ impl TillrApp {
         self.delegations.clear();
         self.delegation_cancel_pending = None;
         self.delegation_cancel_error = None;
+    }
+
+    fn clear_sides(&mut self) {
+        self.sides.clear();
+        self.side_notice = None;
+        self.side_cancel_pending.clear();
+        self.side_discard_pending.clear();
+        self.side_confirm_discard = None;
+        self.side_errors.clear();
+        self.queued_sending.clear();
     }
 
     pub fn set_subagents(&mut self, subagents: Vec<SubagentInfo>) {
@@ -4257,6 +4578,7 @@ impl TillrApp {
         self.queued_messages.clear();
         self.clear_activity_state();
         self.clear_delegations();
+        self.clear_sides();
         self.approvals.clear();
         self.questions.clear();
         self.last_dispatched_queued = None;
@@ -4706,6 +5028,7 @@ impl TillrApp {
                         }
                         // Checkpoints may have loaded first: map them onto the new transcript.
                         self.rewind.remap(&self.messages);
+                        self.sides.reanchor(&self.messages);
                     }
                     Err(err) => self.status_text = format!("History error: {err}"),
                 }
@@ -4755,6 +5078,9 @@ impl TillrApp {
                             .collect();
                         self.clear_activity_state();
                         self.set_subagents(resp.subagents.unwrap_or_default());
+                        self.clear_sides();
+                        self.sides =
+                            crate::side_agent::SideState::init(&resp.side_agents, &self.messages);
                         self.interrupted = resp.interrupted;
                         self.interrupted_before_send = None;
                         self.lost_reopen = None;
@@ -5102,6 +5428,247 @@ impl TillrApp {
                     }
                 }
             }
+            AppAction::SideSent {
+                session_id,
+                restore_draft,
+                re_enqueue_on_fail,
+                result,
+            } => {
+                if !self.is_active_session(&session_id) {
+                    return;
+                }
+                match result {
+                    Ok(res) => {
+                        self.queued_messages = res
+                            .queue
+                            .into_iter()
+                            .map(QueuedMessage::from_item)
+                            .collect();
+                        if res.outcome == SendSideOutcome::Queued {
+                            let notice = match res
+                                .reason
+                                .as_deref()
+                                .filter(|r| !r.trim().is_empty())
+                            {
+                                Some(reason) => format!("Added to the queue: {reason}"),
+                                None => "Added to the queue.".to_string(),
+                            };
+                            self.side_notice = Some(notice.clone());
+                            self.status_text = notice;
+                        } else if let Some(side) = res.side {
+                            self.scroll_to_bottom = true;
+                            self.sides.apply_event(
+                                &StreamEventPayload::SideStarted { side },
+                                self.messages.len(),
+                            );
+                            self.status_text = "Parallel agent started".to_string();
+                        } else {
+                            self.scroll_to_bottom = true;
+                            self.interrupted = None;
+                            self.status_text = "Message sent".to_string();
+                        }
+                    }
+                    Err(err) => {
+                        let msg = if crate::side_agent::is_outdated_daemon_side_error(&err) {
+                            crate::side_agent::OUTDATED_DAEMON_SIDE_MESSAGE.to_string()
+                        } else {
+                            err
+                        };
+                        self.side_notice = Some(msg.clone());
+                        self.status_text = msg;
+                        if let Some(item) = re_enqueue_on_fail {
+                            self.spawn_reenqueue_queued_item(session_id, item);
+                        } else if let Some((text, imgs)) = restore_draft {
+                            self.restore_draft_if_empty(text, imgs);
+                        }
+                    }
+                }
+            }
+            AppAction::QueuedItemRemovedForAction {
+                session_id,
+                item,
+                action,
+                result,
+            } => {
+                if !self.is_active_session(&session_id) {
+                    return;
+                }
+                self.queued_sending.remove(&item.id);
+                match result {
+                    Ok(res) => {
+                        self.queued_messages = res
+                            .queue
+                            .into_iter()
+                            .map(QueuedMessage::from_item)
+                            .collect();
+                        if !res.removed {
+                            return;
+                        }
+                        let images: Vec<ImageAttachment> =
+                            item.images.iter().map(|(img, _)| img.clone()).collect();
+                        let images_opt = (!images.is_empty()).then_some(images);
+                        let text = item.text.clone();
+                        let client = self.client.clone();
+                        let tx = self.action_tx.clone();
+                        let repaint = self.repaint_ctx.clone();
+                        match action {
+                            QueuedSendAction::ParallelSide => {
+                                self.rt.spawn(async move {
+                                    let result = client
+                                        .send_side(&session_id, text, images_opt)
+                                        .await
+                                        .map_err(|e| e.to_string());
+                                    let _ = tx.send(AppAction::SideSent {
+                                        session_id,
+                                        restore_draft: None,
+                                        re_enqueue_on_fail: Some(item),
+                                        result,
+                                    });
+                                    if let Some(ctx) = repaint {
+                                        ctx.request_repaint();
+                                    }
+                                });
+                            }
+                            QueuedSendAction::StopAndSend => {
+                                self.rt.spawn(async move {
+                                    let result = client
+                                        .interrupt_and_send(&session_id, Some(text), images_opt)
+                                        .await
+                                        .map_err(|e| e.to_string());
+                                    let _ = tx.send(AppAction::InterruptQueuedSent {
+                                        session_id,
+                                        item,
+                                        result,
+                                    });
+                                    if let Some(ctx) = repaint {
+                                        ctx.request_repaint();
+                                    }
+                                });
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        self.queued_messages.insert(0, item);
+                        let msg = format!("Failed to remove queued message: {err}");
+                        self.side_notice = Some(msg.clone());
+                        self.status_text = msg;
+                    }
+                }
+            }
+            AppAction::InterruptQueuedSent {
+                session_id,
+                item,
+                result,
+            } => {
+                if !self.is_active_session(&session_id) {
+                    return;
+                }
+                match result {
+                    Ok(queue) => {
+                        self.queued_messages =
+                            queue.into_iter().map(QueuedMessage::from_item).collect();
+                        self.status_text = "Interrupted turn and sent message".to_string();
+                    }
+                    Err(err) => {
+                        let msg = format!("Failed to interrupt turn: {err}");
+                        self.side_notice = Some(msg.clone());
+                        self.status_text = msg;
+                        self.spawn_reenqueue_queued_item(session_id, item);
+                    }
+                }
+            }
+            AppAction::QueuedReenqueued {
+                session_id,
+                fallback_item,
+                result,
+            } => {
+                if !self.is_active_session(&session_id) {
+                    return;
+                }
+                match result {
+                    Ok(queue) => {
+                        self.queued_messages =
+                            queue.into_iter().map(QueuedMessage::from_item).collect();
+                    }
+                    Err(_) => {
+                        self.restore_draft_if_empty(fallback_item.text, fallback_item.images);
+                    }
+                }
+            }
+            AppAction::SideCancelled {
+                session_id,
+                side_id,
+                result,
+            } => {
+                if !self.is_active_session(&session_id) {
+                    return;
+                }
+                self.side_cancel_pending.remove(&side_id);
+                match result {
+                    Ok(true) => {
+                        self.side_errors.remove(&side_id);
+                        self.status_text = "Parallel agent stopped".to_string();
+                    }
+                    Ok(false) => {
+                        let msg = "Parallel agent is no longer running".to_string();
+                        self.side_errors.insert(side_id, msg.clone());
+                        self.status_text = msg;
+                    }
+                    Err(err) => {
+                        self.status_text = format!("Stop parallel agent failed: {err}");
+                        self.side_errors.insert(side_id, err);
+                    }
+                }
+            }
+            AppAction::SideDiffLoaded {
+                session_id,
+                side_id,
+                result,
+            } => {
+                if !self.is_active_session(&session_id) {
+                    return;
+                }
+                if let Some(Modal::SideDiff(ref mut modal)) = self.modal
+                    && modal.side_id == side_id
+                {
+                    modal.loading = false;
+                    match result {
+                        Ok(diff) => {
+                            modal.diff = Some(diff);
+                            modal.error = None;
+                        }
+                        Err(err) => {
+                            modal.error = Some(err);
+                        }
+                    }
+                }
+            }
+            AppAction::SideWorktreeDiscarded {
+                session_id,
+                side_id,
+                result,
+            } => {
+                if !self.is_active_session(&session_id) {
+                    return;
+                }
+                self.side_discard_pending.remove(&side_id);
+                match result {
+                    Ok(true) => {
+                        self.sides.mark_discarded(&side_id);
+                        self.side_errors.remove(&side_id);
+                        self.status_text = "Parallel agent worktree discarded".to_string();
+                    }
+                    Ok(false) => {
+                        let msg = "Finished worktree not found".to_string();
+                        self.side_errors.insert(side_id, msg.clone());
+                        self.status_text = msg;
+                    }
+                    Err(err) => {
+                        self.status_text = format!("Discard worktree failed: {err}");
+                        self.side_errors.insert(side_id, err);
+                    }
+                }
+            }
             AppAction::ModelsLoaded(res) => {
                 if let Some(Modal::ModelPicker(ref mut picker)) = self.modal {
                     let current_model = if picker.for_launch {
@@ -5376,6 +5943,18 @@ impl TillrApp {
                 }
                 if matches!(
                     &event.event,
+                    StreamEventPayload::SideStarted { .. }
+                        | StreamEventPayload::SideProgress { .. }
+                        | StreamEventPayload::SideFinished { .. }
+                ) {
+                    self.sides.apply_event(&event.event, self.messages.len());
+                    if let StreamEventPayload::SideFinished { side } = &event.event {
+                        self.side_cancel_pending.remove(&side.id);
+                        self.side_errors.remove(&side.id);
+                    }
+                }
+                if matches!(
+                    &event.event,
                     StreamEventPayload::DelegationStarted { .. }
                         | StreamEventPayload::DelegationProgress { .. }
                         | StreamEventPayload::DelegationFinished { .. }
@@ -5495,6 +6074,7 @@ impl TillrApp {
                         conversation_rewound,
                     } => {
                         self.clear_delegations();
+                        self.clear_sides();
                         self.approvals.clear();
                         self.questions.clear();
                         self.handle_rewound_event(*seq, *conversation_rewound);
@@ -5537,6 +6117,8 @@ impl TillrApp {
                     settle_running_tool_calls(&mut self.messages, ToolStatus::Done);
                     self.clear_activity_state();
                     self.clear_delegations();
+                    self.sides.fail_running(Utc::now().to_rfc3339());
+                    self.side_cancel_pending.clear();
                     self.browser.reset(&session_id);
                     self.approvals.clear();
                     self.questions.clear();
@@ -5552,6 +6134,8 @@ impl TillrApp {
                     settle_running_tool_calls(&mut self.messages, ToolStatus::Done);
                     self.clear_activity_state();
                     self.clear_delegations();
+                    self.sides.fail_running(Utc::now().to_rfc3339());
+                    self.side_cancel_pending.clear();
                     self.browser.reset(&session_id);
                     self.approvals.clear();
                     self.questions.clear();
@@ -6013,6 +6597,9 @@ pub fn apply_stream_event(
         }
         StreamEventPayload::QueueUpdated { .. }
         | StreamEventPayload::SubagentsUpdated { .. }
+        | StreamEventPayload::SideStarted { .. }
+        | StreamEventPayload::SideProgress { .. }
+        | StreamEventPayload::SideFinished { .. }
         | StreamEventPayload::Rewound { .. }
         | StreamEventPayload::DelegationStarted { .. }
         | StreamEventPayload::DelegationProgress { .. }
@@ -11034,5 +11621,316 @@ mod tests {
             .set_model_for(AgentType::Native, Some("m2".into()), None, None);
         app.apply_native_config(cfg_info(NativeBillingMode::ApiKey), true);
         assert_eq!(app.launch_opts.model_for(AgentType::Native), Some("m2"));
+    }
+
+    fn test_app_with_session(session_id: &str) -> TillrApp {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let mut app = TillrApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/tmp".into(),
+            None,
+            None,
+        );
+        app.active_session = Some(ActiveSession {
+            session_id: session_id.into(),
+            agent: AgentType::Claude,
+            cwd: "/tmp".into(),
+            conversation_id: Some("c1".into()),
+            title: "Test".into(),
+            status: SessionStatus::Running,
+            model: None,
+            chrome: false,
+            effort: None,
+            disable_skills: false,
+            safe_mode: false,
+            enabled_mcps: None,
+            billing_mode: None,
+            last_seq: 1,
+            resume_user_seq: None,
+        });
+        app
+    }
+
+    fn test_side(id: &str, status: SideAgentStatus, started_at: &str) -> SideAgentInfo {
+        SideAgentInfo {
+            id: id.into(),
+            session_id: "s1".into(),
+            agent: AgentType::Claude,
+            text: "check tests".into(),
+            status,
+            started_at: started_at.into(),
+            ended_at: (status != SideAgentStatus::Running)
+                .then(|| "2026-12-26T10:02:00.000Z".into()),
+            output: String::new(),
+            error: None,
+            isolated: true,
+            branch: Some(format!("helm/side-{id}")),
+            worktree_path: Some(format!("/wt/{id}")),
+            files_changed: Some(2),
+        }
+    }
+
+    #[tokio::test]
+    async fn send_side_actions_cover_started_queued_sent_and_outdated_404() {
+        let mut app = test_app_with_session("s1");
+
+        // Started adds the card and updates queue.
+        let side = test_side("abcdef123456", SideAgentStatus::Running, "2026-12-26T10:00:00.000Z");
+        app.handle_action(AppAction::SideSent {
+            session_id: "s1".into(),
+            restore_draft: Some(("check tests".into(), vec![])),
+            re_enqueue_on_fail: None,
+            result: Ok(SendSideResponse {
+                outcome: SendSideOutcome::Started,
+                side: Some(side),
+                reason: None,
+                queue: vec![QueuedMessageItem {
+                    id: "q2".into(),
+                    text: "later".into(),
+                    images: None,
+                    created_at: "2026-12-26T10:00:00.000Z".into(),
+                }],
+            }),
+        });
+        assert_eq!(app.sides.entries.len(), 1);
+        assert_eq!(app.queued_messages.len(), 1);
+        assert_eq!(app.queued_messages[0].id, "q2");
+
+        // Queued displays fallback notice with reason.
+        app.handle_action(AppAction::SideSent {
+            session_id: "s1".into(),
+            restore_draft: None,
+            re_enqueue_on_fail: None,
+            result: Ok(SendSideResponse {
+                outcome: SendSideOutcome::Queued,
+                side: None,
+                reason: Some("limit reached".into()),
+                queue: vec![],
+            }),
+        });
+        assert_eq!(
+            app.side_notice.as_deref(),
+            Some("Added to the queue: limit reached")
+        );
+
+        // Sent clears interrupted state.
+        app.interrupted = Some(TurnInterruption {
+            reason: InterruptionReason::ProcessExit,
+            at: "2026-12-26T10:00:00.000Z".into(),
+        });
+        app.handle_action(AppAction::SideSent {
+            session_id: "s1".into(),
+            restore_draft: None,
+            re_enqueue_on_fail: None,
+            result: Ok(SendSideResponse {
+                outcome: SendSideOutcome::Sent,
+                side: None,
+                reason: None,
+                queue: vec![],
+            }),
+        });
+        assert!(app.interrupted.is_none());
+
+        // 404 without "session" shows outdated daemon message and restores draft.
+        app.handle_action(AppAction::SideSent {
+            session_id: "s1".into(),
+            restore_draft: Some(("keep me".into(), vec![])),
+            re_enqueue_on_fail: None,
+            result: Err("HTTP 404: Route not found".into()),
+        });
+        assert_eq!(
+            app.side_notice.as_deref(),
+            Some(crate::side_agent::OUTDATED_DAEMON_SIDE_MESSAGE)
+        );
+        assert_eq!(app.composer, "keep me");
+
+        // 404 mentioning "session" keeps the raw error.
+        app.composer.clear();
+        app.handle_action(AppAction::SideSent {
+            session_id: "s1".into(),
+            restore_draft: Some(("keep me 2".into(), vec![])),
+            re_enqueue_on_fail: None,
+            result: Err("HTTP 404: Session not found".into()),
+        });
+        assert_eq!(app.side_notice.as_deref(), Some("HTTP 404: Session not found"));
+        assert_eq!(app.composer, "keep me 2");
+    }
+
+    #[tokio::test]
+    async fn queued_side_remove_error_and_reenqueue_fallback_never_lose_message() {
+        let mut app = test_app_with_session("s1");
+        let item = QueuedMessage {
+            id: "q1".into(),
+            text: "follow up".into(),
+            images: vec![],
+        };
+
+        // Failed DELETE restores queued item and clears in-flight marker.
+        app.queued_sending.insert("q1".into());
+        app.handle_action(AppAction::QueuedItemRemovedForAction {
+            session_id: "s1".into(),
+            item: item.clone(),
+            action: QueuedSendAction::ParallelSide,
+            result: Err("network down".into()),
+        });
+        assert!(!app.queued_sending.contains("q1"));
+        assert_eq!(app.queued_messages.len(), 1);
+        assert_eq!(app.queued_messages[0].id, "q1");
+
+        // removed: false updates queue and stops without restoring or failing.
+        app.queued_sending.insert("q1".into());
+        app.handle_action(AppAction::QueuedItemRemovedForAction {
+            session_id: "s1".into(),
+            item: item.clone(),
+            action: QueuedSendAction::StopAndSend,
+            result: Ok(RemoveQueuedResponse {
+                removed: false,
+                queue: vec![],
+            }),
+        });
+        assert!(!app.queued_sending.contains("q1"));
+        assert!(app.queued_messages.is_empty());
+
+        // Failed re-enqueue restores text to composer so it is never lost.
+        app.handle_action(AppAction::QueuedReenqueued {
+            session_id: "s1".into(),
+            fallback_item: item,
+            result: Err("offline".into()),
+        });
+        assert_eq!(app.composer, "follow up");
+    }
+
+    #[tokio::test]
+    async fn side_events_disconnect_diff_and_discard_lifecycle() {
+        let mut app = test_app_with_session("s1");
+        let req_id = app.open_req_id;
+        app.handle_action(AppAction::SessionCreated {
+            req_id,
+            title: "Test".into(),
+            result: Ok(CreateSessionResponse {
+                session_id: "s1".into(),
+                handoff_from_session_id: None,
+                agent: AgentType::Claude,
+                cwd: "/tmp".into(),
+                conversation_id: Some("c1".into()),
+                status: SessionStatus::Running,
+                latest_seq: Some(1),
+                resume_from_seq: Some(0),
+                interrupted: None,
+                model: None,
+                chrome: None,
+                effort: None,
+                disable_skills: None,
+                safe_mode: None,
+                enabled_mcps: None,
+                worktree_path: None,
+                worktree_branch: None,
+                queued_messages: None,
+                subagents: None,
+                side_agents: vec![test_side(
+                    "a1",
+                    SideAgentStatus::Running,
+                    "2026-12-26T10:01:00.000Z",
+                )],
+                billing_mode: None,
+            }),
+        });
+        // History arrives after SessionCreated and reanchors the card.
+        app.handle_action(AppAction::HistoryLoaded {
+            req_id,
+            result: Ok(vec![
+                ChatMessage {
+                    id: "m1".into(),
+                    role: MessageRole::User,
+                    text: "first".into(),
+                    images: None,
+                    thinking: None,
+                    tool_calls: None,
+                    parts: None,
+                    question_options: None,
+                    usage: None,
+                    created_at: "2026-12-26T10:00:00.000Z".into(),
+                },
+                ChatMessage {
+                    id: "m2".into(),
+                    role: MessageRole::Assistant,
+                    text: "reply".into(),
+                    images: None,
+                    thinking: None,
+                    tool_calls: None,
+                    parts: None,
+                    question_options: None,
+                    usage: None,
+                    created_at: "2026-12-26T10:02:00.000Z".into(),
+                },
+            ]),
+        });
+        assert_eq!(app.sides.entries.len(), 1);
+        assert_eq!(app.sides.entries[0].after_message_count, 1);
+
+        // Stream disconnect fails still-running side agents as "Daemon restarted".
+        app.handle_stream_signal(StreamSignal::Disconnected {
+            session_id: "s1".into(),
+            reason: "connection closed".into(),
+        });
+        assert_eq!(app.sides.entries[0].info.status, SideAgentStatus::Failed);
+        assert_eq!(
+            app.sides.entries[0].info.error.as_deref(),
+            Some("Daemon restarted")
+        );
+
+        // Diff modal load and discard mark entry discarded.
+        app.modal = Some(Modal::SideDiff(crate::side_agent::SideDiffModal {
+            side_id: "a1".into(),
+            branch: Some("helm/side-a1".into()),
+            loading: true,
+            diff: None,
+            error: None,
+        }));
+        app.handle_action(AppAction::SideDiffLoaded {
+            session_id: "s1".into(),
+            side_id: "a1".into(),
+            result: Ok("+hello".into()),
+        });
+        assert!(matches!(
+            app.modal,
+            Some(Modal::SideDiff(ref m)) if !m.loading && m.diff.as_deref() == Some("+hello")
+        ));
+
+        app.side_discard_pending.insert("a1".into());
+        app.handle_action(AppAction::SideWorktreeDiscarded {
+            session_id: "s1".into(),
+            side_id: "a1".into(),
+            result: Ok(true),
+        });
+        assert!(!app.side_discard_pending.contains("a1"));
+        assert!(app.sides.entries[0].discarded);
+
+        // Cancel error / clear lifecycle.
+        app.side_cancel_pending.insert("a2".into());
+        app.handle_action(AppAction::SideCancelled {
+            session_id: "s1".into(),
+            side_id: "a2".into(),
+            result: Ok(false),
+        });
+        assert!(!app.side_cancel_pending.contains("a2"));
+        assert!(app.side_errors.contains_key("a2"));
+        app.handle_stream_signal(StreamSignal::Event {
+            session_id: "s1".into(),
+            event: SequencedEvent {
+                seq: 10,
+                timestamp: String::new(),
+                event: StreamEventPayload::SideFinished {
+                    side: test_side("a2", SideAgentStatus::Cancelled, "2026-12-26T10:03:00.000Z"),
+                },
+            },
+        });
+        assert!(!app.side_errors.contains_key("a2"));
     }
 }

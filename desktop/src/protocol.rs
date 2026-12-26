@@ -401,6 +401,84 @@ pub enum DelegationStatus {
     Cancelled,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SideAgentStatus {
+    Running,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+/// A "Send now" message running in a parallel agent next to the session's main turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SideAgentInfo {
+    pub id: String,
+    pub session_id: String,
+    pub agent: AgentType,
+    pub text: String,
+    pub status: SideAgentStatus,
+    pub started_at: String,
+    #[serde(default)]
+    pub ended_at: Option<String>,
+    #[serde(default)]
+    pub output: String,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub isolated: bool,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub worktree_path: Option<String>,
+    #[serde(default)]
+    pub files_changed: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SendSideOutcome {
+    Started,
+    Queued,
+    Sent,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendSideResponse {
+    pub outcome: SendSideOutcome,
+    #[serde(default)]
+    pub side: Option<SideAgentInfo>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub queue: Vec<QueuedMessageItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveQueuedResponse {
+    pub removed: bool,
+    #[serde(default)]
+    pub queue: Vec<QueuedMessageItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CancelSideResponse {
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SideDiffResponse {
+    pub diff: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscardSideWorktreeResponse {
+    pub discarded: bool,
+}
+
 /// Category of an entry in the unified activity panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -614,6 +692,15 @@ pub enum StreamEventPayload {
     /// Full list of subagents, replacing the previous one; empty clears it.
     #[serde(rename = "subagents_updated")]
     SubagentsUpdated { subagents: Vec<SubagentInfo> },
+    /// A parallel "Send now" side agent started.
+    #[serde(rename = "side_started")]
+    SideStarted { side: SideAgentInfo },
+    /// Cumulative reply text from a running side agent.
+    #[serde(rename = "side_progress")]
+    SideProgress { id: String, output: String },
+    /// A parallel side agent settled.
+    #[serde(rename = "side_finished")]
+    SideFinished { side: SideAgentInfo },
     /// The running turn ended without completing; cleared by the next `user_message`.
     #[serde(rename = "turn_interrupted")]
     TurnInterrupted {
@@ -971,6 +1058,8 @@ pub struct CreateSessionResponse {
     pub queued_messages: Option<Vec<QueuedMessageItem>>,
     #[serde(default)]
     pub subagents: Option<Vec<SubagentInfo>>,
+    #[serde(default)]
+    pub side_agents: Vec<SideAgentInfo>,
     /// Native agent only: billing mode the session runs with.
     #[serde(default)]
     pub billing_mode: Option<NativeBillingMode>,
@@ -2041,5 +2130,81 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r.billing_mode, Some(NativeBillingMode::Local));
+        assert!(r.side_agents.is_empty());
+    }
+
+    #[test]
+    fn side_agent_protocol_round_trips() {
+        let raw = r#"{
+            "outcome":"started",
+            "side":{
+                "id":"abcdef123456",
+                "sessionId":"s1",
+                "agent":"claude",
+                "text":"check build",
+                "status":"running",
+                "startedAt":"2026-12-26T10:00:00.000Z",
+                "output":"working",
+                "isolated":true,
+                "branch":"helm/side-abcdef123456",
+                "worktreePath":"/tmp/wt",
+                "filesChanged":3
+            },
+            "queue":[]
+        }"#;
+        let res: SendSideResponse = serde_json::from_str(raw).unwrap();
+        assert_eq!(res.outcome, SendSideOutcome::Started);
+        let side = res.side.unwrap();
+        assert_eq!(side.status, SideAgentStatus::Running);
+        assert_eq!(side.session_id, "s1");
+        assert_eq!(side.files_changed, Some(3));
+        assert!(side.isolated);
+
+        let queued: SendSideResponse =
+            serde_json::from_str(r#"{"outcome":"queued","reason":"limit reached","queue":[]}"#)
+                .unwrap();
+        assert_eq!(queued.outcome, SendSideOutcome::Queued);
+        assert_eq!(queued.reason.as_deref(), Some("limit reached"));
+
+        let sent: SendSideResponse =
+            serde_json::from_str(r#"{"outcome":"sent","queue":[]}"#).unwrap();
+        assert_eq!(sent.outcome, SendSideOutcome::Sent);
+
+        let ev: StreamEventPayload = serde_json::from_str(
+            r#"{"type":"side_progress","id":"abcdef123456","output":"hello"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            ev,
+            StreamEventPayload::SideProgress { ref id, ref output }
+                if id == "abcdef123456" && output == "hello"
+        ));
+
+        let started_ev: StreamEventPayload = serde_json::from_str(
+            r#"{"type":"side_started","side":{"id":"a1","sessionId":"s1","agent":"codex","text":"hi","status":"running","startedAt":"2026-12-26T10:00:00.000Z","output":"","isolated":false}}"#,
+        )
+        .unwrap();
+        assert!(matches!(started_ev, StreamEventPayload::SideStarted { .. }));
+
+        let finished_ev: StreamEventPayload = serde_json::from_str(
+            r#"{"type":"side_finished","side":{"id":"a1","sessionId":"s1","agent":"codex","text":"hi","status":"cancelled","startedAt":"2026-12-26T10:00:00.000Z","endedAt":"2026-12-26T10:01:00.000Z","output":"done","isolated":false}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            finished_ev,
+            StreamEventPayload::SideFinished { ref side }
+                if side.status == SideAgentStatus::Cancelled
+        ));
+
+        let cancel: CancelSideResponse = serde_json::from_str(r#"{"cancelled":true}"#).unwrap();
+        assert!(cancel.cancelled);
+        let diff: SideDiffResponse = serde_json::from_str(r#"{"diff":"+line"}"#).unwrap();
+        assert_eq!(diff.diff, "+line");
+        let discard: DiscardSideWorktreeResponse =
+            serde_json::from_str(r#"{"discarded":true}"#).unwrap();
+        assert!(discard.discarded);
+        let rm: RemoveQueuedResponse =
+            serde_json::from_str(r#"{"removed":false,"queue":[]}"#).unwrap();
+        assert!(!rm.removed);
     }
 }

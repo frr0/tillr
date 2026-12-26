@@ -19,6 +19,7 @@ pub struct DaemonClient {
 }
 
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum StreamSignal {
     Event {
         session_id: String,
@@ -455,16 +456,64 @@ impl DaemonClient {
         session_id: &str,
         queue_id: &str,
     ) -> Result<Vec<QueuedMessageItem>> {
+        Ok(self
+            .remove_queued_message_status(session_id, queue_id)
+            .await?
+            .queue)
+    }
+
+    pub async fn remove_queued_message_status(
+        &self,
+        session_id: &str,
+        queue_id: &str,
+    ) -> Result<RemoveQueuedResponse> {
         let path = format!("/api/sessions/{session_id}/queue/{queue_id}");
         let resp = self.http.delete(self.url(&path)).send().await?;
-        let val: serde_json::Value = Self::parse_response(resp).await?;
-        let queue = val
-            .get("queue")
-            .cloned()
-            .map(serde_json::from_value)
-            .transpose()?
-            .unwrap_or_default();
-        Ok(queue)
+        Self::parse_response(resp).await
+    }
+
+    /// Runs the message in a parallel agent without interrupting the active turn.
+    pub async fn send_side(
+        &self,
+        session_id: &str,
+        text: String,
+        images: Option<Vec<ImageAttachment>>,
+    ) -> Result<SendSideResponse> {
+        let path = format!("/api/sessions/{session_id}/side");
+        let payload = SendMessageRequest { text, images };
+        let resp = self
+            .http
+            .post(self.url(&path))
+            .json(&payload)
+            .send()
+            .await?;
+        Self::parse_response(resp).await
+    }
+
+    pub async fn cancel_side(
+        &self,
+        session_id: &str,
+        side_id: &str,
+    ) -> Result<CancelSideResponse> {
+        let path = format!("/api/sessions/{session_id}/side/{side_id}/cancel");
+        let resp = self.http.post(self.url(&path)).send().await?;
+        Self::parse_response(resp).await
+    }
+
+    pub async fn side_diff(&self, session_id: &str, side_id: &str) -> Result<SideDiffResponse> {
+        let path = format!("/api/sessions/{session_id}/side/{side_id}/diff");
+        let resp = self.http.get(self.url(&path)).send().await?;
+        Self::parse_response(resp).await
+    }
+
+    pub async fn discard_side_worktree(
+        &self,
+        session_id: &str,
+        side_id: &str,
+    ) -> Result<DiscardSideWorktreeResponse> {
+        let path = format!("/api/sessions/{session_id}/side/{side_id}/worktree");
+        let resp = self.http.delete(self.url(&path)).send().await?;
+        Self::parse_response(resp).await
     }
 
     pub async fn interrupt_and_send(

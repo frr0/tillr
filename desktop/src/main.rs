@@ -16,6 +16,7 @@ mod protocol;
 mod question;
 mod remote_access;
 mod rewind;
+mod side_agent;
 mod slash;
 mod state;
 mod sys_notify;
