@@ -455,3 +455,220 @@ async fn shift_w_stops_the_browser_from_the_approval_overlay() {
     assert_eq!(app.status_banner, "Updating browser access...");
     assert_eq!(shown(&app), Some(("r1", 0)));
 }
+
+#[tokio::test]
+async fn fetch_browser_status_defers_during_in_flight_put() {
+    let (mut app, mut rx) = app();
+    app.on_browser_status("s1", browser_off());
+    app.set_browser(true);
+    let put_gen = app.browser.gen_id;
+
+    // A status read while a PUT is in flight must not bump gen_id or send a competing GET.
+    app.fetch_browser_status();
+    assert_eq!(app.browser.gen_id, put_gen);
+    assert!(app.browser.reread);
+    let mut saw_get = false;
+    while let Ok(action) = rx.try_recv() {
+        if matches!(action, AppAction::BrowserStatusLoaded { .. }) {
+            saw_get = true;
+        }
+    }
+    assert!(!saw_get, "GET must be deferred while PUT is in flight");
+
+    // The PUT response is NOT dropped, and completing it triggers the deferred reread.
+    app.on_browser_set("s1", put_gen, Ok(status()));
+    assert_eq!(app.browser_status(), Some(&status()));
+    assert_eq!(app.status_banner, "Browser on for this chat");
+    assert!(!app.browser.reread);
+    assert!(app.browser.in_flight.is_none());
+    reread(&mut rx).await;
+}
+
+#[tokio::test]
+async fn alt_w_stops_browser_across_modals_and_ignores_ctrl_alt_w() {
+    use crate::app::{PopupKind, PopupState, QuestionModal};
+    use crate::popup::Popup;
+    use crate::side_agent::SideDiffModal;
+
+    let ctrl_alt_w = KeyEvent::new(
+        KeyCode::Char('w'),
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    );
+    let ctrl_alt_upper_w = KeyEvent::new(
+        KeyCode::Char('W'),
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    );
+
+    let modals = || {
+        vec![
+            Modal::Question(QuestionModal::default()),
+            Modal::Popup(PopupState {
+                kind: PopupKind::Options,
+                popup: Popup::new("Options", Vec::new()),
+            }),
+            Modal::Help,
+            Modal::SystemDetail,
+            Modal::SideDiff(SideDiffModal {
+                side_id: "side1".into(),
+                branch: None,
+                diff: None,
+                error: None,
+                scroll: 0,
+            }),
+            Modal::Approval(ApprovalModal::new("r1".into())),
+        ]
+    };
+
+    for (idx, modal) in modals().into_iter().enumerate() {
+        let (mut app, _rx) = app();
+        app.on_browser_status("s1", status());
+        app.on_approval_requested(request("r1"));
+        if matches!(modal, Modal::Question(_)) {
+            event(
+                &mut app,
+                1,
+                StreamEventPayload::UserQuestion {
+                    request_id: "q1".into(),
+                    question: "Which?".into(),
+                    options: None,
+                    multi_select: false,
+                    question_index: None,
+                    question_total: None,
+                },
+            );
+        }
+        app.modal = Some(modal);
+        app.status_banner.clear();
+
+        // Ctrl+Alt+w / Ctrl+Alt+W must NOT trigger browser stop.
+        app.handle_key(ctrl_alt_w);
+        app.handle_key(ctrl_alt_upper_w);
+        assert!(
+            app.browser.in_flight.is_none(),
+            "modal index {idx}: Ctrl+Alt+w must not stop browser"
+        );
+
+        // Alt+w MUST trigger browser stop even with this modal open.
+        app.handle_key(alt('w'));
+        assert_eq!(
+            app.browser.in_flight.map(|(_, enabled)| enabled),
+            Some(false),
+            "modal index {idx}: Alt+w must stop browser"
+        );
+        assert_eq!(app.status_banner, "Updating browser access...");
+        assert!(app.modal.is_some(), "modal index {idx} stays open");
+    }
+}
+
+#[tokio::test]
+async fn draft_open_and_install_clear_stale_approval_and_draft_resets_browser() {
+    use crate::protocol::{ConversationSummary, CreateSessionResponse, SessionStatus};
+
+    // start_draft clears stale approval and resets browser state including stop_wanted.
+    let (mut app, _rx) = app();
+    app.on_browser_status("s1", status());
+    app.set_browser(false);
+    app.browser.reread = true;
+    app.on_approval_requested(request("r1"));
+    assert!(app.browser.stop_wanted.is_some());
+    assert!(matches!(app.modal, Some(Modal::Approval(_))));
+
+    app.start_draft(AgentType::Claude, "/tmp".into(), None);
+    assert!(app.modal.is_none());
+    assert!(app.pending_approvals.is_empty());
+    assert!(app.browser.status.is_none());
+    assert!(app.browser.in_flight.is_none());
+    assert!(!app.browser.reread);
+    assert!(app.browser.stop_wanted.is_none());
+
+    // open_conversation clears stale approval.
+    let (mut app, _rx) = self::app();
+    app.on_approval_requested(request("r1"));
+    app.open_conversation(&ConversationSummary {
+        id: "c2".into(),
+        agent: AgentType::Claude,
+        title: "Other".into(),
+        cwd: "/tmp".into(),
+        updated_at: String::new(),
+        running: false,
+        running_subagents: 0,
+        automated: false,
+    });
+    assert!(app.modal.is_none());
+    assert!(app.pending_approvals.is_empty());
+
+    // install_session (via SessionCreated) syncs approvals and closes a stale Modal::Approval.
+    let (mut app, _rx) = self::app();
+    app.on_approval_requested(request("r1"));
+    let resp = CreateSessionResponse {
+        session_id: "s2".into(),
+        agent: AgentType::Claude,
+        cwd: "/tmp".into(),
+        conversation_id: Some("c2".into()),
+        status: SessionStatus::Idle,
+        latest_seq: None,
+        resume_from_seq: None,
+        model: None,
+        chrome: None,
+        effort: None,
+        disable_skills: None,
+        safe_mode: None,
+        enabled_mcps: None,
+        worktree_path: None,
+        worktree_branch: None,
+        queued_messages: Vec::new(),
+        interrupted: None,
+        subagents: None,
+        side_agents: Vec::new(),
+        handoff_from_session_id: None,
+    };
+    app.handle_action(AppAction::SessionCreated {
+        req_id: app.open_req_id,
+        title: "Other".into(),
+        permission_mode: None,
+        result: Ok(resp),
+    });
+    assert!(app.modal.is_none());
+    assert!(app.pending_approvals.is_empty());
+}
+
+#[test]
+fn browser_tools_label_approve_session_as_allow_on_this_site() {
+    for tool in ["browser_click", "browser_type"] {
+        let (mut app, _rx) = app();
+        app.on_approval_requested(PendingApproval {
+            tool: Some(tool.into()),
+            ..request("r1")
+        });
+        let text = render(&mut app, 80, 24);
+        assert!(text.contains("[ Allow on this site ]"), "{tool}: {text}");
+        assert!(!text.contains("[ Allow session ]"), "{tool}: {text}");
+    }
+
+    let (mut app, _rx) = self::app();
+    app.on_approval_requested(request("r1"));
+    let text = render(&mut app, 80, 24);
+    assert!(text.contains("[ Allow session ]"), "{text}");
+    assert!(!text.contains("[ Allow on this site ]"), "{text}");
+}
+
+#[test]
+fn browser_info_sanitizes_unavailable_reason() {
+    use crate::app::{PopupKind, PopupState};
+    use crate::popup::Popup;
+
+    let (mut app, _rx) = app();
+    app.on_browser_status(
+        "s1",
+        SessionBrowserStatus {
+            unavailable_reason: Some("Bad\u{1b}[2J\nreason\u{202e}!".into()),
+            ..Default::default()
+        },
+    );
+    app.modal = Some(Modal::Popup(PopupState {
+        kind: PopupKind::Options,
+        popup: Popup::new("Options", app.browser_option_rows()),
+    }));
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.status_banner, "Bad\u{fffd}[2J reason\u{fffd}!");
+}

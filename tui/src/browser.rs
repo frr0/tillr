@@ -65,13 +65,23 @@ impl ApprovalModal {
     }
 }
 
-fn buttons(grantable: bool) -> &'static [(&'static str, ApprovalDecision)] {
+fn buttons(grantable: bool, tool: Option<&str>) -> &'static [(&'static str, ApprovalDecision)] {
     const ALL: [(&str, ApprovalDecision); 3] = [
         ("Deny", ApprovalDecision::Deny),
         ("Allow once", ApprovalDecision::Approve),
         ("Allow session", ApprovalDecision::ApproveSession),
     ];
-    if grantable { &ALL } else { &ALL[..2] }
+    const BROWSER: [(&str, ApprovalDecision); 3] = [
+        ("Deny", ApprovalDecision::Deny),
+        ("Allow once", ApprovalDecision::Approve),
+        ("Allow on this site", ApprovalDecision::ApproveSession),
+    ];
+    let set = if matches!(tool, Some("browser_click" | "browser_type")) {
+        &BROWSER
+    } else {
+        &ALL
+    };
+    if grantable { set } else { &set[..2] }
 }
 
 /// Neutralizes control and invisible formatting characters; newlines are kept.
@@ -94,7 +104,7 @@ fn clean(text: &str) -> String {
     out
 }
 
-fn clean_line(text: &str) -> String {
+pub(crate) fn clean_line(text: &str) -> String {
     clean(text).replace('\n', " ")
 }
 
@@ -268,7 +278,7 @@ impl App {
                 "This permission request is no longer pending; nothing was sent".to_string();
             return;
         };
-        let buttons = buttons(request.session_grantable);
+        let buttons = buttons(request.session_grantable, request.tool.as_deref());
         let armed = self
             .approval_shown_at
             .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(QUESTION_ARM_MS));
@@ -279,9 +289,6 @@ impl App {
             KeyCode::Esc => {
                 self.hide_approval(&m.request_id);
                 return;
-            }
-            KeyCode::Char('w' | 'W') if key.modifiers.contains(KeyModifiers::ALT) => {
-                self.stop_browser();
             }
             KeyCode::Down | KeyCode::Char('j') if plain => {
                 self.modal_scroll = self.modal_scroll.saturating_add(1);
@@ -407,6 +414,7 @@ impl App {
         self.browser.gen_id += 1;
         self.browser.in_flight = None;
         self.browser.reread = false;
+        self.browser.stop_wanted = None;
     }
 
     /// Live `browser_status`: always the newest state.
@@ -420,6 +428,10 @@ impl App {
         let Some(session_id) = self.active_session_id().map(str::to_string) else {
             return;
         };
+        if self.browser.in_flight.is_some() {
+            self.browser.reread = true;
+            return;
+        }
         self.browser.gen_id += 1;
         let gen_id = self.browser.gen_id;
         let client = self.client.clone();
@@ -652,7 +664,7 @@ pub fn draw_approval_overlay(frame: &mut Frame, app: &mut App, m: &ApprovalModal
         .unwrap_or_default();
     error.truncate(3);
 
-    let labels: Vec<String> = buttons(a.session_grantable)
+    let labels: Vec<String> = buttons(a.session_grantable, a.tool.as_deref())
         .iter()
         .enumerate()
         .map(|(i, (label, _))| {

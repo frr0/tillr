@@ -1054,6 +1054,8 @@ impl App {
         }
         self.active_session = Some(ActiveSession::new_draft(agent, cwd, permission_mode));
         self.options_in_flight = false;
+        self.clear_approvals();
+        self.reset_browser();
         self.reset_rewind_state();
         self.reset_activity_state();
         self.messages.clear();
@@ -1757,6 +1759,7 @@ impl App {
         self.handoff_suggestion = None;
         self.handoff_continued = None;
         self.handoff_busy = false;
+        self.clear_approvals();
         self.reset_rewind_state();
         self.reset_activity_state();
         if !keep_view {
@@ -3433,7 +3436,7 @@ impl App {
                 .filter(|b| !b.available)
                 .and_then(|b| b.unavailable_reason.clone())
             {
-                self.status_banner = reason;
+                self.status_banner = crate::browser::clean_line(&reason);
             }
             return;
         }
@@ -4631,6 +4634,7 @@ impl App {
         self.handoff_busy = false;
         self.reset_rewind_state();
         self.reset_activity_state();
+        self.sync_approvals();
         self.fetch_checkpoints();
         self.connect_stream(session_id, since_seq);
         self.composer_mode = ComposerMode::Insert;
@@ -6020,6 +6024,14 @@ impl App {
             return;
         }
 
+        // Global Alt+w / Alt+W: stop browser control even while a modal is open.
+        if is_alt_lower(key, 'w') || is_alt_upper(key, 'W') {
+            self.pending_key = None;
+            self.alt_pending_key = None;
+            self.stop_browser();
+            return;
+        }
+
         if self.modal.is_some() {
             self.pending_key = None;
             self.alt_pending_key = None;
@@ -6431,10 +6443,6 @@ impl App {
         }
         if is_alt_upper(key, 'P') {
             self.open_approval_modal();
-            return true;
-        }
-        if is_alt_lower(key, 'w') || is_alt_upper(key, 'W') {
-            self.stop_browser();
             return true;
         }
         if is_alt_upper(key, 'Q') {
