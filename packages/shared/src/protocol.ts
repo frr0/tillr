@@ -346,11 +346,13 @@ export interface ImageAttachment {
   dataBase64: string;
 }
 
+export type MessageSource = 'user' | 'supervisor' | 'handoff' | 'scheduler';
+
 export interface QueuedMessage {
   id: string;
   text: string;
   images?: ImageAttachment[];
-  source?: 'user' | 'supervisor' | 'handoff';
+  source?: MessageSource;
   createdAt: string;
 }
 
@@ -404,8 +406,8 @@ export interface ChatMessage {
   contextTokens?: number;
   /** Context window size of the model, when the agent reports it. */
   contextWindow?: number;
-  /** Who sent a user message. 'supervisor' = automatic verification follow-up. */
-  source?: 'user' | 'supervisor' | 'handoff';
+  /** Who sent a user message. 'supervisor' = automatic verification follow-up; 'scheduler' = scheduled job. */
+  source?: MessageSource;
   createdAt: string;
 }
 
@@ -418,7 +420,7 @@ export interface TurnInterruption {
 
 export type StreamEventPayload =
   | { type: 'session_started'; sessionId: string; conversationId?: string }
-  | { type: 'user_message'; text: string; images?: ImageAttachment[]; source?: 'user' | 'supervisor' | 'handoff' }
+  | { type: 'user_message'; text: string; images?: ImageAttachment[]; source?: MessageSource }
   | {
       type: 'verification';
       phase: 'running' | 'passed' | 'failed' | 'gave_up' | 'skipped';
@@ -766,7 +768,7 @@ export interface ExecPromptResponse {
   shell: string;
 }
 
-export type AuthTicketPurpose = 'stream' | 'apk' | 'notifications' | 'terminal' | 'browser';
+export type AuthTicketPurpose = 'stream' | 'apk' | 'notifications' | 'terminal' | 'browser' | 'schedules';
 
 export interface AuthTicketRequest {
   purpose: AuthTicketPurpose;
@@ -863,12 +865,19 @@ export interface UpdateEnergySettingsRequest {
   reset?: 'today' | 'month' | 'all';
 }
 
-export type NotificationKind = 'turn_complete' | 'error' | 'question';
+export type NotificationKind =
+  | 'turn_complete'
+  | 'error'
+  | 'question'
+  | 'schedule_started'
+  | 'schedule_completed'
+  | 'schedule_failed';
 
 export interface NotificationItem {
   id: string;
   sessionId: string;
   conversationId?: string;
+  scheduleId?: string;
   agent: AgentType;
   projectName: string;
   cwd: string;
@@ -939,3 +948,115 @@ export interface ManagedMcpConfig {
 export const MANAGED_MCP_ENGINES: readonly AgentType[] = ['claude', 'agy', 'opencode', 'codex', 'copilot', 'kimi', 'native'];
 /** Placeholder returned in place of secret values by `GET /api/mcp/servers`. */
 export const MANAGED_MCP_REDACTED = '********';
+
+export const KNOWN_QUOTA_BUCKETS = ['agy:gemini', 'agy:claude', 'claude'] as const;
+export type QuotaBucketId = (typeof KNOWN_QUOTA_BUCKETS)[number] | (string & {});
+
+export type ScheduleTrigger =
+  | { kind: 'at'; runAt: string }
+  | { kind: 'interval'; everyMs: number }
+  | { kind: 'cron'; expression: string; timezone?: string }
+  | {
+      kind: 'quota_ready';
+      bucket: QuotaBucketId;
+      minFiveHourPct?: number;
+      requireWeeklyAvailable?: boolean;
+      waitForReset?: boolean;
+    };
+
+export type ScheduleAction =
+  | {
+      kind: 'new_session';
+      cwd: string;
+      agent: AgentType;
+      prompt: string;
+      model?: string;
+      effort?: EffortLevel;
+      permissionMode?: ClaudePermissionMode;
+      safeMode?: boolean;
+      worktree?: boolean;
+      browserTools?: boolean;
+      disableSkills?: boolean;
+      billingMode?: NativeBillingMode;
+    }
+  | { kind: 'follow_up'; sessionId: string; prompt: string }
+  | { kind: 'shell'; cwd: string; command: string; timeoutMs?: number };
+
+export type ScheduleMissedPolicy = 'skip' | 'run_now';
+
+export type ScheduleJobStatus =
+  | 'scheduled'
+  | 'waiting_quota'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'paused'
+  | 'cancelled';
+
+export type ScheduleRunStatus = 'running' | 'completed' | 'failed' | 'cancelled';
+
+export interface ScheduleQuotaStatus {
+  remainingFiveHourPct?: number;
+  remainingWeeklyPct?: number;
+  resetsAt?: string;
+  nextCheckAt?: string;
+  note?: string;
+}
+
+export interface ScheduleRun {
+  id: string;
+  jobId: string;
+  status: ScheduleRunStatus;
+  triggeredAt: string;
+  completedAt?: string;
+  triggerReason: string;
+  sessionId?: string;
+  exitCode?: number;
+  output?: string;
+  error?: string;
+}
+
+export interface ScheduleJob {
+  id: string;
+  name: string;
+  trigger: ScheduleTrigger;
+  action: ScheduleAction;
+  missedPolicy: ScheduleMissedPolicy;
+  status: ScheduleJobStatus;
+  createdAt: string;
+  updatedAt: string;
+  nextRunAt?: string;
+  lastRunAt?: string;
+  lastRunId?: string;
+  lastError?: string;
+  quotaStatus?: ScheduleQuotaStatus;
+  runCount: number;
+}
+
+export interface CreateScheduleRequest {
+  name: string;
+  trigger: ScheduleTrigger;
+  action: ScheduleAction;
+  missedPolicy?: ScheduleMissedPolicy;
+}
+
+export interface UpdateScheduleRequest {
+  name?: string;
+  trigger?: ScheduleTrigger;
+  action?: ScheduleAction;
+  missedPolicy?: ScheduleMissedPolicy;
+}
+
+export interface ScheduleListResponse {
+  jobs: ScheduleJob[];
+}
+
+export interface ScheduleRunsResponse {
+  runs: ScheduleRun[];
+}
+
+export type ScheduleStreamEvent =
+  | { type: 'snapshot'; jobs: ScheduleJob[] }
+  | { type: 'job_updated'; job: ScheduleJob }
+  | { type: 'job_deleted'; id: string }
+  | { type: 'run_updated'; run: ScheduleRun };

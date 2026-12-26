@@ -1387,6 +1387,7 @@ export class SessionManager {
     sessionId: string,
     text: string,
     images?: ImageAttachment[],
+    source: 'user' | 'supervisor' | 'handoff' | 'scheduler' = 'user',
   ): { outcome: 'sent' | 'queued'; queue: QueuedMessage[]; reason?: string } {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
@@ -1396,7 +1397,7 @@ export class SessionManager {
     if (idle && session.queue.length === 0) {
       const token = session.turnToken;
       try {
-        this.sendMessage(sessionId, text, images);
+        this.sendMessage(sessionId, text, images, source);
         return { outcome: 'sent', queue: [] };
       } catch (err) {
         // Once the turn has started the message is in the chat: queueing it would run it twice.
@@ -1408,6 +1409,7 @@ export class SessionManager {
       id: crypto.randomUUID(),
       text,
       ...(images && images.length > 0 ? { images } : {}),
+      ...(source !== 'user' ? { source } : {}),
       createdAt: new Date().toISOString(),
     };
     session.queue.push(item);
@@ -1619,7 +1621,7 @@ export class SessionManager {
     sessionId: string,
     text: string,
     images?: ImageAttachment[],
-    source: 'user' | 'supervisor' | 'handoff' = 'user',
+    source: 'user' | 'supervisor' | 'handoff' | 'scheduler' = 'user',
   ): EnqueueMessageResponse {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
@@ -1920,7 +1922,7 @@ export class SessionManager {
     };
   }
 
-  sendMessage(sessionId: string, text: string, images?: ImageAttachment[], source: 'user' | 'supervisor' | 'handoff' = 'user'): void {
+  sendMessage(sessionId: string, text: string, images?: ImageAttachment[], source: 'user' | 'supervisor' | 'handoff' | 'scheduler' = 'user'): void {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
     if (session.rewinding) throw new SessionBusyError();
