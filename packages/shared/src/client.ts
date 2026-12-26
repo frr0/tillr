@@ -48,6 +48,9 @@ import type {
   TerminalInfoResponse,
   TerminalServerMessage,
   ToggleExtensionRequest,
+  ToggleSharedExtensionRequest,
+  CreateSharedSkillRequest,
+  SharedExtensionsResponse,
   UpdateEnergySettingsRequest,
   SessionSettingsResponse,
   UpdateSessionRequest,
@@ -412,6 +415,24 @@ export class TillrClient {
 
   toggleExtension(req: ToggleExtensionRequest): Promise<ExtensionsResponse> {
     return this.request<ExtensionsResponse>('/api/extensions/toggle', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  }
+
+  getSharedExtensions(): Promise<SharedExtensionsResponse> {
+    return this.request<SharedExtensionsResponse>('/api/extensions/shared');
+  }
+
+  toggleSharedExtension(req: ToggleSharedExtensionRequest): Promise<SharedExtensionsResponse> {
+    return this.request<SharedExtensionsResponse>('/api/extensions/shared/toggle', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  }
+
+  createSharedSkill(req: CreateSharedSkillRequest): Promise<SharedExtensionsResponse> {
+    return this.request<SharedExtensionsResponse>('/api/skills', {
       method: 'POST',
       body: JSON.stringify(req),
     });
