@@ -64,7 +64,11 @@ type Killable = { pid?: number; kill(sig?: NodeJS.Signals): boolean };
 function taskkill(pids: number[], spawnFn: typeof spawn, onFailure: () => void): Promise<string> {
   return new Promise<string>((resolve) => {
     let output = '';
-    const timer = setTimeout(() => resolve(output), 5000);
+    let tk: ReturnType<typeof spawn> | undefined;
+    const timer = setTimeout(() => {
+      tk?.kill();
+      resolve(output);
+    }, 5000);
     timer.unref();
     const done = () => {
       clearTimeout(timer);
@@ -72,7 +76,7 @@ function taskkill(pids: number[], spawnFn: typeof spawn, onFailure: () => void):
     };
     try {
       const args = [...pids.flatMap((pid) => ['/PID', String(pid)]), '/T', '/F'];
-      const tk = spawnFn('taskkill', args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+      tk = spawnFn('taskkill', args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
       tk.stdout?.on('data', (d: Buffer) => { output += d.toString('latin1'); });
       tk.on('error', () => {
         onFailure();
@@ -100,18 +104,22 @@ const MAX_SURVIVOR_PASSES = 3;
 
 /** `taskkill /T`, then the Git Bash descendants it cannot reach because their Windows parent has already exited. */
 async function killGitBashTree(child: Killable, spawnFn: typeof spawn, psPath: string): Promise<void> {
+  // The daemon itself may run under Git Bash: drop it from every listing so it can never be matched or killed.
+  const list = async () => (await listMsysProcesses(psPath, spawnFn))?.filter((r) => r.winpid !== process.pid);
   // Must be taken before the kill: afterwards the shell is gone and nothing links it to its orphans.
-  const before = await listMsysProcesses(psPath, spawnFn);
+  const before = await list();
   const output = await taskkillTree(child, spawnFn);
   if (!before) return;
   // taskkill's text is localized, so read only the numbers: every PID it names is a killed process or the parent of
   // one, and the only parent outside the tree is this process.
   const killed = new Set((output.match(/\d+/g) ?? []).map(Number));
   killed.delete(process.pid);
+  // taskkill names nothing if the shell exited after the listing; it is still the root of the tree.
+  killed.add(child.pid!);
   const tree = new MsysTree(before, killed);
   if (tree.empty) return;
   for (let pass = 0; pass < MAX_SURVIVOR_PASSES; pass++) {
-    const now = await listMsysProcesses(psPath, spawnFn);
+    const now = await list();
     const survivors = tree.members(now ?? before.filter((r) => !killed.has(r.winpid)));
     if (survivors.length === 0) return;
     await taskkill(survivors.map((r) => r.winpid), spawnFn, () => {});

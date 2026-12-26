@@ -75,6 +75,26 @@ describe('Git Bash process tree', () => {
     expect(calls).toEqual([['ps.exe', '-l'], ROOT_KILL, ['ps.exe', '-l']]);
   });
 
+  it('does not kill the daemon even if it shares a process group with the shell', async () => {
+    const daemon = `      300     200     100 ${process.pid}  pty0      197609 09:00:00 /c/node/node\n`;
+    const { calls, fn } = scriptedSpawn([HEADER + daemon + BASH, taskkillOutput(), HEADER + daemon]);
+    await kill(fn);
+    expect(calls).toEqual([['ps.exe', '-l'], ROOT_KILL, ['ps.exe', '-l']]);
+  });
+
+  it('finds orphans when the shell exits between the listing and taskkill', async () => {
+    const { calls, fn } = scriptedSpawn([HEADER + BASH + SLEEP, '', HEADER + SLEEP, '', HEADER]);
+    await killProcessTree({ pid: 736, kill: () => true }, 'win32', fn, 'ps.exe');
+    expect(calls[3]).toEqual(['taskkill', '/PID', '1368', '/T', '/F']);
+  });
+
+  it('gives up after a fixed number of passes if a survivor cannot be killed', async () => {
+    const stuck = HEADER + SLEEP;
+    const { calls, fn } = scriptedSpawn([HEADER + BASH + SLEEP, taskkillOutput(), stuck, '', stuck, '', stuck, '', stuck]);
+    await kill(fn);
+    expect(calls).toHaveLength(8);
+  });
+
   it('still runs taskkill when ps fails, and uses the first listing when only the second fails', async () => {
     const failed = scriptedSpawn([null, taskkillOutput()]);
     await kill(failed.fn);
