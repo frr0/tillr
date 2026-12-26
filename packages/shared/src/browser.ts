@@ -1,9 +1,8 @@
 /**
  * Browser tools contract between the daemon and the Chrome extension.
  *
- * The extension opens `/api/browser/stream?ticket=` (ticket purpose `browser`, bound to a session)
- * while that chat is shown in the side panel. The daemon forwards browser tool calls of that
- * session only. Requests are never replayed: a dropped connection fails them.
+ * The extension holds one link to `/api/browser/stream` (see below). The daemon forwards browser
+ * tool calls over it. Requests are never replayed: a dropped connection fails them.
  * Consent is enforced by the extension; the daemon and the agent cannot grant it.
  */
 export type BrowserAction =
@@ -42,10 +41,6 @@ export type BrowserErrorCode =
   | 'page_error'
   | 'cancelled';
 
-export type BrowserServerFrame =
-  | { type: 'browser_request'; requestId: string; request: BrowserAction }
-  | { type: 'browser_cancel'; requestId: string };
-
 export type BrowserClientFrame =
   | { type: 'browser_result'; requestId: string; ok: true; page: BrowserPage }
   | { type: 'browser_result'; requestId: string; ok: false; code: BrowserErrorCode; message: string };
@@ -59,9 +54,8 @@ export const BROWSER_REQUEST_TIMEOUT_MS = 180_000;
 
 /**
  * Browser link: one connection per Chrome, held by the extension's service worker, that serves every
- * chat with the Browser grant. It uses the same `/api/browser/stream`, with a `browser` ticket that
- * names no session, plus `clientId` and optionally `takeover=1` in the query. The per-session
- * stream above remains for side panels that predate the link.
+ * chat with the Browser grant. It uses `/api/browser/stream`, with a `browser` ticket that names
+ * no session, plus `clientId` and optionally `takeover=1` in the query.
  *
  * The daemon owns the grant (who may ask) and arbitrates confirmations; the extension still
  * enforces per-site access, blocked addresses and protected fields.

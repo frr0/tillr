@@ -186,18 +186,15 @@ describe('browser grant', () => {
     expect(spawned().permissionPolicy?.preset).toBe('standard');
   });
 
-  it('revokes at once: fails calls, releases the chat and closes the side panel', async () => {
+  it('revokes at once: fails calls and releases the chat', async () => {
     const id = await granted();
-    const panel = new FakeSocket();
-    bridge.attach(id, panel);
-    const legacy = back(id);
     const socket = link();
+    const inFlight = back(id);
     const queued = back(id);
     const revoke = manager.setBrowserGrant(id, false);
-    await expect(legacy).rejects.toMatchObject({ code: 'cancelled' });
+    await expect(inFlight).rejects.toMatchObject({ code: 'cancelled' });
     await expect(queued).rejects.toMatchObject({ code: 'cancelled' });
-    expect(panel.closed).toBe(1008);
-    expect(panel.of('browser_cancel')).toHaveLength(1);
+    expect(socket.of('browser_cancel')).toHaveLength(1);
     expect(socket.last('browser_release')).toEqual({ type: 'browser_release', sessionId: id });
     await revoke;
     await expect(back(id)).rejects.toMatchObject({ code: 'no_grant' });
@@ -330,21 +327,6 @@ describe('browser link', () => {
     expect(manager.getBrowserStatus(id).active).toBeUndefined();
   });
 
-  it('is preferred over the side panel, which keeps working without it', async () => {
-    const id = await granted();
-    const panel = new FakeSocket();
-    bridge.attach(id, panel);
-    const viaPanel = back(id);
-    expect(panel.last('browser_request')).not.toHaveProperty('sessionId');
-    panel.answer();
-    await viaPanel;
-    const socket = link();
-    const viaLink = back(id);
-    socket.answer();
-    await viaLink;
-    expect(panel.of('browser_request')).toHaveLength(1);
-  });
-
   it('says when Chrome is not connected', async () => {
     await expect(back(await granted())).rejects.toThrow(/Chrome is not connected/);
   });
@@ -368,7 +350,7 @@ describe('browser lock', () => {
     await expect(back(b)).rejects.toMatchObject({ code: 'busy' });
   };
   const free = async () => {
-    const chrome = bridge.connected(b) ? socket : (socket = link());
+    const chrome = bridge.hasClient() ? socket : (socket = link());
     const next = back(b);
     chrome.answer();
     await expect(next).resolves.toEqual(page);
@@ -408,20 +390,6 @@ describe('browser lock', () => {
     await held();
     socket.close();
     await free();
-  });
-
-  it('stays held over the link when a side panel of the same chat closes', async () => {
-    const id = await granted();
-    const other = await granted();
-    const socket = link();
-    const panel = new FakeSocket();
-    bridge.attach(id, panel);
-    await manager.sendMessage(id, 'go');
-    const call = back(id);
-    socket.answer();
-    await call;
-    panel.close();
-    await expect(back(other)).rejects.toMatchObject({ code: 'busy' });
   });
 
   it('keeps the site notice when a queued call is aborted', async () => {
@@ -585,10 +553,11 @@ describe('browser routes', () => {
 
   const put = (id: string, payload: unknown) =>
     app.inject({ method: 'PUT', url: `/api/sessions/${id}/browser`, payload: payload as object, headers });
-  const ticket = async (sessionId?: string) => (await app.inject({
+  const askTicket = (sessionId?: unknown) => app.inject({
     method: 'POST', url: '/api/auth/ticket', headers,
-    payload: { purpose: 'browser', ...(sessionId ? { sessionId } : {}) },
-  })).json().ticket as string;
+    payload: { purpose: 'browser', ...(sessionId === undefined ? {} : { sessionId }) },
+  });
+  const ticket = async () => (await askTicket()).json().ticket as string;
   const open = (query: string, extra: Record<string, string> = {}) => new Promise<{ code: number; first?: Frame }>((done) => {
     const ws = new WebSocket(`${base}/api/browser/stream?${query}`, { headers: extra });
     ws.on('message', (raw) => done({ code: 0, first: JSON.parse(raw.toString()) }));
@@ -612,7 +581,7 @@ describe('browser routes', () => {
     expect((await app.inject({ method: 'GET', url: `/api/sessions/${id}/browser` })).statusCode).toBe(401);
   });
 
-  it('opens the link only with a consumed ticket, and revoke voids session tickets', async () => {
+  it('opens the link only with a consumed ticket', async () => {
     const id = await granted();
     expect((await open(`clientId=${CLIENT}`)).code).toBe(401);
     expect((await open(`clientId=${CLIENT}`, headers)).code).toBe(1008);
@@ -621,9 +590,21 @@ describe('browser routes', () => {
     expect((await open(`ticket=${used}&clientId=${CLIENT}`)).first).toEqual({ type: 'browser_hello', sessions: [id] });
     expect((await open(`ticket=${used}&clientId=${CLIENT}`)).code).toBe(401);
     expect((await open(`ticket=${await ticket()}&clientId=chrome-0002`)).code).toBe(4009);
-    const old = await ticket(id);
-    await put(id, { enabled: false });
-    await put(id, { enabled: true });
-    expect((await open(`ticket=${old}`)).code).toBe(401);
+  });
+
+  it('refuses the old per-session ticket and stream', async () => {
+    const id = await granted();
+    for (const sessionId of [id, await create(), '', null]) {
+      const res = await askTicket(sessionId);
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).not.toHaveProperty('ticket');
+    }
+    expect((await open(`sessionId=${id}`)).code).toBe(401);
+    expect((await open(`sessionId=${id}&clientId=${CLIENT}`, headers)).code).toBe(1008);
+    const stream = (await app.inject({
+      method: 'POST', url: '/api/auth/ticket', headers, payload: { purpose: 'stream', sessionId: id },
+    })).json().ticket as string;
+    expect((await open(`ticket=${stream}&clientId=${CLIENT}`)).code).toBe(401);
+    expect(bridge.hasClient()).toBe(false);
   });
 });

@@ -11,7 +11,6 @@ import {
   type BrowserErrorCode,
   type BrowserLinkServerFrame,
   type BrowserPage,
-  type BrowserServerFrame,
 } from '@tillr/shared';
 import {
   hasOnly,
@@ -86,14 +85,11 @@ interface Pending {
   dispose: () => void;
 }
 
-interface Channel {
+/** The one connection that serves every granted chat. */
+interface Link {
   socket: BrowserSocket;
   /** Head is the request in flight; the rest wait for it. */
   queue: Pending[];
-}
-
-/** The one connection that serves every granted chat. */
-interface Link extends Channel {
   clientId: string;
   /** Chats this connection has heard of. */
   known: Set<string>;
@@ -107,12 +103,10 @@ interface Lock {
 }
 
 /**
- * Forwards browser tool calls to the extension: over the link when one is connected, otherwise to
- * the side panel showing that chat. One chat controls the browser at a time. Requests are serialized
- * and never replayed. Page content, URLs and typed text are never logged.
+ * Forwards browser tool calls to the extension over the link. One chat controls the browser at a
+ * time. Requests are serialized and never replayed. Page content, URLs and typed text are never logged.
  */
 export class BrowserBridge {
-  private readonly channels = new Map<string, Channel>();
   private link?: Link;
   private lock?: Lock;
   private sessions?: BrowserSessions;
@@ -131,14 +125,9 @@ export class BrowserBridge {
     this.confirmer = confirmer;
   }
 
-  /** True when at least one extension client is connected. */
+  /** Chrome is connected. */
   hasClient(): boolean {
-    return this.openLink() !== undefined || [...this.channels.values()].some((c) => c.socket.readyState === OPEN);
-  }
-
-  /** Chrome can serve this chat. */
-  connected(sessionId: string): boolean {
-    return this.openLink() !== undefined || this.channels.get(sessionId)?.socket.readyState === OPEN;
+    return this.openLink() !== undefined;
   }
 
   /** Control state of the chat holding the browser. */
@@ -146,31 +135,6 @@ export class BrowserBridge {
     if (this.lock?.sessionId !== sessionId) return undefined;
     const { site, waitingForSite } = this.lock;
     return { site, ...(waitingForSite ? { waitingForSite } : {}) };
-  }
-
-  /** Registers the side panel of a session, replacing (and failing the requests of) a previous one. */
-  attach(sessionId: string, socket: BrowserSocket): void {
-    const previous = this.channels.get(sessionId);
-    const channel: Channel = { socket, queue: [] };
-    this.channels.set(sessionId, channel);
-    if (previous) {
-      this.failAll(previous, 'cancelled', 'The browser connection was replaced by another one.');
-      previous.socket.close(BROWSER_CLOSE_REPLACED, 'Replaced');
-    }
-    const drop = () => {
-      if (this.channels.get(sessionId) !== channel) return;
-      this.channels.delete(sessionId);
-      this.failAll(channel, 'cancelled', 'The browser disconnected before answering.');
-      // A closing panel must not free a browser that is controlled over the link.
-      if (!this.openLink() && !this.hasPending(sessionId)) this.release(sessionId);
-      this.sessions?.changed(sessionId);
-    };
-    socket.on('close', drop);
-    socket.on('error', drop);
-    socket.on('message', (data, isBinary) => {
-      if (this.channels.get(sessionId) === channel) this.receive(channel, data, isBinary);
-    });
-    this.sessions?.changed(sessionId);
   }
 
   /** Opens the link. The caller has already authenticated the socket. */
@@ -206,16 +170,16 @@ export class BrowserBridge {
     const fail = (code: BrowserBridgeError['code'], message: string) =>
       Promise.reject(new BrowserBridgeError(code, message));
     if (this.sessions && !this.sessions.mayCall(sessionId)) return fail('no_grant', BROWSER_OFF_MESSAGE);
-    const channel = this.openLink() ?? this.channels.get(sessionId);
-    if (!channel || channel.socket.readyState !== OPEN) return fail('no_client', NO_BROWSER_CLIENT_MESSAGE);
+    const link = this.openLink();
+    if (!link) return fail('no_client', NO_BROWSER_CLIENT_MESSAGE);
     if (signal?.aborted) return fail('cancelled', 'Cancelled.');
     if (this.lock && this.lock.sessionId !== sessionId) return fail('busy', BROWSER_BUSY_MESSAGE);
     const acquired = !this.lock;
     this.lock ??= { sessionId, site: null };
     return new Promise((resolve, reject) => {
-      const abort = () => this.drop(channel, pending, new BrowserBridgeError('cancelled', 'Cancelled.'));
+      const abort = () => this.drop(link, pending, new BrowserBridgeError('cancelled', 'Cancelled.'));
       const timer = setTimeout(
-        () => this.drop(channel, pending, new BrowserBridgeError('timeout', 'The browser did not answer in time.')),
+        () => this.drop(link, pending, new BrowserBridgeError('timeout', 'The browser did not answer in time.')),
         this.timeoutMs,
       );
       const pending: Pending = {
@@ -232,47 +196,44 @@ export class BrowserBridge {
         },
       };
       signal?.addEventListener('abort', abort, { once: true });
-      channel.queue.push(pending);
+      link.queue.push(pending);
       if (acquired) this.sessions?.changed(sessionId);
-      this.pump(channel);
+      this.pump(link);
     });
   }
 
   /** Turn cancel or process stop: fails the requests, frees the browser, keeps the clients. */
   cancelSession(sessionId: string): void {
-    for (const channel of this.channelsOf(sessionId)) {
+    const link = this.link;
+    if (link) {
       const [mine, others] = [
-        channel.queue.filter((p) => p.sessionId === sessionId),
-        channel.queue.filter((p) => p.sessionId !== sessionId),
+        link.queue.filter((p) => p.sessionId === sessionId),
+        link.queue.filter((p) => p.sessionId !== sessionId),
       ];
-      channel.queue = others;
+      link.queue = others;
       for (const pending of mine) {
         pending.dispose();
-        if (pending.sent) this.sendCancel(channel, pending.requestId);
+        if (pending.sent) this.sendCancel(link, pending.requestId);
         pending.reject(new BrowserBridgeError('cancelled', 'Cancelled.'));
       }
-      this.pump(channel);
+      this.pump(link);
     }
     this.release(sessionId);
   }
 
   /** The grant ended: nothing of this chat stays in Chrome. */
-  revoke(sessionId: string, closeCode = 1008): void {
+  revoke(sessionId: string): void {
     this.cancelSession(sessionId);
     const link = this.openLink();
     if (link) {
       link.known.delete(sessionId);
       this.sendLink(link, { type: 'browser_release', sessionId });
     }
-    const channel = this.channels.get(sessionId);
-    if (!channel) return;
-    this.channels.delete(sessionId);
-    channel.socket.close(closeCode, closeCode === 1000 ? 'Session ended' : 'Browser tools unavailable');
   }
 
   /** Session end. */
   endSession(sessionId: string): void {
-    if (this.link?.known.has(sessionId) || this.channels.has(sessionId)) this.revoke(sessionId, 1000);
+    if (this.link?.known.has(sessionId)) this.revoke(sessionId);
     else this.cancelSession(sessionId);
   }
 
@@ -282,7 +243,6 @@ export class BrowserBridge {
   }
 
   close(): void {
-    for (const sessionId of [...this.channels.keys()]) this.endSession(sessionId);
     if (this.link) this.dropLink(this.link, 1001, 'Shutting down');
   }
 
@@ -290,12 +250,8 @@ export class BrowserBridge {
     return this.link?.socket.readyState === OPEN ? this.link : undefined;
   }
 
-  private channelsOf(sessionId: string): Channel[] {
-    return [this.link, this.channels.get(sessionId)].filter((c): c is Channel => c !== undefined);
-  }
-
   private hasPending(sessionId: string): boolean {
-    return this.channelsOf(sessionId).some((c) => c.queue.some((p) => p.sessionId === sessionId));
+    return this.link?.queue.some((p) => p.sessionId === sessionId) ?? false;
   }
 
   private release(sessionId: string): void {
@@ -330,56 +286,51 @@ export class BrowserBridge {
     this.sessions?.changed();
   }
 
-  private send(channel: Channel, frame: BrowserServerFrame | BrowserLinkServerFrame): boolean {
-    if (channel.socket.readyState !== OPEN) return false;
+  private sendLink(link: Link, frame: BrowserLinkServerFrame): boolean {
+    if (link.socket.readyState !== OPEN) return false;
     try {
-      channel.socket.send(JSON.stringify(frame));
+      link.socket.send(JSON.stringify(frame));
       return true;
     } catch {
       return false;
     }
   }
 
-  private sendLink(link: Link, frame: BrowserLinkServerFrame): void {
-    this.send(link, frame);
+  private sendCancel(link: Link, requestId: string): void {
+    this.sendLink(link, { type: 'browser_cancel', requestId });
   }
 
-  private sendCancel(channel: Channel, requestId: string): void {
-    this.send(channel, { type: 'browser_cancel', requestId });
-  }
-
-  private pump(channel: Channel): void {
-    const head = channel.queue[0];
+  private pump(link: Link): void {
+    const head = link.queue[0];
     if (!head || head.sent) return;
     if (this.sessions && !this.sessions.mayCall(head.sessionId)) {
-      this.drop(channel, head, new BrowserBridgeError('no_grant', BROWSER_OFF_MESSAGE));
+      this.drop(link, head, new BrowserBridgeError('no_grant', BROWSER_OFF_MESSAGE));
       return;
     }
     head.sent = true;
-    const link = channel === this.link ? this.link : undefined;
-    link?.known.add(head.sessionId);
-    const frame = { type: 'browser_request' as const, requestId: head.requestId, request: head.action };
-    if (!this.send(channel, link ? { ...frame, sessionId: head.sessionId } : frame)) {
-      this.failAll(channel, 'cancelled', 'The browser disconnected before answering.');
+    link.known.add(head.sessionId);
+    const { requestId, sessionId, action: request } = head;
+    if (!this.sendLink(link, { type: 'browser_request', requestId, sessionId, request })) {
+      this.failAll(link, 'cancelled', 'The browser disconnected before answering.');
       return;
     }
     this.sessions?.forwarded(head.sessionId);
   }
 
   /** Removes one request (cancel or timeout). */
-  private drop(channel: Channel, pending: Pending, error: BrowserBridgeError): void {
-    const index = channel.queue.indexOf(pending);
+  private drop(link: Link, pending: Pending, error: BrowserBridgeError): void {
+    const index = link.queue.indexOf(pending);
     if (index < 0) return;
-    channel.queue.splice(index, 1);
+    link.queue.splice(index, 1);
     pending.dispose();
-    if (pending.sent) this.sendCancel(channel, pending.requestId);
+    if (pending.sent) this.sendCancel(link, pending.requestId);
     pending.reject(error);
-    this.pump(channel);
+    this.pump(link);
     this.settled(pending.sessionId, pending.sent);
   }
 
-  private failAll(channel: Channel, code: BrowserErrorCode, message: string): void {
-    const failed = channel.queue.splice(0);
+  private failAll(link: Link, code: BrowserErrorCode, message: string): void {
+    const failed = link.queue.splice(0);
     for (const pending of failed) {
       pending.dispose();
       pending.reject(new BrowserBridgeError(code, message));
@@ -387,10 +338,10 @@ export class BrowserBridge {
     for (const sessionId of new Set(failed.map((p) => p.sessionId))) this.settled(sessionId);
   }
 
-  private receive(channel: Channel, data: Buffer, isBinary: boolean): void {
-    const head = channel.queue[0]?.sent ? channel.queue[0] : undefined;
+  private receive(link: Link, data: Buffer, isBinary: boolean): void {
+    const head = link.queue[0]?.sent ? link.queue[0] : undefined;
     const invalid = (pending: Pending) =>
-      this.settle(channel, pending, { ok: false, code: 'page_error', message: 'The browser sent an invalid response.' });
+      this.settle(link, pending, { ok: false, code: 'page_error', message: 'The browser sent an invalid response.' });
     // An oversized or binary frame is not parsed, so it can only belong to the request in flight.
     if (isBinary || data.length > BROWSER_MAX_FRAME_BYTES) {
       if (head) invalid(head);
@@ -406,11 +357,11 @@ export class BrowserBridge {
     if (frame.type === 'browser_result') {
       if (!head || frame.requestId !== head.requestId) return;
       const result = parseResult(frame);
-      if (result) this.settle(channel, head, result);
+      if (result) this.settle(link, head, result);
       else invalid(head);
       return;
     }
-    if (channel === this.link) this.receiveLink(this.link, head, frame);
+    this.receiveLink(link, head, frame);
   }
 
   private receiveLink(link: Link, head: Pending | undefined, frame: Record<string, unknown>): void {
@@ -489,12 +440,12 @@ export class BrowserBridge {
       });
   }
 
-  private settle(channel: Channel, pending: Pending, result: ParsedResult): void {
-    channel.queue.shift();
+  private settle(link: Link, pending: Pending, result: ParsedResult): void {
+    link.queue.shift();
     pending.dispose();
     if (result.ok) pending.resolve(result.page);
     else pending.reject(new BrowserBridgeError(result.code, result.message));
-    this.pump(channel);
+    this.pump(link);
     this.settled(pending.sessionId);
   }
 }

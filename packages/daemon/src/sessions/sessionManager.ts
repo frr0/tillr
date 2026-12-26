@@ -282,7 +282,6 @@ export class SessionManager {
   private readonly chromeStore?: Pick<ChromeChatStore, 'has' | 'set'>;
   private readonly browserStore?: SessionManagerOptions['browserStore'];
   private browser?: BrowserBridge;
-  private readonly browserRevokedHooks = new Set<(sessionId: string) => void>();
   private readonly turnStore?: Pick<TurnStore, 'list' | 'update'>;
   private readonly harnessLog?: Pick<HarnessEventLog, 'append' | 'read' | 'fork' | 'flush'> & Partial<Pick<HarnessEventLog, 'setHead' | 'resolveHeadInfo'>>;
   private readonly checkpoints: CheckpointStore;
@@ -806,10 +805,6 @@ export class SessionManager {
     });
   }
 
-  onBrowserRevoked(hook: (sessionId: string) => void): void {
-    this.browserRevokedHooks.add(hook);
-  }
-
   getBrowserStatus(sessionId: string): SessionBrowserStatus {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
@@ -830,7 +825,7 @@ export class SessionManager {
     const state = { enabled, used: Boolean(session.browserUsed) };
     if (!enabled) {
       session.browserTools = false;
-      this.revokeBrowser(session.sessionId);
+      this.browser?.revoke(session.sessionId);
       this.retireIfStale(session);
       this.announceBrowser(session);
     }
@@ -851,13 +846,8 @@ export class SessionManager {
     return this.browserStatusOf(session);
   }
 
-  private revokeBrowser(sessionId: string, closeCode?: number): void {
-    this.browser?.revoke(sessionId, closeCode);
-    for (const hook of this.browserRevokedHooks) hook(sessionId);
-  }
-
   private removeBrowser(session: ManagedSession): void {
-    if (session.browserTools) this.revokeBrowser(session.sessionId, 1000);
+    if (session.browserTools) this.browser?.revoke(session.sessionId);
     else this.browser?.endSession(session.sessionId);
   }
 
@@ -868,7 +858,7 @@ export class SessionManager {
       available,
       ...(available ? {} : { unavailableReason: BROWSER_UNAVAILABLE_REASON }),
       enabled: Boolean(session.browserTools),
-      connected: this.browser?.connected(session.sessionId) ?? false,
+      connected: this.browser?.hasClient() ?? false,
       ...(control ? { active: { site: control.site } } : {}),
       ...(control?.waitingForSite ? { waitingForSite: control.waitingForSite } : {}),
       approvalsRequired: isRestricted(session),

@@ -179,8 +179,13 @@ describe('engine switches', () => {
     const bridge = new BrowserBridge();
     expect(bridge.hasClient()).toBe(false);
     const socket = Object.assign(new EventEmitter(), { readyState: 1, send() {}, close() {} });
-    bridge.attach('s', socket);
+    bridge.bind({
+      granted: () => true, mayCall: () => true, grantedSessions: () => [], running: () => false,
+      forwarded() {}, changed() {}, stop() {},
+    });
+    bridge.attachLink(socket, 'chrome-0001', false);
     expect(bridge.hasClient()).toBe(true);
+    bridge.close();
   });
 });
 

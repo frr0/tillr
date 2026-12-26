@@ -29,6 +29,7 @@ const tillrMcp = { sessionId: 's', url: 'http://127.0.0.1:1/mcp', token: 't', br
 class FakeSocket extends EventEmitter {
   readyState = 1;
   sent: Array<{ type: string; requestId: string }> = [];
+  requests() { return this.sent.filter((f) => f.type === 'browser_request'); }
   closed: number | undefined;
   send(data: string) { this.sent.push(JSON.parse(data)); }
   close(code?: number) { this.closed = code; this.readyState = 3; }
@@ -38,11 +39,18 @@ class FakeSocket extends EventEmitter {
 }
 
 describe('BrowserBridge', () => {
+  const connect = (bridge: BrowserBridge) => {
+    const socket = new FakeSocket();
+    bridge.attachLink(socket, 'chrome-0001', false);
+    return socket;
+  };
   const setup = (timeoutMs?: number) => {
     const bridge = new BrowserBridge(timeoutMs);
-    const socket = new FakeSocket();
-    bridge.attach('s', socket);
-    return { bridge, socket };
+    bridge.bind({
+      granted: () => true, mayCall: () => true, grantedSessions: () => ['s'], running: () => false,
+      forwarded() {}, changed() {}, stop() {},
+    });
+    return { bridge, socket: connect(bridge) };
   };
 
   it('fails at once without a client', async () => {
@@ -53,11 +61,11 @@ describe('BrowserBridge', () => {
     const { bridge, socket } = setup();
     const first = bridge.request('s', { action: 'read' });
     const second = bridge.request('s', { action: 'back' });
-    expect(socket.sent).toHaveLength(1);
+    expect(socket.requests()).toHaveLength(1);
     socket.reply({ ok: true, page }, 'other');
     socket.reply({ ok: true, page });
     await expect(first).resolves.toEqual(page);
-    expect(socket.sent).toHaveLength(2);
+    expect(socket.requests()).toHaveLength(2);
     socket.reply({ ok: false, code: 'denied', message: 'no' });
     await expect(second).rejects.toMatchObject({ code: 'denied' });
   });
@@ -101,24 +109,26 @@ describe('BrowserBridge', () => {
     expect(socket.sent.filter((f) => f.type === 'browser_cancel')).toHaveLength(3);
   });
 
-  it('rejects on disconnect, replacement and session end, without replaying', async () => {
+  it('rejects on disconnect, replacement, session end and shutdown, without replaying', async () => {
     const { bridge, socket } = setup();
     const replaced = bridge.request('s', { action: 'back' });
-    const second = new FakeSocket();
-    bridge.attach('s', second);
-    await expect(replaced).rejects.toThrow(/replaced/);
+    const second = connect(bridge);
+    await expect(replaced).rejects.toThrow(/disconnected/);
     expect(socket.closed).toBe(4000);
-    expect(second.sent).toHaveLength(0);
+    expect(second.requests()).toHaveLength(0);
     const lost = bridge.request('s', { action: 'back' });
     second.emit('close');
     await expect(lost).rejects.toThrow(/disconnected/);
-    const third = new FakeSocket();
-    bridge.attach('s', third);
-    expect(third.sent).toHaveLength(0);
+    const third = connect(bridge);
+    expect(third.requests()).toHaveLength(0);
     const ended = bridge.request('s', { action: 'back' });
     bridge.endSession('s');
     await expect(ended).rejects.toMatchObject({ code: 'cancelled' });
-    expect(third.closed).toBe(1000);
+    expect(third.sent.at(-1)).toEqual({ type: 'browser_release', sessionId: 's' });
+    const closing = bridge.request('s', { action: 'back' });
+    bridge.close();
+    await expect(closing).rejects.toMatchObject({ code: 'cancelled' });
+    expect(third.closed).toBe(1001);
   });
 });
 
@@ -317,27 +327,26 @@ describe('browser stream and session flag', () => {
       ws.on('error', () => resolve(0));
     });
 
-  it('validates the flag and binds single-use tickets to browser sessions', async () => {
+  it('validates the flag and serves a browser session over a single-use link ticket', async () => {
     const create = { agent: 'claude', cwd: dir };
     expect((await post('/api/sessions', { ...create, browserTools: 'yes' })).statusCode).toBe(400);
     expect((await post('/api/sessions', { ...create, browserTools: true })).statusCode).toBe(400);
     const plain = (await post('/api/sessions', create)).json().sessionId;
     expect((await post('/api/auth/ticket', { purpose: 'browser', sessionId: plain })).statusCode).toBe(400);
     const id = (await post('/api/sessions', { ...create, browserTools: true, requireApprovals: true })).json().sessionId;
-    const { ticket } = (await post('/api/auth/ticket', { purpose: 'browser', sessionId: id })).json();
-    const url = `${base}/api/browser/stream?ticket=${ticket}`;
+    const { ticket } = (await post('/api/auth/ticket', { purpose: 'browser' })).json();
+    const url = `${base}/api/browser/stream?ticket=${ticket}&clientId=chrome-0001`;
     expect(await open(url, { origin: 'https://evil.example' })).toBe(403);
     const ws = await open(url);
     expect(ws).toBeInstanceOf(WebSocket);
     expect(await open(url)).toBe(401);
-    await vi.waitFor(async () => {
-      const pending = bridge.request(id, { action: 'back' });
-      (ws as WebSocket).once('message', (raw) => {
-        const { requestId } = JSON.parse(raw.toString());
-        (ws as WebSocket).send(JSON.stringify({ type: 'browser_result', requestId, ok: true, page }));
-      });
-      await expect(pending).resolves.toEqual(page);
+    (ws as WebSocket).on('message', (raw) => {
+      const { type, requestId } = JSON.parse(raw.toString());
+      if (type !== 'browser_request') return;
+      (ws as WebSocket).send(JSON.stringify({ type: 'browser_result', requestId, ok: true, page }));
     });
+    await vi.waitFor(() => expect(bridge.hasClient()).toBe(true));
+    await expect(bridge.request(id, { action: 'back' })).resolves.toEqual(page);
     (ws as WebSocket).close();
   });
 

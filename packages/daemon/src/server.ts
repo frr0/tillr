@@ -228,11 +228,10 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   });
   const handoffManager = deps.handoffManager ?? new HandoffManager({ manager: sessionManager, getConfig: () => config });
   const ticketStore = new TicketStore();
-  /** Ticket of each authenticated browser stream request: a session, or none for the link. */
-  const browserStreams = new WeakMap<object, { sessionId?: string }>();
+  /** Browser stream requests authenticated by a ticket. */
+  const browserStreams = new WeakSet<object>();
   if (deps.browserBridge) {
     sessionManager.attachBrowser(deps.browserBridge);
-    sessionManager.onBrowserRevoked((sessionId) => ticketStore.revoke('browser', sessionId));
   }
   app.addHook('onClose', async () => {
     supervisor.dispose();
@@ -315,13 +314,10 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
     const pathname = new URL(request.url, 'http://localhost').pathname;
     const query = request.query as Record<string, unknown>;
-    // The ticket names the session (or the link), so it is consumed even next to a bearer token.
-    if (pathname === '/api/browser/stream') {
-      const ticket = ticketStore.consumeBrowser(query?.ticket);
-      if (ticket) {
-        browserStreams.set(request.raw, ticket);
-        return;
-      }
+    // Only a ticket opens the link, so it is consumed even next to a bearer token.
+    if (pathname === '/api/browser/stream' && ticketStore.consume(query?.ticket, 'browser')) {
+      browserStreams.add(request.raw);
+      return;
     }
 
     if (verifyBearerToken(config.authToken, request.headers.authorization)) {
@@ -377,13 +373,9 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       }
       return reply.code(201).send(ticketStore.issue('terminal', body.sessionId.trim()));
     }
-    if (body.purpose === 'browser') {
-      // Without a session the ticket opens the browser link.
-      if (body.sessionId === undefined) return reply.code(201).send(ticketStore.issue('browser'));
-      if (typeof body.sessionId !== 'string' || !sessionManager.hasBrowserTools(body.sessionId.trim())) {
-        return reply.code(400).send({ error: 'A session with browser tools is required for browser tickets' });
-      }
-      return reply.code(201).send(ticketStore.issue('browser', body.sessionId.trim()));
+    // A browser ticket opens the browser link: it never names a session.
+    if (body.purpose === 'browser' && body.sessionId !== undefined) {
+      return reply.code(400).send({ error: 'Browser tickets take no sessionId' });
     }
     if (body.purpose === 'stream') {
       if (typeof body.sessionId !== 'string' || !body.sessionId.trim()) {
@@ -1988,19 +1980,12 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     });
 
     wsApp.get('/api/browser/stream', { websocket: true }, (socket, request) => {
-      const ticket = browserStreams.get(request.raw);
-      if (ticket && !ticket.sessionId && deps.browserBridge) {
-        const query = request.query as { clientId?: unknown; takeover?: unknown };
-        deps.browserBridge.attachLink(socket, query.clientId, query.takeover === '1');
-        return;
-      }
-      const sessionId = ticket?.sessionId;
-      if (!sessionId || !deps.browserBridge || !sessionManager.hasBrowserTools(sessionId)) {
+      if (!browserStreams.has(request.raw) || !deps.browserBridge) {
         socket.close(1008, 'Browser tools unavailable');
         return;
       }
-      deps.browserBridge.attach(sessionId, socket);
-      console.info(`[browser] ${sessionId}: client connected`);
+      const query = request.query as { clientId?: unknown; takeover?: unknown };
+      deps.browserBridge.attachLink(socket, query.clientId, query.takeover === '1');
     });
 
     wsApp.get('/api/sessions/:id/stream', { websocket: true }, (socket, request) => {
