@@ -1111,7 +1111,13 @@ fn preview_lines(
             } else {
                 body
             };
-            push(&mut l, &format!("{label}: {val_part}"), width, marker, style);
+            push(
+                &mut l,
+                &format!("{label}: {val_part}"),
+                width,
+                marker,
+                style,
+            );
             if !v.choices.is_empty() {
                 let opts = v
                     .choices
@@ -1340,10 +1346,10 @@ pub fn draw(frame: &mut Frame, s: &BrowseState, agent: AgentType, scroll: &mut u
             error,
             ..
         } => {
-            let (lines, focus_range) = preview_lines(preview, values, *var_selected, *var_editing, w);
+            let (lines, focus_range) =
+                preview_lines(preview, values, *var_selected, *var_editing, w);
             body = lines;
-            let has_editable =
-                installable(preview) && preview.variables.iter().any(|v| v.editable);
+            let has_editable = installable(preview) && preview.variables.iter().any(|v| v.editable);
             if let Some(msg) = error {
                 push(&mut footer, &clean(msg), w, "", bold(theme::RED));
             }
@@ -1544,7 +1550,11 @@ mod tests {
         )
         .unwrap();
         assert!(!installable(&p) && p.kind == BrowseKind::Mcp && !p.files[0].executable);
-        assert!(!p.variables[0].editable && p.variables[0].default.is_none() && p.variables[0].choices.is_empty());
+        assert!(
+            !p.variables[0].editable
+                && p.variables[0].default.is_none()
+                && p.variables[0].choices.is_empty()
+        );
         assert!(p.variables[1].editable && p.variables[1].required && p.variables[1].secret);
         assert_eq!(p.variables[1].default.as_deref(), Some("d"));
         assert_eq!(p.variables[1].choices, vec!["d", "e"]);
@@ -1685,7 +1695,9 @@ mod tests {
             press(&mut s, KeyCode::Enter, &mut 0),
             Effect::Open("https://example.com/a".into())
         );
-        assert!(text(&preview_lines(&blocked, &BTreeMap::new(), None, false, 70).0).contains("too big"));
+        assert!(
+            text(&preview_lines(&blocked, &BTreeMap::new(), None, false, 70).0).contains("too big")
+        );
     }
 
     #[test]
@@ -1754,7 +1766,10 @@ mod tests {
         };
         assert!(!*var_editing && error.is_none());
         let shown = text(&preview_lines(preview, values, *var_selected, *var_editing, 80).0);
-        assert!(shown.contains("FIXED_ENV = prod"), "read-only default shown");
+        assert!(
+            shown.contains("FIXED_ENV = prod"),
+            "read-only default shown"
+        );
         assert!(shown.contains("Service token"), "description shown");
         assert!(shown.contains("required") && shown.contains("secret"));
         assert!(shown.contains("*****"), "secret masked with asterisks");
@@ -1930,10 +1945,7 @@ mod tests {
             panic!("expected confirm")
         };
         assert_eq!(*var_selected, Some(1));
-        assert_eq!(
-            error.as_deref(),
-            Some("MODE must be one of: read, write")
-        );
+        assert_eq!(error.as_deref(), Some("MODE must be one of: read, write"));
     }
 
     #[test]
