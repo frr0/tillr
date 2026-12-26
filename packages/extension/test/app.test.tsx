@@ -92,6 +92,33 @@ describe('chat', () => {
     expect(screen.queryByLabelText('Address')).toBeNull();
   });
 
+  it('keeps the site card while Chrome asks and offers a retry', async () => {
+    const chrome = paired().chrome;
+    const daemon = fakeDaemon();
+    await sendFirst(daemon);
+    await waitFor(() => expect(daemon.browserSockets).toHaveLength(1));
+    const bridge = daemon.browserSockets[0];
+    bridge.onopen?.();
+    let fail!: (err: Error) => void;
+    chrome.permissions.request.mockImplementation(() => new Promise<boolean>((_, reject) => (fail = reject)));
+    const request = { type: 'browser_request', requestId: 'b1', request: { action: 'open', url: 'https://example.com/a' } };
+    act(() => bridge.onmessage?.({ data: JSON.stringify(request) }));
+    expect(await screen.findByText('Chrome will ask next: choose Allow.')).toBeTruthy();
+    const allow = screen.getByRole('button', { name: 'Allow site' }) as HTMLButtonElement;
+    fireEvent.click(allow);
+    expect(screen.getByText('Waiting for Chrome…').getAttribute('role')).toBe('status');
+    expect(allow.disabled).toBe(true);
+    expect((screen.getByText('Deny') as HTMLButtonElement).disabled).toBe(false);
+    await act(async () => fail(new Error('bad\u202egesture')));
+    expect(screen.getByRole('alert').textContent).toBe('Chrome did not grant access: bad\\u{202e}gesture');
+    expect(screen.queryByText('Waiting for Chrome…')).toBeNull();
+    const retry = screen.getByRole('button', { name: 'Try again' }) as HTMLButtonElement;
+    expect(retry.disabled).toBe(false);
+    expect(bridge.sent).toEqual([]);
+    fireEvent.click(screen.getByText('Deny'));
+    await waitFor(() => expect(JSON.parse(bridge.sent[0])).toMatchObject({ requestId: 'b1', code: 'denied' }));
+  });
+
   it('stops when another window takes the browser over, and takes it back on demand', async () => {
     paired();
     const daemon = fakeDaemon();
