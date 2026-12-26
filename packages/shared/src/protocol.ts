@@ -133,6 +133,88 @@ export interface CreateSharedSkillRequest {
   instructions: string;
 }
 
+export type BrowseKind = 'skill' | 'mcp';
+
+/** One entry of a public catalog. Every text field is untrusted third-party content. */
+export interface BrowseItem {
+  /** Opaque and stable across refreshes; pass it back to the preview call. */
+  id: string;
+  name: string;
+  summary?: string;
+  /** Section of the catalog it is listed under. */
+  category?: string;
+  /** https page to open in a browser. */
+  url: string;
+  /** `owner/repo`, when it is hosted on GitHub. */
+  repo?: string;
+  /** False: tillr cannot install it, so clients offer "Open repo" instead of "Install". */
+  installable: boolean;
+  /** A shared item with the same name already exists. */
+  installed: boolean;
+}
+
+/** `GET /api/browse/:kind?q=&offset=&limit=`; `limit` defaults to 50, at most 100. */
+export interface BrowseResponse {
+  items: BrowseItem[];
+  /** Matches before paging. */
+  total: number;
+  source: { name: string; url: string };
+  /** When the catalog was downloaded (epoch ms). */
+  fetchedAt: number;
+  /** The last refresh failed and this is the previous copy. */
+  stale?: boolean;
+}
+
+export interface BrowsePreviewFile {
+  path: string;
+  size: number;
+  executable?: boolean;
+}
+
+export interface BrowsePreviewVariable {
+  name: string;
+  description?: string;
+  required?: boolean;
+  secret?: boolean;
+}
+
+/**
+ * `POST /api/browse/:kind/preview` with `{ id }`: everything the user must see before confirming.
+ * Nothing is written to the skills folder or the config until the install call.
+ */
+export interface BrowsePreview {
+  /** Short-lived: installs exactly the content shown here. Absent when it cannot be installed. */
+  previewId?: string;
+  kind: BrowseKind;
+  name: string;
+  summary?: string;
+  source: {
+    /** https page of the exact content, pinned to `commit` when there is one. */
+    url: string;
+    repo?: string;
+    commit?: string;
+    path?: string;
+  };
+  /** Folder it is written to; absent for MCP servers. */
+  destination?: string;
+  /** Commands that would run by themselves once installed; empty when there are none. */
+  commands: string[];
+  files: BrowsePreviewFile[];
+  /** Skills: environment variables mentioned in the files. MCP: the ones the server declares. */
+  variables: BrowsePreviewVariable[];
+  /** Things worth reading before confirming. */
+  warnings: string[];
+  /** Why it cannot be installed. */
+  blocked?: string;
+}
+
+/** `POST /api/browse/:kind/install`; answers with the updated `SharedExtensionsResponse`. */
+export interface BrowseInstallRequest {
+  previewId: string;
+  /** Must be true: set only after the user has seen the preview and explicitly agreed. */
+  confirm: true;
+}
+
 export type ExtensionSource = 'tillr' | 'native' | 'plugin' | 'claude.ai';
 
 export type ExtensionKind = 'mcp' | 'plugin' | 'skill';
