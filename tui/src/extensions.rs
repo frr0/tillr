@@ -714,6 +714,17 @@ pub fn extensions_menu(d: &ExtensionsData) -> PopupItem {
     }
 }
 
+/// First item row of the Extensions list, skipping headers; 0 when there is none.
+pub fn first_row(items: &[PopupItem]) -> usize {
+    items
+        .iter()
+        .position(|i| {
+            // Headers and messages have no value; "View" is an action, not an item.
+            i.value.is_some() && !matches!(&i.kind, ItemKind::Action(id) if id == "ext:view")
+        })
+        .unwrap_or(0)
+}
+
 const ADD_MCP: &str = "Add MCP server";
 
 /// Shortcut of the Extensions list that the generic popup does not handle.

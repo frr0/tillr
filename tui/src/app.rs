@@ -519,7 +519,10 @@ pub enum AppAction {
         agent: AgentType,
         result: Result<ExtensionsCatalog, String>,
     },
-    McpConfigLoaded(Result<ManagedMcpConfig, String>),
+    McpConfigLoaded {
+        seq: u64,
+        result: Result<ManagedMcpConfig, String>,
+    },
     /// Shared extensions; `Ok(None)` when the daemon predates them.
     ExtSharedLoaded {
         seq: u64,
@@ -678,8 +681,10 @@ pub struct App {
     pub ext_shared_error: Option<String>,
     /// Latest shared request; older answers are ignored.
     ext_shared_seq: u64,
-    /// An extension switch is in flight.
-    ext_busy: bool,
+    /// Sequence of the extension switch in flight.
+    ext_write: Option<u64>,
+    /// Latest MCP config request or write; older answers are ignored.
+    ext_mcp_seq: u64,
     pub remote_access: Option<RemoteAccessStatus>,
     /// Launch parameters used to restart the local daemon after remote access is turned off.
     pub autostart: Option<crate::remote::AutostartParams>,
@@ -803,7 +808,8 @@ impl App {
             ext_shared_unsupported: false,
             ext_shared_error: None,
             ext_shared_seq: 0,
-            ext_busy: false,
+            ext_write: None,
+            ext_mcp_seq: 0,
             remote_access: None,
             autostart: None,
             remote_phase: crate::remote::Phase::Idle,
@@ -2805,11 +2811,13 @@ impl App {
     fn fetch_extensions_data(&mut self) {
         self.fetch_ext_catalog(self.ext_agent);
         self.fetch_shared_extensions();
+        self.ext_mcp_seq += 1;
+        let seq = self.ext_mcp_seq;
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         tokio::spawn(async move {
-            let res = client.get_mcp_servers().await.map_err(|e| e.to_string());
-            let _ = tx.send(AppAction::McpConfigLoaded(res));
+            let result = client.get_mcp_servers().await.map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::McpConfigLoaded { seq, result });
         });
     }
 
@@ -2854,13 +2862,12 @@ impl App {
             self.ext_catalog = None;
             self.fetch_ext_catalog(self.ext_agent);
         }
-        // Engine views start below the "Shared" header.
-        let selected = usize::from(!self.ext_all && self.ext_shared.is_some());
         self.refresh_settings_popup();
         if let Some(Modal::Popup(st)) = &mut self.modal
             && st.kind == PopupKind::Settings
         {
-            st.popup.restore(vec![settings::EXTENSIONS_INDEX], selected);
+            st.popup.restore(vec![settings::EXTENSIONS_INDEX], 0);
+            st.popup.selected = extensions::first_row(st.popup.items());
         }
     }
 
@@ -2870,15 +2877,16 @@ impl App {
         if shared.is_none() && engine.is_none() {
             return;
         }
-        if self.ext_busy {
+        if self.ext_write.is_some() {
             self.status_banner = "Wait for the previous change".to_string();
             self.refresh_settings_popup();
             return;
         }
-        self.ext_busy = true;
         // Fetches sent before this write are stale.
         self.ext_shared_seq += 1;
+        self.ext_mcp_seq += 1;
         let seq = self.ext_shared_seq;
+        self.ext_write = Some(seq);
         self.status_banner = "Updating extension...".to_string();
         let client = self.client.clone();
         let tx = self.action_tx.clone();
@@ -2948,6 +2956,7 @@ impl App {
     /// Writes the managed MCP config (add / edit / remove); the response replaces the cache.
     fn submit_mcp_config(&mut self, next: ManagedMcpConfig) -> Option<u64> {
         let id = self.begin_settings_mutation("Updating MCP servers...")?;
+        self.ext_mcp_seq += 1;
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         tokio::spawn(async move {
@@ -3622,7 +3631,10 @@ impl App {
         self.ext_shared = None;
         self.ext_shared_unsupported = false;
         self.ext_shared_error = None;
-        self.ext_busy = false;
+        self.ext_write = None;
+        // Answers to the previous daemon are stale.
+        self.ext_shared_seq += 1;
+        self.ext_mcp_seq += 1;
         self.pending_questions.clear();
         self.unread_notifications.clear();
         self.daemon_online = false;
@@ -4284,7 +4296,10 @@ impl App {
                 self.refresh_settings_popup();
             }
             AppAction::ExtWritten { seq, result } => {
-                self.ext_busy = false;
+                if self.ext_write != Some(seq) {
+                    return;
+                }
+                self.ext_write = None;
                 match result {
                     Ok(resp) => {
                         if self.status_banner == "Updating extension..." {
@@ -4299,13 +4314,21 @@ impl App {
                 self.fetch_extensions_data();
                 self.refresh_settings_popup();
             }
-            AppAction::McpConfigLoaded(Ok(c)) => {
-                self.mcp_config = Some(c);
-                self.refresh_settings_popup();
-            }
-            AppAction::McpConfigLoaded(Err(err)) => {
-                if self.popup_kind_open(PopupKind::Settings) {
-                    self.status_banner = format!("MCP servers error: {err}");
+            AppAction::McpConfigLoaded { seq, result } => {
+                // A write in flight is followed by a refetch.
+                if seq != self.ext_mcp_seq || self.ext_write.is_some() {
+                    return;
+                }
+                match result {
+                    Ok(c) => {
+                        self.mcp_config = Some(c);
+                        self.refresh_settings_popup();
+                    }
+                    Err(err) => {
+                        if self.popup_kind_open(PopupKind::Settings) {
+                            self.status_banner = format!("MCP servers error: {err}");
+                        }
+                    }
                 }
             }
             AppAction::TurnCancelled(Ok(cancelled)) => {
@@ -10076,7 +10099,7 @@ mod tests {
         assert!(app.ext_all);
 
         app.handle_modal_key(key(KeyCode::Char(' ')));
-        assert!(app.ext_busy);
+        assert!(app.ext_write.is_some());
         let seq = app.ext_shared_seq;
         app.handle_modal_key(key(KeyCode::Char(' ')));
         assert_eq!(app.ext_shared_seq, seq, "second write was not sent");
@@ -10086,7 +10109,7 @@ mod tests {
             seq,
             result: Err("boom".into()),
         });
-        assert!(!app.ext_busy);
+        assert!(!app.ext_write.is_some());
         assert_eq!(app.status_banner, "Extensions error: boom");
         assert!(app.ext_shared_seq > seq, "data is fetched again");
     }
@@ -10113,6 +10136,92 @@ mod tests {
         assert_eq!(app.status_banner, extensions::OLD_DAEMON);
         app.handle_modal_key(key(KeyCode::Tab));
         assert!(!app.ext_all, "engine views still work");
+    }
+
+    #[tokio::test]
+    async fn late_mcp_config_cannot_restore_an_old_enabled_flag() {
+        let mut app = loaded_extensions_app();
+        let cfg = |enabled| {
+            let (_, mut srv) = extensions::parse_server_line("gh npx x").unwrap();
+            srv.enabled = enabled;
+            ManagedMcpConfig {
+                common: Some([("gh".to_string(), srv)].into()),
+                engines: None,
+            }
+        };
+        app.mcp_config = Some(cfg(Some(false)));
+        let before = app.ext_mcp_seq;
+        app.toggle_extension_item("extshared:mcp:gh", true);
+        app.mcp_config = Some(cfg(None));
+        // Sent before the write, or answered while it is in flight.
+        for seq in [before, app.ext_mcp_seq] {
+            app.handle_action(AppAction::McpConfigLoaded {
+                seq,
+                result: Ok(cfg(Some(false))),
+            });
+            assert_eq!(app.mcp_config, Some(cfg(None)));
+        }
+        let seq = app.ext_shared_seq;
+        app.handle_action(AppAction::ExtWritten {
+            seq,
+            result: Ok(None),
+        });
+        // Still older than the refetch that followed the write.
+        app.handle_action(AppAction::McpConfigLoaded {
+            seq: before,
+            result: Ok(cfg(Some(false))),
+        });
+        assert_eq!(app.mcp_config, Some(cfg(None)));
+        let seq = app.ext_mcp_seq;
+        app.handle_action(AppAction::McpConfigLoaded {
+            seq,
+            result: Ok(cfg(Some(false))),
+        });
+        assert_eq!(app.mcp_config, Some(cfg(Some(false))), "latest is applied");
+    }
+
+    #[tokio::test]
+    async fn answers_from_an_older_write_do_not_touch_a_newer_one() {
+        let mut app = loaded_extensions_app();
+        app.toggle_extension_item("extshared:skill:a", false);
+        let old = app.ext_shared_seq;
+        let cfg = crate::config::TuiConfig {
+            base_url: "http://127.0.0.1:7891".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        app.swap_client(&cfg, Default::default());
+        assert!(app.ext_write.is_none(), "not stuck after reconnect");
+        assert!(app.ext_shared_seq > old);
+
+        app.toggle_extension_item("extshared:skill:a", false);
+        let new = app.ext_write.expect("write in flight");
+        app.handle_action(AppAction::ExtWritten {
+            seq: old,
+            result: Ok(Some(shared_resp("old-daemon", true))),
+        });
+        assert_eq!(app.ext_write, Some(new));
+        assert!(app.ext_shared.is_none());
+        // Other fetches bump the sequence; the write still completes.
+        app.fetch_shared_extensions();
+        app.handle_action(AppAction::ExtWritten {
+            seq: new,
+            result: Ok(None),
+        });
+        assert!(app.ext_write.is_none());
+    }
+
+    #[tokio::test]
+    async fn engine_view_cursor_starts_on_the_first_row_not_a_header() {
+        let mut app = loaded_extensions_app();
+        app.handle_modal_key(key(KeyCode::Tab));
+        assert_eq!(popup(&app).selected, 1);
+        assert!(popup(&app).items()[1].value.is_some());
+        // Loaded but empty shared list: there is no header to skip.
+        let mut app = loaded_extensions_app();
+        app.ext_shared = Some(SharedExtensionsResponse::default());
+        app.handle_modal_key(key(KeyCode::Tab));
+        assert_eq!(popup(&app).selected, 0);
     }
 
     #[tokio::test]
