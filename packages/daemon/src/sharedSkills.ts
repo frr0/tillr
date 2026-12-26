@@ -497,7 +497,7 @@ export function createSharedSkill(body: unknown, homeDir: string = os.homedir())
 
 export function sharedSkillExists(name: string, homeDir: string = os.homedir()): boolean {
   return (
-    exists(path.join(homeDir, '.agents', 'skills', name)) ||
+    (isValidSkillName(name) && exists(path.join(homeDir, '.agents', 'skills', name))) ||
     discoverSharedSkills(homeDir).some((s) => s.name === name)
   );
 }
