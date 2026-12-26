@@ -242,6 +242,8 @@ fn keep_prompt_focused(app: &mut TillrApp, ctx: &egui::Context) {
 }
 
 fn handle_keyboard(app: &mut TillrApp, ctx: &egui::Context) {
+    crate::browse_ui::swallow_enter(app, ctx);
+
     // While the embedded terminal has focus every key belongs to the shell (Ctrl+R, Ctrl+N,
     // Esc, Ctrl+V…); only Alt+T is kept, to close the drawer.
     if app.show_terminal
@@ -7551,7 +7553,7 @@ fn draw_modal_backdrop(ctx: &egui::Context) -> bool {
     resp.clicked()
 }
 
-fn modal_frame() -> egui::Frame {
+pub(crate) fn modal_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(theme::BG_SURFACE)
         .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
@@ -9712,6 +9714,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                 app.modal = Some(Modal::Handoff(handoff));
             }
         }
+        Modal::BrowseInstall => crate::browse_ui::draw_install_modal(app, ctx, backdrop_clicked),
         Modal::Rewind(rw) => {
             let pending = app.rewind.pending.is_some();
             let agent = app
@@ -13250,7 +13253,7 @@ fn draw_collapsible_header(ui: &mut Ui, title: &str, open: bool) -> bool {
     resp.clicked()
 }
 
-fn ext_small_button(ui: &mut Ui, label: &str, primary: bool) -> egui::Response {
+pub(crate) fn ext_small_button(ui: &mut Ui, label: &str, primary: bool) -> egui::Response {
     let font = FontId::proportional(11.5);
     let color = if primary {
         theme::BG_BASE
@@ -13422,6 +13425,7 @@ fn ext_transport_control(ui: &mut Ui, http: &mut bool) {
 }
 
 enum ExtAction {
+    Browse,
     SelectAll,
     Select(AgentType),
     Toggle(crate::extensions::RowKind, String, bool),
@@ -13614,7 +13618,7 @@ fn draw_ext_skill_form(ui: &mut Ui, app: &mut TillrApp, action: &mut Option<ExtA
         });
 }
 
-fn ext_tab(ui: &mut Ui, label: &str, selected: bool) -> bool {
+pub(crate) fn ext_tab(ui: &mut Ui, label: &str, selected: bool) -> bool {
     let resp = ui.add(
         egui::Button::new(RichText::new(label).size(11.0).color(if selected {
             theme::TEXT_PRIMARY
@@ -13639,13 +13643,13 @@ fn ext_tab(ui: &mut Ui, label: &str, selected: bool) -> bool {
     resp.clicked() && !selected
 }
 
-fn ext_note(ui: &mut Ui, text: &str, color: Color32) {
+pub(crate) fn ext_note(ui: &mut Ui, text: &str, color: Color32) {
     ui.add(egui::Label::new(RichText::new(text).size(10.5).color(color)).wrap());
     ui.add_space(4.0);
 }
 
 /// Card with separated rows, shared by the sections.
-fn ext_card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+pub(crate) fn ext_card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .fill(theme::BG_SURFACE)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
@@ -13660,7 +13664,7 @@ fn ext_card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
         });
 }
 
-fn ext_separator(ui: &mut Ui) {
+pub(crate) fn ext_separator(ui: &mut Ui) {
     ui.add(egui::Separator::default().spacing(1.0));
 }
 
@@ -13715,7 +13719,7 @@ fn draw_ext_section(
     ui.add_space(10.0);
 }
 
-fn ext_badge(ui: &mut Ui, text: &str) {
+pub(crate) fn ext_badge(ui: &mut Ui, text: &str) {
     egui::Frame::new()
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
         .corner_radius(CornerRadius::same(4))
@@ -13780,19 +13784,29 @@ fn draw_ext_content(app: &mut TillrApp, ui: &mut Ui) {
     // "All", then one tab per engine.
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-        if ext_tab(ui, "All", all) {
+        let browsing = app.ext_settings.browse.open;
+        // "All" stays clickable while Browse covers it.
+        if ext_tab(ui, "All", all && !browsing) {
             action = Some(ExtAction::SelectAll);
+        }
+        if ext_tab(ui, "Browse", browsing) {
+            action = Some(ExtAction::Browse);
         }
         for a in crate::extensions::MCP_ENGINES {
             if matches!(a, AgentType::Copilot | AgentType::Kimi) && app.ext_settings.mcp.is_none() {
                 continue;
             }
-            if ext_tab(ui, a.label(), !all && a == agent) {
+            if ext_tab(ui, a.label(), !browsing && !all && a == agent) {
                 action = Some(ExtAction::Select(a));
             }
         }
     });
     ui.add_space(8.0);
+
+    if app.ext_settings.browse.open {
+        crate::browse_ui::draw_tab(app, ui);
+        return finish_ext_action(app, action);
+    }
 
     let ext = &app.ext_settings;
     if all && ext.shared_unsupported {
@@ -14009,6 +14023,7 @@ fn finish_ext_action(app: &mut TillrApp, action: Option<ExtAction>) {
     match action {
         None => {}
         Some(ExtAction::SelectAll) => app.select_ext_all(),
+        Some(ExtAction::Browse) => app.select_ext_browse(),
         Some(ExtAction::Select(a)) => app.select_ext_agent(a),
         Some(ExtAction::ToggleShared(kind, id, en)) => app.toggle_ext_shared(kind, id, en),
         Some(ExtAction::AddSkill) => app.ext_settings.skill = Some(Default::default()),

@@ -1,4 +1,6 @@
 mod approval;
+mod browse;
+mod browse_ui;
 mod browser;
 mod client;
 mod clipboard;

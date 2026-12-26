@@ -43,17 +43,21 @@ pub struct ExtSettings {
     pub shared_seq: u64,
     pub skill: Option<SkillDraft>,
     pub skill_saving: bool,
+    pub browse: crate::browse::BrowseState,
 }
 
 impl ExtSettings {
     /// Managed-MCP edits need the server config loaded and no save in flight.
     pub fn can_edit_mcp(&self) -> bool {
-        self.mcp.is_some() && !self.saving && self.toggling.is_none()
+        self.mcp.is_some()
+            && !self.saving
+            && self.toggling.is_none()
+            && self.browse.installing.is_none()
     }
 
     /// A shared write is in flight; its answer carries the fresh list.
     pub fn shared_busy(&self) -> bool {
-        self.toggling.is_some() || self.skill_saving
+        self.toggling.is_some() || self.skill_saving || self.browse.installing.is_some()
     }
 
     /// Stores a fresh shared list and mirrors its switches into the cached MCP config, so a
@@ -91,6 +95,7 @@ impl Default for ExtSettings {
             shared_seq: 0,
             skill: None,
             skill_saving: false,
+            browse: Default::default(),
         }
     }
 }

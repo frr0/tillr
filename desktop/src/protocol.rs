@@ -272,6 +272,142 @@ pub struct SharedExtensionsResponse {
     pub browser: BrowserExtensionStatus,
 }
 
+/// Public catalogs that can be browsed (`/api/browse/:kind`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BrowseKind {
+    #[default]
+    Skill,
+    Mcp,
+}
+
+impl BrowseKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Skill => "skill",
+            Self::Mcp => "mcp",
+        }
+    }
+}
+
+/// One catalog entry. Every text field is untrusted third-party content.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct BrowseItem {
+    /// Opaque: passed back unchanged to the preview call.
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub installable: bool,
+    #[serde(default)]
+    pub installed: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct BrowseSource {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct BrowseResponse {
+    #[serde(default)]
+    pub items: Vec<BrowseItem>,
+    /// Matches before paging.
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub source: Option<BrowseSource>,
+    #[serde(default)]
+    pub stale: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct BrowsePreviewFile {
+    pub path: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub executable: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct BrowsePreviewVariable {
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub secret: bool,
+    #[serde(default)]
+    pub editable: bool,
+    #[serde(default)]
+    pub default: Option<String>,
+    #[serde(default)]
+    pub choices: Vec<String>,
+}
+
+/// Request body for `POST /api/browse/:kind/install`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowseInstallRequest {
+    pub preview_id: String,
+    pub confirm: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub values: Option<BTreeMap<String, String>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct BrowsePreviewSource {
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+/// Everything the user must see before confirming an install.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowsePreview {
+    /// Absent when it cannot be installed.
+    #[serde(default)]
+    pub preview_id: Option<String>,
+    #[serde(default)]
+    pub kind: BrowseKind,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub source: BrowsePreviewSource,
+    #[serde(default)]
+    pub destination: Option<String>,
+    #[serde(default)]
+    pub commands: Vec<String>,
+    #[serde(default)]
+    pub files: Vec<BrowsePreviewFile>,
+    #[serde(default)]
+    pub variables: Vec<BrowsePreviewVariable>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub blocked: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToggleSharedExtensionRequest {
     pub kind: String,

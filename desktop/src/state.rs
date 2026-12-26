@@ -783,10 +783,13 @@ pub enum Modal {
     SideDiff(crate::side_agent::SideDiffModal),
     QuotaDetail,
     Help,
+    /// Confirmation of a catalog install; its data lives in `ext_settings.browse`.
+    BrowseInstall,
 }
 
 #[derive(Debug)]
 pub enum AppAction {
+    Browse(crate::browse::BrowseAction),
     HealthLoaded(Result<HealthResponse, String>),
     ProjectsLoaded(Result<Vec<ProjectInfo>, String>),
     ConversationsLoaded(Result<Vec<ConversationSummary>, String>),
@@ -1325,7 +1328,7 @@ impl TillrApp {
         }
     }
 
-    fn send_action(
+    pub(crate) fn send_action(
         tx: &mpsc::UnboundedSender<AppAction>,
         repaint: &Option<egui::Context>,
         action: AppAction,
@@ -1784,12 +1787,14 @@ impl TillrApp {
     }
 
     pub fn close_right_sidebar(&mut self) {
+        self.leave_browse();
         self.show_right_sidebar = false;
         self.settings_section = None;
         self.close_settings_subscription();
     }
 
     pub fn open_settings_section(&mut self, section: SettingsSection) {
+        self.leave_browse();
         self.settings_section = Some(section);
         self.close_settings_subscription();
         match section {
@@ -1821,6 +1826,7 @@ impl TillrApp {
     }
 
     pub fn close_settings_section(&mut self) {
+        self.leave_browse();
         self.settings_section = None;
         self.close_settings_subscription();
     }
@@ -2992,6 +2998,7 @@ impl TillrApp {
 
     /// An open form belongs to the tab it was opened from.
     fn close_ext_forms(&mut self) {
+        self.leave_browse();
         self.ext_settings.draft = None;
         self.ext_settings.skill = None;
     }
@@ -5003,6 +5010,7 @@ impl TillrApp {
                     }
                 }
             }
+            AppAction::Browse(action) => self.handle_browse(action),
             AppAction::ExtSharedLoaded { seq, result } => {
                 if seq != self.ext_settings.shared_seq {
                     return;
