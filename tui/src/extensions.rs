@@ -534,13 +534,21 @@ fn wrap(text: &str) -> Vec<String> {
 }
 
 /// A plain toggle, or a submenu when the row also has actions or reasons to show.
-fn popup_row(row: &ExtRow, cfg: Option<&ManagedMcpConfig>) -> PopupItem {
+/// Width of the name column: fits the longest name of the view, within limits.
+fn name_width<'a>(rows: impl Iterator<Item = &'a ExtRow>) -> usize {
+    rows.map(|r| r.name.chars().count())
+        .max()
+        .unwrap_or(0)
+        .clamp(16, 32)
+}
+
+fn popup_row(row: &ExtRow, cfg: Option<&ManagedMcpConfig>, name_w: usize) -> PopupItem {
     let mark = match (row.switch, row.enabled) {
         (Switch::None, _) => "-",
         (_, true) => "●",
         (_, false) => "○",
     };
-    let label = format!("{mark} {:<16} {}", row.name, type_label(row.kind));
+    let label = format!("{mark} {:<name_w$} {}", row.name, type_label(row.kind));
     let toggle_id = match row.switch {
         Switch::None => None,
         Switch::Engine => Some(format!("ext:{}:{}", row.kind, row.id)),
@@ -646,7 +654,8 @@ pub fn extensions_menu(d: &ExtensionsData) -> PopupItem {
             Some(s) => {
                 let rows = all_rows(s, d.config);
                 count = rows.len();
-                items.extend(rows.iter().map(|r| popup_row(r, d.config)));
+                let name_w = name_width(rows.iter());
+                items.extend(rows.iter().map(|r| popup_row(r, d.config, name_w)));
                 if rows.is_empty() {
                     items.push(message("No shared extensions"));
                 }
@@ -661,13 +670,14 @@ pub fn extensions_menu(d: &ExtensionsData) -> PopupItem {
         let catalog = d.catalog.filter(|c| c.agent == d.agent);
         let (common, only) = engine_rows(catalog, d.config, shared, d.agent);
         count = common.len() + only.len();
+        let name_w = name_width(common.iter().chain(&only));
         for (title, rows) in [
             ("Shared".to_string(), common),
             (format!("{} only", engine_title(d.agent)), only),
         ] {
             if !rows.is_empty() {
                 items.push(message(&title));
-                items.extend(rows.iter().map(|r| popup_row(r, d.config)));
+                items.extend(rows.iter().map(|r| popup_row(r, d.config, name_w)));
             }
         }
         if catalog.is_none() {
@@ -976,6 +986,17 @@ mod tests {
             matches!(&kids[0].kind, ItemKind::Toggle { id, .. } if id == "extshared:skill:team-lead")
         );
         assert_eq!(kids[1].label, "codex: codex cannot");
+    }
+
+    #[test]
+    fn kind_column_lines_up_with_long_names() {
+        let s = shared(vec![
+            shared_item("mcp", "context7", true, &[]),
+            shared_item("skill", "verification-before-completion", true, &[]),
+        ]);
+        let menu = extensions_menu(&data(true, None, None, Some(&s)));
+        let rows = children(&menu);
+        assert_eq!(rows[0].label.find("MCP"), rows[1].label.find("Skill"));
     }
 
     #[test]
