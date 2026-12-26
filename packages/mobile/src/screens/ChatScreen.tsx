@@ -11,6 +11,7 @@ import type {
   ResolveMcpRequestBody,
   SequencedEvent,
   SessionSupervisorSettings,
+  SideAgentInfo,
   SubagentInfo,
   TurnInterruption,
 } from '@tillr/shared';
@@ -67,12 +68,22 @@ import {
 } from '../components/VerificationCard';
 
 import {
+  BUTTON,
   DelegationCard,
   applyDelegationEvent,
   isDelegateToolCovered,
   markDelegationDiscarded,
   type DelegationEntry,
 } from '../components/DelegationCard';
+
+import {
+  SideAgentCard,
+  applySideEvent,
+  failRunningSides,
+  initSideState,
+  markSideDiscarded,
+  type SideEntry,
+} from '../components/SideAgentCard';
 
 export type { LiveVerification } from '../components/VerificationCard';
 
@@ -87,6 +98,7 @@ interface ChatScreenProps {
   initialSinceSeq?: number;
   initialQueuedMessages?: QueuedMessage[];
   initialSubagents?: SubagentInfo[];
+  initialSideAgents?: SideAgentInfo[];
   /** Set when the daemon reports that the last turn of this conversation was cut off. */
   initialInterrupted?: TurnInterruption;
   conversationId?: string;
@@ -260,6 +272,7 @@ export function ChatScreen({
   initialSinceSeq = 0,
   initialQueuedMessages = [],
   initialSubagents,
+  initialSideAgents,
   initialInterrupted,
   conversationId,
   onSessionLost,
@@ -308,6 +321,15 @@ export function ChatScreen({
   const [approvalSummaries, setApprovalSummaries] = useState<ApprovalSummary[]>([]);
   const [verifications, setVerifications] = useState<VerificationEntry[]>([]);
   const [delegations, setDelegations] = useState<DelegationEntry[]>([]);
+  const [sides, setSides] = useState(() => initSideState(initialSideAgents, initialMessages));
+  const [sideNotice, setSideNotice] = useState<string | null>(null);
+  const [restoreDraft, setRestoreDraft] = useState<(ComposerDraft & { seq: number }) | null>(null);
+  const queuedSendingRef = useRef(new Set<string>());
+  useEffect(() => {
+    if (!sideNotice) return;
+    const timer = setTimeout(() => setSideNotice(null), 6000);
+    return () => clearTimeout(timer);
+  }, [sideNotice]);
   /** Latest supervisor state; the settings-bar chip reads this. */
   const liveVerification = deriveLiveVerification(verifications);
   const pendingApprovalsRef = useRef(new Map<string, ApprovalRequest>());
@@ -429,6 +451,7 @@ export function ChatScreen({
         setApprovalSummaries((previous) => previous.filter((summary) => summary.afterMessageCount <= truncatedLength));
         setVerifications((previous) => previous.filter((entry) => entry.afterMessageCount <= truncatedLength));
         setDelegations((previous) => previous.filter((entry) => entry.afterMessageCount <= truncatedLength));
+        setSides((previous) => ({ ...previous, entries: previous.entries.filter((entry) => entry.afterMessageCount <= truncatedLength) }));
       }
       setDraftInsert((previous) => ({ text: prompt ?? message.text, seq: (previous?.seq ?? 0) + 1 }));
     }
@@ -532,6 +555,7 @@ export function ChatScreen({
       },
       onSessionLost: () => {
         setSubagents([]);
+        setSides(failRunningSides);
         pendingApprovalsRef.current.clear();
         setPendingApprovals([]);
         pendingQuestionsRef.current.clear();
@@ -621,6 +645,11 @@ export function ChatScreen({
         if (ev.type === 'delegation_started' || ev.type === 'delegation_progress' || ev.type === 'delegation_finished') {
           const afterMessageCount = messagesRef.current.length;
           setDelegations((previous) => applyDelegationEvent(previous, ev, seqEv.seq, afterMessageCount));
+          return;
+        }
+        if (ev.type === 'side_started' || ev.type === 'side_progress' || ev.type === 'side_finished') {
+          const afterMessageCount = messagesRef.current.length;
+          setSides((previous) => applySideEvent(previous, ev, afterMessageCount));
           return;
         }
         if (ev.type === 'rewound') {
@@ -919,7 +948,7 @@ export function ChatScreen({
     if (autoScrollRef.current && listRef.current) {
       listRef.current.scrollTop = listRef.current.scrollHeight;
     }
-  }, [messages, running, approvalSummaries, verifications, delegations]);
+  }, [messages, running, approvalSummaries, verifications, delegations, sides]);
 
   const handleScroll = () => {
     const el = listRef.current;
@@ -1180,22 +1209,85 @@ export function ChatScreen({
     }
   };
 
-  const handleInterruptSend = async (text?: string, images?: ImageAttachment[]) => {
-    const hasDraft = Boolean((text && text.trim().length > 0) || (images && images.length > 0));
-    if (!hasDraft && queuedRef.current.length === 0) return;
+  const applyQueue = (queue: QueuedComposerMessage[]) => {
+    queuedRef.current = queue;
+    setQueuedMessages(queue);
+  };
+
+  /** Resolves false when nothing was sent, so the caller can restore the draft. */
+  const handleInterruptSend = async (text: string, images?: ImageAttachment[]): Promise<boolean> => {
     setErrorBanner(null);
     try {
-      const res = await client.interruptAndSend(
-        sessionId,
-        hasDraft ? (text ?? '').trim() : undefined,
-        hasDraft ? images : undefined,
-      );
-      queuedRef.current = res.queue;
-      setQueuedMessages(res.queue);
+      const res = await client.interruptAndSend(sessionId, text, images);
+      applyQueue(res.queue);
+      return true;
     } catch (err) {
       setErrorBanner((err as Error).message || 'Failed to interrupt turn');
+      return false;
     }
   };
+
+  const handleSendSide = async (text: string, images?: ImageAttachment[]): Promise<boolean> => {
+    setErrorBanner(null);
+    setSideNotice(null);
+    try {
+      const res = await client.sendSide(sessionId, text, images);
+      applyQueue(res.queue);
+      if (res.outcome === 'queued') {
+        setSideNotice(res.reason ? `Added to the queue: ${res.reason}` : 'Added to the queue.');
+        return true;
+      }
+      autoScrollRef.current = true;
+      if (res.side) {
+        const side = res.side;
+        const afterMessageCount = messagesRef.current.length;
+        setSides((previous) => applySideEvent(previous, { type: 'side_started', side }, afterMessageCount));
+      } else {
+        setInterrupted(null);
+      }
+      return true;
+    } catch (err) {
+      const { status, message } = err as Error & { status?: number };
+      // A daemon without the route answers 404 too, but not with a "Session not found".
+      setErrorBanner(status === 404 && !/session/i.test(message)
+        ? 'This daemon does not support Send now yet. Update the tillr daemon, or use Queue or Stop & send.'
+        : message || 'Failed to send message');
+      return false;
+    }
+  };
+
+  /** Takes an item off the queue before sending it elsewhere, so it can only run once. */
+  const sendQueued = async (
+    id: string,
+    send: (text: string, images?: ImageAttachment[]) => Promise<boolean>,
+  ) => {
+    const item = queuedRef.current.find((m) => m.id === id);
+    if (!item || id.startsWith('pending-') || queuedSendingRef.current.has(id)) return;
+    queuedSendingRef.current.add(id);
+    const previous = queuedRef.current;
+    applyQueue(previous.filter((m) => m.id !== id));
+    try {
+      let res;
+      try {
+        res = await client.removeQueuedMessage(sessionId, id);
+      } catch (err) {
+        applyQueue(previous);
+        setErrorBanner((err as Error).message || 'Failed to remove queued message');
+        return;
+      }
+      applyQueue(res.queue);
+      if (!res.removed || (await send(item.text, item.images))) return;
+      try {
+        applyQueue((await client.enqueueMessage(sessionId, item.text, item.images)).queue);
+      } catch {
+        setRestoreDraft((prev) => ({ text: item.text, images: item.images ?? [], seq: (prev?.seq ?? 0) + 1 }));
+      }
+    } finally {
+      queuedSendingRef.current.delete(id);
+    }
+  };
+  const sendQueuedSide = (id: string) => void sendQueued(id, handleSendSide);
+  const stopAndSendQueued = (id: string) => void sendQueued(id, handleInterruptSend);
 
   const handleRemoveQueued = async (id: string) => {
     const prev = queuedRef.current;
@@ -1395,7 +1487,7 @@ export function ChatScreen({
         onScroll={handleScroll}
         className="flex-1 overflow-y-auto px-4 py-4 space-y-5 outline-none"
       >
-        {messages.length === 0 && approvalSummaries.length === 0 && verifications.length === 0 && delegations.length === 0 && Object.keys(rewindNotices).length === 0 && !running ? (
+        {messages.length === 0 && approvalSummaries.length === 0 && verifications.length === 0 && delegations.length === 0 && sides.entries.length === 0 && Object.keys(rewindNotices).length === 0 && !running ? (
           <div className="text-center py-16 text-zinc-500 text-sm">
             Send a prompt to start working with <span className="text-zinc-300">{agent}</span> in{' '}
             <span className="text-zinc-300">{projectName}</span>.
@@ -1411,6 +1503,9 @@ export function ChatScreen({
             {delegations
               .filter((entry) => entry.afterMessageCount === 0)
               .map((entry) => <DelegationCard key={entry.id} entry={entry} sessionId={sessionId} client={client} onDiscarded={(id) => setDelegations((previous) => markDelegationDiscarded(previous, id))} />)}
+            {sides.entries
+              .filter((entry) => entry.afterMessageCount === 0)
+              .map((entry: SideEntry) => <SideAgentCard key={entry.id} entry={entry} sessionId={sessionId} client={client} onOpenLink={handleOpenLink} onDiscarded={(id) => setSides((previous) => markSideDiscarded(previous, id))} />)}
             {messages.map((msg, index) => (
               <Fragment key={msg.id}>
                 <MessageBubble
@@ -1440,6 +1535,9 @@ export function ChatScreen({
                 {delegations
                   .filter((entry) => entry.afterMessageCount === index + 1)
                   .map((entry) => <DelegationCard key={entry.id} entry={entry} sessionId={sessionId} client={client} onDiscarded={(id) => setDelegations((previous) => markDelegationDiscarded(previous, id))} />)}
+                {sides.entries
+                  .filter((entry) => entry.afterMessageCount === index + 1)
+                  .map((entry: SideEntry) => <SideAgentCard key={entry.id} entry={entry} sessionId={sessionId} client={client} onOpenLink={handleOpenLink} onDiscarded={(id) => setSides((previous) => markSideDiscarded(previous, id))} />)}
               </Fragment>
             ))}
             {Object.entries(rewindNotices).map(([seq, notice]) => (
@@ -1461,6 +1559,9 @@ export function ChatScreen({
             {delegations
               .filter((entry) => entry.afterMessageCount > messages.length)
               .map((entry) => <DelegationCard key={entry.id} entry={entry} sessionId={sessionId} client={client} onDiscarded={(id) => setDelegations((previous) => markDelegationDiscarded(previous, id))} />)}
+            {sides.entries
+              .filter((entry) => entry.afterMessageCount > messages.length)
+              .map((entry: SideEntry) => <SideAgentCard key={entry.id} entry={entry} sessionId={sessionId} client={client} onOpenLink={handleOpenLink} onDiscarded={(id) => setSides((previous) => markSideDiscarded(previous, id))} />)}
             {showThinkingPill && (
               <div className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-full bg-[#17171a] border border-white/[0.06] text-xs text-zinc-300">
                 <Loader2 data-testid="thinking-spinner" aria-hidden="true" className="w-[13px] h-[13px] text-zinc-200 animate-spin shrink-0" />
@@ -1587,6 +1688,12 @@ export function ChatScreen({
         </div>
       )}
 
+      {sideNotice && (
+        <div role="status" className="mx-3 mb-2 rounded-2xl bg-amber-500/10 border border-amber-500/25 px-3.5 py-2 text-xs text-amber-100/90 break-words">
+          {sideNotice}
+        </div>
+      )}
+
       {pendingApprovals[0] && (
         <ApprovalCard
           key={pendingApprovals[0].requestId}
@@ -1646,6 +1753,10 @@ export function ChatScreen({
         onSlashSelect={handleSlashSelect}
         onSend={handleSend}
         onInterruptSend={handleInterruptSend}
+        onSendSide={handleSendSide}
+        onQueuedSendSide={sendQueuedSide}
+        onQueuedInterruptSend={stopAndSendQueued}
+        restoreDraft={restoreDraft}
         onRemoveQueued={handleRemoveQueued}
         onStop={handleStop}
         footer={
@@ -1679,38 +1790,48 @@ export function ChatScreen({
         open={showQueue}
         onClose={() => setShowQueue(false)}
         title="Queued messages"
-        footer={
-          queuedMessages.length > 0 ? (
-            <button
-              type="button"
-              onClick={() => {
-                setShowQueue(false);
-                void handleInterruptSend();
-              }}
-              className="w-full rounded-full bg-zinc-200/15 border border-white/[0.2] py-2 text-sm font-semibold text-zinc-200"
-            >
-              Send now
-            </button>
-          ) : undefined
-        }
       >
         {queuedMessages.length === 0 ? (
           <div className="text-sm text-zinc-500">No queued messages.</div>
         ) : (
           <div className="space-y-2">
             {queuedMessages.map((q, idx) => (
-              <div key={q.id} className="flex items-center justify-between gap-2 text-sm text-zinc-300">
-                <span className="truncate">
+              <div key={q.id} className="space-y-1 text-sm text-zinc-300">
+                <p className="truncate">
                   {idx + 1}. {q.text || `[${q.images?.length ?? 0} image(s)]`}
-                </span>
-                <button
-                  type="button"
-                  aria-label="Remove queued message"
-                  onClick={() => void handleRemoveQueued(q.id)}
-                  className="text-xs text-zinc-500 hover:text-red-400 shrink-0"
-                >
-                  Remove
-                </button>
+                </p>
+                <div className="flex flex-wrap justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={q.id.startsWith('pending-')}
+                    onClick={() => {
+                      setShowQueue(false);
+                      sendQueuedSide(q.id);
+                    }}
+                    className={BUTTON}
+                  >
+                    Send now
+                  </button>
+                  <button
+                    type="button"
+                    disabled={q.id.startsWith('pending-')}
+                    onClick={() => {
+                      setShowQueue(false);
+                      stopAndSendQueued(q.id);
+                    }}
+                    className={BUTTON}
+                  >
+                    Stop & send
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Remove queued message"
+                    onClick={() => void handleRemoveQueued(q.id)}
+                    className="px-2 text-xs text-zinc-500 hover:text-red-400"
+                  >
+                    Remove
+                  </button>
+                </div>
               </div>
             ))}
           </div>

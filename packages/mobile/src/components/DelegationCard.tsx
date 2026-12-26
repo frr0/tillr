@@ -78,7 +78,7 @@ export function formatElapsed(ms: number): string {
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
-function useNow(active: boolean): number {
+export function useNow(active: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!active) return;
@@ -105,13 +105,40 @@ export function formatDelegationLog(entries: Array<{ event: StreamEventPayload }
   return text.trim();
 }
 
-const SHELL = 'rounded-2xl border bg-[#111113] px-3.5 py-2.5 text-sm';
-const BUTTON = 'rounded-full border border-white/[0.1] px-3 py-1 text-xs text-zinc-100 hover:bg-white/[0.06] disabled:opacity-50';
+export const SHELL = 'rounded-2xl border bg-[#111113] px-3.5 py-2.5 text-sm';
+export const BUTTON = 'rounded-full border border-white/[0.1] px-3 py-1 text-xs text-zinc-100 hover:bg-white/[0.06] disabled:opacity-50';
 
 type DelegationClient = Pick<
   TillrClient,
   'cancelDelegation' | 'getDelegationLog' | 'getDelegationDiff' | 'discardDelegation'
 >;
+
+export function DiscardConfirm({ busy, onConfirm, onKeep }: { busy: boolean; onConfirm: () => void; onKeep: () => void }) {
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2">
+      <span className="text-xs text-zinc-300">Discard worktree and branch?</span>
+      <button type="button" disabled={busy} onClick={onConfirm} className={`${BUTTON} border-red-400/40 text-red-200`}>Confirm</button>
+      <button type="button" onClick={onKeep} className={BUTTON}>Keep</button>
+    </div>
+  );
+}
+
+/** Sheet with preformatted text; `null` means still loading. */
+export function TextSheet({ open, onClose, title, subtitle, label, text }: {
+  open: boolean; onClose: () => void; title: string; subtitle?: string; label: string; text: string | null;
+}) {
+  return (
+    <BottomSheet open={open} onClose={onClose} title={title} subtitle={subtitle}>
+      <pre
+        tabIndex={0}
+        aria-label={label}
+        className="max-h-[60vh] overflow-auto p-3 font-mono text-[11px] leading-snug text-zinc-300 whitespace-pre"
+      >
+        {text === null ? 'Loading…' : text.trim() ? text : '(empty)'}
+      </pre>
+    </BottomSheet>
+  );
+}
 
 interface DelegationCardProps {
   entry: DelegationEntry;
@@ -204,11 +231,7 @@ export function DelegationCard({ entry, sessionId, client, onDiscarded }: Delega
             {worktreeGone ? ' · discarded' : ''}
           </p>
           {confirmDiscard ? (
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <span className="text-xs text-zinc-300">Discard worktree and branch?</span>
-              <button type="button" disabled={busy} onClick={discard} className={`${BUTTON} border-red-400/40 text-red-200`}>Confirm</button>
-              <button type="button" onClick={() => setConfirmDiscard(false)} className={BUTTON}>Keep</button>
-            </div>
+            <DiscardConfirm busy={busy} onConfirm={discard} onKeep={() => setConfirmDiscard(false)} />
           ) : (
             <div className="mt-2 flex flex-wrap gap-2">
               <button type="button" disabled={busy || worktreeGone} onClick={() => openSheet('log')} className={BUTTON}>View log</button>
@@ -219,20 +242,14 @@ export function DelegationCard({ entry, sessionId, client, onDiscarded }: Delega
         </>
       )}
       {error && <p role="alert" className="mt-2 text-xs text-red-300">{error}</p>}
-      <BottomSheet
+      <TextSheet
         open={sheet !== null}
         onClose={() => setSheet(null)}
         title={sheet?.kind === 'diff' ? 'Delegation diff' : 'Delegation log'}
         subtitle={entry.branch}
-      >
-        <pre
-          tabIndex={0}
-          aria-label={sheet?.kind === 'diff' ? 'Diff' : 'Log'}
-          className="max-h-[60vh] overflow-auto p-3 font-mono text-[11px] leading-snug text-zinc-300 whitespace-pre"
-        >
-          {sheet?.text === null ? 'Loading…' : sheet?.text?.trim() ? sheet.text : '(empty)'}
-        </pre>
-      </BottomSheet>
+        label={sheet?.kind === 'diff' ? 'Diff' : 'Log'}
+        text={sheet?.text ?? null}
+      />
     </div>
   );
 }

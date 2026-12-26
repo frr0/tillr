@@ -314,12 +314,14 @@ describe('ChatScreen', () => {
     expect(screen.getByText(/Queued \(2\)/)).toBeInTheDocument();
     expect(screen.getByText(/from desktop/)).toBeInTheDocument();
 
-    // Tapping "Send now" calls daemon interruptAndSend
-    fireEvent.click(screen.getByRole('button', { name: /send now/i }));
+    // Interrupting is now the explicit "Stop & send" action, per queued item.
+    fireEvent.click(screen.getAllByRole('button', { name: 'More send options' })[0]);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Stop & send' }));
 
     await waitFor(() => {
-      expect(mock.interruptAndSend).toHaveBeenCalledWith('sess-1', undefined, undefined);
+      expect(mock.interruptAndSend).toHaveBeenCalledWith('sess-1', 'queued follow-up', undefined);
     });
+    expect(mock.removeQueuedMessage).toHaveBeenCalledWith('sess-1', 'q-1');
     expect(screen.queryByText(/Queued \(/)).not.toBeInTheDocument();
   });
 
