@@ -103,12 +103,11 @@ import { createDefaultQuotaFetchers, QuotaService } from './quota.js';
 import { CliLoginService } from './cliLogin.js';
 import { SystemMonitor } from './systemMonitor.js';
 import type { HarnessEventLog } from './harnessLog.js';
-import type { HarnessEvent } from '@tillr/shared';
 import { defaultWorktreesRoot, UnbornGitRepositoryError } from './checkpoints.js';
 import type { TillrMcpHost } from './tillrMcp/host.js';
 import type { DelegationManager } from './delegation/delegationManager.js';
 import type { SideAgentManager } from './delegation/sideAgentManager.js';
-import { orphanedSides, stripSideReports } from './delegation/sideContext.js';
+import { orphanedSides, stripSideReports, withSideClosureLock } from './delegation/sideContext.js';
 import type { BrowserBridge } from './browserBridge.js';
 import type { McpResolution } from './tillrMcp/requestRegistry.js';
 
@@ -1242,18 +1241,14 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   });
 
   /** Writes the missing finish events, so they get real sequence numbers. */
-  const closingSides = new Set<string>();
-  const closeOrphanedSides = async (agent: AgentType, logId: string, events: HarnessEvent[]): Promise<boolean> => {
-    if (!harnessLog?.append) return false;
-    const orphans = orphanedSides(events, (id) => closingSides.has(id) || (deps.sideAgentManager?.knows(id) ?? false));
-    for (const side of orphans) closingSides.add(side.id);
-    try {
-      for (const side of orphans) await harnessLog.append(agent, logId, side.sessionId, { type: 'side_finished', side });
-    } finally {
-      for (const side of orphans) closingSides.delete(side.id);
-    }
-    return orphans.length > 0;
-  };
+  const closeOrphanedSides = (agent: AgentType, logId: string): Promise<void> =>
+    withSideClosureLock(`${agent}:${logId}`, async () => {
+      const events = await harnessLog!.read(agent, logId, { hydrateImages: false });
+      for (const side of orphanedSides(events, knowsSide)) {
+        await harnessLog!.append!(agent, logId, side.sessionId, { type: 'side_finished', side });
+      }
+    });
+  const knowsSide = (id: string) => deps.sideAgentManager?.knows(id) ?? false;
 
   app.get('/api/conversations/:agent/:id/events', async (request, reply) => {
     const params = request.params as { agent: string; id: string };
@@ -1278,10 +1273,9 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       : params.id;
     let events = await harnessLog.read(params.agent, logId, { sinceSeq, limit });
     // A truncated page may simply not reach the finish event.
-    if (limit === undefined || events.length < limit) {
-      if (await closeOrphanedSides(params.agent, logId, events)) {
-        events = await harnessLog.read(params.agent, logId, { sinceSeq, limit });
-      }
+    if ((limit === undefined || events.length < limit) && harnessLog.append && orphanedSides(events, knowsSide).length > 0) {
+      await closeOrphanedSides(params.agent, logId);
+      events = await harnessLog.read(params.agent, logId, { sinceSeq, limit });
     }
     return { events };
   });
