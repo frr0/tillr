@@ -10,6 +10,7 @@ import { effortLabel } from '../effort';
 import { BottomSheet } from './BottomSheet';
 import { ChoiceList } from './ChoiceList';
 import { ToggleSwitch } from './ToggleSwitch';
+import type { SessionBrowser } from './useSessionBrowser';
 
 export type LaunchPreset = 'full' | 'lite' | 'custom';
 export type McpMode = 'default' | 'none' | 'custom';
@@ -73,6 +74,9 @@ export interface OptionsContentProps {
   chrome?: boolean;
   onToggleChrome?: () => void;
 
+  /** Existing chats only: Browser grant, unrelated to Claude's Chrome flag. */
+  browser?: SessionBrowser;
+
   /** Claude new chat only. */
   permissionMode?: ClaudePermissionMode;
   onSelectPermissionMode?: (mode: ClaudePermissionMode) => void;
@@ -107,6 +111,42 @@ const pillClass = (active: boolean) =>
       : 'bg-surface-card border-white/[0.08] text-zinc-300 hover:text-zinc-100'
   }`;
 
+function BrowserGrantRow({ browser }: { browser: SessionBrowser }) {
+  const { status, busy, error, setEnabled } = browser;
+  const description = !status
+    ? 'Status not available yet'
+    : !status.available
+      ? status.unavailableReason
+      : status.connected
+        ? 'Chrome connected'
+        : 'Chrome not connected';
+
+  return (
+    <div className="rounded-xl bg-[#0a0a0b] border border-white/[0.06] px-3.5 py-2.5 space-y-1.5">
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-xs font-medium text-zinc-200">Browser</p>
+          <p className="mt-0.5 text-[11px] text-zinc-500">{description}</p>
+          {status?.approvalsRequired && (
+            <p className="mt-0.5 text-[11px] text-amber-300">This chat runs with approvals.</p>
+          )}
+        </div>
+        <ToggleSwitch
+          checked={status?.enabled ?? false}
+          label="Browser"
+          disabled={busy || !status?.available}
+          onClick={() => setEnabled(!status?.enabled)}
+        />
+      </div>
+      {error && (
+        <p role="alert" className="break-words text-xs text-red-300">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function OptionsContent({
   mode,
   agent,
@@ -125,6 +165,7 @@ export function OptionsContent({
   onToggleWorktree,
   chrome = false,
   onToggleChrome,
+  browser,
   permissionMode = 'auto',
   onSelectPermissionMode,
   mcpMode,
@@ -291,6 +332,8 @@ export function OptionsContent({
           </div>
         )}
       </div>
+
+      {browser && <BrowserGrantRow browser={browser} />}
 
       {/* Single MCPs section */}
       <div className="rounded-xl bg-[#0a0a0b] border border-white/[0.06] p-3 space-y-2.5">

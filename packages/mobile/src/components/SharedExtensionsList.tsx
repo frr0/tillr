@@ -102,7 +102,7 @@ export function SharedExtensionsList({
               {data.browser.connected ? 'Connected' : 'Not connected'}
             </span>
           </div>
-          <p className="text-[11px] text-zinc-500">Its tools are available only in Chrome side panel chats.</p>
+          <p className="text-[11px] text-zinc-500">Its tools are available in chats where Browser is turned on, including Chrome side panel chats.</p>
         </li>
       </ul>
       {data.items.length === 0 && <p className="text-xs text-zinc-500">No shared extensions yet.</p>}

@@ -24,6 +24,7 @@ import {
   useProjectVerify,
   type VerifyApi,
 } from './SupervisorOptions';
+import type { SessionBrowser } from './useSessionBrowser';
 import type { LiveVerification } from './VerificationCard';
 
 const CHIP =
@@ -37,6 +38,8 @@ interface ChatSettingsBarProps {
   agent: AgentType;
   /** Project name shown as an informational chip. */
   projectName?: string;
+  /** Browser grant of the chat; applied through its own endpoint, not `updateSession`. */
+  browser?: SessionBrowser;
   initialModel?: string;
   initialChrome: boolean;
   initialEffort?: EffortLevel;
@@ -65,6 +68,7 @@ export function ChatSettingsBar({
   sessionId,
   agent,
   projectName,
+  browser,
   initialModel,
   initialChrome,
   initialEffort,
@@ -480,6 +484,7 @@ export function ChatSettingsBar({
         onToggleSafeMode={() => void save({ safeMode: !safeMode })}
         chrome={chrome}
         onToggleChrome={() => void save({ chrome: !chrome })}
+        browser={browser}
         mcpMode={mcpMode}
         selectedMcps={selectedMcps}
         onSelectMcpMode={selectMcpMode}

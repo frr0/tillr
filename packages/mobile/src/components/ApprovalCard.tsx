@@ -22,6 +22,8 @@ export function ApprovalCard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const busyRef = useRef(false);
+  // Browser confirmations name the element and site in `action`, not in the tool name.
+  const isBrowser = request.tool === 'browser_click' || request.tool === 'browser_type';
 
   const resolve = async (body: ResolveMcpRequestBody) => {
     if (busyRef.current) return;
@@ -59,7 +61,16 @@ export function ApprovalCard({
           </span>
         )}
       </div>
-      {request.details && <p className="mt-1 text-xs text-amber-100/75">{request.details}</p>}
+      {isBrowser && (
+        <p className="mt-1 text-xs font-medium text-amber-50 break-words [overflow-wrap:anywhere]">
+          {request.action}
+        </p>
+      )}
+      {request.details && (
+        <p className="mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-xs text-amber-100/75">
+          {request.details}
+        </p>
+      )}
       {request.preview && (
         <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap break-all font-mono text-xs text-amber-50">
           {request.preview}
@@ -94,7 +105,7 @@ export function ApprovalCard({
             disabled={busy}
             className="min-h-11 rounded-xl border border-white/15 bg-white/10 px-3 text-sm font-medium text-zinc-100 transition-colors hover:bg-white/15 disabled:opacity-60"
           >
-            Allow session
+            {isBrowser ? 'Allow on this site' : 'Allow session'}
           </button>
         )}
       </div>
