@@ -1,3 +1,5 @@
+import type { SessionBrowserStatus } from './browser.js';
+
 export type AgentType = 'agy' | 'claude' | 'opencode' | 'codex' | 'copilot' | 'kimi' | 'native';
 
 /**
@@ -346,6 +348,8 @@ export type StreamEventPayload =
   | { type: 'delegation_started'; delegationId: string; agent: 'claude' | 'codex' | 'agy'; task: string; branch: string; worktreePath: string; startedAt: string }
   | { type: 'delegation_progress'; delegationId: string; activity: string }
   | { type: 'delegation_finished'; delegationId: string; status: 'done' | 'failed' | 'cancelled'; summary?: string; error?: string; changedFiles: string[]; endedAt: string }
+  /** Live only: never written to the harness log. */
+  | { type: 'browser_status'; browser: SessionBrowserStatus }
   | { type: 'permission_decided'; tool: string; effect: 'allow' | 'ask' | 'deny'; reason: string; source: 'policy' | 'user' | 'fallback' }
   /** The agent asked tillr (via the `helm` MCP server) for approval before an action. */
   | {
@@ -444,7 +448,10 @@ export interface CreateSessionRequest {
    * that cannot ask for approval run in plan mode. Sticky, and inherited by handoffs and delegations.
    */
   requireApprovals?: boolean;
-  /** Give this session the browser tools, served by the Chrome extension. Sticky; not inherited by delegations. */
+  /**
+   * Turn the Browser grant on for a new chat. Ignored when `conversationId` is set (an existing chat
+   * keeps its own grant) and for engines that cannot ask for approval. Never inherited.
+   */
   browserTools?: boolean;
 }
 
@@ -511,6 +518,7 @@ export interface CreateSessionResponse {
   interrupted?: TurnInterruption;
   model?: string;
   chrome?: boolean;
+  browser?: SessionBrowserStatus;
   effort?: EffortLevel;
   disableSkills?: boolean;
   safeMode?: boolean;
@@ -643,7 +651,10 @@ export type AuthTicketPurpose = 'stream' | 'apk' | 'notifications' | 'terminal' 
 
 export interface AuthTicketRequest {
   purpose: AuthTicketPurpose;
-  /** Session id for `stream` tickets, terminal id for `terminal` tickets. */
+  /**
+   * Session id for `stream` tickets, terminal id for `terminal` tickets. For `browser` tickets a session
+   * id selects the per-session stream; without it the ticket opens the browser link.
+   */
   sessionId?: string;
 }
 
