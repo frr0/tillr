@@ -101,6 +101,7 @@ import { createDefaultQuotaFetchers, QuotaService } from './quota.js';
 import { CliLoginService } from './cliLogin.js';
 import { SystemMonitor } from './systemMonitor.js';
 import type { HarnessEventLog } from './harnessLog.js';
+import type { HarnessEvent } from '@tillr/shared';
 import { defaultWorktreesRoot, UnbornGitRepositoryError } from './checkpoints.js';
 import type { TillrMcpHost } from './tillrMcp/host.js';
 import type { DelegationManager } from './delegation/delegationManager.js';
@@ -134,7 +135,7 @@ export interface ServerDeps {
   worktreesRoot?: string;
   terminalManager?: TerminalManager;
   /** Canonical event log served by `/api/conversations/:agent/:id/events`. */
-  harnessLog?: Pick<HarnessEventLog, 'read'> & Partial<Pick<HarnessEventLog, 'resolveHead'>>;
+  harnessLog?: Pick<HarnessEventLog, 'read'> & Partial<Pick<HarnessEventLog, 'resolveHead' | 'append'>>;
   /** Daemon-hosted `helm` MCP server; its pending requests are resolved through the REST API. */
   tillrMcp?: Pick<TillrMcpHost, 'registry'>;
   /** True when this process serves loopback only (`--local-only` or remote access disabled). */
@@ -146,7 +147,7 @@ export interface ServerDeps {
   quotaService?: QuotaService;
   cliLoginService?: Pick<CliLoginService, 'getStatuses' | 'invalidate'>;
   delegationManager?: Pick<DelegationManager, 'cancel' | 'log' | 'diff' | 'discard'>;
-  sideAgentManager?: Pick<SideAgentManager, 'start' | 'cancel' | 'diff' | 'discard' | 'isRunning'>;
+  sideAgentManager?: Pick<SideAgentManager, 'start' | 'cancel' | 'diff' | 'discard' | 'knows'>;
   browserBridge?: BrowserBridge;
   handoffManager?: HandoffManager;
 }
@@ -1192,6 +1193,20 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       message.role === 'user' ? { ...message, text: stripSideReports(message.text) } : message);
   });
 
+  /** Writes the missing finish events, so they get real sequence numbers. */
+  const closingSides = new Set<string>();
+  const closeOrphanedSides = async (agent: AgentType, logId: string, events: HarnessEvent[]): Promise<boolean> => {
+    if (!harnessLog?.append) return false;
+    const orphans = orphanedSides(events, (id) => closingSides.has(id) || (deps.sideAgentManager?.knows(id) ?? false));
+    for (const side of orphans) closingSides.add(side.id);
+    try {
+      for (const side of orphans) await harnessLog.append(agent, logId, side.sessionId, { type: 'side_finished', side });
+    } finally {
+      for (const side of orphans) closingSides.delete(side.id);
+    }
+    return orphans.length > 0;
+  };
+
   app.get('/api/conversations/:agent/:id/events', async (request, reply) => {
     const params = request.params as { agent: string; id: string };
     const query = request.query as { sinceSeq?: string; limit?: string };
@@ -1213,12 +1228,11 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     const logId = params.agent === 'native' && harnessLog.resolveHead
       ? await harnessLog.resolveHead(params.agent, params.id)
       : params.id;
-    const events = await harnessLog.read(params.agent, logId, { sinceSeq, limit });
+    let events = await harnessLog.read(params.agent, logId, { sinceSeq, limit });
     // A truncated page may simply not reach the finish event.
     if (limit === undefined || events.length < limit) {
-      const last = events[events.length - 1];
-      for (const side of orphanedSides(events, (id) => deps.sideAgentManager?.isRunning(id) ?? false)) {
-        events.push({ ...last, id: `interrupted-${side.id}`, event: { type: 'side_finished', side } });
+      if (await closeOrphanedSides(params.agent, logId, events)) {
+        events = await harnessLog.read(params.agent, logId, { sinceSeq, limit });
       }
     }
     return { events };
@@ -1745,6 +1759,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     request: { params: unknown },
     reply: FastifyReply,
     run: (manager: NonNullable<ServerDeps['sideAgentManager']>, id: string, sideId: string) => Promise<unknown>,
+    failure = 'Side agent worktree unavailable',
   ) => {
     const { id, sideId } = request.params as { id: string; sideId: string };
     if (!validRouteId(id) || !validDelegationId(sideId)) return reply.code(400).send({ error: 'Invalid session or side agent id' });
@@ -1753,12 +1768,12 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     try {
       return await run(deps.sideAgentManager, id, sideId);
     } catch (error) {
-      return reply.code(409).send({ error: `Side agent worktree unavailable: ${(error as Error).message}` });
+      return reply.code(409).send({ error: `${failure}: ${(error as Error).message}` });
     }
   };
 
   app.post('/api/sessions/:id/side/:sideId/cancel', (request, reply) =>
-    sideRoute(request, reply, async (m, id, s) => ({ cancelled: await m.cancel(id, s) })));
+    sideRoute(request, reply, async (m, id, s) => ({ cancelled: await m.cancel(id, s) }), 'Could not cancel the side agent'));
 
   app.get('/api/sessions/:id/side/:sideId/diff', (request, reply) =>
     sideRoute(request, reply, async (m, id, s) => {

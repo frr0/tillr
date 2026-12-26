@@ -30,6 +30,8 @@ interface SideRecord {
   release?: () => void;
   finish?: (status: FinishStatus, error?: string) => void;
   done?: Promise<void>;
+  /** Resolves once the child was launched or its startup was cleaned up. */
+  startup?: Promise<void>;
 }
 
 export interface SideAgentManagerOptions {
@@ -72,9 +74,13 @@ export class SideAgentManager {
     return this.active(sessionId).length > 0;
   }
 
-  isRunning(sideId: string): boolean {
-    const record = this.records.get(sideId);
-    return Boolean(record && !record.completed);
+  get agyBusy(): boolean {
+    return this.active().some((r) => r.agent === 'agy');
+  }
+
+  /** This daemon run started it, so its log is not an orphan even if the finish event is still pending. */
+  knows(sideId: string): boolean {
+    return this.records.has(sideId);
   }
 
   list(sessionId: string): SideAgentInfo[] {
@@ -96,13 +102,15 @@ export class SideAgentManager {
       return fallback(`Already running ${MAX_RUNNING_SIDE_AGENTS} parallel messages`);
     }
     const agent = parent.agent;
-    if (agent === 'agy' && (this.options.isAgyBusy?.() || this.active().some((r) => r.agent === 'agy'))) {
+    if (agent === 'agy' && (this.options.isAgyBusy?.() || this.agyBusy)) {
       return fallback('agy cannot safely run another parallel process right now');
     }
 
     const id = crypto.randomUUID().replaceAll('-', '').slice(0, 12);
     const record: SideRecord = { id, sessionId, agent, settled: false, completed: false };
     this.records.set(id, record);
+    let started!: () => void;
+    record.startup = new Promise<void>((resolve) => { started = resolve; });
     const checkAbort = () => {
       if (record.aborted === 'removed') throw new SessionNotFoundError(sessionId);
       if (record.aborted === 'rewind') throw new SessionBusyError();
@@ -127,6 +135,8 @@ export class SideAgentManager {
       await this.abandon(record);
       checkAbort();
       return fallback((error as Error).message);
+    } finally {
+      started();
     }
   }
 
@@ -313,7 +323,8 @@ export class SideAgentManager {
       if (!record.info) record.aborted = 'rewind';
       else record.finish?.('cancelled', 'Cancelled by rewind');
     }
-    await Promise.all(records.map((r) => r.done));
+    // A starting one may still be running git commands: wait until it has cleaned up.
+    await Promise.all(records.map((r) => (r.info ? r.done : r.startup)));
   }
 
   private forgetSession(sessionId: string): void {

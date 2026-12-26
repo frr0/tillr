@@ -106,7 +106,9 @@ export async function serve(options: ServeOptions): Promise<void> {
     managedMcp: () => config.mcpServers,
     disabledSharedSkills: () => config.disabledSharedSkills,
   });
+  let sideAgentManager: SideAgentManager | undefined;
   delegationManager = new DelegationManager({
+    isAgySideBusy: () => sideAgentManager?.agyBusy ?? false,
     adapters,
     quota: quotaService,
     getParentCwd: (sessionId) => sessionManager.getSessionCwd(sessionId),
@@ -116,7 +118,7 @@ export async function serve(options: ServeOptions): Promise<void> {
     emit: (sessionId, event) => sessionManager.emitSessionEvent(sessionId, event),
     updateSubagent: (sessionId, id, subagent) => sessionManager.updateExternalSubagent(sessionId, id, subagent),
   });
-  const sideAgentManager = new SideAgentManager({
+  sideAgentManager = new SideAgentManager({
     adapters,
     sessions: sessionManager,
     tillrMcp,

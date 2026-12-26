@@ -67,6 +67,8 @@ export interface DelegationManagerOptions {
   reserveProcess: () => (() => void) | null;
   emit: (sessionId: string, event: StreamEventPayload) => void;
   updateSubagent: (sessionId: string, id: string, subagent: SubagentInfo | null) => void;
+  /** A parallel "Send now" agy process is running or starting. */
+  isAgySideBusy?: () => boolean;
   timeoutMs?: number;
   progressThrottleMs?: number;
   maxLogEntries?: number;
@@ -99,6 +101,9 @@ export class DelegationManager {
     if (this.activeByParent.has(parentSessionId)) throw new Error('This session already has an active delegation');
     if (agent === 'agy' && this.agyActive) throw new Error('An agy delegation is already active');
 
+    if (agent === 'agy' && this.options.isAgySideBusy?.()) {
+      throw new Error('A parallel agy agent is running: agy cannot run another delegation until it finishes');
+    }
     const delegationId = crypto.randomUUID().replaceAll('-', '').slice(0, 12);
     this.activeByParent.set(parentSessionId, delegationId);
     if (agent === 'agy') this.agyActive = true;

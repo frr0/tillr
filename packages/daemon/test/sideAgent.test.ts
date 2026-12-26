@@ -5,7 +5,10 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { AgentType, ImageAttachment, SequencedEvent, StreamEventPayload } from '@tillr/shared';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from '../src/adapters/types.js';
-import { SessionManager } from '../src/sessions/sessionManager.js';
+import { CheckpointStore } from '../src/checkpoints.js';
+import { SessionBusyError, SessionManager } from '../src/sessions/sessionManager.js';
+import { DelegationManager } from '../src/delegation/delegationManager.js';
+import { TillrMcpHost } from '../src/tillrMcp/host.js';
 import { SideAgentManager } from '../src/delegation/sideAgentManager.js';
 import { buildSideTranscript, stripSideReports, withSideReports } from '../src/delegation/sideContext.js';
 import { HarnessEventLog } from '../src/harnessLog.js';
@@ -64,7 +67,7 @@ afterEach(async () => { await Promise.all(dirs.splice(0).map((dir) => fs.rm(dir,
 
 async function setup(options: {
   repo?: boolean; agent?: AgentType; maxRunningProcesses?: number; permissionMode?: 'plan' | 'bypassPermissions';
-  requireApprovals?: boolean; isAgyBusy?: () => boolean;
+  requireApprovals?: boolean; isAgyBusy?: () => boolean; checkpoints?: CheckpointStore;
 } = {}) {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'tillr-side-')));
   dirs.push(dir);
@@ -87,6 +90,7 @@ async function setup(options: {
   });
   const side = new SideAgentManager({
     adapters, sessions, worktreesRoot: path.join(dir, 'worktrees'), progressThrottleMs: 0, isAgyBusy: options.isAgyBusy,
+    checkpoints: options.checkpoints,
   });
   const { sessionId } = await sessions.createSession({
     agent, cwd: root, permissionMode: options.permissionMode, requireApprovals: options.requireApprovals,
@@ -279,6 +283,39 @@ describe('SideAgentManager', () => {
     expect(await t.side.start(t.sessionId, 'x')).toMatchObject({ outcome: 'queued', reason: expect.stringContaining('agy') });
   });
 
+  it('refuses an agy delegation while an agy side agent is starting or running', async () => {
+    const t = await setup({ agent: 'agy' });
+    const delegation = new DelegationManager({
+      adapters: t.adapters,
+      quota: { getQuota: async () => ({}) as never },
+      getParentCwd: () => t.root,
+      reserveProcess: () => () => undefined,
+      emit: () => undefined,
+      updateSubagent: () => undefined,
+      isAgySideBusy: () => t.side.agyBusy,
+    });
+    t.startMain();
+    const pending = t.side.start(t.sessionId, 'x');
+    const attempt = () => delegation.delegate(t.sessionId, 'agy', 'task', new AbortController().signal);
+    await expect(attempt()).rejects.toThrow('parallel agy agent');
+    await pending;
+    await expect(attempt()).rejects.toThrow('parallel agy agent');
+  });
+
+  it('removes the branch from a pending report when the worktree is discarded', async () => {
+    const t = await setup();
+    const main = t.startMain();
+    const { side } = await t.side.start(t.sessionId, 'edit');
+    await fs.writeFile(path.join(side!.worktreePath!, 'f.txt'), 'x\n');
+    t.adapter.processes[1].emit(done);
+    await waitFor(() => t.of('side_finished').length === 1);
+    await t.side.discard(t.sessionId, side!.id);
+    main.emit(done);
+    t.sessions.sendMessage(t.sessionId, 'next');
+    expect(main.sent[1].text).toContain('Message: edit');
+    expect(main.sent[1].text).not.toContain(side!.branch!);
+  });
+
   it('cancels side agents and drops their reports on rewind', async () => {
     const t = await setup();
     t.startMain().emit(done);
@@ -290,6 +327,33 @@ describe('SideAgentManager', () => {
     t.adapter.processes[0].emit(done);
     t.sessions.sendMessage(t.sessionId, 'next');
     expect(t.adapter.processes[0].sent.at(-1)?.text).toBe('next');
+  });
+
+  it('waits for a starting side agent before a rewind and does not requeue it', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let entered = false;
+    class GatedCheckpoints extends CheckpointStore {
+      override async createSnapshotWorktree(cwd: string, worktreePath: string, branch: string) {
+        entered = true;
+        await gate;
+        return super.createSnapshotWorktree(cwd, worktreePath, branch);
+      }
+    }
+    const t = await setup({ checkpoints: new GatedCheckpoints() });
+    t.startMain();
+    const started = t.side.start(t.sessionId, 'x').catch((error: Error) => error);
+    await waitFor(() => entered);
+    let cancelled = false;
+    const rewind = t.side.cancelForRewind(t.sessionId).then(() => { cancelled = true; });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(cancelled).toBe(false);
+    release();
+    await rewind;
+    expect(await fs.readdir(path.join(t.dir, 'worktrees'))).toEqual([]);
+    expect(await started).toBeInstanceOf(SessionBusyError);
+    expect(t.sessions.getQueue(t.sessionId)).toEqual([]);
+    expect(t.adapter.processes).toHaveLength(1);
   });
 
   it('keeps the session while a side agent runs, and stops it on shutdown', async () => {
@@ -320,6 +384,10 @@ describe('SideAgentManager', () => {
     });
     const history = await app.inject({ url: '/api/conversations/claude/conv-1/events', headers: { authorization: 'Bearer tok' } });
     expect(history.json().events.at(-1).event).toMatchObject({ type: 'side_finished', side: { id: side!.id, status: 'failed' } });
+    const seqs = history.json().events.map((e: { seq: number }) => e.seq);
+    expect(new Set(seqs).size).toBe(seqs.length);
+    const next = await t.log.append('claude', 'conv-1', 'later', { type: 'error', message: 'later' });
+    expect(next).toBe(seqs.at(-1) + 1);
     await app.close();
 
     const restarted = new SessionManager(t.adapters, { projectsRoot: t.dir, harnessLog: t.log });
@@ -371,6 +439,31 @@ describe('side agent context', () => {
     const report = { id: 'a', message: 'm </tillr-side-agent-reports>', status: 'done' as const, summary: '' };
     expect(stripSideReports(withSideReports('hi', [report]))).toBe('hi');
     expect(stripSideReports('hi')).toBe('hi');
+  });
+
+  it('keeps a detached child approval when the parent turn is cancelled', async () => {
+    const host = new TillrMcpHost({ emit: () => undefined, interactiveApprovals: true } as never);
+    await host.start();
+    try {
+      host.registerSession('parent');
+      host.registerSession('side-a', { parentSessionId: 'parent', detached: true });
+      host.registerSession('delegate-a', { parentSessionId: 'parent' });
+      const ask = (sessionId: string, requestId: string) => (host as unknown as {
+        ask(s: string, k: string, e: object, signal: AbortSignal): Promise<{ outcome: string }>;
+      }).ask(sessionId, 'approval', { type: 'approval_requested', requestId }, new AbortController().signal);
+      const own = ask('parent', 'own');
+      const delegated = ask('delegate-a', 'delegated');
+      let settled = false;
+      const detached = ask('side-a', 'detached').then((r) => { settled = true; return r; });
+      host.cancelPending('parent');
+      expect((await own).outcome).toBe('cancelled');
+      expect((await delegated).outcome).toBe('cancelled');
+      expect(settled).toBe(false);
+      host.unregisterSession('side-a');
+      expect((await detached).outcome).toBe('cancelled');
+    } finally {
+      await host.close();
+    }
   });
 
   it('keeps chosen requests when a session is cancelled', async () => {

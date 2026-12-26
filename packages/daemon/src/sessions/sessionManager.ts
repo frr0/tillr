@@ -44,7 +44,7 @@ import type { HarnessEventLog } from '../harnessLog.js';
 import type { DaemonConfig } from '../config.js';
 import { CheckpointStore, createSessionWorktree, defaultWorktreesRoot, MAX_CHECKPOINT_LABEL_LENGTH } from '../checkpoints.js';
 import { validateImages as validateNativeImages } from '../native/nativeImages.js';
-import { orphanedSides, withSideReports, type SideReport } from '../delegation/sideContext.js';
+import { loggedInterruptedSides, orphanedSides, withSideReports, type SideReport } from '../delegation/sideContext.js';
 import type { SideAgentManager } from '../delegation/sideAgentManager.js';
 import { findClaudeResumeMessageId } from '../history/claudeHistory.js';
 import { APPROVAL_CAPABLE_AGENTS, DEFAULT_PERMISSION_POLICY, type PermissionPolicy } from '@tillr/shared';
@@ -274,7 +274,7 @@ export class SessionManager {
   private readonly idleTtlMs: number;
   private readonly maxRunningProcesses: number;
   private externalProcessCount = 0;
-  private sideAgents?: Pick<SideAgentManager, 'list' | 'hasRunning' | 'isRunning' | 'cancelForRewind' | 'shutdown'>;
+  private sideAgents?: Pick<SideAgentManager, 'list' | 'hasRunning' | 'knows' | 'cancelForRewind' | 'shutdown'>;
   private readonly externalSubagentIds = new Set<string>();
   private readonly pruneTimer: ReturnType<typeof setInterval>;
   private readonly eventHooks = new Set<SessionEventHook>();
@@ -543,6 +543,7 @@ export class SessionManager {
     let resolvedHeadId: string | undefined;
     let pinnedChainId: string | undefined;
     let interruptedSides: SideAgentInfo[] = [];
+    let loggedSides: SideAgentInfo[] = [];
     if (req.conversationId && this.harnessLog?.read) {
       try {
         // A rewound native chat continues in a forked log; resolve it so history and seqs follow the fork.
@@ -554,7 +555,9 @@ export class SessionManager {
         const priorEvents = await this.harnessLog.read(req.agent, resolvedHeadId ?? req.conversationId, { hydrateImages: false });
         // A pinned chain wins even over an empty fork (crash before the `rewound` event flushed).
         if (pinnedChainId) checkpointChainId = pinnedChainId;
-        interruptedSides = orphanedSides(priorEvents, (id) => this.sideAgents?.isRunning(id) ?? false);
+        const known = (id: string) => this.sideAgents?.knows(id) ?? false;
+        interruptedSides = orphanedSides(priorEvents, known);
+        loggedSides = loggedInterruptedSides(priorEvents).filter((side) => !known(side.id));
         if (priorEvents.length > 0) {
           if (!pinnedChainId) checkpointChainId = priorEvents[0].sessionId;
           initialSeq = priorEvents.reduce((max, event) => Math.max(max, event.sessionSeq ?? 0), 0) + 1;
@@ -638,8 +641,8 @@ export class SessionManager {
 
     this.sessions.set(sessionId, session);
     session.browserStatus = JSON.stringify(this.browserStatusOf(session));
-    if (interruptedSides.length > 0) {
-      session.interruptedSides = interruptedSides;
+    if (interruptedSides.length > 0 || loggedSides.length > 0) {
+      session.interruptedSides = [...loggedSides, ...interruptedSides];
       for (const side of interruptedSides) this.pushEvent(session, { type: 'side_finished', side: { ...side } });
     }
     if (req.chrome !== undefined) this.syncChrome(session, true);

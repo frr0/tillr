@@ -72,6 +72,8 @@ export function stripSideReports(text: string): string {
   return text.replace(new RegExp(`^<${REPORT_TAG}>[\\s\\S]*?</${REPORT_TAG}>\\n\\n`), '');
 }
 
+export const INTERRUPTED_SIDE_ERROR = 'Interrupted by a daemon restart';
+
 /** Side agents logged as started and never finished, i.e. cut off by a daemon restart. */
 export function orphanedSides(events: HarnessEvent[], isRunning: (id: string) => boolean = () => false) {
   const open = new Map<string, Extract<HarnessEvent['event'], { type: 'side_started' }>['side']>();
@@ -81,5 +83,11 @@ export function orphanedSides(events: HarnessEvent[], isRunning: (id: string) =>
   }
   return [...open.values()]
     .filter((side) => !isRunning(side.id))
-    .map((side) => ({ ...side, status: 'failed' as const, error: 'Interrupted by a daemon restart', endedAt: new Date().toISOString() }));
+    .map((side) => ({ ...side, status: 'failed' as const, error: INTERRUPTED_SIDE_ERROR, endedAt: new Date().toISOString() }));
+}
+
+/** Side agents whose interruption is already in the log. */
+export function loggedInterruptedSides(events: HarnessEvent[]) {
+  return events.flatMap(({ event }) =>
+    event.type === 'side_finished' && event.side.error === INTERRUPTED_SIDE_ERROR ? [event.side] : []);
 }
