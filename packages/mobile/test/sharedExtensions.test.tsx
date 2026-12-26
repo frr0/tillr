@@ -92,7 +92,7 @@ describe('All tab', () => {
     expect(within(mcp).getByText('all engines')).toBeInTheDocument();
     const browser = screen.getByTestId('shared-browser');
     expect(within(browser).getByText('Not connected')).toBeInTheDocument();
-    expect(within(browser).getByText(/only in Chrome side panel chats/)).toBeInTheDocument();
+    expect(within(browser).getByText(/in chats where Browser is turned on, including Chrome side panel chats/)).toBeInTheDocument();
     expect(within(browser).queryByRole('switch')).not.toBeInTheDocument();
     expect(screen.queryByText('codex: codex cannot load it')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'team-lead: not on codex, kimi' }));

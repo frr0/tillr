@@ -55,6 +55,8 @@ import { TillrWordmark } from '../components/TillrLogo';
 import { SubagentsPanel } from '../components/SubagentsPanel';
 import { InterruptedNotice, RESUME_PROMPT } from '../components/InterruptedNotice';
 import { ApprovalCard, type ApprovalRequest } from '../components/ApprovalCard';
+import { BrowserBar } from '../components/BrowserBar';
+import { useSessionBrowser } from '../components/useSessionBrowser';
 import { QuestionCard, type QuestionRequest } from '../components/QuestionCard';
 import {
   VerificationCard,
@@ -287,6 +289,7 @@ export function ChatScreen({
   onHandoffCompleted,
   initialNotice,
 }: ChatScreenProps) {
+  const browser = useSessionBrowser(client, sessionId);
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
   const messagesRef = useRef(messages);
   const checkpointsRef = useRef<CheckpointListItem[]>([]);
@@ -522,7 +525,11 @@ export function ChatScreen({
 
   useEffect(() => {
     const conn = client.connectStream(sessionId, lastSeqRef.current, {
-      onStatus: setStreamStatus,
+      onStatus: (status) => {
+        setStreamStatus(status);
+        // `browser_status` is never replayed.
+        if (status === 'connected') browser.refresh();
+      },
       onSessionLost: () => {
         setSubagents([]);
         pendingApprovalsRef.current.clear();
@@ -550,6 +557,10 @@ export function ChatScreen({
         if (seqEv.seq <= lastSeqRef.current) return;
         lastSeqRef.current = seqEv.seq;
         const ev = seqEv.event;
+        if (ev.type === 'browser_status') {
+          browser.applyLive(ev.browser);
+          return;
+        }
         if (ev.type === 'approval_requested') {
           if (
             !resolvedApprovalIdsRef.current.has(ev.requestId) &&
@@ -1621,6 +1632,8 @@ export function ChatScreen({
         </div>
       )}
 
+      <BrowserBar browser={browser} />
+
       <Composer
         running={running}
         queuedMessages={queuedMessages}
@@ -1639,6 +1652,7 @@ export function ChatScreen({
           <ChatSettingsBar
             client={client}
             sessionId={sessionId}
+            browser={typeof client.getSessionBrowser === 'function' ? browser : undefined}
             agent={agent}
             projectName={projectName}
             initialModel={initialModel}
