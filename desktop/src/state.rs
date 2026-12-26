@@ -757,6 +757,18 @@ pub enum QueuedSendAction {
     StopAndSend,
 }
 
+#[derive(Debug)]
+pub enum QueuedActionOutcome {
+    RemoveFailed(String),
+    AlreadyGone(Vec<QueuedMessageItem>),
+    SideSent(Box<SendSideResponse>),
+    InterruptedAndSent(Vec<QueuedMessageItem>),
+    SendFailed {
+        error: String,
+        reenqueue: Result<Vec<QueuedMessageItem>, String>,
+    },
+}
+
 #[derive(Debug, Clone)]
 pub enum Modal {
     NewChat(NewChatModal),
@@ -868,27 +880,14 @@ pub enum AppAction {
     SideSent {
         session_id: String,
         restore_draft: Option<(String, Vec<(ImageAttachment, usize)>)>,
-        re_enqueue_on_fail: Option<QueuedMessage>,
         result: Result<SendSideResponse, String>,
     },
-    /// Result of removing a queued message before promoting it to parallel or Stop & send.
-    QueuedItemRemovedForAction {
+    /// Outcome of a self-contained queued remove -> send -> re-enqueue pipeline.
+    QueuedActionFinished {
         session_id: String,
+        pos: usize,
         item: QueuedMessage,
-        action: QueuedSendAction,
-        result: Result<RemoveQueuedResponse, String>,
-    },
-    /// Result of Stop & send invoked for a previously-removed queued item.
-    InterruptQueuedSent {
-        session_id: String,
-        item: QueuedMessage,
-        result: Result<Vec<QueuedMessageItem>, String>,
-    },
-    /// Result of re-enqueuing a removed queued item after a failed send attempt.
-    QueuedReenqueued {
-        session_id: String,
-        fallback_item: QueuedMessage,
-        result: Result<Vec<QueuedMessageItem>, String>,
+        outcome: QueuedActionOutcome,
     },
     /// Result of cancelling a running parallel side agent.
     SideCancelled {
@@ -3664,7 +3663,6 @@ impl TillrApp {
             let _ = tx.send(AppAction::SideSent {
                 session_id,
                 restore_draft,
-                re_enqueue_on_fail: None,
                 result,
             });
             if let Some(ctx) = repaint {
@@ -3703,46 +3701,64 @@ impl TillrApp {
             }
         };
         let qid = item.id.clone();
-        let client = self.client.clone();
-        let tx = self.action_tx.clone();
-        let repaint = self.repaint_ctx.clone();
-        self.rt.spawn(async move {
-            let result = client
-                .remove_queued_message_status(&session_id, &qid)
-                .await
-                .map_err(|e| e.to_string());
-            let _ = tx.send(AppAction::QueuedItemRemovedForAction {
-                session_id,
-                item,
-                action,
-                result,
-            });
-            if let Some(ctx) = repaint {
-                ctx.request_repaint();
-            }
-        });
-    }
-
-    fn spawn_reenqueue_queued_item(&self, session_id: String, fallback_item: QueuedMessage) {
-        let images: Vec<ImageAttachment> = fallback_item
-            .images
-            .iter()
-            .map(|(img, _)| img.clone())
-            .collect();
+        let text = item.text.clone();
+        let images: Vec<ImageAttachment> = item.images.iter().map(|(img, _)| img.clone()).collect();
         let images_opt = (!images.is_empty()).then_some(images);
-        let text = fallback_item.text.clone();
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         let repaint = self.repaint_ctx.clone();
+        // Run the entire DELETE -> POST -> re-enqueue-on-error sequence inside one task so
+        // switching chats mid-flight can never strand or drop the queued message.
         self.rt.spawn(async move {
-            let result = client
-                .enqueue_message(&session_id, text, images_opt)
-                .await
-                .map_err(|e| e.to_string());
-            let _ = tx.send(AppAction::QueuedReenqueued {
+            let outcome = match client.remove_queued_message_status(&session_id, &qid).await {
+                Err(err) => QueuedActionOutcome::RemoveFailed(err.to_string()),
+                Ok(res) if !res.removed => QueuedActionOutcome::AlreadyGone(res.queue),
+                Ok(_) => match action {
+                    QueuedSendAction::ParallelSide => {
+                        match client
+                            .send_side(&session_id, text.clone(), images_opt.clone())
+                            .await
+                        {
+                            Ok(side_res) => QueuedActionOutcome::SideSent(Box::new(side_res)),
+                            Err(err) => {
+                                let err_str = err.to_string();
+                                let error =
+                                    if crate::side_agent::is_outdated_daemon_side_error(&err_str) {
+                                        crate::side_agent::OUTDATED_DAEMON_SIDE_MESSAGE.to_string()
+                                    } else {
+                                        err_str
+                                    };
+                                let reenqueue = client
+                                    .enqueue_message(&session_id, text, images_opt)
+                                    .await
+                                    .map_err(|e| e.to_string());
+                                QueuedActionOutcome::SendFailed { error, reenqueue }
+                            }
+                        }
+                    }
+                    QueuedSendAction::StopAndSend => {
+                        match client
+                            .interrupt_and_send(&session_id, Some(text.clone()), images_opt.clone())
+                            .await
+                        {
+                            Ok(queue) => QueuedActionOutcome::InterruptedAndSent(queue),
+                            Err(err) => {
+                                let error = format!("Failed to interrupt turn: {err}");
+                                let reenqueue = client
+                                    .enqueue_message(&session_id, text, images_opt)
+                                    .await
+                                    .map_err(|e| e.to_string());
+                                QueuedActionOutcome::SendFailed { error, reenqueue }
+                            }
+                        }
+                    }
+                },
+            };
+            let _ = tx.send(AppAction::QueuedActionFinished {
                 session_id,
-                fallback_item,
-                result,
+                pos,
+                item,
+                outcome,
             });
             if let Some(ctx) = repaint {
                 ctx.request_repaint();
@@ -3754,6 +3770,26 @@ impl TillrApp {
         if self.composer.trim().is_empty() && self.pending_images.is_empty() {
             self.composer = text;
             self.pending_images = images;
+        }
+    }
+
+    /// Restores a message that could neither be sent nor re-enqueued without silently dropping it.
+    fn restore_unsent_item(&mut self, text: String, images: Vec<(ImageAttachment, usize)>) -> bool {
+        if self.composer.trim().is_empty() && self.pending_images.is_empty() {
+            self.composer = text;
+            self.pending_images = images;
+            false
+        } else {
+            if !text.trim().is_empty() {
+                if !self.composer.is_empty() && !self.composer.ends_with('\n') {
+                    self.composer.push_str("\n\n");
+                }
+                self.composer.push_str(&text);
+            }
+            if self.pending_images.is_empty() && !images.is_empty() {
+                self.pending_images = images;
+            }
+            true
         }
     }
 
@@ -3859,6 +3895,9 @@ impl TillrApp {
 
     pub fn remove_queued_message(&mut self, idx: usize) {
         if idx >= self.queued_messages.len() {
+            return;
+        }
+        if self.queued_sending.contains(&self.queued_messages[idx].id) {
             return;
         }
         let removed = self.queued_messages.remove(idx);
@@ -4131,6 +4170,33 @@ impl TillrApp {
         self.side_confirm_discard = None;
         self.side_errors.clear();
         self.queued_sending.clear();
+    }
+
+    fn apply_send_side_response(&mut self, res: SendSideResponse) {
+        self.queued_messages = res
+            .queue
+            .into_iter()
+            .map(QueuedMessage::from_item)
+            .collect();
+        if res.outcome == SendSideOutcome::Queued {
+            let notice = match res.reason.as_deref().filter(|r| !r.trim().is_empty()) {
+                Some(reason) => format!("Added to the queue: {reason}"),
+                None => "Added to the queue.".to_string(),
+            };
+            self.side_notice = Some(notice.clone());
+            self.status_text = notice;
+        } else if let Some(side) = res.side {
+            self.scroll_to_bottom = true;
+            self.sides.apply_event(
+                &StreamEventPayload::SideStarted { side },
+                self.messages.len(),
+            );
+            self.status_text = "Parallel agent started".to_string();
+        } else {
+            self.scroll_to_bottom = true;
+            self.interrupted = None;
+            self.status_text = "Message sent".to_string();
+        }
     }
 
     pub fn set_subagents(&mut self, subagents: Vec<SubagentInfo>) {
@@ -5431,7 +5497,6 @@ impl TillrApp {
             AppAction::SideSent {
                 session_id,
                 restore_draft,
-                re_enqueue_on_fail,
                 result,
             } => {
                 if !self.is_active_session(&session_id) {
@@ -5439,34 +5504,7 @@ impl TillrApp {
                 }
                 match result {
                     Ok(res) => {
-                        self.queued_messages = res
-                            .queue
-                            .into_iter()
-                            .map(QueuedMessage::from_item)
-                            .collect();
-                        if res.outcome == SendSideOutcome::Queued {
-                            let notice = match res
-                                .reason
-                                .as_deref()
-                                .filter(|r| !r.trim().is_empty())
-                            {
-                                Some(reason) => format!("Added to the queue: {reason}"),
-                                None => "Added to the queue.".to_string(),
-                            };
-                            self.side_notice = Some(notice.clone());
-                            self.status_text = notice;
-                        } else if let Some(side) = res.side {
-                            self.scroll_to_bottom = true;
-                            self.sides.apply_event(
-                                &StreamEventPayload::SideStarted { side },
-                                self.messages.len(),
-                            );
-                            self.status_text = "Parallel agent started".to_string();
-                        } else {
-                            self.scroll_to_bottom = true;
-                            self.interrupted = None;
-                            self.status_text = "Message sent".to_string();
-                        }
+                        self.apply_send_side_response(res);
                     }
                     Err(err) => {
                         let msg = if crate::side_agent::is_outdated_daemon_side_error(&err) {
@@ -5476,123 +5514,66 @@ impl TillrApp {
                         };
                         self.side_notice = Some(msg.clone());
                         self.status_text = msg;
-                        if let Some(item) = re_enqueue_on_fail {
-                            self.spawn_reenqueue_queued_item(session_id, item);
-                        } else if let Some((text, imgs)) = restore_draft {
+                        if let Some((text, imgs)) = restore_draft {
                             self.restore_draft_if_empty(text, imgs);
                         }
                     }
                 }
             }
-            AppAction::QueuedItemRemovedForAction {
+            AppAction::QueuedActionFinished {
                 session_id,
+                pos,
                 item,
-                action,
-                result,
+                outcome,
             } => {
                 if !self.is_active_session(&session_id) {
                     return;
                 }
                 self.queued_sending.remove(&item.id);
-                match result {
-                    Ok(res) => {
-                        self.queued_messages = res
-                            .queue
-                            .into_iter()
-                            .map(QueuedMessage::from_item)
-                            .collect();
-                        if !res.removed {
-                            return;
+                match outcome {
+                    QueuedActionOutcome::RemoveFailed(err) => {
+                        if !self.queued_messages.iter().any(|m| m.id == item.id) {
+                            let idx = pos.min(self.queued_messages.len());
+                            self.queued_messages.insert(idx, item);
                         }
-                        let images: Vec<ImageAttachment> =
-                            item.images.iter().map(|(img, _)| img.clone()).collect();
-                        let images_opt = (!images.is_empty()).then_some(images);
-                        let text = item.text.clone();
-                        let client = self.client.clone();
-                        let tx = self.action_tx.clone();
-                        let repaint = self.repaint_ctx.clone();
-                        match action {
-                            QueuedSendAction::ParallelSide => {
-                                self.rt.spawn(async move {
-                                    let result = client
-                                        .send_side(&session_id, text, images_opt)
-                                        .await
-                                        .map_err(|e| e.to_string());
-                                    let _ = tx.send(AppAction::SideSent {
-                                        session_id,
-                                        restore_draft: None,
-                                        re_enqueue_on_fail: Some(item),
-                                        result,
-                                    });
-                                    if let Some(ctx) = repaint {
-                                        ctx.request_repaint();
-                                    }
-                                });
-                            }
-                            QueuedSendAction::StopAndSend => {
-                                self.rt.spawn(async move {
-                                    let result = client
-                                        .interrupt_and_send(&session_id, Some(text), images_opt)
-                                        .await
-                                        .map_err(|e| e.to_string());
-                                    let _ = tx.send(AppAction::InterruptQueuedSent {
-                                        session_id,
-                                        item,
-                                        result,
-                                    });
-                                    if let Some(ctx) = repaint {
-                                        ctx.request_repaint();
-                                    }
-                                });
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        self.queued_messages.insert(0, item);
                         let msg = format!("Failed to remove queued message: {err}");
                         self.side_notice = Some(msg.clone());
                         self.status_text = msg;
                     }
-                }
-            }
-            AppAction::InterruptQueuedSent {
-                session_id,
-                item,
-                result,
-            } => {
-                if !self.is_active_session(&session_id) {
-                    return;
-                }
-                match result {
-                    Ok(queue) => {
+                    QueuedActionOutcome::AlreadyGone(queue) => {
+                        self.queued_messages =
+                            queue.into_iter().map(QueuedMessage::from_item).collect();
+                    }
+                    QueuedActionOutcome::SideSent(res) => {
+                        self.apply_send_side_response(*res);
+                    }
+                    QueuedActionOutcome::InterruptedAndSent(queue) => {
                         self.queued_messages =
                             queue.into_iter().map(QueuedMessage::from_item).collect();
                         self.status_text = "Interrupted turn and sent message".to_string();
                     }
-                    Err(err) => {
-                        let msg = format!("Failed to interrupt turn: {err}");
-                        self.side_notice = Some(msg.clone());
-                        self.status_text = msg;
-                        self.spawn_reenqueue_queued_item(session_id, item);
-                    }
-                }
-            }
-            AppAction::QueuedReenqueued {
-                session_id,
-                fallback_item,
-                result,
-            } => {
-                if !self.is_active_session(&session_id) {
-                    return;
-                }
-                match result {
-                    Ok(queue) => {
-                        self.queued_messages =
-                            queue.into_iter().map(QueuedMessage::from_item).collect();
-                    }
-                    Err(_) => {
-                        self.restore_draft_if_empty(fallback_item.text, fallback_item.images);
-                    }
+                    QueuedActionOutcome::SendFailed { error, reenqueue } => match reenqueue {
+                        Ok(queue) => {
+                            self.queued_messages =
+                                queue.into_iter().map(QueuedMessage::from_item).collect();
+                            self.side_notice = Some(error.clone());
+                            self.status_text = error;
+                        }
+                        Err(reenqueue_err) => {
+                            let appended = self.restore_unsent_item(item.text, item.images);
+                            let msg = if appended {
+                                format!(
+                                    "{error} (could not re-queue: {reenqueue_err}; appended to composer)"
+                                )
+                            } else {
+                                format!(
+                                    "{error} (could not re-queue: {reenqueue_err}; restored to composer)"
+                                )
+                            };
+                            self.side_notice = Some(msg.clone());
+                            self.status_text = msg;
+                        }
+                    },
                 }
             }
             AppAction::SideCancelled {
@@ -11681,11 +11662,14 @@ mod tests {
         let mut app = test_app_with_session("s1");
 
         // Started adds the card and updates queue.
-        let side = test_side("abcdef123456", SideAgentStatus::Running, "2026-12-26T10:00:00.000Z");
+        let side = test_side(
+            "abcdef123456",
+            SideAgentStatus::Running,
+            "2026-12-26T10:00:00.000Z",
+        );
         app.handle_action(AppAction::SideSent {
             session_id: "s1".into(),
             restore_draft: Some(("check tests".into(), vec![])),
-            re_enqueue_on_fail: None,
             result: Ok(SendSideResponse {
                 outcome: SendSideOutcome::Started,
                 side: Some(side),
@@ -11706,7 +11690,6 @@ mod tests {
         app.handle_action(AppAction::SideSent {
             session_id: "s1".into(),
             restore_draft: None,
-            re_enqueue_on_fail: None,
             result: Ok(SendSideResponse {
                 outcome: SendSideOutcome::Queued,
                 side: None,
@@ -11727,7 +11710,6 @@ mod tests {
         app.handle_action(AppAction::SideSent {
             session_id: "s1".into(),
             restore_draft: None,
-            re_enqueue_on_fail: None,
             result: Ok(SendSideResponse {
                 outcome: SendSideOutcome::Sent,
                 side: None,
@@ -11741,7 +11723,6 @@ mod tests {
         app.handle_action(AppAction::SideSent {
             session_id: "s1".into(),
             restore_draft: Some(("keep me".into(), vec![])),
-            re_enqueue_on_fail: None,
             result: Err("HTTP 404: Route not found".into()),
         });
         assert_eq!(
@@ -11755,55 +11736,186 @@ mod tests {
         app.handle_action(AppAction::SideSent {
             session_id: "s1".into(),
             restore_draft: Some(("keep me 2".into(), vec![])),
-            re_enqueue_on_fail: None,
             result: Err("HTTP 404: Session not found".into()),
         });
-        assert_eq!(app.side_notice.as_deref(), Some("HTTP 404: Session not found"));
+        assert_eq!(
+            app.side_notice.as_deref(),
+            Some("HTTP 404: Session not found")
+        );
         assert_eq!(app.composer, "keep me 2");
     }
 
     #[tokio::test]
-    async fn queued_side_remove_error_and_reenqueue_fallback_never_lose_message() {
+    async fn queued_side_remove_error_preserves_order_and_avoids_dupes() {
         let mut app = test_app_with_session("s1");
+        app.queued_messages = vec![
+            QueuedMessage {
+                id: "q0".into(),
+                text: "first".into(),
+                images: vec![],
+            },
+            QueuedMessage {
+                id: "q2".into(),
+                text: "third".into(),
+                images: vec![],
+            },
+        ];
         let item = QueuedMessage {
             id: "q1".into(),
-            text: "follow up".into(),
+            text: "second".into(),
             images: vec![],
         };
 
-        // Failed DELETE restores queued item and clears in-flight marker.
+        // Failed DELETE restores non-first item at its original position.
         app.queued_sending.insert("q1".into());
-        app.handle_action(AppAction::QueuedItemRemovedForAction {
+        app.handle_action(AppAction::QueuedActionFinished {
             session_id: "s1".into(),
+            pos: 1,
             item: item.clone(),
-            action: QueuedSendAction::ParallelSide,
-            result: Err("network down".into()),
+            outcome: QueuedActionOutcome::RemoveFailed("network down".into()),
         });
         assert!(!app.queued_sending.contains("q1"));
-        assert_eq!(app.queued_messages.len(), 1);
-        assert_eq!(app.queued_messages[0].id, "q1");
+        assert_eq!(
+            app.queued_messages
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["q0", "q1", "q2"]
+        );
 
-        // removed: false updates queue and stops without restoring or failing.
+        // If QueueUpdated already re-inserted q1, RemoveFailed must not duplicate it.
         app.queued_sending.insert("q1".into());
-        app.handle_action(AppAction::QueuedItemRemovedForAction {
+        app.handle_action(AppAction::QueuedActionFinished {
             session_id: "s1".into(),
+            pos: 1,
             item: item.clone(),
-            action: QueuedSendAction::StopAndSend,
-            result: Ok(RemoveQueuedResponse {
-                removed: false,
-                queue: vec![],
-            }),
+            outcome: QueuedActionOutcome::RemoveFailed("network down".into()),
+        });
+        assert_eq!(
+            app.queued_messages
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["q0", "q1", "q2"]
+        );
+
+        // remove_queued_message ignores items currently in queued_sending.
+        app.queued_sending.insert("q1".into());
+        app.remove_queued_message(1);
+        assert_eq!(app.queued_messages.len(), 3);
+        app.queued_sending.remove("q1");
+
+        // AlreadyGone updates queue without failing.
+        app.queued_sending.insert("q1".into());
+        app.handle_action(AppAction::QueuedActionFinished {
+            session_id: "s1".into(),
+            pos: 1,
+            item: item.clone(),
+            outcome: QueuedActionOutcome::AlreadyGone(vec![]),
         });
         assert!(!app.queued_sending.contains("q1"));
         assert!(app.queued_messages.is_empty());
 
-        // Failed re-enqueue restores text to composer so it is never lost.
-        app.handle_action(AppAction::QueuedReenqueued {
+        // Failed re-enqueue with non-empty composer appends text and warns instead of dropping.
+        app.composer = "new draft".into();
+        app.handle_action(AppAction::QueuedActionFinished {
             session_id: "s1".into(),
-            fallback_item: item,
-            result: Err("offline".into()),
+            pos: 0,
+            item,
+            outcome: QueuedActionOutcome::SendFailed {
+                error: "HTTP 500: boom".into(),
+                reenqueue: Err("offline".into()),
+            },
         });
-        assert_eq!(app.composer, "follow up");
+        assert_eq!(app.composer, "new draft\n\nsecond");
+        assert!(
+            app.side_notice
+                .as_deref()
+                .is_some_and(|n| n.contains("appended to composer"))
+        );
+    }
+
+    #[tokio::test]
+    async fn queued_side_pipeline_completes_reenqueue_even_after_session_switch() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for (status, body) in [
+                ("200 OK", r#"{"removed":true,"queue":[]}"#),
+                ("500 Internal Server Error", r#"{"error":"boom"}"#),
+                (
+                    "200 OK",
+                    r#"{"queue":[{"id":"q-re","text":"keep me","createdAt":"2026-12-26T10:00:00.000Z"}]}"#,
+                ),
+            ] {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("").to_string();
+                seen.push(first_line);
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+                // Pause briefly after DELETE so caller switches active session before POST/re-enqueue.
+                if seen.len() == 1 {
+                    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+                }
+            }
+            seen
+        });
+
+        let client = DaemonClient::new(&crate::config::AppConfig {
+            base_url: format!("http://{addr}"),
+            auth_token: "test".into(),
+            projects_root: None,
+        })
+        .unwrap();
+        let mut app = TillrApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/tmp".into(),
+            None,
+            None,
+        );
+        app.active_session = Some(ActiveSession {
+            session_id: "s1".into(),
+            agent: AgentType::Claude,
+            cwd: "/tmp".into(),
+            conversation_id: Some("c1".into()),
+            title: "One".into(),
+            status: SessionStatus::Running,
+            model: None,
+            chrome: false,
+            effort: None,
+            disable_skills: false,
+            safe_mode: false,
+            enabled_mcps: None,
+            billing_mode: None,
+            last_seq: 1,
+            resume_user_seq: None,
+        });
+        app.queued_messages.push(QueuedMessage {
+            id: "q1".into(),
+            text: "keep me".into(),
+            images: vec![],
+        });
+        app.send_queued_side("q1");
+
+        // Switch away to a completely different session mid-flight.
+        app.active_session.as_mut().unwrap().session_id = "s2".into();
+
+        let seen = server.await.unwrap();
+        assert_eq!(seen.len(), 3);
+        assert!(seen[0].starts_with("DELETE /api/sessions/s1/queue/q1 "));
+        assert!(seen[1].starts_with("POST /api/sessions/s1/side "));
+        assert!(seen[2].starts_with("POST /api/sessions/s1/queue "));
     }
 
     #[tokio::test]

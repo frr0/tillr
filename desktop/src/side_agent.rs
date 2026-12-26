@@ -200,8 +200,7 @@ pub fn is_outdated_daemon_side_error(err: &str) -> bool {
     err.starts_with("HTTP 404:") && !err.to_lowercase().contains("session")
 }
 
-pub const OUTDATED_DAEMON_SIDE_MESSAGE: &str =
-    "This daemon does not support Send now yet. Update the tillr daemon, or use Queue or Stop & send.";
+pub const OUTDATED_DAEMON_SIDE_MESSAGE: &str = "This daemon does not support Send now yet. Update the tillr daemon, or use Queue or Stop & send.";
 
 #[cfg(test)]
 mod tests {
@@ -357,7 +356,10 @@ mod tests {
         );
         state.fail_running("2026-12-26T10:05:00.000Z".into());
         assert_eq!(state.entries[0].info.status, SideAgentStatus::Failed);
-        assert_eq!(state.entries[0].info.error.as_deref(), Some("Daemon restarted"));
+        assert_eq!(
+            state.entries[0].info.error.as_deref(),
+            Some("Daemon restarted")
+        );
         assert_eq!(
             state.entries[0].info.ended_at.as_deref(),
             Some("2026-12-26T10:05:00.000Z")
@@ -383,8 +385,12 @@ mod tests {
         assert_eq!(format_elapsed_ms(side_elapsed_ms(&entry, now)), "01:25");
 
         assert!(is_outdated_daemon_side_error("HTTP 404: Route not found"));
-        assert!(!is_outdated_daemon_side_error("HTTP 404: Session not found"));
-        assert!(!is_outdated_daemon_side_error("HTTP 404: unknown session id"));
+        assert!(!is_outdated_daemon_side_error(
+            "HTTP 404: Session not found"
+        ));
+        assert!(!is_outdated_daemon_side_error(
+            "HTTP 404: unknown session id"
+        ));
         assert!(!is_outdated_daemon_side_error("HTTP 500: internal error"));
     }
 }

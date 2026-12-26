@@ -3057,7 +3057,7 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                     ui.set_width(col_w);
                     ui.set_max_width(col_w);
 
-                if app.messages.is_empty() && !is_running {
+                if app.messages.is_empty() && !is_running && app.sides.entries.is_empty() {
                     if let Some(ref s) = app.active_session {
                         let folder = std::path::Path::new(&s.cwd)
                             .file_name()
@@ -4607,233 +4607,247 @@ fn draw_side_agent_card(
     let gone = entry.discarded || entry.info.branch.is_none();
     let mut action = None;
 
-    egui::Frame::new()
-        .fill(theme::BG_SUBTLE)
-        .stroke(Stroke::new(1.0_f32, border))
-        .corner_radius(CornerRadius::same(theme::RADIUS_LG))
-        .inner_margin(Margin::symmetric(12, 8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 7.0;
-                ui.add(
-                    egui::Label::new(
-                        RichText::new("⚡ Your message")
-                            .size(12.5)
-                            .color(theme::TEXT_BODY),
-                    )
-                    .truncate(),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!("{status_word} {elapsed}"))
-                            .size(11.5)
-                            .color(status_color),
+    ui.push_id(("side_card", &entry.info.id), |ui| {
+        egui::Frame::new()
+            .fill(theme::BG_SUBTLE)
+            .stroke(Stroke::new(1.0_f32, border))
+            .corner_radius(CornerRadius::same(theme::RADIUS_LG))
+            .inner_margin(Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 7.0;
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("⚡ Your message")
+                                .size(12.5)
+                                .color(theme::TEXT_BODY),
+                        )
+                        .truncate(),
                     );
-                    match entry.info.status {
-                        SideAgentStatus::Running => {
-                            icons::draw_icon(ui, 7.0, theme::AMBER, icons::paint_dot);
-                        }
-                        SideAgentStatus::Done => {
-                            icons::draw_icon(ui, 12.0, status_color, icons::paint_check);
-                        }
-                        SideAgentStatus::Failed | SideAgentStatus::Cancelled => {
-                            icons::draw_icon(ui, 12.0, status_color, icons::paint_close);
-                        }
-                    }
-                });
-            });
-
-            ui.add_space(2.0);
-            let snippet = if entry.info.text.trim().is_empty() {
-                "[image]".to_string()
-            } else {
-                format!("“{}”", entry.info.text)
-            };
-            ui.add(
-                egui::Label::new(RichText::new(snippet).size(11.5).color(theme::TEXT_MUTED)).wrap(),
-            );
-
-            if !entry.info.output.is_empty() {
-                ui.add_space(6.0);
-                egui::Frame::new()
-                    .fill(theme::BG_BASE)
-                    .corner_radius(CornerRadius::same(theme::RADIUS_SM))
-                    .inner_margin(Margin::symmetric(10, 7))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        if let Some(md_act) = render_markdown(ui, &entry.info.output) {
-                            match md_act {
-                                MarkdownAction::CopyCode(code) => {
-                                    action = Some(SideCardAction::CopyCode(code));
-                                }
-                                MarkdownAction::OpenLink(url) => {
-                                    action = Some(SideCardAction::OpenLink(url));
-                                }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("{status_word} {elapsed}"))
+                                .size(11.5)
+                                .color(status_color),
+                        );
+                        match entry.info.status {
+                            SideAgentStatus::Running => {
+                                icons::draw_icon(ui, 7.0, theme::AMBER, icons::paint_dot);
+                            }
+                            SideAgentStatus::Done => {
+                                icons::draw_icon(ui, 12.0, status_color, icons::paint_check);
+                            }
+                            SideAgentStatus::Failed | SideAgentStatus::Cancelled => {
+                                icons::draw_icon(ui, 12.0, status_color, icons::paint_close);
                             }
                         }
                     });
-            }
-
-            if running {
-                ui.add_space(4.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let btn = ui.add_enabled(
-                        !busy,
-                        egui::Button::new(
-                            RichText::new(if cancel_pending { "Stopping…" } else { "Stop" })
-                                .size(11.5)
-                                .color(theme::TEXT_PRIMARY),
-                        )
-                        .fill(theme::BG_ELEVATED)
-                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
-                    );
-                    if btn.hovered() && !busy {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if btn.clicked() {
-                        action = Some(SideCardAction::Cancel(entry.info.id.clone()));
-                    }
                 });
-            } else {
-                if entry.info.status != SideAgentStatus::Done {
-                    let reason = entry
-                        .info
-                        .error
-                        .as_deref()
-                        .filter(|e| !e.trim().is_empty())
-                        .unwrap_or(if entry.info.status == SideAgentStatus::Cancelled {
-                            "Cancelled"
-                        } else {
-                            "Parallel agent failed"
-                        });
-                    ui.add_space(3.0);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(format!("✕ {reason}"))
-                                .size(11.5)
-                                .color(theme::RED),
-                        )
+
+                ui.add_space(2.0);
+                let snippet = if entry.info.text.trim().is_empty() {
+                    "[image]".to_string()
+                } else {
+                    format!("“{}”", entry.info.text)
+                };
+                ui.add(
+                    egui::Label::new(RichText::new(snippet).size(11.5).color(theme::TEXT_MUTED))
                         .wrap(),
-                    );
-                }
-                if files > 0 {
-                    ui.add_space(4.0);
-                    let branch_label = if gone {
-                        "discarded".to_string()
-                    } else {
-                        entry.info.branch.clone().unwrap_or_default()
-                    };
-                    ui.label(
-                        RichText::new(format!(
-                            "{files} {} changed · {branch_label}",
-                            if files == 1 { "file" } else { "files" },
-                        ))
-                        .monospace()
-                        .size(11.0)
-                        .color(theme::TEXT_DIM),
-                    );
-                    if !gone {
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            if confirm_discard {
-                                ui.label(
-                                    RichText::new("Discard this worktree?")
-                                        .size(11.5)
-                                        .color(theme::TEXT_MUTED),
-                                );
-                                let yes_btn = ui.add_enabled(
-                                    !busy,
-                                    egui::Button::new(
-                                        RichText::new(if discard_pending {
-                                            "Discarding…"
-                                        } else {
-                                            "Confirm"
-                                        })
-                                        .size(11.5)
-                                        .color(Color32::WHITE),
-                                    )
-                                    .fill(theme::RED)
-                                    .stroke(Stroke::NONE)
-                                    .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
-                                );
-                                if yes_btn.hovered() && !busy {
-                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                }
-                                if yes_btn.clicked() {
-                                    action =
-                                        Some(SideCardAction::ConfirmDiscard(entry.info.id.clone()));
-                                }
-                                let keep_btn = ui.add_enabled(
-                                    !busy,
-                                    egui::Button::new(
-                                        RichText::new("Cancel")
-                                            .size(11.5)
-                                            .color(theme::TEXT_BODY),
-                                    )
-                                    .fill(theme::BG_ELEVATED)
-                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                    .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
-                                );
-                                if keep_btn.clicked() {
-                                    action = Some(SideCardAction::CancelDiscard);
-                                }
-                            } else {
-                                let diff_btn = ui.add_enabled(
-                                    !busy,
-                                    egui::Button::new(
-                                        RichText::new("View diff")
-                                            .size(11.5)
-                                            .color(theme::TEXT_PRIMARY),
-                                    )
-                                    .fill(theme::BG_ELEVATED)
-                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                    .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
-                                );
-                                if diff_btn.hovered() && !busy {
-                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                }
-                                if diff_btn.clicked() {
-                                    action = Some(SideCardAction::OpenDiff(entry.info.id.clone()));
-                                }
-                                let discard_btn = ui.add_enabled(
-                                    !busy,
-                                    egui::Button::new(
-                                        RichText::new("Discard worktree")
-                                            .size(11.5)
-                                            .color(theme::TEXT_PRIMARY),
-                                    )
-                                    .fill(theme::BG_ELEVATED)
-                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                    .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
-                                );
-                                if discard_btn.hovered() && !busy {
-                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                }
-                                if discard_btn.clicked() {
-                                    action =
-                                        Some(SideCardAction::RequestDiscard(entry.info.id.clone()));
+                );
+
+                if !entry.info.output.is_empty() {
+                    ui.add_space(6.0);
+                    egui::Frame::new()
+                        .fill(theme::BG_BASE)
+                        .corner_radius(CornerRadius::same(theme::RADIUS_SM))
+                        .inner_margin(Margin::symmetric(10, 7))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            if let Some(md_act) = render_markdown(ui, &entry.info.output) {
+                                match md_act {
+                                    MarkdownAction::CopyCode(code) => {
+                                        action = Some(SideCardAction::CopyCode(code));
+                                    }
+                                    MarkdownAction::OpenLink(url) => {
+                                        action = Some(SideCardAction::OpenLink(url));
+                                    }
                                 }
                             }
                         });
+                }
+
+                if running {
+                    ui.add_space(4.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let btn = ui.add_enabled(
+                            !busy,
+                            egui::Button::new(
+                                RichText::new(if cancel_pending {
+                                    "Stopping…"
+                                } else {
+                                    "Stop"
+                                })
+                                .size(11.5)
+                                .color(theme::TEXT_PRIMARY),
+                            )
+                            .fill(theme::BG_ELEVATED)
+                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                            .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+                        );
+                        if btn.hovered() && !busy {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if btn.clicked() {
+                            action = Some(SideCardAction::Cancel(entry.info.id.clone()));
+                        }
+                    });
+                } else {
+                    if entry.info.status != SideAgentStatus::Done {
+                        let reason = entry
+                            .info
+                            .error
+                            .as_deref()
+                            .filter(|e| !e.trim().is_empty())
+                            .unwrap_or(if entry.info.status == SideAgentStatus::Cancelled {
+                                "Cancelled"
+                            } else {
+                                "Parallel agent failed"
+                            });
+                        ui.add_space(3.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("✕ {reason}"))
+                                    .size(11.5)
+                                    .color(theme::RED),
+                            )
+                            .wrap(),
+                        );
+                    }
+                    if files > 0 {
+                        ui.add_space(4.0);
+                        let branch_label = if gone {
+                            "discarded".to_string()
+                        } else {
+                            entry.info.branch.clone().unwrap_or_default()
+                        };
+                        ui.label(
+                            RichText::new(format!(
+                                "{files} {} changed · {branch_label}",
+                                if files == 1 { "file" } else { "files" },
+                            ))
+                            .monospace()
+                            .size(11.0)
+                            .color(theme::TEXT_DIM),
+                        );
+                        if !gone {
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                if confirm_discard {
+                                    ui.label(
+                                        RichText::new("Discard this worktree?")
+                                            .size(11.5)
+                                            .color(theme::TEXT_MUTED),
+                                    );
+                                    let yes_btn = ui.add_enabled(
+                                        !busy,
+                                        egui::Button::new(
+                                            RichText::new(if discard_pending {
+                                                "Discarding…"
+                                            } else {
+                                                "Confirm"
+                                            })
+                                            .size(11.5)
+                                            .color(Color32::WHITE),
+                                        )
+                                        .fill(theme::RED)
+                                        .stroke(Stroke::NONE)
+                                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+                                    );
+                                    if yes_btn.hovered() && !busy {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if yes_btn.clicked() {
+                                        action = Some(SideCardAction::ConfirmDiscard(
+                                            entry.info.id.clone(),
+                                        ));
+                                    }
+                                    let keep_btn = ui.add_enabled(
+                                        !busy,
+                                        egui::Button::new(
+                                            RichText::new("Cancel")
+                                                .size(11.5)
+                                                .color(theme::TEXT_BODY),
+                                        )
+                                        .fill(theme::BG_ELEVATED)
+                                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+                                    );
+                                    if keep_btn.clicked() {
+                                        action = Some(SideCardAction::CancelDiscard);
+                                    }
+                                } else {
+                                    let diff_btn = ui.add_enabled(
+                                        !busy,
+                                        egui::Button::new(
+                                            RichText::new("View diff")
+                                                .size(11.5)
+                                                .color(theme::TEXT_PRIMARY),
+                                        )
+                                        .fill(theme::BG_ELEVATED)
+                                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+                                    );
+                                    if diff_btn.hovered() && !busy {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if diff_btn.clicked() {
+                                        action =
+                                            Some(SideCardAction::OpenDiff(entry.info.id.clone()));
+                                    }
+                                    let discard_btn = ui.add_enabled(
+                                        !busy,
+                                        egui::Button::new(
+                                            RichText::new("Discard worktree")
+                                                .size(11.5)
+                                                .color(theme::TEXT_PRIMARY),
+                                        )
+                                        .fill(theme::BG_ELEVATED)
+                                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+                                    );
+                                    if discard_btn.hovered() && !busy {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if discard_btn.clicked() {
+                                        action = Some(SideCardAction::RequestDiscard(
+                                            entry.info.id.clone(),
+                                        ));
+                                    }
+                                }
+                            });
+                        }
                     }
                 }
-            }
 
-            if let Some(err) = inline_error {
-                ui.add_space(3.0);
-                ui.add(egui::Label::new(RichText::new(err).size(11.5).color(theme::RED)).wrap());
-            }
-        });
+                if let Some(err) = inline_error {
+                    ui.add_space(3.0);
+                    ui.add(
+                        egui::Label::new(RichText::new(err).size(11.5).color(theme::RED)).wrap(),
+                    );
+                }
+            });
+    });
     action
 }
 
 /// Compact overflow `⋯` trigger with a popup menu containing "Stop & send".
 fn draw_send_options_menu(ui: &mut Ui, id: egui::Id, enabled: bool) -> bool {
     let open_id = id.with("open");
-    let mut open = ui.ctx().data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+    let mut open = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
     let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
     if resp.hovered() && enabled {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -4897,10 +4911,7 @@ fn draw_send_options_menu(ui: &mut Ui, id: egui::Id, enabled: bool) -> bool {
                         }
                     });
             });
-        if ui.input(|i| i.pointer.any_click())
-            && !resp_hovered
-            && !area_resp.response.hovered()
-        {
+        if ui.input(|i| i.pointer.any_click()) && !resp_hovered && !area_resp.response.hovered() {
             close = true;
         }
         if close {
@@ -5437,19 +5448,21 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                                     .truncate(),
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if icons::icon_button(
-                                        ui,
-                                        18.0,
-                                        theme::BG_ELEVATED,
-                                        "Remove from queue (restores to input if empty)",
-                                        icons::paint_close,
-                                        theme::TEXT_DIM,
-                                        theme::RED,
-                                    )
-                                    .clicked()
-                                    {
-                                        remove_q_idx = Some(idx);
-                                    }
+                                    ui.add_enabled_ui(!is_pending, |ui| {
+                                        if icons::icon_button(
+                                            ui,
+                                            18.0,
+                                            theme::BG_ELEVATED,
+                                            "Remove from queue (restores to input if empty)",
+                                            icons::paint_close,
+                                            theme::TEXT_DIM,
+                                            theme::RED,
+                                        )
+                                        .clicked()
+                                        {
+                                            remove_q_idx = Some(idx);
+                                        }
+                                    });
                                     if draw_send_options_menu(
                                         ui,
                                         ui.make_persistent_id(("queued_send_menu", &q.id)),
@@ -5662,7 +5675,7 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
 
                                         // Auto-growing multiline input:
                                         // - Enter sends (or queues while agent is running)
-                                        // - Ctrl+Enter interrupts running turn and sends immediately
+                                        // - Ctrl+Enter sends in a parallel agent while running (normal send when idle)
                                         // - Shift+Enter or Alt+Enter inserts newline
                                         // Slash-command autocomplete (keys are consumed before the
                                         // text edit and the send logic see them).
@@ -5698,19 +5711,20 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                                         let desired_rows =
                                             app.composer.lines().count().clamp(1, 6);
                                         let right_controls_w =
-                                            if is_running && has_draft { 216.0 } else { 42.0 };
+                                            if is_running && has_draft { 244.0 } else { 42.0 };
                                         let input_w =
                                             (ui.available_width() - right_controls_w).max(80.0);
 
-                                        let should_send_side = ctrl_enter
+                                        let should_send_side = is_running
+                                            && ctrl_enter
                                             && app.modal.is_none()
                                             && app.active_session.is_some()
                                             && (has_focus || !app.queued_messages.is_empty());
                                         let should_send = has_focus
-                                            && enter_send
+                                            && (enter_send || (!is_running && ctrl_enter))
                                             && !should_send_side
                                             && app.modal.is_none();
-                                        if should_send_side {
+                                        if should_send_side || (should_send && ctrl_enter) {
                                             ui.input_mut(|i| {
                                                 i.consume_key(
                                                     egui::Modifiers::COMMAND,
@@ -9900,9 +9914,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                                 .color(theme::TEXT_MUTED),
                                         );
                                     } else if let Some(err) = diff_modal.error.as_deref() {
-                                        ui.label(
-                                            RichText::new(err).size(12.0).color(theme::RED),
-                                        );
+                                        ui.label(RichText::new(err).size(12.0).color(theme::RED));
                                     } else {
                                         let text = diff_modal
                                             .diff
@@ -9925,9 +9937,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let btn = ui.add(
                             egui::Button::new(
-                                RichText::new("Close")
-                                    .size(12.0)
-                                    .color(theme::TEXT_PRIMARY),
+                                RichText::new("Close").size(12.0).color(theme::TEXT_PRIMARY),
                             )
                             .fill(theme::BG_ELEVATED)
                             .stroke(Stroke::new(1.0_f32, theme::BORDER))
