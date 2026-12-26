@@ -636,6 +636,56 @@ describe('SchedulerService', () => {
     svc.stop();
   });
 
+  it('cancels queued shell jobs when stop() is called while another is running', async () => {
+    let releaseFirst!: () => void;
+    shellRunner.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseFirst = () => resolve({ exitCode: 0, output: 'first' });
+        }),
+    );
+
+    const svc = new SchedulerService({
+      storePath,
+      now: () => currentTimeMs,
+      shellRunner,
+      maxConcurrentShell: 1,
+    });
+    svc.start();
+
+    const j1 = await svc.createJob({
+      name: 'Shell 1',
+      trigger: { kind: 'interval', everyMs: 60_000 },
+      action: { kind: 'shell', cwd: tmpDir, command: 'echo 1' },
+    });
+    const j2 = await svc.createJob({
+      name: 'Shell 2',
+      trigger: { kind: 'interval', everyMs: 60_000 },
+      action: { kind: 'shell', cwd: tmpDir, command: 'echo 2' },
+    });
+    const j3 = await svc.createJob({
+      name: 'Shell 3',
+      trigger: { kind: 'interval', everyMs: 60_000 },
+      action: { kind: 'shell', cwd: tmpDir, command: 'echo 3' },
+    });
+
+    svc.runNow(j1.id);
+    svc.runNow(j2.id);
+    svc.runNow(j3.id);
+    await Promise.resolve();
+    expect(shellRunner).toHaveBeenCalledTimes(1);
+
+    svc.stop();
+    releaseFirst();
+    await svc.waitForIdle();
+
+    expect(shellRunner).toHaveBeenCalledTimes(1);
+    expect(svc.getRuns(j2.id)[0]?.status).toBe('failed');
+    expect(svc.getRuns(j2.id)[0]?.error).toBe('Cancelled: scheduler stopped');
+    expect(svc.getRuns(j3.id)[0]?.status).toBe('failed');
+    expect(svc.getRuns(j3.id)[0]?.error).toBe('Cancelled: scheduler stopped');
+  });
+
   it('handles >512KB stdout/stderr with rolling tail truncation and cleans up timed-out grandchildren', async () => {
     const bigRes = await defaultShellRunner(
       tmpDir,
@@ -763,6 +813,44 @@ describe('SchedulerService', () => {
     expect(shellRunner).not.toHaveBeenCalled();
 
     // Still should NOT fire merely because a past reset existed before latching.
+    await svc.pollQuotaNow();
+    expect(svc.getJob(job.id)?.status).toBe('waiting_quota');
+    expect(shellRunner).not.toHaveBeenCalled();
+    svc.stop();
+  });
+
+  it('does not misfire waitForReset jobs after a transient snap.error poll', async () => {
+    const svc = createService();
+    svc.start();
+
+    const fullQuota = makeQuota({
+      claudeFive: 90,
+      claudeWeek: 90,
+      claudeFiveResets: '2026-12-14T15:00:00Z',
+    });
+    quotaState = fullQuota;
+
+    const job = await svc.createJob({
+      name: 'Wait reset transient error',
+      trigger: { kind: 'quota_ready', bucket: 'claude', minFiveHourPct: 50, waitForReset: true },
+      action: { kind: 'shell', cwd: tmpDir, command: 'echo should-not-fire' },
+    });
+
+    await svc.pollQuotaNow();
+    expect(svc.getJob(job.id)?.status).toBe('waiting_quota');
+    expect(shellRunner).not.toHaveBeenCalled();
+
+    // Transient provider error must not mark the job as having seen depleted quota.
+    quotaState = {
+      ...fullQuota,
+      claude: { ...fullQuota.claude, error: 'temporary timeout' },
+    };
+    await svc.pollQuotaNow();
+    expect(svc.getJob(job.id)?.status).toBe('waiting_quota');
+    expect(shellRunner).not.toHaveBeenCalled();
+
+    // Full quota returns before reset window elapses -> must still wait.
+    quotaState = fullQuota;
     await svc.pollQuotaNow();
     expect(svc.getJob(job.id)?.status).toBe('waiting_quota');
     expect(shellRunner).not.toHaveBeenCalled();

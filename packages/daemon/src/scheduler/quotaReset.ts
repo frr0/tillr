@@ -14,6 +14,7 @@ export interface BucketQuotaSnapshot {
 export interface QuotaEvaluation {
   ready: boolean;
   found: boolean;
+  unavailable?: boolean;
   remainingFiveHourPct?: number;
   remainingWeeklyPct?: number;
   resetsAt?: string;
@@ -331,6 +332,7 @@ export function evaluateQuotaReady(
     return {
       ...base,
       ready: false,
+      unavailable: true,
       note: snap.error
         ? `Quota bucket "${trigger.bucket}" unavailable (${snap.error})`
         : `Quota bucket "${trigger.bucket}" not found`,
@@ -341,6 +343,7 @@ export function evaluateQuotaReady(
     return {
       ...base,
       ready: false,
+      unavailable: true,
       note: `Quota unavailable (${snap.error})`,
     };
   }
@@ -349,6 +352,7 @@ export function evaluateQuotaReady(
     return {
       ...base,
       ready: false,
+      unavailable: true,
       note: 'Quota data unavailable',
     };
   }

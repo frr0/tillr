@@ -348,7 +348,7 @@ export class SchedulerService {
   private readonly activeShellHandles = new Set<ActiveShellHandle>();
   private readonly listeners = new Set<ScheduleListener>();
   private activeShellCount = 0;
-  private readonly shellQueue: Array<() => void> = [];
+  private readonly shellQueue: Array<(acquired: boolean) => void> = [];
   private started = false;
   private quotaPollInFlight = false;
   private pendingQuotaRepoll = false;
@@ -503,6 +503,10 @@ export class SchedulerService {
     }
     for (const handle of this.activeShellHandles) {
       handle.terminate();
+    }
+    const queued = this.shellQueue.splice(0, this.shellQueue.length);
+    for (const waiter of queued) {
+      waiter(false);
     }
   }
 
@@ -864,6 +868,13 @@ export class SchedulerService {
 
     const meta = (this.state.quotaWaitMeta[job.id] ??= {});
 
+    if (evaluation.unavailable) {
+      return {
+        shouldFire: false,
+        note: evaluation.note,
+      };
+    }
+
     if (!evaluation.ready) {
       meta.sawDepleted = true;
       if (evaluation.resetsAtMs !== undefined) {
@@ -1094,14 +1105,28 @@ export class SchedulerService {
         this.sessionManager.queueOrSend(action.sessionId, action.prompt, undefined, 'scheduler');
         run.status = 'completed';
       } else if (action.kind === 'shell') {
+        if (!this.started) {
+          throw new Error('Cancelled: scheduler stopped');
+        }
+        let acquired = false;
         if (this.activeShellCount < this.maxConcurrentShell) {
           this.activeShellCount++;
+          acquired = true;
         } else {
-          await this.acquireShellSlot();
+          acquired = await this.acquireShellSlot();
+        }
+        if (!acquired || !this.started) {
+          if (acquired) {
+            this.releaseShellSlot();
+          }
+          throw new Error('Cancelled: scheduler stopped');
         }
         let result: ShellRunResult;
         try {
           const cwd = this.validateCwd ? await this.validateCwd(action.cwd) : action.cwd;
+          if (!this.started) {
+            throw new Error('Cancelled: scheduler stopped');
+          }
           const timeoutMs = clampTimeoutMs(action.timeoutMs);
           result = await this.runShell(cwd, action.command, timeoutMs);
         } finally {
@@ -1203,15 +1228,20 @@ export class SchedulerService {
     });
   }
 
-  private acquireShellSlot(): Promise<void> {
+  private acquireShellSlot(): Promise<boolean> {
+    if (!this.started) {
+      return Promise.resolve(false);
+    }
     if (this.activeShellCount < this.maxConcurrentShell) {
       this.activeShellCount++;
-      return Promise.resolve();
+      return Promise.resolve(true);
     }
-    return new Promise<void>((resolve) => {
-      this.shellQueue.push(() => {
-        this.activeShellCount++;
-        resolve();
+    return new Promise<boolean>((resolve) => {
+      this.shellQueue.push((acquired) => {
+        if (acquired) {
+          this.activeShellCount++;
+        }
+        resolve(acquired);
       });
     });
   }
@@ -1219,7 +1249,7 @@ export class SchedulerService {
   private releaseShellSlot(): void {
     this.activeShellCount = Math.max(0, this.activeShellCount - 1);
     const next = this.shellQueue.shift();
-    if (next) next();
+    if (next) next(true);
   }
 
   private runShell(cwd: string, command: string, timeoutMs: number): Promise<ShellRunResult> {
