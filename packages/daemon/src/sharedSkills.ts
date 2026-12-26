@@ -491,3 +491,52 @@ export function createSharedSkill(body: unknown, homeDir: string = os.homedir())
   }
   return name;
 }
+
+export const isValidSkillName = (name: string) =>
+  name.length <= 64 && SKILL_NAME_RE.test(name) && !/^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/.test(name);
+
+export function sharedSkillExists(name: string, homeDir: string = os.homedir()): boolean {
+  return (
+    exists(path.join(homeDir, '.agents', 'skills', name)) ||
+    discoverSharedSkills(homeDir).some((s) => s.name === name)
+  );
+}
+
+export interface SkillFile {
+  /** Relative, `/`-separated, already validated by the caller. */
+  path: string;
+  data: Buffer;
+  executable?: boolean;
+}
+
+/** Writes a whole skill folder, staged outside `skills/` so it appears complete or not at all. */
+export function installSharedSkill(name: string, files: readonly SkillFile[], homeDir: string = os.homedir()): void {
+  if (!isValidSkillName(name)) throw new SharedSkillError(400, 'Invalid skill name');
+  const exists409 = () => new SharedSkillError(409, `A shared skill named "${name}" already exists`);
+  if (sharedSkillExists(name, homeDir)) throw exists409();
+  const agents = path.join(homeDir, '.agents');
+  const target = path.join(agents, 'skills', name);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const staging = fs.mkdtempSync(path.join(agents, '.install-'));
+  try {
+    for (const file of files) {
+      const out = path.resolve(staging, file.path);
+      if (!out.startsWith(staging + path.sep)) throw new SharedSkillError(400, 'Unsafe file path');
+      const mode = file.executable ? 0o755 : 0o644;
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      fs.writeFileSync(out, file.data, { flag: 'wx', mode });
+      fs.chmodSync(out, mode);
+    }
+    fs.chmodSync(staging, 0o755);
+    // rename would silently replace an empty folder.
+    if (exists(target)) throw exists409();
+    try {
+      fs.renameSync(staging, target);
+    } catch (err) {
+      if (['EEXIST', 'ENOTEMPTY', 'ENOTDIR'].includes((err as NodeJS.ErrnoException).code ?? '')) throw exists409();
+      throw err;
+    }
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
+  }
+}

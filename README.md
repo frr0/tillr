@@ -74,6 +74,8 @@ This is enforced for claude and native only; the other engines still load the sk
 
 Common tillr MCP servers and the skills above can be switched off for every engine (`POST /api/extensions/shared/toggle`); the server definition and the skill files are kept. `POST /api/skills` creates a new skill and never overwrites one.
 
+Skills can also be browsed from the public [Awesome Claude Skills](https://github.com/ComposioHQ/awesome-claude-skills) catalog (`/api/browse/skill`). Before installing, a preview lists the files of one exact commit, the commands that would run by themselves (hooks, `` !`cmd` ``), the environment variables mentioned and any warnings. Only those previewed bytes are written, only after confirmation, never over an existing skill, and nothing is executed. The preview helps you judge third-party content; it does not make it safe. tillr contacts only `api.github.com` and `raw.githubusercontent.com`, anonymously.
+
 - A disabled server is never injected or auto-allowed. When all servers of an engine are off, the engine's own ones do not come back (claude stays in strict mode). opencode gets a deny rule and codex `enabled=false` for its own server with the same id; agy, copilot and kimi have no such switch and the UI says so.
 - A disabled skill is turned off per session for claude (`skillOverrides`), native, opencode and codex. agy, copilot and kimi still load it by themselves.
 
