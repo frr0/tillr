@@ -33,7 +33,7 @@ import type { DaemonConfig } from '../config.js';
 import { CheckpointStore, createSessionWorktree, defaultWorktreesRoot, MAX_CHECKPOINT_LABEL_LENGTH } from '../checkpoints.js';
 import { validateImages as validateNativeImages } from '../native/nativeImages.js';
 import { findClaudeResumeMessageId } from '../history/claudeHistory.js';
-import { DEFAULT_PERMISSION_POLICY, type PermissionPolicy } from '@tillr/shared';
+import { APPROVAL_CAPABLE_AGENTS, DEFAULT_PERMISSION_POLICY, type PermissionPolicy } from '@tillr/shared';
 
 const MAX_PENDING_LOG_EVENTS = 5000;
 
@@ -110,6 +110,10 @@ interface ManagedSession {
   worktreePath?: string;
   worktreeBranch?: string;
   handoffFromSessionId?: string;
+  /** Sticky: see `CreateSessionRequest.requireApprovals`. */
+  requireApprovals?: boolean;
+  /** The running process was spawned with the approval restriction in place. */
+  processRestricted?: boolean;
 }
 
 export interface SessionManagerOptions {
@@ -406,6 +410,7 @@ export class SessionManager {
     if (req.conversationId) {
       for (const existing of this.sessions.values()) {
         if (existing.agent === req.agent && existing.conversationId === req.conversationId) {
+          if (req.requireApprovals) this.restrictSession(existing);
           const latestSeq = existing.nextSeq - 1;
           const resumeFromSeq =
             existing.status === 'running'
@@ -475,6 +480,11 @@ export class SessionManager {
       : null;
     const sessionCwd = worktreePath ?? validCwd;
 
+    const requireApprovals = Boolean(
+      req.requireApprovals ||
+      (req.handoffFromSessionId && this.sessions.get(req.handoffFromSessionId)?.requireApprovals),
+    );
+
     const session: ManagedSession = {
       sessionId,
       agent: req.agent,
@@ -510,6 +520,7 @@ export class SessionManager {
       turnToken: 0,
       ...(worktreePath ? { worktreePath, worktreeBranch } : {}),
       ...(req.handoffFromSessionId ? { handoffFromSessionId: req.handoffFromSessionId } : {}),
+      ...(requireApprovals ? { requireApprovals } : {}),
     };
 
     this.sessions.set(sessionId, session);
@@ -583,8 +594,23 @@ export class SessionManager {
     return true;
   }
 
+  /**
+   * Applies the approval restriction to a live session. A running turn keeps the flags it was
+   * spawned with; its process is replaced before the next message.
+   */
+  private restrictSession(session: ManagedSession): void {
+    if (session.requireApprovals) return;
+    session.requireApprovals = true;
+    if (session.status === 'idle') this.retireProcess(session);
+  }
+
   private ensureProcess(session: ManagedSession): AgentProcess {
-    if (session.process) return session.process;
+    if (session.process) {
+      if (!session.requireApprovals || session.processRestricted) return session.process;
+      // Spawned before the restriction: never hand it another message.
+      if (session.status === 'running') throw new SessionBusyError();
+      this.retireProcess(session);
+    }
     let activeCount = this.externalProcessCount;
     for (const s of this.sessions.values()) {
       if (s.process !== null) activeCount++;
@@ -640,6 +666,7 @@ export class SessionManager {
           : undefined,
     });
     session.process = proc;
+    session.processRestricted = Boolean(session.requireApprovals);
     session.resumeConversationId = undefined;
     session.resumeAtMessageId = undefined;
     session.forkSession = undefined;
@@ -874,7 +901,13 @@ export class SessionManager {
   ): { permissionMode?: ClaudePermissionMode; safeMode: boolean; permissionPolicy: PermissionPolicy } | null {
     const session = this.sessions.get(sessionId);
     if (!session) return null;
-    return { ...this.effectivePermissions({ agent: forAgent, permissionMode: session.permissionMode }, false), safeMode: session.safeMode };
+    return {
+      ...this.effectivePermissions(
+        { agent: forAgent, permissionMode: session.permissionMode, requireApprovals: session.requireApprovals },
+        false,
+      ),
+      safeMode: session.safeMode,
+    };
   }
 
   /**
@@ -899,7 +932,7 @@ export class SessionManager {
 
   /** The single place computing the policy and permission mode a session's agent runs with. */
   private effectivePermissions(
-    session: Pick<ManagedSession, 'agent' | 'permissionMode'> & { enabledMcps?: string[] },
+    session: Pick<ManagedSession, 'agent' | 'permissionMode' | 'requireApprovals'> & { enabledMcps?: string[] },
     includeManagedRules = true,
   ): { permissionPolicy: PermissionPolicy; permissionMode: ClaudePermissionMode | undefined } {
     const configuredPolicy = this.permissions ?? DEFAULT_PERMISSION_POLICY;
@@ -913,6 +946,15 @@ export class SessionManager {
       ...(allowRules.length > 0 ? { rules: [...(configuredPolicy.rules ?? []), ...allowRules] } : {}),
       ...(session.permissionMode === 'bypassPermissions' ? { preset: 'bypass' as const } : {}),
     };
+    if (session.requireApprovals) {
+      const readOnly = !APPROVAL_CAPABLE_AGENTS.includes(session.agent);
+      return {
+        permissionPolicy: permissionPolicy.preset === 'bypass' ? { ...permissionPolicy, preset: 'standard' } : permissionPolicy,
+        permissionMode: readOnly
+          ? 'plan'
+          : session.permissionMode === 'bypassPermissions' ? undefined : session.permissionMode,
+      };
+    }
     const permissionMode = session.agent === 'claude' && session.permissionMode !== 'plan' && permissionPolicy.preset === 'bypass'
       ? 'bypassPermissions'
       : session.permissionMode;
@@ -1430,6 +1472,7 @@ export class SessionManager {
       model: session.model,
       effort: session.effort,
       billingMode: session.billingMode,
+      ...(session.requireApprovals ? { requireApprovals: true } : {}),
     };
   }
 

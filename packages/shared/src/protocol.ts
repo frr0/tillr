@@ -51,6 +51,12 @@ export interface SetProviderKeyRequest {
 
 export type ClaudePermissionMode = 'auto' | 'bypassPermissions' | 'plan';
 
+/** Id of the tillr Chrome extension, fixed by the `key` in its manifest. */
+export const CHROME_EXTENSION_ID = 'nfnfamlbkpgolopjanjicdnmebfhcmij';
+
+/** Agents that can ask the user for approval before an action; the others can only be run read-only. */
+export const APPROVAL_CAPABLE_AGENTS: readonly AgentType[] = ['claude', 'native'];
+
 export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 export interface ExtensionItem {
@@ -374,6 +380,11 @@ export interface CreateSessionRequest {
   billingMode?: NativeBillingMode;
   /** Set when this session continues a handoff from another session. */
   handoffFromSessionId?: string;
+  /**
+   * Never run this session without approvals: a `bypass` preset becomes `standard`, and agents
+   * that cannot ask for approval run in plan mode. Sticky, and inherited by handoffs and delegations.
+   */
+  requireApprovals?: boolean;
 }
 
 export type HandoffMode = 'off' | 'ask' | 'auto';

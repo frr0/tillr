@@ -108,6 +108,16 @@ Claude chats start without the claude.ai account connectors (Notion, Calendar, .
 - Connectors: turn on **claude.ai connectors** in the MCP list, for every chat (global toggle) or for one chat (custom MCP selection).
 - Synced skills/plugins: set `"syncClaudeAiSkills": true` / `"syncClaudeAiPlugins": true` in `~/.claude/settings.json`.
 
+## Chrome extension
+
+A side panel client for your daemon (Chrome 116 or later).
+
+1. Build it with `npm run build` (the output is in `packages/extension/dist`).
+2. Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked** and select `packages/extension/dist`.
+3. Click the tillr toolbar icon and pair with the pairing URI, or with host, port and token. Chrome asks for access to that host only. The host must be `localhost`, a Tailscale IP or a `*.ts.net` name, and the daemon must be up to date.
+
+The extension never runs an agent without approvals. Only `claude` and `native` can ask for approval; `agy`, `codex`, `opencode`, `copilot` and `kimi` are **read-only** (plan mode) there.
+
 ## 4. Authentication, Billing & Provider Terms
 
 tillr is a control plane, not a model client: it never calls the Anthropic, OpenAI or Google model APIs itself. Each chat runs the **official CLI** (`claude`, `codex`, `agy`, `opencode`, `copilot`) as a local subprocess, and that CLI signs in and talks to its provider.

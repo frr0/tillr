@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { AuthTicketPurpose } from '@tillr/shared';
+import { CHROME_EXTENSION_ID, type AuthTicketPurpose } from '@tillr/shared';
 
 export function verifyBearerToken(expected: string, headerOrToken: unknown): boolean {
   if (!expected || typeof headerOrToken !== 'string' || !headerOrToken) return false;
@@ -17,6 +17,8 @@ const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 export function isAllowedOrigin(origin: string | undefined): boolean {
   if (!origin) return true;
+  // Compared as a whole: nothing before or after the extension id is accepted.
+  if (origin === `chrome-extension://${CHROME_EXTENSION_ID}`) return true;
   let parsed: URL;
   try {
     parsed = new URL(origin);
