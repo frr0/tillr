@@ -107,7 +107,7 @@ export interface SharedExtensionItem {
 
 /** The tillr Chrome extension, as seen by the daemon. */
 export interface BrowserExtensionStatus {
-  /** At least one Chrome side panel chat is connected right now. */
+  /** Chrome is connected to the daemon right now. */
   connected: boolean;
 }
 
@@ -652,8 +652,8 @@ export type AuthTicketPurpose = 'stream' | 'apk' | 'notifications' | 'terminal' 
 export interface AuthTicketRequest {
   purpose: AuthTicketPurpose;
   /**
-   * Session id for `stream` tickets, terminal id for `terminal` tickets. For `browser` tickets a session
-   * id selects the per-session stream; without it the ticket opens the browser link.
+   * Session id for `stream` tickets, terminal id for `terminal` tickets. `browser` tickets take none:
+   * they open the browser link.
    */
   sessionId?: string;
 }
