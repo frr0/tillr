@@ -22,9 +22,18 @@ function ToolCall({ tool }: { tool: ToolCallBlock }) {
 
 export function MessageView({ message }: { message: ChatMessage }) {
   if (message.role === 'user') {
+    // Old history may list images without their data.
+    const thumbnails = (message.images ?? []).filter((img) => img.dataBase64 && /^image\/(png|jpeg|gif|webp)$/.test(img.mimeType));
     return (
       <div className="ml-8 self-end whitespace-pre-wrap break-words rounded-xl bg-zinc-200 px-3 py-2 dark:bg-zinc-800">
         {message.text}
+        {thumbnails.length > 0 && (
+          <div className="mt-1 flex flex-wrap gap-1">
+            {thumbnails.map((img, i) => (
+              <img key={i} className="max-h-24 max-w-40 rounded" src={`data:${img.mimeType};base64,${img.dataBase64}`} alt={`Attached image ${i + 1}`} />
+            ))}
+          </div>
+        )}
       </div>
     );
   }
