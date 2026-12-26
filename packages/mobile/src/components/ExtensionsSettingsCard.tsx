@@ -13,6 +13,7 @@ import { MANAGED_MCP_ENGINES } from '@tillr/shared';
 import { AGENT_META } from '../agents';
 import { TillrClient, type ConnectionConfig } from '../api/client';
 import { countServers, entriesForScope, type McpLocation } from '../mcpServers';
+import { BrowsePanel } from './BrowsePanel';
 import { McpServersSettingsCard } from './McpServersSettingsCard';
 import { KindBadge, SharedExtensionsList } from './SharedExtensionsList';
 import { SharedSkillForm } from './SharedSkillForm';
@@ -20,8 +21,8 @@ import { ToggleSwitch } from './ToggleSwitch';
 
 export const EXTENSION_ENGINES: readonly AgentType[] = ['claude', 'agy', 'opencode', 'codex', 'copilot', 'kimi', 'native'];
 
-type Tab = 'all' | AgentType;
-const TABS: readonly Tab[] = ['all', ...EXTENSION_ENGINES];
+type Tab = 'all' | 'browse' | AgentType;
+const TABS: readonly Tab[] = ['all', 'browse', ...EXTENSION_ENGINES];
 
 /** Engine name as used in "<Engine> only". */
 const engineName = (a: AgentType) => (a === 'claude' ? 'Claude' : AGENT_META[a].label);
@@ -148,7 +149,8 @@ function ExtensionList({
 
 export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
   const [tab, setTab] = useState<Tab>('all');
-  const agent = tab === 'all' ? null : tab;
+  const agent = tab === 'all' || tab === 'browse' ? null : tab;
+  const browsing = tab === 'browse';
   const [shared, setShared] = useState<SharedExtensionsResponse | null>(null);
   // Daemon without the shared endpoints.
   const [sharedUnsupported, setSharedUnsupported] = useState(false);
@@ -223,6 +225,13 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
       };
     }
     setError(null);
+    // The Browse tab loads its own data.
+    if (tab === 'browse') {
+      setLoading(false);
+      return () => {
+        genRef.current += 1;
+      };
+    }
     setLoading(true);
     // A stale toggle no longer clears this flag (its generation is gone), so reset it here.
     setToggling(false);
@@ -278,6 +287,10 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
     setCatalog(null);
     setShared(null);
     setError(null);
+    if (next === 'browse') {
+      setForm(null);
+      setSkillForm(false);
+    }
     setTab(next);
   };
 
@@ -481,19 +494,29 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
               tab === t ? 'bg-white/[0.1] text-[#f4f4f5]' : 'text-zinc-400 hover:bg-white/[0.04]'
             }`}
           >
-            {t === 'all' ? 'All' : AGENT_META[t].label}
+            {t === 'all' ? 'All' : t === 'browse' ? 'Browse' : AGENT_META[t].label}
           </button>
         ))}
       </div>
       <div role="tabpanel" id="ext-panel" aria-labelledby={`ext-tab-${tab}`} className="space-y-4">
-        <div className="flex gap-2">
-          {mcpCfg && !form && (
+        {browsing && connected && config && (
+          <BrowsePanel
+            config={config}
+            onInstalled={(res, kind) => {
+              setShared(res);
+              setSharedUnsupported(false);
+              if (kind === 'mcp') void refreshMcpCfg();
+            }}
+          />
+        )}
+        <div className={browsing ? 'hidden' : 'flex gap-2'}>
+          {!browsing && mcpCfg && !form && (
             <button type="button" aria-label="Add MCP server" onClick={() => openMcpForm(null)} className={addButton}>
               <Plus className="w-3.5 h-3.5" />
               MCP
             </button>
           )}
-          {connected && !sharedUnsupported && !skillForm && (
+          {!browsing && connected && !sharedUnsupported && !skillForm && (
             <button type="button" aria-label="Add skill" onClick={openSkillForm} className={addButton}>
               <Plus className="w-3.5 h-3.5" />
               Skill
@@ -517,10 +540,10 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
           </p>
         )}
         {loading && !catalog && !shared && <p className="text-xs text-zinc-500">Loading…</p>}
-        {!agent && sharedUnsupported && (
+        {tab === 'all' && sharedUnsupported && (
           <p className="text-xs text-amber-300/80">Update the daemon to see shared extensions.</p>
         )}
-        {!agent && shared && (
+        {tab === 'all' && shared && (
           <SharedExtensionsList
             data={shared}
             engines={EXTENSION_ENGINES}

@@ -84,7 +84,7 @@ describe('All tab', () => {
     stub();
     render(<ExtensionsSettingsCard config={CONFIG} />);
     expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual([
-      'All', 'Claude Code', 'Antigravity', 'OpenCode', 'Codex', 'Copilot', 'Kimi', 'Native',
+      'All', 'Browse', 'Claude Code', 'Antigravity', 'OpenCode', 'Codex', 'Copilot', 'Kimi', 'Native',
     ]);
     expect(screen.getByRole('tab', { name: 'All' })).toHaveAttribute('aria-selected', 'true');
     const mcp = await screen.findByTestId('shared-mcp-context7');
@@ -104,7 +104,7 @@ describe('All tab', () => {
     stub();
     render(<ExtensionsSettingsCard config={CONFIG} />);
     fireEvent.keyDown(screen.getByRole('tab', { name: 'All' }), { key: 'ArrowRight' });
-    expect(screen.getByRole('tab', { name: 'Claude Code' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'Browse' })).toHaveAttribute('aria-selected', 'true');
   });
 
   it('toggles for every engine and does not call a disabled item unsupported', async () => {
