@@ -86,6 +86,8 @@ export interface BrowserHandlers {
   onFrame: (frame: BrowserServerFrame) => void;
   /** The socket dropped: pending requests will never be replayed. */
   onDisconnect?: () => void;
+  /** No more reconnects: another client took the session over, or the daemon refuses it. */
+  onStop?: (reason: 'replaced' | 'refused') => void;
 }
 
 export interface BrowserConnection {
@@ -737,7 +739,10 @@ export class TillrClient {
     };
   }
 
-  /** Serves the browser tools of one session. Reconnects until closed or refused (close code 1008). */
+  /**
+   * Serves the browser tools of one session. Reconnects until closed, replaced by another client
+   * (close code 4000) or refused (close code 1008, or a 4xx answer to the ticket request).
+   */
   connectBrowser(sessionId: string, handlers: BrowserHandlers): BrowserConnection {
     let closedByUser = false;
     let activeSocket: WebSocket | null = null;
@@ -759,7 +764,12 @@ export class TillrClient {
       let ticket: string;
       try {
         ticket = (await this.createTicket('browser', sessionId)).ticket;
-      } catch {
+      } catch (err) {
+        const status = (err as { status?: number }).status ?? 0;
+        if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
+          if (!closedByUser) handlers.onStop?.('refused');
+          return;
+        }
         scheduleReconnect();
         return;
       }
@@ -784,7 +794,10 @@ export class TillrClient {
       ws.onclose = (evt) => {
         ready = false;
         handlers.onDisconnect?.();
-        if (evt?.code !== 1008) scheduleReconnect();
+        if (closedByUser) return;
+        if (evt?.code === 4000) handlers.onStop?.('replaced');
+        else if (evt?.code === 1008) handlers.onStop?.('refused');
+        else scheduleReconnect();
       };
       ws.onerror = () => {};
     };

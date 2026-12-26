@@ -20,6 +20,8 @@ export interface Descriptor {
   toggle: boolean;
   download: boolean;
   newTab: boolean;
+  /** Inside another control, or holding one: what a click does is not clear. */
+  nested: boolean;
 }
 
 export type PageCommand =
@@ -74,7 +76,7 @@ export function pageAgent(command: PageCommand): PageReply {
 
   const isEditableHost = (el: Element) => {
     const value = el.getAttribute('contenteditable');
-    return value !== null && value !== 'false';
+    return value !== null && value.toLowerCase() !== 'false';
   };
 
   /** Visible text, without the content of scripts, hidden nodes and editable fields. */
@@ -99,10 +101,22 @@ export function pageAgent(command: PageCommand): PageReply {
     return parts.join('').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   };
 
+  // Prototype getters give what the browser will really do, and the page cannot shadow them.
+  const native = <T>(el: Element, prototype: object, property: string) =>
+    Object.getOwnPropertyDescriptor(prototype, property)!.get!.call(el) as T;
+  const controlPrototype = (el: Element) =>
+    el instanceof HTMLButtonElement ? HTMLButtonElement.prototype
+    : el instanceof HTMLInputElement ? HTMLInputElement.prototype
+    : el instanceof HTMLSelectElement ? HTMLSelectElement.prototype
+    : el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype
+    : null;
+
   const describe = (el: Element): Descriptor => {
     const rawTag = el.tagName.toLowerCase();
     const tag = isEditableHost(el) && rawTag !== 'input' && rawTag !== 'textarea' ? 'contenteditable' : rawTag;
-    const type = tag === 'input' ? (attr(el, 'type') || 'text').toLowerCase() : tag === 'button' ? (attr(el, 'type') || 'submit').toLowerCase() : '';
+    const prototype = controlPrototype(el);
+    // Resolved: unknown values are "submit" on a button and "text" on an input.
+    const type = el instanceof HTMLInputElement || el instanceof HTMLButtonElement ? native<string>(el, prototype!, 'type') : '';
     const buttonInput = tag === 'input' && ['button', 'submit', 'reset', 'image'].includes(type);
     const editable =
       tag === 'textarea' || tag === 'select' || tag === 'contenteditable' ||
@@ -125,14 +139,16 @@ export function pageAgent(command: PageCommand): PageReply {
       : editable ? 'textbox'
       : 'generic';
 
-    const form = (el as HTMLInputElement).form ?? el.closest('form');
-    const submits = !!form && (type === 'submit' || type === 'image');
+    // A control belongs to the form named by its `form` attribute, wherever it is.
+    const owner = prototype ? native<HTMLFormElement | null>(el, prototype, 'form') : null;
+    const form = owner ?? el.closest('form');
+    const submits = !!owner && (type === 'submit' || type === 'image');
     const own = submits ? el : null;
     // Attributes, not properties: fields named "action" or "method" shadow the properties.
     const formAction = form ? absolute((own && attr(own, 'formaction')) || attr(form, 'action') || location.href) : '';
     const fields = form
-      ? Array.from(form.querySelectorAll('input, textarea, select')).filter(
-          (f) => !/^(hidden|submit|button|reset|image)$/i.test(attr(f, 'type')),
+      ? Array.from(native<HTMLFormControlsCollection>(form, HTMLFormElement.prototype, 'elements')).filter(
+          (f) => /^(input|textarea|select)$/i.test(f.tagName) && !/^(hidden|submit|button|reset|image)$/i.test(attr(f, 'type')),
         ).length
       : 0;
     const href = tag === 'a' && el.hasAttribute('href') ? absolute(attr(el, 'href')) : '';
@@ -154,6 +170,11 @@ export function pageAgent(command: PageCommand): PageReply {
       toggle: el.hasAttribute('aria-expanded') || el.hasAttribute('aria-haspopup'),
       download: el.hasAttribute('download'),
       newTab: attr(el, 'target') === '_blank' || (!!form && attr(form, 'target') === '_blank'),
+      nested:
+        !!el.parentElement?.closest('a[href], button, summary, [role="button"], [role="link"]') ||
+        !!el.querySelector(
+          'a[href], button, input:not([type="hidden" i]), select, textarea, summary, label, iframe, [onclick], [role="button"], [role="link"], [role="checkbox"], [role="switch"], [role="menuitem"]',
+        ),
     };
   };
 
@@ -203,7 +224,9 @@ export function pageAgent(command: PageCommand): PageReply {
   const target = el as HTMLElement;
 
   if (command.op === 'click') {
-    HTMLElement.prototype.click.call(target);
+    if (el instanceof HTMLElement) HTMLElement.prototype.click.call(el);
+    // SVG and MathML elements have no click() method.
+    else el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true }));
     return { ok: true };
   }
 

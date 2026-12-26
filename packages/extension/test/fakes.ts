@@ -43,7 +43,7 @@ export function fakeDaemon() {
   const requests: { method: string; path: string; body?: any }[] = [];
   const sockets: FakeSocket[] = [];
   const browserSockets: FakeSocket[] = [];
-  const state = { sessions: 0, tickets: 0, health: 200, resumeFromSeq: 0, down: false, historyStatus: 200, status: 'idle', history: [] as unknown[],
+  const state = { sessions: 0, tickets: 0, health: 200, browserTicketStatus: 200, resumeFromSeq: 0, down: false, historyStatus: 200, status: 'idle', history: [] as unknown[],
     projects: [] as { name: string; path: string }[], conversations: [] as unknown[], models: [] as unknown[],
     /** Responses for these paths wait for the promise. */
     hold: {} as Record<string, Promise<void>> };
@@ -60,6 +60,7 @@ export function fakeDaemon() {
     }
     if (url.pathname === '/api/auth/ticket') {
       // Browser tickets are numbered apart, so that stream tickets stay predictable.
+      if (body.purpose === 'browser' && state.browserTicketStatus !== 200) return reply({ error: 'No' }, state.browserTicketStatus);
       const ticket = body.purpose === 'browser' ? 'browser' : `t${++state.tickets}`;
       return reply({ ticket, expiresInMs: 1 });
     }

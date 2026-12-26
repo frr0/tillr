@@ -60,7 +60,7 @@ function sameSite(target: string, context: ActionContext): boolean {
 
 /** True only for actions that "allow on this site" may cover. Anything unrecognized is not. */
 export function isGrantable(kind: 'click' | 'type', d: Descriptor, context: ActionContext): boolean {
-  if (soundsRisky(d.name, d.hint, d.href, d.formAction) || isSensitive(d) || d.download) return false;
+  if (soundsRisky(d.name, d.hint, d.href, d.formAction) || isSensitive(d) || d.download || d.nested) return false;
   if (kind === 'type') {
     if (context.submit) {
       const search = d.formSearch || (d.formFields === 1 && d.type === 'search');
@@ -76,6 +76,6 @@ export function isGrantable(kind: 'click' | 'type', d: Descriptor, context: Acti
   if (d.tag === 'summary') return true;
   if (d.tag === 'select') return true;
   if (d.tag === 'input') return d.type === 'checkbox' || d.type === 'radio';
-  if (d.tag === 'button') return !d.submits && (d.toggle || d.role === 'tab');
+  if (d.tag === 'button') return !d.submits && d.type !== 'reset' && (d.toggle || d.role === 'tab');
   return false;
 }

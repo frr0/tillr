@@ -156,6 +156,48 @@ describe('owned tab', () => {
   });
 });
 
+describe('aborted share', () => {
+  const patterns = (host: string) => [`http://${host}/*`, `https://${host}/*`, `http://www.${host}/*`, `https://www.${host}/*`];
+
+  it('gives back the access just granted', async () => {
+    const t = setup();
+    await t.controller.prepareShare();
+    const card = await t.card();
+    t.browser.tabs.delete(1);
+    t.controller.respond(card.id, 'site');
+    await vi.waitFor(() => expect(t.state().notice).toContain('changed'));
+    expect(t.chrome.permissions.remove).toHaveBeenCalledWith({ origins: patterns('private.example.net') });
+  });
+
+  it('keeps the access of a granted site', async () => {
+    const t = setup();
+    await t.open();
+    t.browser.tabs.set(1, { id: 1, url: 'https://example.com/', title: 'x' });
+    await t.controller.prepareShare();
+    const card = await t.card();
+    t.browser.tabs.delete(1);
+    t.controller.respond(card.id, 'site');
+    await vi.waitFor(() => expect(t.state().notice).toContain('changed'));
+    expect(t.chrome.permissions.remove).not.toHaveBeenCalled();
+  });
+});
+
+describe('popup note', () => {
+  it('loses no characters when the page is paginated', async () => {
+    const t = setup();
+    t.browser.state.text = 'x'.repeat(30_000);
+    await t.open();
+    t.browser.state.popup = true;
+    const result = t.call({ action: 'click', ref: 'link' });
+    await t.answer('once');
+    const reply = await result;
+    if (reply?.type !== 'browser_result' || !reply.ok) throw new Error('failed');
+    const note = reply.page.text.indexOf('\n') + 1;
+    expect(reply.page.text.length).toBeLessThanOrEqual(20_000);
+    expect(reply.page.nextOffset).toBe(reply.page.text.length - note);
+  });
+});
+
 describe('actions', () => {
   it('asks before acting, and grants a site only for harmless ones', async () => {
     const t = setup();

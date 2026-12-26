@@ -119,3 +119,59 @@ it('is self-contained, as executeScript only serializes the function', () => {
   const copy = new Function(`return (${pageAgent.toString()})`)() as typeof pageAgent;
   expect(copy({ op: 'snapshot', offset: 0, pageChars: 10, maxElements: 5 })).toMatchObject({ ok: true });
 });
+
+describe('effective behaviour, not claimed attributes', () => {
+  it.each([
+    ['an unknown button type', '<form><button type="x" role="tab">Go</button></form>'],
+    ['an uppercase type', '<form><button type="SUBMIT" role="tab">Go</button></form>'],
+    ['a button outside its form', '<form id="f"></form><button form="f" type="bogus" aria-expanded="false">Go</button>'],
+    ['a shadowed type property', '<form><button role="tab">Go</button></form>'],
+    ['an image input', '<form><input type="IMAGE" alt="Go"></form>'],
+  ])('sees that %s submits', (_name, html) => {
+    document.body.innerHTML = html;
+    const button = document.querySelector('button');
+    if (button) Object.defineProperty(button, 'type', { value: 'button' });
+    expect(find(snapshot(), 'Go').submits).toBe(true);
+  });
+
+  it('reads an unknown input type as text', () => {
+    document.body.innerHTML = '<input type="bogus" aria-label="City">';
+    expect(find(snapshot(), 'City').type).toBe('text');
+  });
+
+  it('counts the fields a form really submits', () => {
+    document.body.innerHTML = '<form id="f"><input type="search" aria-label="Q"></form><input form="f" aria-label="Extra">';
+    expect(find(snapshot(), 'Q').formFields).toBe(2);
+  });
+
+  it.each([
+    ['a button holding a checkbox', '<button type="button" aria-label="X" aria-expanded="true"><input type="checkbox"></button>'],
+    ['a checkbox inside a button', '<button type="button"><input type="checkbox" aria-label="X"></button>'],
+    ['a link inside a summary', '<details><summary><a href="/a" aria-label="X">a</a></summary></details>'],
+    ['a summary holding a link', '<details><summary aria-label="X"><a href="/a">a</a></summary></details>'],
+    ['a link holding a button', '<a href="/a" aria-label="X"><button type="button">b</button></a>'],
+  ])('marks %s as nested', (_name, html) => {
+    document.body.innerHTML = html;
+    expect(find(snapshot(), 'X').nested).toBe(true);
+  });
+
+  it('does not mark a labelled checkbox as nested', () => {
+    document.body.innerHTML = '<label><input type="checkbox"> X</label>';
+    expect(find(snapshot(), 'X').nested).toBe(false);
+  });
+
+  it('honours contenteditable="FALSE"', () => {
+    document.body.innerHTML = '<div contenteditable="FALSE" aria-label="X">shown</div>';
+    const snap = snapshot();
+    expect(find(snap, 'X')).toMatchObject({ tag: 'div', editable: false });
+    expect(snap.text).toContain('shown');
+  });
+
+  it('clicks an SVG element', () => {
+    document.body.innerHTML = '<svg role="button" aria-label="X"></svg>';
+    let clicks = 0;
+    document.querySelector('svg')!.addEventListener('click', () => clicks++);
+    expect(act(snapshot(), 'X')).toEqual({ ok: true });
+    expect(clicks).toBe(1);
+  });
+});

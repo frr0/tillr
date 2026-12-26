@@ -180,7 +180,10 @@ export class BrowserController {
     const tab = await this.options.driver.get(tabId);
     const url = tab && checkUrl(tab.url, this.options.daemonHost);
     if (epoch !== this.epoch) return;
-    if (!tab || !url || siteOf(url) !== site) return this.update({ notice: 'The tab changed; share it again.' });
+    if (!tab || !url || siteOf(url) !== site) {
+      this.giveBack(site);
+      return this.update({ notice: 'The tab changed; share it again.' });
+    }
     this.abortAll();
     this.sites.add(site);
     this.target = { tabId, shared: true };
@@ -200,6 +203,15 @@ export class BrowserController {
       },
       () => false,
     );
+  }
+
+  /** Returns the access of a site that ended up not granted, keeping what granted sites use. */
+  private giveBack(site: string): void {
+    if (this.sites.has(site)) return;
+    const used = new Set([...this.sites].flatMap(sitePatterns));
+    const unused = sitePatterns(site).filter((origin) => !used.has(origin));
+    for (const origin of unused) this.origins.delete(origin);
+    void this.removeOrigins(unused);
   }
 
   private removeOrigins(origins: string[]): Promise<unknown> {
@@ -331,7 +343,7 @@ export class BrowserController {
   }
 
   /** Reads the tab. Nothing is returned unless the address read from is allowed and granted. */
-  private async present(signal: AbortSignal, offset = 0): Promise<BrowserPage> {
+  private async present(signal: AbortSignal, offset = 0, pageChars = BROWSER_PAGE_CHARS): Promise<BrowserPage> {
     const tabId = this.currentTab();
     for (let attempt = 0; attempt < 3; attempt++) {
       const url = await this.tabUrl(signal, tabId);
@@ -342,7 +354,7 @@ export class BrowserController {
       const reply = await this.run(signal, tabId, {
         op: 'snapshot',
         offset,
-        pageChars: BROWSER_PAGE_CHARS,
+        pageChars,
         maxElements: BROWSER_MAX_ELEMENTS,
       });
       const snapshot: Snapshot = reply.snapshot!;
@@ -492,9 +504,10 @@ export class BrowserController {
     } finally {
       opened = popups();
     }
-    const page = await this.present(signal);
-    // The contract has no field for notes, so it leads the text.
-    if (opened || (descriptor.newTab && (!typing || submit))) page.text = `${POPUP_NOTE}\n${page.text}`;
+    // The contract has no field for notes, so it leads the text, within the same size limit.
+    const note = opened || (descriptor.newTab && (!typing || submit)) ? `${POPUP_NOTE}\n` : '';
+    const page = await this.present(signal, 0, BROWSER_PAGE_CHARS - note.length);
+    page.text = note + page.text;
     return page;
   }
 }

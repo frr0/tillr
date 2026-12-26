@@ -35,6 +35,9 @@ describe('grantable actions', () => {
     ['a script link', link({ href: 'javascript:void(0)' })],
     ['an empty anchor', link({ href: 'https://example.com/a#' })],
     ['a download', link({ download: true })],
+    ['a reset button', element({ tag: 'button', type: 'reset', role: 'tab', name: 'More' })],
+    ['a nested link', link({ nested: true })],
+    ['a nested checkbox', element({ tag: 'input', type: 'checkbox', role: 'checkbox', name: 'x', nested: true })],
   ])('does not cover %s', (_name, d) => {
     expect(isGrantable('click', d, context)).toBe(false);
   });

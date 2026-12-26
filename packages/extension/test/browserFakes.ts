@@ -19,6 +19,7 @@ export const element = (over: Partial<Descriptor> = {}): Descriptor => ({
   toggle: false,
   download: false,
   newTab: false,
+  nested: false,
   ...over,
 });
 

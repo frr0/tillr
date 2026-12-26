@@ -9,6 +9,8 @@ import { chromeDriver, type Driver } from './driver';
  */
 export function useBrowser(client: TillrClient, sessionId: string | null, driver: Driver = chromeDriver) {
   const [state, setState] = useState<BrowserState>(emptyState);
+  const [stopped, setStopped] = useState<'replaced' | 'refused' | null>(null);
+  const reconnect = useRef(() => {});
   const controller = useRef<BrowserController | null>(null);
   const agentTabs = useRef(new Map<string, number>());
 
@@ -24,7 +26,8 @@ export function useBrowser(client: TillrClient, sessionId: string | null, driver
       onChange: setState,
     });
     controller.current = current;
-    const connection = client.connectBrowser(sessionId, {
+    const connect = () => client.connectBrowser(sessionId, {
+      onStop: setStopped,
       onFrame: (frame) => {
         if (frame.type === 'browser_cancel') return current.cancel(frame.requestId);
         if (frame.type !== 'browser_request') return;
@@ -34,6 +37,12 @@ export function useBrowser(client: TillrClient, sessionId: string | null, driver
       },
       onDisconnect: () => current.abortAll(),
     });
+    let connection = connect();
+    reconnect.current = () => {
+      connection.close();
+      setStopped(null);
+      connection = connect();
+    };
     // Closing the panel does not run React cleanups.
     const close = () => current.dispose();
     window.addEventListener('pagehide', close);
@@ -42,6 +51,8 @@ export function useBrowser(client: TillrClient, sessionId: string | null, driver
       connection.close();
       current.dispose();
       controller.current = null;
+      reconnect.current = () => {};
+      setStopped(null);
       setState(emptyState);
     };
   }, [client, driver, sessionId]);
@@ -52,5 +63,7 @@ export function useBrowser(client: TillrClient, sessionId: string | null, driver
   const stop = useCallback(() => controller.current?.stop(), []);
   const abort = useCallback(() => controller.current?.abortAll(), []);
 
-  return { state, respond, share, revoke, stop, abort };
+  const takeBack = useCallback(() => reconnect.current(), []);
+
+  return { state, stopped, takeBack, respond, share, revoke, stop, abort };
 }

@@ -89,6 +89,38 @@ describe('chat', () => {
     expect(screen.queryByLabelText('Address')).toBeNull();
   });
 
+  it('stops when another window takes the browser over, and takes it back on demand', async () => {
+    paired();
+    const daemon = fakeDaemon();
+    await sendFirst(daemon);
+    await waitFor(() => expect(daemon.browserSockets).toHaveLength(1));
+    act(() => daemon.browserSockets[0].onclose?.({ code: 4000 }));
+    expect(await screen.findByText('Browser control moved to another window.')).toBeTruthy();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(daemon.browserSockets).toHaveLength(1);
+    fireEvent.click(screen.getByText('Take it back'));
+    await waitFor(() => expect(daemon.browserSockets).toHaveLength(2));
+    expect(screen.queryByText('Browser control moved to another window.')).toBeNull();
+  });
+
+  it('stops asking for a browser ticket the daemon refuses', async () => {
+    paired();
+    const daemon = fakeDaemon();
+    daemon.state.browserTicketStatus = 400;
+    await sendFirst(daemon);
+    await screen.findByText('Browser tools are not available for this chat.');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(daemon.requests.filter((r) => r.body?.purpose === 'browser')).toHaveLength(1);
+  });
+
+  it('offers no browser bar for agy', async () => {
+    paired({ 'tillr.newChat': { agent: 'agy', cwd: '/general' } });
+    const daemon = fakeDaemon();
+    await sendFirst(daemon);
+    expect(screen.queryByText('Share this tab')).toBeNull();
+    expect(daemon.requests.some((r) => r.body?.purpose === 'browser')).toBe(false);
+  });
+
   it('creates a restricted session and resolves approvals and multi-select questions', async () => {
     const { data } = paired();
     const daemon = fakeDaemon();

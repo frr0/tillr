@@ -58,17 +58,31 @@ export function BrowserCard({ card, onRespond }: { card: Card; onRespond: (id: n
 
 export function BrowserBar({
   state,
+  stopped,
+  onTakeBack,
   onShare,
   onRevoke,
   onStop,
 }: {
   state: BrowserState;
+  stopped: 'replaced' | 'refused' | null;
+  onTakeBack: () => void;
   onShare: () => void;
   onRevoke: () => void;
   onStop: () => void;
 }) {
   return (
     <div className="flex flex-wrap items-center gap-2 border-t border-zinc-200 px-2 py-1 text-xs dark:border-zinc-800">
+      {stopped && (
+        <p role="alert" className="flex w-full items-center gap-2">
+          <span>
+            {stopped === 'replaced' ? 'Browser control moved to another window.' : 'Browser tools are not available for this chat.'}
+          </span>
+          <button type="button" className="btn" onClick={onTakeBack}>
+            {stopped === 'replaced' ? 'Take it back' : 'Retry'}
+          </button>
+        </p>
+      )}
       <button type="button" className="btn" onClick={onShare}>
         Share this tab
       </button>
@@ -80,7 +94,7 @@ export function BrowserBar({
           </button>
         </span>
       )}
-      {state.controlling !== null && (
+      {state.controlling !== null && !stopped && (
         <span className="ml-auto flex items-center gap-2">
           <span className="break-all">Controlling: {plainText(state.controlling)}</span>
           <button type="button" className="btn" aria-label="Stop browser control" onClick={onStop}>

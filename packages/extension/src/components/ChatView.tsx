@@ -34,7 +34,9 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
   const [settings, setSettings] = useState(false);
   const [draft, setDraft] = useState('');
   const bottom = useRef<HTMLDivElement>(null);
-  const browser = useBrowser(client, phase === 'ready' && chat?.sessionId ? chat.sessionId : null);
+  // agy has no browser tools yet.
+  const browserSession = phase === 'ready' && chat && chat.agent !== 'agy' && chat.sessionId ? chat.sessionId : null;
+  const browser = useBrowser(client, browserSession);
 
   const refreshChats = useCallback(() => {
     void Promise.all([client.listConversations().catch(() => null), loadLocalChats()]).then(([listed, local]) => {
@@ -170,8 +172,8 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
         <div ref={bottom} />
       </main>
 
-      {phase === 'ready' && chat && (
-        <BrowserBar state={browser.state} onShare={browser.share} onRevoke={browser.revoke} onStop={browser.stop} />
+      {browserSession && (
+        <BrowserBar state={browser.state} stopped={browser.stopped} onTakeBack={browser.takeBack} onShare={browser.share} onRevoke={browser.revoke} onStop={browser.stop} />
       )}
 
       <form className="flex items-end gap-2 border-t border-zinc-200 p-2 dark:border-zinc-800" onSubmit={(e) => void submit(e)}>
