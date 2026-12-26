@@ -32,10 +32,11 @@ beforeEach(() => {
   dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'native-mcp-')));
   authorize.mockClear();
 });
-afterEach(() => {
+afterEach(async () => {
   for (const m of managers.splice(0)) m.close();
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-});
+  // Async on purpose: on Windows the tree kill needs the event loop, and the child's cwd locks `dir` until it is gone.
+  await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+}, 30_000);
 
 function manager(servers: ManagedMcpServers, timeouts: McpTimeouts = PATIENT): McpClientManager {
   const m = new McpClientManager({ servers, cwd: dir, sessionId: 's', host: { authorizeTool: authorize }, ...timeouts });
