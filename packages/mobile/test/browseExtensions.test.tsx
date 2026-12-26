@@ -1,6 +1,7 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { BrowseItem, BrowsePreview, BrowseResponse } from '@tillr/shared';
+import { BrowseInstallSheet } from '../src/components/BrowseInstallSheet';
 import { ExtensionsSettingsCard } from '../src/components/ExtensionsSettingsCard';
 
 const CONFIG = { host: 'localhost', port: 7890, token: 'tok' };
@@ -368,5 +369,150 @@ describe('Browse tab', () => {
       { previewId: 'm1', confirm: true, values: { OPT_HOST: 'custom.local' } },
       { previewId: 'm2', confirm: true },
     ]);
+  });
+
+  it('ignores choice defaults outside choices, deduplicates options, filters empty duplicate, and caps input length', async () => {
+    const mcpPreview: BrowsePreview = {
+      previewId: 'm-choices',
+      kind: 'mcp',
+      name: 'docs',
+      source: { url: 'https://github.com/o/docs' },
+      commands: [],
+      files: [],
+      warnings: [],
+      variables: [
+        { name: 'REGION', editable: true, required: true, default: 'ap', choices: ['us', 'us', 'eu', ''] },
+        { name: 'TOKEN', editable: true, secret: true },
+      ],
+    };
+    const calls = stub({
+      list: () => json(page([item('docs')])),
+      preview: () => json(mcpPreview),
+    });
+    openBrowse();
+    fireEvent.click(screen.getByRole('tab', { name: 'MCP' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Install docs' }));
+    const dialog = await screen.findByRole('dialog');
+
+    const select = within(dialog).getByLabelText(/^REGION/) as HTMLSelectElement;
+    expect(select).toHaveValue('');
+    expect(Array.from(select.options).map((o) => o.value)).toEqual(['', 'us', 'eu']);
+    expect(within(dialog).getByRole('button', { name: 'Install' })).toBeDisabled();
+    expect(within(dialog).getByText('Fill required: REGION')).toBeInTheDocument();
+
+    const tokenInput = within(dialog).getByLabelText(/^TOKEN/);
+    expect(tokenInput).toHaveAttribute('maxLength', '4096');
+
+    fireEvent.change(select, { target: { value: 'eu' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Install' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(installs(calls).map((c) => c.body)).toEqual([
+      { previewId: 'm-choices', confirm: true, values: { REGION: 'eu' } },
+    ]);
+  });
+
+  it('keeps preview and typed drafts on HTTP 400 validation errors, but drops them on 409/410', async () => {
+    let attempt = 0;
+    const calls = stub({
+      list: () => json(page([item('docs')])),
+      preview: () =>
+        json({
+          previewId: 'm-val',
+          kind: 'mcp',
+          name: 'docs',
+          source: { url: 'https://github.com/o/docs' },
+          commands: [],
+          files: [],
+          warnings: [],
+          variables: [{ name: 'API_KEY', editable: true, required: true, secret: true }],
+        } satisfies BrowsePreview),
+      install: () => {
+        attempt += 1;
+        if (attempt === 1) return json({ error: 'Invalid value for API_KEY' }, 400);
+        if (attempt === 2) return json({ error: 'Already exists' }, 409);
+        return json({ items: [], browser: { connected: false } });
+      },
+    });
+    openBrowse();
+    fireEvent.click(screen.getByRole('tab', { name: 'MCP' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Install docs' }));
+    const dialog = await screen.findByRole('dialog');
+
+    const input = within(dialog).getByLabelText(/^API_KEY/);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Show API_KEY' }));
+    fireEvent.change(input, { target: { value: 'bad-val' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Install' }));
+
+    // 400 keeps the preview, draft value, revealed state, and Install button; hides Preview again.
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Invalid value for API_KEY');
+    expect(within(dialog).getByLabelText(/^API_KEY/)).toHaveValue('bad-val');
+    expect(within(dialog).getByLabelText(/^API_KEY/)).toHaveAttribute('type', 'text');
+    expect(within(dialog).getByRole('button', { name: 'Install' })).toBeEnabled();
+    expect(within(dialog).queryByRole('button', { name: 'Preview again' })).not.toBeInTheDocument();
+
+    // Retrying with a fixed value hits 409 (terminal): drops preview and offers Preview again.
+    fireEvent.change(within(dialog).getByLabelText(/^API_KEY/), { target: { value: 'good-val' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Install' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Already exists');
+    expect(within(dialog).queryByLabelText(/^API_KEY/)).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: 'Install' })).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Preview again' })).toBeInTheDocument();
+
+    expect(installs(calls).map((c) => c.body)).toEqual([
+      { previewId: 'm-val', confirm: true, values: { API_KEY: 'bad-val' } },
+      { previewId: 'm-val', confirm: true, values: { API_KEY: 'good-val' } },
+    ]);
+  });
+
+  it('resets values and secret reveal synchronously when preview prop changes', () => {
+    const first: BrowsePreview = {
+      previewId: 'p1',
+      kind: 'mcp',
+      name: 'first',
+      source: { url: 'https://github.com/o/first' },
+      commands: [],
+      files: [],
+      warnings: [],
+      variables: [{ name: 'API_KEY', editable: true, secret: true, default: 'old' }],
+    };
+    const second: BrowsePreview = {
+      ...first,
+      previewId: 'p2',
+      name: 'second',
+      variables: [{ name: 'API_KEY', editable: true, secret: true, default: 'new' }],
+    };
+    const { rerender } = render(
+      <BrowseInstallSheet
+        kind="mcp"
+        itemUrl={first.source.url}
+        preview={first}
+        previewing={false}
+        installing={false}
+        onCancel={() => {}}
+        onInstall={() => {}}
+        onRetry={() => {}}
+      />,
+    );
+    const input = screen.getByLabelText(/^API_KEY/);
+    fireEvent.change(input, { target: { value: 'typed' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Show API_KEY' }));
+    expect(input).toHaveValue('typed');
+    expect(input).toHaveAttribute('type', 'text');
+
+    rerender(
+      <BrowseInstallSheet
+        kind="mcp"
+        itemUrl={second.source.url}
+        preview={second}
+        previewing={false}
+        installing={false}
+        onCancel={() => {}}
+        onInstall={() => {}}
+        onRetry={() => {}}
+      />,
+    );
+    const nextInput = screen.getByLabelText(/^API_KEY/);
+    expect(nextInput).toHaveValue('new');
+    expect(nextInput).toHaveAttribute('type', 'password');
   });
 });

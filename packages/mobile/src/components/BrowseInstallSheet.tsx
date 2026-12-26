@@ -1,16 +1,22 @@
-import { useEffect, useId, useState, type ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import type { BrowseKind, BrowsePreview, BrowsePreviewVariable } from '@tillr/shared';
 import { BottomSheet } from './BottomSheet';
 import { isHttps, KIND_NOUN, openHttps, PRIMARY_BUTTON, SECONDARY_BUTTON } from './browseShared';
 
 const WRAP = 'min-w-0 [overflow-wrap:anywhere]';
+const MAX_VALUE_LENGTH = 4096;
 const INPUT_CLASS =
   'min-h-11 w-full min-w-0 rounded-md border border-white/[0.1] bg-[#0a0a0b] px-3 text-sm text-[#f4f4f5] placeholder:text-zinc-500 focus:border-white/[0.25] focus:outline-none disabled:opacity-50';
 
 function initialValues(preview?: BrowsePreview): Record<string, string> {
   const values: Record<string, string> = {};
   for (const v of preview?.variables ?? []) {
-    if (v.editable) values[v.name] = v.default ?? '';
+    if (!v.editable) continue;
+    if (v.choices?.length) {
+      values[v.name] = v.default !== undefined && v.choices.includes(v.default) ? v.default : '';
+    } else {
+      values[v.name] = v.default ?? '';
+    }
   }
   return values;
 }
@@ -61,9 +67,11 @@ function VariableField({
   onChange: (value: string) => void;
   onToggleReveal: () => void;
 }) {
-  const hasChoices = !!variable.choices?.length;
+  const uniqueChoices = Array.from(new Set(variable.choices ?? []));
+  const hasChoices = uniqueChoices.length > 0;
   const needsEmptyOption =
-    hasChoices && (!variable.required || !variable.default || !variable.choices!.includes(variable.default));
+    hasChoices && (!variable.required || !variable.default || !uniqueChoices.includes(variable.default));
+  const displayedChoices = needsEmptyOption ? uniqueChoices.filter((choice) => choice !== '') : uniqueChoices;
   return (
     <div className="space-y-1">
       <label htmlFor={inputId} className={`block ${WRAP}`}>
@@ -82,7 +90,7 @@ function VariableField({
           className={INPUT_CLASS}
         >
           {needsEmptyOption && <option value="">Select…</option>}
-          {variable.choices!.map((choice) => (
+          {displayedChoices.map((choice) => (
             <option key={choice} value={choice}>
               {choice}
             </option>
@@ -94,6 +102,7 @@ function VariableField({
             id={inputId}
             type={variable.secret && !revealed ? 'password' : 'text'}
             value={value}
+            maxLength={MAX_VALUE_LENGTH}
             required={variable.required}
             disabled={disabled}
             autoComplete="off"
@@ -262,13 +271,15 @@ export function BrowseInstallSheet({
   onInstall: (previewId: string, values?: Record<string, string>) => void;
   onRetry: () => void;
 }) {
+  const [prevPreview, setPrevPreview] = useState(preview);
   const [values, setValues] = useState<Record<string, string>>(() => initialValues(preview));
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
 
-  useEffect(() => {
+  if (prevPreview !== preview) {
+    setPrevPreview(preview);
     setValues(initialValues(preview));
     setRevealed({});
-  }, [preview]);
+  }
 
   const previewId = preview && !preview.blocked ? preview.previewId : undefined;
   const missingRequired = (preview?.variables ?? []).filter((v) => v.editable && v.required && !values[v.name]);
@@ -295,7 +306,7 @@ export function BrowseInstallSheet({
                 Open repo
               </button>
             )}
-            {error && (
+            {error && !previewId && (
               <button type="button" onClick={onRetry} aria-disabled={previewing} className={PRIMARY_BUTTON}>
                 {previewing ? 'Loading preview…' : 'Preview again'}
               </button>

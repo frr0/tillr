@@ -169,7 +169,14 @@ export function BrowsePanel({
       setNotice(`Installed ${item.name}.`);
     } catch (e) {
       if (actionGen.current !== gen) return;
-      setReview({ kind: forKind, item, error: message(e, 'Install failed') });
+      const status = (e as { status?: number } | null)?.status;
+      const terminal = status === 410 || status === 409;
+      setReview({
+        kind: forKind,
+        item,
+        ...(terminal ? {} : { preview: review.preview }),
+        error: message(e, 'Install failed'),
+      });
     }
     installingRef.current = false;
     setInstalling(false);
