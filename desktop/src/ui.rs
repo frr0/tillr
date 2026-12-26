@@ -6,10 +6,10 @@ use crate::delegation::{
 use crate::icons;
 use crate::markdown::{MarkdownAction, render_markdown};
 use crate::protocol::{
-    AGENT_ORDER, ActivityKind, AgentType, ChatMessage, ClaudePermissionMode, EffortLevel,
-    ExtensionItem, ExtensionsResponse, MarkNotificationsReadRequest, MessagePart, MessageRole,
-    ModelOption, NativeBillingMode, SessionStatus, SubagentInfo, SubagentStatus, ToolCallBlock,
-    ToolStatus, UpdateEnergySettingsRequest, UpdateSessionRequest,
+    AGENT_ORDER, ActivityKind, AgentType, BrowserActivity, ChatMessage, ClaudePermissionMode,
+    EffortLevel, ExtensionItem, ExtensionsResponse, MarkNotificationsReadRequest, MessagePart,
+    MessageRole, ModelOption, NativeBillingMode, SessionBrowserStatus, SessionStatus, SubagentInfo,
+    SubagentStatus, ToolCallBlock, ToolStatus, UpdateEnergySettingsRequest, UpdateSessionRequest,
 };
 use crate::state::{
     ActiveSession, Focus, HandoffStep, LaunchOptions, LaunchPreset, McpSelectionMode, Modal,
@@ -3884,6 +3884,8 @@ fn draw_rewind_hover_action(
     clicked
 }
 
+const APPROVAL_DETAILS_MAX_HEIGHT: f32 = 160.0;
+
 /// Permission request above the composer; returns the decision when a button is clicked.
 fn draw_approval_card(
     ui: &mut Ui,
@@ -3928,10 +3930,19 @@ fn draw_approval_card(
                 }
             });
             if let Some(details) = current.details.as_deref() {
-                ui.add(
-                    egui::Label::new(RichText::new(details).size(11.5).color(theme::TEXT_MUTED))
-                        .wrap(),
-                );
+                // Long details scroll so the buttons stay on screen.
+                ScrollArea::vertical()
+                    .id_salt(("approval_details", &current.request_id))
+                    .max_height(APPROVAL_DETAILS_MAX_HEIGHT)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(details).size(11.5).color(theme::TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                    });
             }
             if let Some(preview) = current.preview.as_deref() {
                 ui.add_space(2.0);
@@ -5120,6 +5131,8 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                 }
                 ui.add_space(6.0);
             }
+
+            draw_browser_bar(app, ui);
 
             const MAX_COMPOSER_H: f32 = 160.0;
             let composer_id = ui.make_persistent_id("tillr_composer_input");
@@ -8551,7 +8564,15 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     if let Some(ref s) = active_session {
-                                        let view = active_session_options_view(s);
+                                        let mut view = active_session_options_view(s);
+                                        view.browser =
+                                            app.browser.status(&s.session_id).map(|status| {
+                                                BrowserOptionsView {
+                                                    status,
+                                                    pending: app.browser.pending(),
+                                                    error: app.browser.error(),
+                                                }
+                                            });
                                         let card_out = draw_unified_options_body(
                                             ui,
                                             ui.id().with("options_modal_active_body"),
@@ -10231,13 +10252,23 @@ struct SessionOptionsView<'a> {
     disable_skills: bool,
     safe_mode: bool,
     chrome: Option<bool>,
+    /// Browser grant; `Some` only for an existing chat whose daemon reports it.
+    browser: Option<BrowserOptionsView<'a>>,
     /// `Some` only for the new-chat options (the toggle is one-shot).
     worktree: Option<bool>,
     permission_mode: Option<ClaudePermissionMode>,
     mcp_state: McpState<'a>,
 }
 
+struct BrowserOptionsView<'a> {
+    status: &'a SessionBrowserStatus,
+    pending: bool,
+    error: Option<&'a str>,
+}
+
 enum SessionOptionsAction {
+    /// Carries the wanted state.
+    SetBrowser(bool),
     ApplyPreset(LaunchPreset),
     CycleEffort,
     ToggleSkills,
@@ -10277,6 +10308,8 @@ fn active_session_options_view(s: &ActiveSession) -> SessionOptionsView<'_> {
         disable_skills: s.disable_skills,
         safe_mode: s.safe_mode,
         chrome: (s.agent == AgentType::Claude).then_some(s.chrome),
+        // Filled by the caller: the grant is not part of the session record.
+        browser: None,
         worktree: None,
         permission_mode: None,
         mcp_state,
@@ -10349,6 +10382,7 @@ fn apply_session_options_action(
                 ..Default::default()
             });
         }
+        SessionOptionsAction::SetBrowser(enabled) => app.set_session_browser(enabled),
         SessionOptionsAction::ToggleChrome => {
             app.toggle_claude_chrome();
         }
@@ -10972,9 +11006,147 @@ fn launch_options_view(opts: &LaunchOptions, agent: AgentType) -> SessionOptions
         disable_skills: opts.disable_skills,
         safe_mode: opts.safe_mode,
         chrome: (agent == AgentType::Claude).then_some(opts.chrome),
+        browser: None,
         worktree: Some(opts.worktree),
         permission_mode: (agent == AgentType::Claude).then_some(opts.effective_permission_mode()),
         mcp_state,
+    }
+}
+
+/// Browser grant row of the chat options; returns the wanted state when toggled.
+fn draw_browser_option(ui: &mut Ui, view: &BrowserOptionsView<'_>) -> Option<bool> {
+    let status = view.status;
+    let mut wanted = None;
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::Label::new(RichText::new("Browser").size(12.0).color(theme::TEXT_BODY))
+                .selectable(false),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 7.0;
+            ui.add_enabled_ui(status.available && !view.pending, |ui| {
+                if draw_toggle_switch(ui, status.enabled, "Let this chat use your Chrome").clicked()
+                {
+                    wanted = Some(!status.enabled);
+                }
+            });
+            ui.add(
+                egui::Label::new(
+                    RichText::new(if status.enabled { "On" } else { "Off" })
+                        .size(11.0)
+                        .color(theme::TEXT_DIM),
+                )
+                .selectable(false),
+            );
+        });
+    });
+    for (text, color) in browser_option_notes(view) {
+        ui.add(egui::Label::new(RichText::new(text).size(10.5).color(color)).wrap());
+    }
+    wanted
+}
+
+/// Lines under the Browser toggle.
+fn browser_option_notes(view: &BrowserOptionsView<'_>) -> Vec<(String, egui::Color32)> {
+    let status = view.status;
+    let mut notes = vec![if status.connected {
+        ("Chrome connected".to_string(), theme::TEXT_MUTED)
+    } else {
+        ("Chrome not connected".to_string(), theme::TEXT_DIM)
+    }];
+    if !status.available
+        && let Some(reason) = &status.unavailable_reason
+    {
+        notes.push((reason.clone(), theme::AMBER));
+    }
+    if status.approvals_required {
+        notes.push((
+            "This chat runs with approvals.".to_string(),
+            theme::TEXT_MUTED,
+        ));
+    }
+    if let Some(err) = view.error {
+        notes.push((err.to_string(), theme::RED));
+    }
+    notes
+}
+
+/// Lines of the bar above the composer, besides the active row.
+fn browser_bar_notes(status: &SessionBrowserStatus) -> Vec<String> {
+    let mut notes = Vec::new();
+    if let Some(site) = &status.waiting_for_site {
+        notes.push(format!(
+            "Click Allow in Chrome on the computer to open {site}."
+        ));
+    }
+    if status.enabled && !status.connected {
+        notes.push("Chrome not connected".to_string());
+    }
+    notes
+}
+
+fn browser_active_label(active: &BrowserActivity) -> String {
+    match &active.site {
+        Some(site) => format!("\u{25cf} Browser: {site}"),
+        None => "\u{25cf} Browser active".to_string(),
+    }
+}
+
+/// Browser state of the open chat, just above the composer.
+fn draw_browser_bar(app: &mut TillrApp, ui: &mut Ui) {
+    let Some(status) = app.session_browser() else {
+        return;
+    };
+    let notes = browser_bar_notes(status);
+    let active = status.active.as_ref().map(browser_active_label);
+    if active.is_none() && notes.is_empty() {
+        return;
+    }
+    let pending = app.browser.pending();
+    let error = app.browser.error().filter(|_| active.is_some());
+    let mut stop = false;
+    egui::Frame::new()
+        .fill(theme::BG_SUBTLE)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+        .inner_margin(Margin::symmetric(12, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if let Some(label) = &active {
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let btn = ui.add_enabled(
+                            !pending,
+                            egui::Button::new(RichText::new("Stop").size(11.5).color(theme::RED))
+                                .fill(theme::BG_ELEVATED)
+                                .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+                        );
+                        stop = btn.clicked();
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(label).size(12.0).color(theme::TEXT_PRIMARY),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    });
+                });
+            }
+            for note in &notes {
+                ui.add(
+                    egui::Label::new(RichText::new(note).size(11.5).color(theme::AMBER_SOFT))
+                        .wrap(),
+                );
+            }
+            if let Some(err) = error {
+                ui.add(egui::Label::new(RichText::new(err).size(11.5).color(theme::RED)).wrap());
+            }
+        });
+    ui.add_space(6.0);
+    if stop {
+        app.set_session_browser(false);
     }
 }
 
@@ -11428,6 +11600,13 @@ fn draw_unified_options_body(
         }
     });
 
+    // Outside the locked block: the Browser grant also changes mid-turn.
+    if let Some(browser) = &view.browser
+        && let Some(enabled) = draw_browser_option(ui, browser)
+    {
+        out.action = Some(SessionOptionsAction::SetBrowser(enabled));
+    }
+
     // Single status/error banner when loading or errored (kept enabled while turn runs)
     ui.add_space(10.0);
     draw_hairline(ui);
@@ -11610,6 +11789,8 @@ fn apply_launch_options_action(
     action: SessionOptionsAction,
 ) {
     match action {
+        // Existing chats only.
+        SessionOptionsAction::SetBrowser(_) => {}
         SessionOptionsAction::ApplyPreset(preset) => {
             opts.apply_preset(preset);
             return;
@@ -12959,7 +13140,9 @@ fn draw_ext_browser_row(ui: &mut Ui, connected: bool) {
         ui.spacing_mut().item_spacing.x = 6.0;
         ext_badge(ui, "tillr");
         ui.label(
-            RichText::new("Tools are available only in Chrome side panel chats")
+            RichText::new(
+                "Tools are available in Chrome side panel chats and in chats where Browser is turned on",
+            )
                 .size(10.5)
                 .color(theme::TEXT_MUTED),
         );
@@ -14755,6 +14938,108 @@ mod tests {
         assert_eq!(app.selected_conv_idx, 0);
         // Letters are left for the prompt.
         assert!(!handle_sidebar_key(&mut app, Key::J, none));
+    }
+
+    fn browser_grant(site: Option<&str>) -> crate::protocol::SessionBrowserStatus {
+        crate::protocol::SessionBrowserStatus {
+            available: true,
+            enabled: true,
+            connected: true,
+            active: Some(crate::protocol::BrowserActivity {
+                site: site.map(str::to_string),
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn browser_bar_shows_the_site_and_stop() {
+        let mut t = Ui2::new(false);
+        t.app
+            .browser
+            .apply_event("sess-1", browser_grant(Some("example.com")));
+        t.frame(vec![]);
+        let label = t.text_rect("Browser: example.com");
+        assert!(t.text_rect("Stop").center().y < 700.0);
+        assert!(label.bottom() < t.text_rect("Stop").bottom() + 20.0);
+        let stop = t.text_rect("Stop").center();
+        t.click(stop);
+        assert!(t.app.browser.pending());
+    }
+
+    #[test]
+    fn browser_notes_follow_the_status() {
+        let mut status = browser_grant(None);
+        assert_eq!(
+            super::browser_active_label(status.active.as_ref().unwrap()),
+            "\u{25cf} Browser active"
+        );
+        assert!(super::browser_bar_notes(&status).is_empty());
+        status.connected = false;
+        status.waiting_for_site = Some("example.com".into());
+        assert_eq!(
+            super::browser_bar_notes(&status),
+            vec![
+                "Click Allow in Chrome on the computer to open example.com.".to_string(),
+                "Chrome not connected".to_string(),
+            ]
+        );
+        status.available = false;
+        status.unavailable_reason = Some("No approvals".into());
+        status.approvals_required = true;
+        let view = super::BrowserOptionsView {
+            status: &status,
+            pending: false,
+            error: Some("HTTP 500"),
+        };
+        let notes: Vec<String> = super::browser_option_notes(&view)
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect();
+        assert_eq!(
+            notes,
+            [
+                "Chrome not connected",
+                "No approvals",
+                "This chat runs with approvals.",
+                "HTTP 500"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn long_approval_details_scroll_and_close_when_answered_elsewhere() {
+        let mut t = Ui2::new(false);
+        let details = (0..200)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        t.app.approvals.apply(
+            &crate::protocol::StreamEventPayload::ApprovalRequested {
+                request_id: "r1".into(),
+                action: "Click".into(),
+                details: Some(details),
+                tool: Some("browser_click".into()),
+                session_grantable: None,
+                preview: None,
+            },
+            1,
+        );
+        t.frame(vec![]);
+        t.frame(vec![]);
+        let allow = t.text_rect("Allow once");
+        assert!(allow.top() > 0.0 && allow.bottom() < 700.0);
+        t.app.approvals.apply(
+            &crate::protocol::StreamEventPayload::McpRequestResolved {
+                request_id: "r1".into(),
+                outcome: crate::protocol::McpOutcome::Approved,
+                answer: None,
+                reason: None,
+                scope: None,
+            },
+            2,
+        );
+        assert!(t.app.approvals.current().is_none());
     }
 
     fn make_alt_test_app() -> super::TillrApp {

@@ -1,4 +1,5 @@
 mod approval;
+mod browser;
 mod client;
 mod clipboard;
 mod commands;

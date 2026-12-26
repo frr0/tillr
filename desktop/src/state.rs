@@ -831,6 +831,14 @@ pub enum AppAction {
     /// Image files chosen in the native attach dialog.
     ImagesPicked(Vec<std::path::PathBuf>),
     /// Result of answering a permission request (`false` = daemon no longer knows it).
+    BrowserLoaded {
+        ticket: crate::browser::GetTicket,
+        result: Result<Option<SessionBrowserStatus>, String>,
+    },
+    BrowserSet {
+        ticket: crate::browser::PutTicket,
+        result: Result<SessionBrowserStatus, String>,
+    },
     ApprovalAnswered {
         session_id: String,
         request_id: String,
@@ -1021,6 +1029,8 @@ pub struct TillrApp {
     pub delegations: Vec<crate::delegation::DelegationEntry>,
     /// Permission requests of the active chat awaiting the user's answer.
     pub approvals: crate::approval::ApprovalState,
+    /// Browser grant of the open chat.
+    pub browser: crate::browser::BrowserGrant,
     pub questions: crate::question::QuestionState,
     /// Delegation whose cancel request is currently in flight.
     pub delegation_cancel_pending: Option<String>,
@@ -1177,6 +1187,7 @@ impl TillrApp {
             expanded_activity_ids: HashSet::new(),
             delegations: Vec::new(),
             approvals: crate::approval::ApprovalState::default(),
+            browser: crate::browser::BrowserGrant::default(),
             questions: crate::question::QuestionState::default(),
             delegation_cancel_pending: None,
             delegation_cancel_error: None,
@@ -3250,6 +3261,46 @@ impl TillrApp {
         });
     }
 
+    /// Browser grant of the open chat, when the daemon reported one.
+    pub fn session_browser(&self) -> Option<&SessionBrowserStatus> {
+        let session = self.active_session.as_ref()?;
+        self.browser.status(&session.session_id)
+    }
+
+    fn fetch_session_browser(&mut self, session_id: String) {
+        let ticket = self.browser.begin_get(&session_id);
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let result = client
+                .get_session_browser(&session_id)
+                .await
+                .map_err(|e| e.to_string());
+            Self::send_action(&tx, &repaint, AppAction::BrowserLoaded { ticket, result });
+        });
+    }
+
+    /// Turns the Browser grant of the open chat on or off; applies at once.
+    pub fn set_session_browser(&mut self, enabled: bool) {
+        let Some(session_id) = self.active_session.as_ref().map(|s| s.session_id.clone()) else {
+            return;
+        };
+        let Some(ticket) = self.browser.begin_put(&session_id) else {
+            return;
+        };
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let result = client
+                .set_session_browser(&session_id, enabled)
+                .await
+                .map_err(|e| e.to_string());
+            Self::send_action(&tx, &repaint, AppAction::BrowserSet { ticket, result });
+        });
+    }
+
     pub fn cycle_session_effort(&mut self) {
         let Some(ref session) = self.active_session else {
             return;
@@ -4421,6 +4472,7 @@ impl TillrApp {
             handle.abort();
         }
         self.stream_reconnecting = false;
+        self.browser.reset(&session_id);
         self.stream_handle = Some(self.client.spawn_stream(
             &self.rt,
             session_id,
@@ -4955,6 +5007,16 @@ impl TillrApp {
                 self.pending_interrupt_send = false;
                 self.status_text = format!("Cancel failed: {err}");
             }
+            AppAction::BrowserLoaded { ticket, result } => {
+                self.browser.finish_get(ticket, result);
+            }
+            AppAction::BrowserSet { ticket, result } => {
+                if self.browser.finish_put(ticket, result)
+                    && let Some(id) = self.active_session.as_ref().map(|s| s.session_id.clone())
+                {
+                    self.fetch_session_browser(id);
+                }
+            }
             AppAction::ApprovalAnswered {
                 session_id,
                 request_id,
@@ -5294,6 +5356,11 @@ impl TillrApp {
                     }
                     s.last_seq = event.seq;
                 }
+                // Live state only: it never touches the transcript.
+                if let StreamEventPayload::BrowserStatus { browser } = event.event {
+                    self.browser.apply_event(&session_id, browser);
+                    return;
+                }
                 if let StreamEventPayload::QueueUpdated { ref queue } = event.event {
                     self.queued_messages = queue
                         .iter()
@@ -5441,9 +5508,13 @@ impl TillrApp {
                 }
             }
             StreamSignal::Connected { session_id } => {
-                if self.is_active_session(&session_id) && self.stream_reconnecting {
-                    self.stream_reconnecting = false;
-                    self.status_text = "Reconnected".to_string();
+                if self.is_active_session(&session_id) {
+                    if self.stream_reconnecting {
+                        self.stream_reconnecting = false;
+                        self.status_text = "Reconnected".to_string();
+                    }
+                    // `browser_status` is never replayed: read it on every (re)connect.
+                    self.fetch_session_browser(session_id);
                 }
             }
             StreamSignal::Reconnecting { session_id, reason } => {
@@ -5463,6 +5534,7 @@ impl TillrApp {
                     settle_running_tool_calls(&mut self.messages, ToolStatus::Done);
                     self.clear_activity_state();
                     self.clear_delegations();
+                    self.browser.reset(&session_id);
                     self.approvals.clear();
                     self.questions.clear();
                 }
@@ -5477,6 +5549,7 @@ impl TillrApp {
                     settle_running_tool_calls(&mut self.messages, ToolStatus::Done);
                     self.clear_activity_state();
                     self.clear_delegations();
+                    self.browser.reset(&session_id);
                     self.approvals.clear();
                     self.questions.clear();
                     self.reopen_lost_session();
@@ -5946,6 +6019,7 @@ pub fn apply_stream_event(
         | StreamEventPayload::HandoffSuggested { .. }
         | StreamEventPayload::HandoffCompleted { .. }
         | StreamEventPayload::HandoffFailed { .. }
+        | StreamEventPayload::BrowserStatus { .. }
         | StreamEventPayload::UserQuestion { .. }
         | StreamEventPayload::Unknown => false,
     }
@@ -8699,6 +8773,42 @@ mod tests {
                 event,
             },
         });
+    }
+
+    fn browser_event(site: &str) -> StreamEventPayload {
+        StreamEventPayload::BrowserStatus {
+            browser: SessionBrowserStatus {
+                available: true,
+                enabled: true,
+                connected: true,
+                active: Some(BrowserActivity {
+                    site: Some(site.into()),
+                }),
+                ..Default::default()
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn browser_status_follows_the_stream_and_the_open_chat() {
+        let mut app = interrupted_test_app(None);
+        let messages = app.messages.len();
+        push_event(&mut app, 2, browser_event("example.com"));
+        assert!(app.session_browser().is_some_and(|s| s.active.is_some()));
+        assert_eq!(app.messages.len(), messages);
+        app.active_session.as_mut().unwrap().session_id = "s2".into();
+        assert!(app.session_browser().is_none());
+    }
+
+    #[tokio::test]
+    async fn browser_status_is_dropped_when_the_stream_ends() {
+        let mut app = interrupted_test_app(None);
+        push_event(&mut app, 2, browser_event("example.com"));
+        app.handle_stream_signal(StreamSignal::SessionLost {
+            session_id: "s1".into(),
+            reason: "gone".into(),
+        });
+        assert!(app.session_browser().is_none());
     }
 
     fn interruption_event() -> StreamEventPayload {

@@ -232,6 +232,33 @@ pub struct SharedExtensionItem {
     pub engines: BTreeMap<String, SharedEngineState>,
 }
 
+/// Browser grant of one chat: `GET`/`PUT /api/sessions/:id/browser` and `browser_status`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionBrowserStatus {
+    /// False when the engine cannot ask for approval.
+    pub available: bool,
+    #[serde(default)]
+    pub unavailable_reason: Option<String>,
+    pub enabled: bool,
+    /// Chrome is connected to the daemon.
+    pub connected: bool,
+    /// Set while this chat controls the browser.
+    #[serde(default)]
+    pub active: Option<BrowserActivity>,
+    #[serde(default)]
+    pub waiting_for_site: Option<String>,
+    #[serde(default)]
+    pub approvals_required: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserActivity {
+    /// `None` until a page is open.
+    #[serde(default)]
+    pub site: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct BrowserExtensionStatus {
     pub connected: bool,
@@ -694,6 +721,9 @@ pub enum StreamEventPayload {
     },
     #[serde(rename = "handoff_failed")]
     HandoffFailed { error: String },
+    /// Browser grant of the chat changed. Live only: never replayed.
+    #[serde(rename = "browser_status")]
+    BrowserStatus { browser: SessionBrowserStatus },
     #[serde(other)]
     Unknown,
 }
@@ -1513,6 +1543,21 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(event.event, StreamEventPayload::Unknown));
+    }
+
+    #[test]
+    fn deserializes_browser_status_events() {
+        let event: SequencedEvent = serde_json::from_str(
+            r#"{"seq":1,"timestamp":"t","event":{"type":"browser_status","browser":{"available":true,"enabled":true,"connected":true,"active":{"site":null},"waitingForSite":"example.com","approvalsRequired":true}}}"#,
+        )
+        .unwrap();
+        let StreamEventPayload::BrowserStatus { browser } = event.event else {
+            panic!("expected browser_status");
+        };
+        assert_eq!(browser.active, Some(BrowserActivity { site: None }));
+        assert_eq!(browser.waiting_for_site.as_deref(), Some("example.com"));
+        assert!(browser.approvals_required);
+        assert_eq!(browser.unavailable_reason, None);
     }
 
     #[test]

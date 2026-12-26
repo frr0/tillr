@@ -243,6 +243,34 @@ impl DaemonClient {
         Self::parse_response(resp).await
     }
 
+    /// `None` when the daemon answers 404 (it predates the browser grant, or lost the session).
+    pub async fn get_session_browser(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<SessionBrowserStatus>> {
+        let path = format!("/api/sessions/{session_id}/browser");
+        let resp = self.http.get(self.url(&path)).send().await?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        Self::parse_response(resp).await.map(Some)
+    }
+
+    pub async fn set_session_browser(
+        &self,
+        session_id: &str,
+        enabled: bool,
+    ) -> Result<SessionBrowserStatus> {
+        let path = format!("/api/sessions/{session_id}/browser");
+        let resp = self
+            .http
+            .put(self.url(&path))
+            .json(&serde_json::json!({ "enabled": enabled }))
+            .send()
+            .await?;
+        Self::parse_response(resp).await
+    }
+
     pub async fn send_message(
         &self,
         session_id: &str,
