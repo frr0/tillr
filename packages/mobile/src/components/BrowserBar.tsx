@@ -40,7 +40,7 @@ export function BrowserBar({ browser }: { browser: SessionBrowser }) {
       )}
       {disconnected && <p className="text-zinc-500">Chrome not connected</p>}
       {error && (
-        <div className="flex items-start justify-between gap-2">
+        <div className="flex items-center justify-between gap-2">
           <p role="alert" className="min-w-0 break-words text-red-300">
             {error}
           </p>
@@ -48,7 +48,7 @@ export function BrowserBar({ browser }: { browser: SessionBrowser }) {
             type="button"
             aria-label="Dismiss browser error"
             onClick={dismissError}
-            className="shrink-0 p-1 text-zinc-500"
+            className="flex min-h-11 min-w-11 shrink-0 items-center justify-center text-zinc-500"
           >
             <X className="w-3.5 h-3.5" />
           </button>
