@@ -47,10 +47,7 @@ fn anchor_index(started_at: &str, messages: &[ChatMessage]) -> usize {
 pub fn init_side_state(sides: &[SideAgentInfo], messages: &[ChatMessage]) -> SideState {
     let mut entries = Vec::new();
     for side in sides {
-        if entries
-            .iter()
-            .any(|e: &SideEntry| e.info.id == side.id)
-        {
+        if entries.iter().any(|e: &SideEntry| e.info.id == side.id) {
             continue;
         }
         let after_message_count = anchor_index(&side.started_at, messages);

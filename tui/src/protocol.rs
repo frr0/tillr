@@ -1709,10 +1709,9 @@ mod tests {
             ev_prog,
             StreamEventPayload::SideProgress { ref id, ref output } if id == "a1" && output == "chunk"
         ));
-        let ev_fin: StreamEventPayload = serde_json::from_str(&format!(
-            r#"{{"type":"side_finished","side":{side_json}}}"#
-        ))
-        .unwrap();
+        let ev_fin: StreamEventPayload =
+            serde_json::from_str(&format!(r#"{{"type":"side_finished","side":{side_json}}}"#))
+                .unwrap();
         assert!(matches!(ev_fin, StreamEventPayload::SideFinished { .. }));
     }
 }

@@ -222,6 +222,10 @@ pub struct ActiveSession {
     pub last_seq: u64,
     /// Messages waiting for the running turn to finish (daemon-owned, mirrored here).
     pub queue: Vec<QueuedMessageItem>,
+    /// Queue item IDs with an in-flight forward (`send_side` / `interrupt_and_send`).
+    pub queued_sending: std::collections::HashSet<String>,
+    /// Side agent IDs with an in-flight `DELETE .../worktree` request.
+    pub side_discarding: std::collections::HashSet<String>,
     /// Background subagents of this chat (replaced on every update).
     pub subagents: Vec<SubagentInfo>,
     /// Parallel "Send now" side agents attached to this session.
@@ -267,6 +271,8 @@ impl ActiveSession {
             },
             last_seq: 0,
             queue: Vec::new(),
+            queued_sending: std::collections::HashSet::new(),
+            side_discarding: std::collections::HashSet::new(),
             subagents: Vec::new(),
             side_agents: crate::side_agent::SideState::default(),
             interrupted: None,
@@ -583,6 +589,7 @@ pub enum AppAction {
     /// Result of forwarding a queued item to `send_side` or `interrupt_and_send`.
     QueuedForwarded {
         session_id: String,
+        queue_id: String,
         parallel: bool,
         outcome: QueuedForwardOutcome,
     },
@@ -958,13 +965,18 @@ impl App {
             .unwrap_or(false)
     }
 
-    /// True while something on screen animates: the main turn or any running subagent.
+    /// True while something on screen animates: the main turn, any running subagent,
+    /// or any running parallel side agent.
     pub fn is_animating(&self) -> bool {
         self.is_running()
             || self.active_session.as_ref().is_some_and(|s| {
                 s.subagents
                     .iter()
                     .any(|a| a.status == SubagentStatus::Running)
+                    || s.side_agents
+                        .entries
+                        .iter()
+                        .any(|e| e.info.status == SideAgentStatus::Running)
             })
     }
 
@@ -1776,15 +1788,11 @@ impl App {
         self.composer.clear();
         self.composer_cursor = 0;
         self.slash_dismissed_for = None;
-        let images: Vec<ImageAttachment> =
-            self.pending_images.drain(..).map(|(img, _)| img).collect();
-        let images_opt = if images.is_empty() {
-            None
-        } else {
-            Some(images)
-        };
         if let Parsed::Tillr(cmd) = commands::parse_submission(&text) {
             if cmd == TillrCommand::StopSend {
+                let images: Vec<ImageAttachment> =
+                    self.pending_images.drain(..).map(|(img, _)| img).collect();
+                let images_opt = (!images.is_empty()).then_some(images);
                 let arg = text
                     .split_once(char::is_whitespace)
                     .map(|(_, rest)| rest.trim().to_string())
@@ -1792,15 +1800,16 @@ impl App {
                 self.stop_and_send_text_with_images(arg, images_opt);
                 return;
             }
-            if let Some(imgs) = images_opt {
-                for img in imgs {
-                    let n = img.data_base64.len();
-                    self.pending_images.push((img, n));
-                }
-            }
             self.execute_tillr_command(cmd);
             return;
         }
+        let images: Vec<ImageAttachment> =
+            self.pending_images.drain(..).map(|(img, _)| img).collect();
+        let images_opt = if images.is_empty() {
+            None
+        } else {
+            Some(images)
+        };
         self.send_text_and_images(text, images_opt);
     }
 
@@ -2263,10 +2272,15 @@ impl App {
             let Some(first_id) = s
                 .queue
                 .iter()
-                .find(|q| !q.id.starts_with("pending-"))
+                .find(|q| !q.id.starts_with("pending-") && !s.queued_sending.contains(&q.id))
                 .map(|q| q.id.clone())
             else {
-                self.status_banner = "Still queuing, try again in a moment".to_string();
+                let busy = s.queue.iter().any(|q| s.queued_sending.contains(&q.id));
+                self.status_banner = if busy {
+                    "Already sending queued message...".to_string()
+                } else {
+                    "Still queuing, try again in a moment".to_string()
+                };
                 return;
             };
             self.send_queued_side(&first_id);
@@ -2362,6 +2376,7 @@ impl App {
     fn handle_queued_forwarded(
         &mut self,
         session_id: String,
+        queue_id: String,
         parallel: bool,
         outcome: QueuedForwardOutcome,
     ) {
@@ -2369,6 +2384,9 @@ impl App {
             .active_session
             .as_ref()
             .is_some_and(|s| s.session_id == session_id);
+        if is_active && let Some(s) = self.active_session.as_mut() {
+            s.queued_sending.remove(&queue_id);
+        }
         match outcome {
             QueuedForwardOutcome::AlreadySent(queue) => {
                 if is_active && let Some(s) = self.active_session.as_mut() {
@@ -2608,6 +2626,10 @@ impl App {
             self.status_banner = "Still queuing, try again in a moment".to_string();
             return;
         }
+        if s.queued_sending.contains(id) {
+            self.status_banner = "Already sending queued message...".to_string();
+            return;
+        }
         if !s.queue.iter().any(|q| q.id == id) {
             return;
         }
@@ -2634,16 +2656,22 @@ impl App {
 
     /// Removes a queued item, then runs it in a parallel side agent. Re-enqueues on failure.
     fn send_queued_side(&mut self, id: &str) {
-        let Some(s) = self.active_session.as_ref() else {
+        let Some(s) = self.active_session.as_mut() else {
             return;
         };
         if id.starts_with("pending-") {
             self.status_banner = "Still queuing, try again in a moment".to_string();
             return;
         }
+        if s.queued_sending.contains(id) {
+            self.status_banner = "Already sending queued message...".to_string();
+            return;
+        }
         let Some(item) = s.queue.iter().find(|q| q.id == id).cloned() else {
             return;
         };
+        let queue_id = item.id.clone();
+        s.queued_sending.insert(queue_id.clone());
         let session_id = s.session_id.clone();
         if matches!(&self.modal, Some(Modal::Popup(st)) if st.kind == PopupKind::Queue) {
             self.modal = None;
@@ -2655,6 +2683,7 @@ impl App {
             let outcome = send_queued_side_flow(&client, &session_id, item).await;
             let _ = tx.send(AppAction::QueuedForwarded {
                 session_id,
+                queue_id,
                 parallel: true,
                 outcome,
             });
@@ -2664,7 +2693,7 @@ impl App {
     /// Removes a queued item, then interrupts the turn and sends it right away. Unless
     /// the daemon already dispatched the item, in which case nothing is interrupted.
     fn send_queued_now(&mut self, id: &str) {
-        let Some(s) = self.active_session.as_ref() else {
+        let Some(s) = self.active_session.as_mut() else {
             return;
         };
         if id.starts_with("pending-") {
@@ -2672,9 +2701,15 @@ impl App {
             self.status_banner = "Still queuing, try again in a moment".to_string();
             return;
         }
+        if s.queued_sending.contains(id) {
+            self.status_banner = "Already sending queued message...".to_string();
+            return;
+        }
         let Some(item) = s.queue.iter().find(|q| q.id == id).cloned() else {
             return;
         };
+        let queue_id = item.id.clone();
+        s.queued_sending.insert(queue_id.clone());
         let session_id = s.session_id.clone();
         if matches!(&self.modal, Some(Modal::Popup(st)) if st.kind == PopupKind::Queue) {
             self.modal = None;
@@ -2686,10 +2721,35 @@ impl App {
             let outcome = send_queued_now_flow(&client, &session_id, item).await;
             let _ = tx.send(AppAction::QueuedForwarded {
                 session_id,
+                queue_id,
                 parallel: false,
                 outcome,
             });
         });
+    }
+
+    fn open_side_popup_selecting(&mut self, select_id: Option<&str>) {
+        let empty = self
+            .active_session
+            .as_ref()
+            .is_none_or(|s| s.side_agents.entries.is_empty());
+        if empty {
+            self.status_banner = "No parallel side agents in this session".to_string();
+            return;
+        }
+        let mut popup = self.build_side_popup();
+        if let Some(id) = select_id
+            && let Some(idx) = self
+                .active_session
+                .as_ref()
+                .and_then(|s| s.side_agents.entries.iter().position(|e| e.info.id == id))
+        {
+            popup.selected = idx;
+        }
+        self.modal = Some(Modal::Popup(PopupState {
+            kind: PopupKind::SideAgents,
+            popup,
+        }));
     }
 
     /// `/side`: list parallel side agents of the current session (stop, diff, discard).
@@ -2833,10 +2893,7 @@ impl App {
                 .await
                 .map(|r| r.cancelled)
                 .map_err(|e| e.to_string());
-            let _ = tx.send(AppAction::SideCancelled {
-                session_id,
-                result,
-            });
+            let _ = tx.send(AppAction::SideCancelled { session_id, result });
         });
     }
 
@@ -2898,12 +2955,18 @@ impl App {
     }
 
     fn confirm_side_discard(&mut self, side_id: &str) {
-        let Some(s) = self.active_session.as_ref() else {
+        let Some(s) = self.active_session.as_mut() else {
             return;
         };
+        if s.side_discarding.contains(side_id) {
+            self.open_side_popup_selecting(Some(side_id));
+            self.status_banner = "Already discarding worktree...".to_string();
+            return;
+        }
+        s.side_discarding.insert(side_id.to_string());
         let session_id = s.session_id.clone();
         let side_id = side_id.to_string();
-        self.open_side_popup();
+        self.open_side_popup_selecting(Some(&side_id));
         self.status_banner = "Discarding worktree...".to_string();
         let client = self.client.clone();
         let tx = self.action_tx.clone();
@@ -3106,6 +3169,12 @@ impl App {
 
     fn run_slash_entry(&mut self, entry: CommandEntry) {
         match entry.action {
+            EntryAction::Tillr(TillrCommand::StopSend) => {
+                self.composer = "/stop-send ".to_string();
+                self.composer_cursor = self.composer.chars().count();
+                self.slash_selected = 0;
+                self.reset_composer_history_browse();
+            }
             EntryAction::Tillr(cmd) => {
                 let submitted = entry.label.clone();
                 self.record_composer_history(&submitted);
@@ -4489,6 +4558,8 @@ impl App {
             permission_mode,
             last_seq: since_seq,
             queue: resp.queued_messages,
+            queued_sending: std::collections::HashSet::new(),
+            side_discarding: std::collections::HashSet::new(),
             subagents: resp.subagents.unwrap_or_default(),
             side_agents: crate::side_agent::init_side_state(&resp.side_agents, &self.messages),
             interrupted: resp.interrupted,
@@ -4957,13 +5028,11 @@ impl App {
             } => self.handle_side_sent(session_id, restore_draft, result),
             AppAction::QueuedForwarded {
                 session_id,
+                queue_id,
                 parallel,
                 outcome,
-            } => self.handle_queued_forwarded(session_id, parallel, outcome),
-            AppAction::SideCancelled {
-                session_id,
-                result,
-            } => {
+            } => self.handle_queued_forwarded(session_id, queue_id, parallel, outcome),
+            AppAction::SideCancelled { session_id, result } => {
                 if self
                     .active_session
                     .as_ref()
@@ -4971,9 +5040,7 @@ impl App {
                 {
                     match result {
                         Ok(true) => self.status_banner = "Stopping side agent...".to_string(),
-                        Ok(false) => {
-                            self.status_banner = "Side agent already finished".to_string()
-                        }
+                        Ok(false) => self.status_banner = "Side agent already finished".to_string(),
                         Err(err) => {
                             self.status_banner = format!("Failed to stop side agent: {err}")
                         }
@@ -5009,6 +5076,7 @@ impl App {
                     .as_mut()
                     .filter(|s| s.session_id == session_id)
                 {
+                    s.side_discarding.remove(&side_id);
                     match result {
                         Ok(true) => {
                             crate::side_agent::mark_side_discarded(&mut s.side_agents, &side_id);
@@ -5415,6 +5483,7 @@ impl App {
         let s = s.clone();
         self.clear_question();
         settle_running_tool_calls(&mut self.messages, ToolStatus::Done);
+        self.refresh_side_popup();
         let Some(conversation_id) = s.conversation_id else {
             self.status_banner = "Daemon restarted: session lost".to_string();
             return;
@@ -5556,8 +5625,10 @@ impl App {
                     self.clear_question();
                     if let Some(ref mut s) = self.active_session {
                         s.status = SessionStatus::Idle;
+                        crate::side_agent::fail_running_sides(&mut s.side_agents);
                     }
                     settle_running_tool_calls(&mut self.messages, ToolStatus::Done);
+                    self.refresh_side_popup();
                 }
             }
         }
@@ -5779,6 +5850,9 @@ impl App {
         match self.modal {
             Some(Modal::Help | Modal::SystemDetail) => {
                 self.modal_scroll = self.modal_scroll.saturating_add_signed(dir);
+            }
+            Some(Modal::SideDiff(ref mut m)) => {
+                m.scroll = m.scroll.saturating_add_signed(dir);
             }
             Some(Modal::Handoff(ref mut m)) if !m.list_open => m.scroll_by(3 * dir, area),
             Some(Modal::Question(ref m)) if m.typing.is_some() => {}
@@ -6550,6 +6624,12 @@ impl App {
                 self.composer_cursor = self.composer.chars().count();
                 self.composer_mode = ComposerMode::Insert;
             }
+            // Ctrl+Enter runs in a parallel side agent without interrupting the main turn.
+            (KeyCode::Enter, m) if m.contains(KeyModifiers::CONTROL) => {
+                if self.can_queue() {
+                    self.send_now_parallel();
+                }
+            }
             (KeyCode::Enter, _) => {
                 self.send_composer_message();
             }
@@ -6927,12 +7007,14 @@ impl App {
             },
             Modal::SideDiscard(m) => match key.code {
                 KeyCode::Char('y' | 'Y') | KeyCode::Enter => self.confirm_side_discard(&m.side_id),
-                KeyCode::Char('n' | 'N') | KeyCode::Esc => self.open_side_popup(),
+                KeyCode::Char('n' | 'N') | KeyCode::Esc => {
+                    self.open_side_popup_selecting(Some(&m.side_id))
+                }
                 _ => self.modal = Some(Modal::SideDiscard(m)),
             },
             Modal::SideDiff(mut m) => {
                 if matches!(key.code, KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter) {
-                    self.open_side_popup();
+                    self.open_side_popup_selecting(Some(&m.side_id));
                     return;
                 }
                 match key.code {
@@ -8292,6 +8374,8 @@ mod tests {
             permission_mode: None,
             last_seq: 0,
             queue: Vec::new(),
+            queued_sending: std::collections::HashSet::new(),
+            side_discarding: std::collections::HashSet::new(),
             subagents: Vec::new(),
             side_agents: crate::side_agent::SideState::default(),
             interrupted: None,
@@ -11425,6 +11509,7 @@ mod tests {
         assert_eq!(app.status_banner, "Sent");
         app.handle_action(AppAction::QueuedForwarded {
             session_id: "s1".into(),
+            queue_id: "q1".into(),
             parallel: true,
             outcome: QueuedForwardOutcome::AlreadySent(vec![]),
         });
@@ -11583,7 +11668,11 @@ mod tests {
         ));
     }
 
-    fn mk_side_info(id: &str, status: SideAgentStatus, files_changed: Option<u64>) -> SideAgentInfo {
+    fn mk_side_info(
+        id: &str,
+        status: SideAgentStatus,
+        files_changed: Option<u64>,
+    ) -> SideAgentInfo {
         SideAgentInfo {
             id: id.into(),
             session_id: "s1".into(),
@@ -11591,8 +11680,7 @@ mod tests {
             text: "check lint".into(),
             status,
             started_at: "2026-12-26T10:00:00Z".into(),
-            ended_at: (status != SideAgentStatus::Running)
-                .then(|| "2026-12-26T10:00:05Z".into()),
+            ended_at: (status != SideAgentStatus::Running).then(|| "2026-12-26T10:00:05Z".into()),
             output: "running checks".into(),
             error: None,
             isolated: true,
@@ -11629,7 +11717,15 @@ mod tests {
             }),
         });
         assert_eq!(app.status_banner, "Running in parallel");
-        assert_eq!(app.active_session.as_ref().unwrap().side_agents.entries.len(), 1);
+        assert_eq!(
+            app.active_session
+                .as_ref()
+                .unwrap()
+                .side_agents
+                .entries
+                .len(),
+            1
+        );
 
         // 404 without "session" hints daemon outdated and restores draft.
         app.handle_action(AppAction::SideSent {
@@ -11690,7 +11786,9 @@ mod tests {
 
         // Open /side and stop running item with 'x'.
         app.execute_tillr_command(TillrCommand::Side);
-        assert!(matches!(app.modal, Some(Modal::Popup(ref st)) if st.kind == PopupKind::SideAgents));
+        assert!(
+            matches!(app.modal, Some(Modal::Popup(ref st)) if st.kind == PopupKind::SideAgents)
+        );
         app.handle_key(key(KeyCode::Char('x')));
         assert_eq!(app.status_banner, "Stopping side agent...");
 
@@ -11719,13 +11817,17 @@ mod tests {
         }
         // Close diff -> returns to /side popup.
         app.handle_key(key(KeyCode::Esc));
-        assert!(matches!(app.modal, Some(Modal::Popup(ref st)) if st.kind == PopupKind::SideAgents));
+        assert!(
+            matches!(app.modal, Some(Modal::Popup(ref st)) if st.kind == PopupKind::SideAgents)
+        );
 
         // Press 'D' -> discard confirm modal; 'n' cancels back to /side popup.
         app.handle_key(keym(KeyCode::Char('D'), KeyModifiers::SHIFT));
         assert!(matches!(app.modal, Some(Modal::SideDiscard(_))));
         app.handle_key(key(KeyCode::Char('n')));
-        assert!(matches!(app.modal, Some(Modal::Popup(ref st)) if st.kind == PopupKind::SideAgents));
+        assert!(
+            matches!(app.modal, Some(Modal::Popup(ref st)) if st.kind == PopupKind::SideAgents)
+        );
 
         // 'D' then 'y' confirms discard; action marks discarded = true.
         app.handle_key(keym(KeyCode::Char('D'), KeyModifiers::SHIFT));
@@ -11766,20 +11868,190 @@ mod tests {
         assert_eq!(app.status_banner, "Sending in parallel...");
         assert!(app.modal.is_none());
 
+        // While q1 is in flight, repeat send/delete actions are guarded.
+        app.execute_tillr_command(TillrCommand::Queue);
+        app.handle_key(key(KeyCode::Char('i')));
+        assert_eq!(app.status_banner, "Already sending queued message...");
+        app.handle_key(key(KeyCode::Delete));
+        assert_eq!(app.status_banner, "Already sending queued message...");
+        app.modal = None;
+        app.handle_key(ctrl_enter());
+        assert_eq!(app.status_banner, "Already sending queued message...");
+
+        // Clear in-flight guard via QueuedForwarded result.
+        app.handle_action(AppAction::QueuedForwarded {
+            session_id: "s1".into(),
+            queue_id: "q1".into(),
+            parallel: true,
+            outcome: QueuedForwardOutcome::ForwardFailedReenqueued {
+                error: "HTTP 500: boom".into(),
+                queue: vec![qitem("q1", "first")],
+            },
+        });
+        assert!(
+            !app.active_session
+                .as_ref()
+                .unwrap()
+                .queued_sending
+                .contains("q1")
+        );
+
         app.execute_tillr_command(TillrCommand::Queue);
         app.handle_key(key(KeyCode::Enter));
         assert_eq!(app.status_banner, "Sending in parallel...");
         assert!(app.modal.is_none());
+        app.handle_action(AppAction::QueuedForwarded {
+            session_id: "s1".into(),
+            queue_id: "q1".into(),
+            parallel: true,
+            outcome: QueuedForwardOutcome::AlreadySent(vec![qitem("q1", "first")]),
+        });
 
         app.execute_tillr_command(TillrCommand::Queue);
         app.handle_key(key(KeyCode::Char('i')));
         assert_eq!(app.status_banner, "Interrupting turn...");
         assert!(app.modal.is_none());
+        app.handle_action(AppAction::QueuedForwarded {
+            session_id: "s1".into(),
+            queue_id: "q1".into(),
+            parallel: false,
+            outcome: QueuedForwardOutcome::RemoveFailed("err".into()),
+        });
 
         app.execute_tillr_command(TillrCommand::Queue);
         app.handle_key(key(KeyCode::Delete));
         assert_eq!(app.status_banner, "Removing...");
         assert!(matches!(app.modal, Some(Modal::Popup(ref st)) if st.kind == PopupKind::Queue));
+    }
+
+    #[tokio::test]
+    async fn disconnected_fails_running_sides_and_is_animating_tracks_them() {
+        let mut app = queue_app(SessionStatus::Idle);
+        assert!(!app.is_animating());
+
+        app.handle_stream_signal(StreamSignal::Event {
+            session_id: "s1".into(),
+            event: ev(
+                1,
+                StreamEventPayload::SideStarted {
+                    side: Box::new(mk_side_info("side-r", SideAgentStatus::Running, None)),
+                },
+            ),
+        });
+        assert!(app.is_animating());
+
+        // Open /side popup and trigger fatal disconnect; popup refreshes and card fails.
+        app.execute_tillr_command(TillrCommand::Side);
+        app.handle_stream_signal(StreamSignal::Disconnected {
+            session_id: "s1".into(),
+            reason: "401 Unauthorized".into(),
+        });
+        let s = app.active_session.as_ref().unwrap();
+        assert_eq!(
+            s.side_agents.entries[0].info.status,
+            SideAgentStatus::Failed
+        );
+        assert_eq!(
+            s.side_agents.entries[0].info.error.as_deref(),
+            Some("Daemon restarted")
+        );
+        assert!(!app.is_animating());
+        if let Some(Modal::Popup(ref st)) = app.modal {
+            assert_eq!(st.kind, PopupKind::SideAgents);
+            assert!(st.popup.items()[0].label.starts_with('✕'));
+        } else {
+            panic!("expected refreshed SideAgents popup");
+        }
+    }
+
+    #[tokio::test]
+    async fn side_discard_guard_selection_restore_diff_wheel_and_stop_send_behaviors() {
+        let mut app = queue_app(SessionStatus::Running);
+        app.pending_images.push((
+            ImageAttachment {
+                name: "img.png".into(),
+                mime_type: "image/png".into(),
+                data_base64: "AAAA".into(),
+            },
+            3,
+        ));
+        // Running a non-stop-send slash command preserves pending_images untouched.
+        app.composer = "/help".into();
+        app.send_composer_message();
+        assert_eq!(app.pending_images.len(), 1);
+        assert_eq!(app.pending_images[0].1, 3);
+        app.modal = None;
+
+        // Selecting /stop-send from autocomplete inserts "/stop-send " instead of executing.
+        app.composer = "/stop-s".into();
+        app.composer_cursor = app.composer.chars().count();
+        app.slash_selected = 0;
+        assert!(app.slash_active());
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.composer, "/stop-send ");
+        assert_eq!(app.composer_cursor, "/stop-send ".chars().count());
+
+        // Vim Normal mode Ctrl+Enter runs parallel Send now.
+        app.composer_mode = ComposerMode::Normal;
+        app.composer = "parallel from normal".into();
+        app.composer_cursor = 0;
+        app.handle_key(ctrl_enter());
+        assert_eq!(app.status_banner, "Sending in parallel...");
+        assert!(app.composer.is_empty());
+
+        // Two side agents: selecting the second, opening diff, scrolling with wheel, closing keeps index 1.
+        app.handle_stream_signal(StreamSignal::Event {
+            session_id: "s1".into(),
+            event: ev(
+                1,
+                StreamEventPayload::SideStarted {
+                    side: Box::new(mk_side_info("side-a", SideAgentStatus::Done, Some(1))),
+                },
+            ),
+        });
+        app.handle_stream_signal(StreamSignal::Event {
+            session_id: "s1".into(),
+            event: ev(
+                2,
+                StreamEventPayload::SideStarted {
+                    side: Box::new(mk_side_info("side-b", SideAgentStatus::Done, Some(2))),
+                },
+            ),
+        });
+        app.execute_tillr_command(TillrCommand::Side);
+        app.handle_key(key(KeyCode::Down));
+        app.handle_key(key(KeyCode::Char('v')));
+        assert!(matches!(app.modal, Some(Modal::SideDiff(ref m)) if m.side_id == "side-b"));
+        app.scroll_modal(3);
+        assert!(matches!(app.modal, Some(Modal::SideDiff(ref m)) if m.scroll == 3));
+        app.scroll_modal(-1);
+        assert!(matches!(app.modal, Some(Modal::SideDiff(ref m)) if m.scroll == 2));
+        app.handle_key(key(KeyCode::Esc));
+        if let Some(Modal::Popup(ref st)) = app.modal {
+            assert_eq!(st.popup.selected, 1);
+        } else {
+            panic!("expected SideAgents popup at index 1");
+        }
+
+        // Discard guard blocks duplicate DELETE while in flight.
+        app.handle_key(keym(KeyCode::Char('D'), KeyModifiers::SHIFT));
+        app.handle_key(key(KeyCode::Char('y')));
+        assert_eq!(app.status_banner, "Discarding worktree...");
+        app.handle_key(keym(KeyCode::Char('D'), KeyModifiers::SHIFT));
+        app.handle_key(key(KeyCode::Char('y')));
+        assert_eq!(app.status_banner, "Already discarding worktree...");
+        app.handle_action(AppAction::SideWorktreeDiscarded {
+            session_id: "s1".into(),
+            side_id: "side-b".into(),
+            result: Ok(true),
+        });
+        assert!(
+            !app.active_session
+                .as_ref()
+                .unwrap()
+                .side_discarding
+                .contains("side-b")
+        );
     }
 
     #[tokio::test]

@@ -60,7 +60,13 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             Modal::Input(ref m) => draw_input_modal(frame, m),
             Modal::Rewind(ref m) => draw_rewind_modal(frame, m),
             Modal::Remote(ref m) => draw_remote_modal(frame, m),
-            Modal::SideDiff(ref m) => draw_side_diff_modal(frame, m),
+            Modal::SideDiff(mut m) => {
+                let rect = draw_side_diff_modal(frame, &mut m);
+                if let Some(Modal::SideDiff(ref mut real)) = app.modal {
+                    real.scroll = m.scroll;
+                }
+                rect
+            }
             Modal::SideDiscard(ref m) => draw_side_discard_modal(frame, m),
         };
         app.layout.modal = Some(modal_rect);
@@ -276,7 +282,8 @@ fn render_side_card(
 ) {
     use crate::protocol::SideAgentStatus;
     let info = &entry.info;
-    let elapsed = crate::side_agent::format_elapsed(&info.started_at, info.ended_at.as_deref(), now);
+    let elapsed =
+        crate::side_agent::format_elapsed(&info.started_at, info.ended_at.as_deref(), now);
     let (status_text, status_color, border_color) = match info.status {
         SideAgentStatus::Running => (
             format!("● running {elapsed}"),
@@ -288,16 +295,8 @@ fn render_side_card(
             theme::EMERALD_SOFT,
             theme::EMERALD,
         ),
-        SideAgentStatus::Failed => (
-            format!("✕ failed {elapsed}"),
-            theme::RED,
-            theme::RED,
-        ),
-        SideAgentStatus::Cancelled => (
-            format!("✕ cancelled {elapsed}"),
-            theme::RED,
-            theme::RED,
-        ),
+        SideAgentStatus::Failed => (format!("✕ failed {elapsed}"), theme::RED, theme::RED),
+        SideAgentStatus::Cancelled => (format!("✕ cancelled {elapsed}"), theme::RED, theme::RED),
     };
     let bar = Span::styled(" │ ", Style::default().fg(border_color));
     let bar_w = 3usize;
@@ -305,10 +304,9 @@ fn render_side_card(
 
     push_block_gap(lines);
     let title = "⚡ Your message";
-    let status_w = status_text.chars().count();
-    let gap = inner_w
-        .saturating_sub(title.chars().count() + status_w)
-        .max(2);
+    let status_w = unicode_width::UnicodeWidthStr::width(status_text.as_str());
+    let title_w = unicode_width::UnicodeWidthStr::width(title);
+    let gap = inner_w.saturating_sub(title_w + status_w).max(2);
     lines.push(Line::from(vec![
         bar.clone(),
         Span::styled(
@@ -355,11 +353,14 @@ fn render_side_card(
         info.status,
         SideAgentStatus::Running | SideAgentStatus::Done
     ) {
-        let err_msg = info.error.as_deref().unwrap_or(if info.status == SideAgentStatus::Cancelled {
-            "Cancelled"
-        } else {
-            "Parallel agent failed"
-        });
+        let err_msg =
+            info.error
+                .as_deref()
+                .unwrap_or(if info.status == SideAgentStatus::Cancelled {
+                    "Cancelled"
+                } else {
+                    "Parallel agent failed"
+                });
         for row in wrap_line(err_msg, inner_w) {
             lines.push(Line::from(vec![
                 bar.clone(),
@@ -689,11 +690,7 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
     let indent = || Span::raw("   ");
 
     let now = chrono::Utc::now();
-    for entry in v
-        .side_entries
-        .iter()
-        .filter(|e| e.after_message_count == 0)
-    {
+    for entry in v.side_entries.iter().filter(|e| e.after_message_count == 0) {
         render_side_card(&mut lines, entry, width, now);
     }
 
@@ -1022,9 +1019,10 @@ fn draw_empty_wordmark(frame: &mut Frame, area: Rect) {
 
 fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
     if app.messages.is_empty()
-        && app.active_session.as_ref().is_none_or(|s| {
-            s.status != SessionStatus::Running && s.side_agents.entries.is_empty()
-        })
+        && app
+            .active_session
+            .as_ref()
+            .is_none_or(|s| s.status != SessionStatus::Running && s.side_agents.entries.is_empty())
     {
         app.chat_max_scroll = 0;
         app.chat_scroll = 0;
@@ -3196,9 +3194,13 @@ fn draw_side_discard_modal(frame: &mut Frame, m: &crate::side_agent::SideDiscard
     area
 }
 
-fn draw_side_diff_modal(frame: &mut Frame, m: &crate::side_agent::SideDiffModal) -> Rect {
+fn draw_side_diff_modal(frame: &mut Frame, m: &mut crate::side_agent::SideDiffModal) -> Rect {
     let screen = frame.area();
-    let width = screen.width.saturating_sub(6).clamp(32, 110).min(screen.width);
+    let width = screen
+        .width
+        .saturating_sub(6)
+        .clamp(32, 110)
+        .min(screen.width);
     let height = screen
         .height
         .saturating_sub(4)
@@ -3210,15 +3212,16 @@ fn draw_side_diff_modal(frame: &mut Frame, m: &crate::side_agent::SideDiffModal)
         width,
         height,
     };
+    let inner_w = width.saturating_sub(2).max(1) as usize;
     let title = match m.branch.as_deref() {
         Some(b) => format!(" Parallel agent diff · {b} (Esc / q close) "),
         None => " Parallel agent diff (Esc / q close) ".to_string(),
     };
     let lines: Vec<Line<'static>> = if let Some(ref err) = m.error {
-        vec![Line::from(Span::styled(
-            err.clone(),
-            Style::default().fg(theme::RED),
-        ))]
+        wrap_line(err, inner_w)
+            .into_iter()
+            .map(|r| Line::from(Span::styled(r, Style::default().fg(theme::RED))))
+            .collect()
     } else if let Some(ref diff) = m.diff {
         if diff.trim().is_empty() {
             vec![Line::from(Span::styled(
@@ -3227,7 +3230,7 @@ fn draw_side_diff_modal(frame: &mut Frame, m: &crate::side_agent::SideDiffModal)
             ))]
         } else {
             diff.lines()
-                .map(|l| {
+                .flat_map(|l| {
                     let color = if l.starts_with("+++") || l.starts_with("---") {
                         theme::TEXT_PRIMARY
                     } else if l.starts_with('+') {
@@ -3239,7 +3242,9 @@ fn draw_side_diff_modal(frame: &mut Frame, m: &crate::side_agent::SideDiffModal)
                     } else {
                         theme::TEXT_BODY
                     };
-                    Line::from(Span::styled(l.to_string(), Style::default().fg(color)))
+                    wrap_line(l, inner_w)
+                        .into_iter()
+                        .map(move |r| Line::from(Span::styled(r, Style::default().fg(color))))
                 })
                 .collect()
         }
@@ -3251,17 +3256,17 @@ fn draw_side_diff_modal(frame: &mut Frame, m: &crate::side_agent::SideDiffModal)
     };
     let max_scroll = lines
         .len()
-        .saturating_sub(height.saturating_sub(2) as usize);
-    let scroll = m.scroll.min(max_scroll) as u16;
+        .saturating_sub(height.saturating_sub(2) as usize)
+        .min(usize::from(u16::MAX));
+    m.scroll = m.scroll.min(max_scroll);
+    let scroll = m.scroll as u16;
     frame.render_widget(Clear, area);
     let block = Block::default()
         .title(cut_end(&title, width.saturating_sub(2) as usize))
         .borders(Borders::ALL)
         .border_style(Style::default().fg(theme::BORDER_STRONG))
         .style(Style::default().bg(theme::BG_POPUP).fg(theme::TEXT_BODY));
-    let p = Paragraph::new(lines)
-        .scroll((scroll, 0))
-        .block(block);
+    let p = Paragraph::new(lines).scroll((scroll, 0)).block(block);
     frame.render_widget(p, area);
     area
 }
@@ -5065,7 +5070,10 @@ mod tests {
         let idx_s1 = text.find("side done").unwrap();
         let idx_m2 = text.find("second assistant").unwrap();
         let idx_s2 = text.find("side fail").unwrap();
-        assert!(idx_m1 < idx_s1 && idx_s1 < idx_m2 && idx_m2 < idx_s2, "{text}");
+        assert!(
+            idx_m1 < idx_s1 && idx_s1 < idx_m2 && idx_m2 < idx_s2,
+            "{text}"
+        );
         assert!(text.contains("⚡ Your message"), "{text}");
         assert!(text.contains("✓ done 12s"), "{text}");
         assert!(text.contains("2 files changed · tillr/side-1"), "{text}");
@@ -5073,5 +5081,28 @@ mod tests {
         assert!(text.contains("✕ failed 5s"), "{text}");
         assert!(text.contains("Daemon restarted"), "{text}");
         assert!(text.contains("1 file changed · discarded"), "{text}");
+    }
+
+    #[test]
+    fn side_diff_modal_clamps_scroll_and_wraps_long_lines() {
+        let backend = ratatui::backend::TestBackend::new(40, 12);
+        let mut modal = crate::side_agent::SideDiffModal {
+            side_id: "s1".into(),
+            branch: Some("side/1".into()),
+            diff: Some(format!(
+                "+{}\n+line2\n+line3\n+line4\n+line5\n+line6\n+line7\n+line8\n+line9\n+line10",
+                "a".repeat(80)
+            )),
+            error: None,
+            scroll: usize::from(u16::MAX),
+        };
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        term.draw(|f| {
+            draw_side_diff_modal(f, &mut modal);
+        })
+        .unwrap();
+        // 3 wrapped lines for 80 'a's at inner_w=32 + 9 more lines = 12 total; height=8 -> inner=6 -> max_scroll=6.
+        assert_eq!(modal.scroll, 6);
+        assert!(modal.scroll < usize::from(u16::MAX));
     }
 }
