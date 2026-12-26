@@ -10,6 +10,7 @@ import { McpClientManager, type McpTimeouts } from './mcpClients.js';
 import { NativeAgentProcess, tillrToolExecutor } from './nativeProcess.js';
 import { compositeToolExecutor, fsShellToolExecutor } from './permissionGate.js';
 import { OpenAICompatProvider } from './openaiCompatProvider.js';
+import { skillToolExecutor } from './skillTool.js';
 
 export const DEFAULT_API_BASE_URL = 'https://api.openai.com/v1';
 export const DEFAULT_LOCAL_BASE_URL = 'http://localhost:11434/v1';
@@ -91,6 +92,7 @@ export class NativeAdapter implements AgentAdapter {
     private readonly providerFactory: NativeProviderFactory = defaultProviderFactory,
     private readonly getHarnessLog: () => Pick<HarnessEventLog, 'read'> | undefined = () => undefined,
     private readonly mcpTimeouts: McpTimeouts = {},
+    private readonly homeDir?: string,
   ) {}
 
   buildArgs(_opts: SpawnOptions): string[] {
@@ -129,6 +131,10 @@ export class NativeAdapter implements AgentAdapter {
       host && sessionId && Object.keys(servers).length > 0
         ? new McpClientManager({ servers, cwd: opts.cwd, host, sessionId, ...this.mcpTimeouts })
         : undefined;
+    const skills =
+      host && sessionId && !opts.disableSkills && !opts.safeMode
+        ? skillToolExecutor(host, sessionId, this.homeDir)
+        : undefined;
     return new NativeAgentProcess({
       conversationId,
       ...(mcp ? { mcp } : {}),
@@ -144,6 +150,7 @@ export class NativeAdapter implements AgentAdapter {
               tillrToolExecutor(host, sessionId),
               fsShellToolExecutor(host, sessionId, opts.cwd),
               ...(mcp ? [mcp] : []),
+              ...(skills ? [skills] : []),
             ),
           }
         : {}),

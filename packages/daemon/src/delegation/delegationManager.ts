@@ -55,7 +55,12 @@ export interface DelegationManagerOptions {
   getParentPermissions?: (
     sessionId: string,
     forAgent: AgentType,
-  ) => { permissionMode?: ClaudePermissionMode; safeMode: boolean; permissionPolicy?: PermissionPolicy } | null;
+  ) => {
+    permissionMode?: ClaudePermissionMode;
+    safeMode: boolean;
+    disableSkills?: boolean;
+    permissionPolicy?: PermissionPolicy;
+  } | null;
   /** Children are registered here like a normal session of their agent, but without `delegate`. */
   tillrMcp?: Pick<TillrMcpHost, 'registerSession' | 'unregisterSession' | 'hookUrl' | 'agyHookUrl'>;
   reserveProcess: () => (() => void) | null;
@@ -283,7 +288,7 @@ export class DelegationManager {
           process = adapter.spawn({
             cwd: createdPath,
             permissionMode: parent?.permissionMode,
-            ...(parent ? { permissionPolicy: parent.permissionPolicy, safeMode: parent.safeMode } : {}),
+            ...(parent ? { permissionPolicy: parent.permissionPolicy, safeMode: parent.safeMode, disableSkills: parent.disableSkills } : {}),
             ...(mcp && registration
               ? { tillrMcp: { sessionId: childSessionId, ...registration, ...(hookUrl ? { hookUrl } : {}) } }
               : {}),

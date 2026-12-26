@@ -121,7 +121,8 @@ export class CodexAdapter implements AgentAdapter {
           ...(opts.tillrMcp.browserTools ? ['-c', 'mcp_servers.tillr.tool_timeout_sec=600'] : []),
         ]
       : [];
-    const mcpConfigArgs = [...managedConfigArgs, ...tillrConfigArgs];
+    const skillArgs = opts.disableSkills || opts.safeMode ? ['-c', 'skills.include_instructions=false'] : [];
+    const mcpConfigArgs = [...skillArgs, ...managedConfigArgs, ...tillrConfigArgs];
     if (opts.conversationId) {
       const args = ['exec', 'resume', '--json', '--skip-git-repo-check'];
       if (opts.model) args.push('-m', opts.model);

@@ -929,6 +929,13 @@ describe('OpencodeAdapter session restrictions', () => {
     expect(runs()[0]).not.toContain('--server');
   });
 
+  it('denies skills in safe mode like with disableSkills', async () => {
+    const { turn } = go({ safeMode: true });
+    await turn();
+    const post = calls().find((c) => c.method === 'POST');
+    expect(post.body.permissions).toEqual([{ action: 'skill', resource: '*', effect: 'deny' }]);
+  });
+
   it('honours cancel and kill during setup', async () => {
     put('delay.json', 3000);
     const c = go({ disableSkills: true });

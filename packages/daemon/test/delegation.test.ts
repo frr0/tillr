@@ -297,7 +297,7 @@ describe('DelegationManager', () => {
         const manager = new DelegationManager({
           adapters, quota: { getQuota: async () => ({ claude: { fiveHourRemaining: 90, weeklyRemaining: 90 }, agy: { fiveHourRemaining: 90, weeklyRemaining: 90 } }) },
           worktreesRoot: path.join(path.dirname(root), 'worktrees'), getParentCwd: () => root,
-          getParentPermissions: () => ({ permissionMode: mode, safeMode: true, permissionPolicy: policies[key] }),
+          getParentPermissions: () => ({ permissionMode: mode, safeMode: true, disableSkills: true, permissionPolicy: policies[key] }),
           tillrMcp: host, reserveProcess: () => () => undefined, emit: () => undefined, updateSubagent: () => undefined,
         });
         const before = adapters[agent].processes.length;
@@ -307,6 +307,7 @@ describe('DelegationManager', () => {
         expect(opts.permissionPolicy).toEqual(policies[key]);
         expect(opts.permissionMode).toBe(mode);
         expect(opts.safeMode).toBe(true);
+        expect(opts.disableSkills).toBe(true);
         expect(opts.tillrMcp).toMatchObject({ sessionId: expect.stringMatching(/^delegation-/), token: expect.any(String) });
         expect(opts.tillrMcp?.hookUrl !== undefined).toBe(agent === 'claude' || agent === 'agy');
         if (agent === 'claude') expect(opts.tillrMcp?.hookUrl).toBe(host.hookUrl);

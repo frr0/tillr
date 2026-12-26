@@ -4,6 +4,7 @@ import {
   CLAUDE_AI_CONNECTORS_ID,
   writeSessionMcpOverride,
 } from '../extensions.js';
+import { linkClaudeSkills } from '../sharedSkills.js';
 import { tillrMcpConfigPath, writeTillrMcpConfig } from '../tillrMcp/config.js';
 import { spawnStreamJsonProcess } from './streamJsonProcess.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';
@@ -16,6 +17,8 @@ export class ClaudeAdapter implements AgentAdapter {
       ...process.env,
       FORCE_COLOR: '0',
     }),
+    /** Home holding the shared skills and `.claude/skills`; defaults to the user's. */
+    private readonly homeDir?: string,
   ) {}
 
   buildArgs(opts: SpawnOptions): string[] {
@@ -91,6 +94,8 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   spawn(opts: SpawnOptions): AgentProcess {
+    // claude reads only ~/.claude/skills; link the shared skills there before it scans.
+    if (!opts.disableSkills && !opts.safeMode) linkClaudeSkills(this.homeDir);
     if (opts.tillrMcp) {
       writeTillrMcpConfig(opts.tillrMcp.sessionId, opts.tillrMcp.url, opts.tillrMcp.token, !opts.safeMode ? opts.managedMcp : undefined, opts.tillrMcp.browserTools);
     }

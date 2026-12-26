@@ -149,6 +149,8 @@ export interface AcpEngine {
   label: string;
   toolIdPrefix: string;
   applyEffort: boolean;
+  /** No way to honour disableSkills / safe mode: say so in the chat. */
+  cannotDisableSkills?: boolean;
   /** Config option id carrying the thought level (default `thought_level`). */
   effortConfigId?: string;
   /** Per-engine effort to option value map (default: agy thought levels). */
@@ -169,6 +171,7 @@ export function spawnAcpProcess(
     label: 'agy',
     toolIdPrefix: 'agy-acp-tool-',
     applyEffort: true,
+    cannotDisableSkills: true,
   },
 ): AgentProcess {
   const events = new Set<(ev: StreamEventPayload) => void>();
@@ -410,6 +413,7 @@ export function spawnAcpProcess(
     }
   })();
 
+  let skillsNoticeSent = false;
   let promptQueue = Promise.resolve();
   const runPrompt = async (text: string, images?: ImageAttachment[]) => {
     if (killed || closed) return;
@@ -419,6 +423,17 @@ export function spawnAcpProcess(
     emittedTools.clear();
     emittedToolResults.clear();
     emit({ type: 'status_change', status: 'running' });
+    if (engine.cannotDisableSkills && !skillsNoticeSent && (opts.disableSkills || opts.safeMode)) {
+      skillsNoticeSent = true;
+      // A tool card, like the MCP notices: visible in every client without failing the turn.
+      const id = `skills-notice-${crypto.randomUUID()}`;
+      emit({ type: 'tool_use', id, name: 'skills', input: {} });
+      emit({
+        type: 'tool_result',
+        id,
+        output: `Skills stay enabled: ${engine.label} over ACP has no way to turn them off.`,
+      });
+    }
     const prompt = [...(images ?? []).map((image) => ({
       type: 'image',
       data: image.dataBase64,
