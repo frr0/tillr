@@ -2893,6 +2893,7 @@ impl TillrApp {
     }
 
     pub fn select_ext_agent(&mut self, agent: AgentType) {
+        self.close_ext_forms();
         self.ext_settings.all = false;
         self.ext_settings.agent = agent;
         self.ext_settings.error = None;
@@ -2901,7 +2902,14 @@ impl TillrApp {
         self.fetch_ext_shared();
     }
 
+    /// An open form belongs to the tab it was opened from.
+    fn close_ext_forms(&mut self) {
+        self.ext_settings.draft = None;
+        self.ext_settings.skill = None;
+    }
+
     pub fn select_ext_all(&mut self) {
+        self.close_ext_forms();
         self.ext_settings.all = true;
         self.ext_settings.error = None;
         self.ext_settings.shared_error = None;
@@ -10071,6 +10079,29 @@ mod tests {
         );
         app.handle_action(AppAction::ExtSkillSaved(Ok(Default::default())));
         assert!(app.ext_settings.skill.is_none() && app.ext_settings.shared.is_some());
+    }
+
+    #[tokio::test]
+    async fn switching_extensions_tab_closes_open_forms() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:1".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let mut app = TillrApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/tmp".into(),
+            None,
+            None,
+        );
+        app.ext_settings.draft = Some(crate::extensions::McpDraft::new("common"));
+        app.select_ext_agent(AgentType::Claude);
+        assert!(app.ext_settings.draft.is_none());
+        app.ext_settings.skill = Some(Default::default());
+        app.select_ext_all();
+        assert!(app.ext_settings.skill.is_none());
     }
 
     #[test]

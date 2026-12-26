@@ -12967,14 +12967,22 @@ fn draw_ext_browser_row(ui: &mut Ui, connected: bool) {
 }
 
 fn draw_settings_extensions_section(app: &mut TillrApp, ui: &mut Ui) {
+    // Keep the floating scrollbar off the buttons and cards. A margin is needed: the scroll
+    // content already claims the full width, so `set_width` cannot shrink it.
+    let scroll = ui.spacing().scroll;
+    let reserved = scroll.bar_width + scroll.bar_inner_margin + scroll.bar_outer_margin;
+    egui::Frame::new()
+        .inner_margin(Margin {
+            right: reserved.ceil() as i8,
+            ..Margin::ZERO
+        })
+        .show(ui, |ui| draw_ext_content(app, ui));
+}
+
+fn draw_ext_content(app: &mut TillrApp, ui: &mut Ui) {
     let mut action: Option<ExtAction> = None;
     let agent = app.ext_settings.agent;
     let all = app.ext_settings.all;
-
-    // Keep the floating scrollbar off the buttons and cards.
-    let scroll = ui.spacing().scroll;
-    let reserved = scroll.bar_width + scroll.bar_inner_margin + scroll.bar_outer_margin;
-    ui.set_width((ui.available_width() - reserved).max(0.0));
 
     // "All", then one tab per engine.
     ui.horizontal_wrapped(|ui| {
