@@ -1721,6 +1721,7 @@ export class SessionManager {
       this.retired.add(session.process);
       session.process.kill();
       session.process = null;
+      this.cancelSessionRequests(session.sessionId);
     }
     session.status = 'idle';
     session.turnOpen = false;

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import type { BrowserConfirm, BrowserPage, SessionBrowserStatus, StreamEventPayload } from '@tillr/shared';
 import { BrowserBridge } from '../src/browserBridge.js';
+import { parseConfirm } from '../src/browserFrames.js';
 import { BrowserGrantStore } from '../src/browserGrants.js';
 import { TillrMcpHost } from '../src/tillrMcp/host.js';
 import { SessionManager } from '../src/sessions/sessionManager.js';
@@ -409,6 +410,32 @@ describe('browser lock', () => {
     await free();
   });
 
+  it('stays held over the link when a side panel of the same chat closes', async () => {
+    const id = await granted();
+    const other = await granted();
+    const socket = link();
+    const panel = new FakeSocket();
+    bridge.attach(id, panel);
+    await manager.sendMessage(id, 'go');
+    const call = back(id);
+    socket.answer();
+    await call;
+    panel.close();
+    await expect(back(other)).rejects.toMatchObject({ code: 'busy' });
+  });
+
+  it('keeps the site notice when a queued call is aborted', async () => {
+    const id = await granted();
+    const socket = link();
+    back(id);
+    const abort = new AbortController();
+    const queued = back(id, abort.signal);
+    socket.say({ type: 'browser_site_access', requestId: socket.last('browser_request').requestId, site: 'a.com' });
+    abort.abort();
+    await expect(queued).rejects.toMatchObject({ code: 'cancelled' });
+    expect(bridge.control(id)?.waitingForSite).toBe('a.com');
+  });
+
   it('is released when the session is removed', async () => {
     await held();
     adapter.procs[0].emit({ type: 'turn_complete' });
@@ -526,6 +553,11 @@ describe('browser confirmations', () => {
     await expect(pending).rejects.toMatchObject({ code: 'cancelled' });
     await vi.waitFor(() => expect(resolved()).toMatchObject([{ outcome: 'cancelled' }]));
     expect(results()).toEqual(how === 'disconnect' ? [] : [['one', 'deny']]);
+  });
+
+  it('rejects a confirmation without a site', () => {
+    expect(parseConfirm(confirm)).toMatchObject({ site: 'github.com' });
+    expect(parseConfirm({ ...confirm, site: ' \n ' })).toBeNull();
   });
 
   it('denies an approval that lands after the revoke', async () => {

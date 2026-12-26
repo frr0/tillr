@@ -100,13 +100,15 @@ export function parseConfirm(value: unknown): BrowserConfirm | null {
   if (destination !== undefined && typeof destination !== 'string') return null;
   if (text !== undefined && typeof text !== 'string') return null;
   if (typeof submit !== 'boolean' || typeof grantable !== 'boolean') return null;
+  const where = parseSite(site);
+  if (!where) return null;
   const line = (s: string, max: number) => {
     const flat = oneLine(s);
     return flat.length > max ? `${flat.slice(0, max)}…` : flat;
   };
   return {
     verb,
-    site: line(site, MAX_SITE),
+    site: where,
     role: line(role, 64),
     name: line(name, 200),
     ...(destination !== undefined ? { destination: line(destination, 2000) } : {}),

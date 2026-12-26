@@ -161,7 +161,8 @@ export class BrowserBridge {
       if (this.channels.get(sessionId) !== channel) return;
       this.channels.delete(sessionId);
       this.failAll(channel, 'cancelled', 'The browser disconnected before answering.');
-      if (!this.hasPending(sessionId)) this.release(sessionId);
+      // A closing panel must not free a browser that is controlled over the link.
+      if (!this.openLink() && !this.hasPending(sessionId)) this.release(sessionId);
       this.sessions?.changed(sessionId);
     };
     socket.on('close', drop);
@@ -304,9 +305,9 @@ export class BrowserBridge {
   }
 
   /** After a request left the queue. */
-  private settled(sessionId: string): void {
+  private settled(sessionId: string, wasInFlight = true): void {
     if (this.lock?.sessionId !== sessionId) return;
-    if (this.lock.waitingForSite) {
+    if (wasInFlight && this.lock.waitingForSite) {
       delete this.lock.waitingForSite;
       this.sessions?.changed(sessionId);
     }
@@ -374,7 +375,7 @@ export class BrowserBridge {
     if (pending.sent) this.sendCancel(channel, pending.requestId);
     pending.reject(error);
     this.pump(channel);
-    this.settled(pending.sessionId);
+    this.settled(pending.sessionId, pending.sent);
   }
 
   private failAll(channel: Channel, code: BrowserErrorCode, message: string): void {

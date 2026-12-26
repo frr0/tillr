@@ -927,7 +927,7 @@ export class TillrClient {
         ready = true;
         stopPing();
         pingTimer = setInterval(() => {
-          if (ready) ws.send(JSON.stringify({ type: 'browser_ping' } satisfies BrowserLinkClientFrame));
+          if (ready && ws.readyState === 1) ws.send(JSON.stringify({ type: 'browser_ping' } satisfies BrowserLinkClientFrame));
         }, BROWSER_PING_INTERVAL_MS);
       };
       ws.onmessage = (evt) => {

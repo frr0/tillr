@@ -3,6 +3,7 @@ import { BROWSER_PING_INTERVAL_MS } from '../src/browser.js';
 import { TillrClient } from '../src/client.js';
 
 class Socket {
+  readyState = 1;
   sent: string[] = [];
   onopen?: () => void;
   onmessage?: (e: { data: string }) => void;
