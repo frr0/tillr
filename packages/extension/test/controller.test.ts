@@ -64,13 +64,10 @@ describe('site consent', () => {
     expect(t.state().controlling).toBe('example.com');
   });
 
-  it.each([
-    ['the user', 'deny' as const, true],
-    ['Chrome', 'site' as const, false],
-  ])('returns denied when %s refuses', async (_who, choice, granted) => {
-    const t = setup({ granted });
+  it('returns denied when the user refuses', async () => {
+    const t = setup();
     const result = t.call({ action: 'open', url: 'https://example.com/' });
-    await t.answer(choice);
+    await t.answer('deny');
     expect(code(await result)).toBe('denied');
     expect(t.browser.driver.create).not.toHaveBeenCalled();
   });
@@ -356,5 +353,178 @@ describe('cancellation', () => {
     expect(code(await t.call({ action: 'read' }))).toBe('no_tab');
     t.call({ action: 'open', url: 'https://example.com/' });
     expect(await t.card()).toMatchObject({ kind: 'site' });
+  });
+});
+
+/** Each call to chrome.permissions.request stays open until the test settles it. */
+function chromeDialog(t: ReturnType<typeof setup>) {
+  const dialogs: { grant: (granted: boolean) => void; fail: (err: Error) => void }[] = [];
+  t.chrome.permissions.request.mockImplementation(
+    () => new Promise<boolean>((grant, fail) => dialogs.push({ grant, fail })),
+  );
+  return dialogs;
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve));
+const origins = (host: string) => [`http://${host}/*`, `https://${host}/*`, `http://www.${host}/*`, `https://www.${host}/*`];
+const siteError = (card: Card | null) => (card && card.kind !== 'action' ? card.error : undefined);
+
+describe('waiting for Chrome', () => {
+  const asked = async () => {
+    const t = setup();
+    const dialogs = chromeDialog(t);
+    let done = false;
+    const result = t.call({ action: 'open', url: 'https://example.com/' }).finally(() => (done = true));
+    const card = await t.answer('site');
+    return { t, dialogs, result, card, done: () => done };
+  };
+
+  it('keeps the card waiting and asks Chrome only once', async () => {
+    const { t, dialogs, result, card } = await asked();
+    expect(t.state().card).toMatchObject({ id: card.id, kind: 'site', waiting: true });
+    t.controller.respond(card.id, 'site');
+    expect(dialogs).toHaveLength(1);
+    dialogs[0]!.grant(true);
+    expect(code(await result)).toBe('ok');
+    expect(t.state().card).toBeNull();
+  });
+
+  it.each([
+    ['refuses', (d: ReturnType<typeof chromeDialog>[number]) => d.grant(false), 'Chrome did not grant access.'],
+    ['fails', (d: ReturnType<typeof chromeDialog>[number]) => d.fail(new Error('No gesture')), 'No gesture'],
+  ])('keeps the same card and the call pending when Chrome %s, and retries', async (_how, end, message) => {
+    const { t, dialogs, result, card, done } = await asked();
+    end(dialogs[0]!);
+    await vi.waitFor(() => expect(siteError(t.state().card)).toContain(message));
+    expect(t.state().card).toMatchObject({ id: card.id, waiting: false });
+    expect(done()).toBe(false);
+    t.controller.respond(card.id, 'site');
+    // Synchronous: still inside the user gesture.
+    expect(dialogs).toHaveLength(2);
+    expect(t.state().card).toMatchObject({ waiting: true });
+    expect(siteError(t.state().card)).toBeUndefined();
+    dialogs[1]!.grant(true);
+    expect(code(await result)).toBe('ok');
+  });
+
+  it.each(['waiting', 'refused'])('returns denied on Deny while %s', async (when) => {
+    const { t, dialogs, result, card } = await asked();
+    if (when === 'refused') {
+      dialogs[0]!.grant(false);
+      await vi.waitFor(() => expect(siteError(t.state().card)).toBeDefined());
+    }
+    t.controller.respond(card.id, 'deny');
+    expect(t.state().card).toBeNull();
+    expect(await result).toMatchObject({ code: 'denied', message: 'The user did not allow this site' });
+  });
+
+  it.each([
+    ['Deny', (t: ReturnType<typeof setup>, id: number) => t.controller.respond(id, 'deny')],
+    ['Stop', (t: ReturnType<typeof setup>) => t.controller.stop()],
+    ['a daemon cancel', (t: ReturnType<typeof setup>) => t.controller.cancel('r1')],
+    ['abortAll', (t: ReturnType<typeof setup>) => t.controller.abortAll()],
+    ['dispose', (t: ReturnType<typeof setup>) => t.controller.dispose()],
+  ])('gives back a permission granted after %s', async (_name, end) => {
+    const { t, dialogs, result, card } = await asked();
+    end(t, card.id);
+    await result;
+    t.chrome.permissions.remove.mockClear();
+    dialogs[0]!.grant(true);
+    await settle();
+    expect(t.chrome.permissions.remove).toHaveBeenCalledWith({ origins: origins('example.com') });
+    expect(t.browser.driver.create).not.toHaveBeenCalled();
+    expect(t.state()).toMatchObject({ card: null, controlling: null });
+    // The site was not remembered.
+    void t.call({ action: 'open', url: 'https://example.com/' });
+    if (_name !== 'dispose') expect(await t.card()).toMatchObject({ kind: 'site' });
+  });
+
+  it('gives back a permission when cancelled right after the grant', async () => {
+    const { t, dialogs, result } = await asked();
+    t.chrome.permissions.request.mock.results[0]!.value.then(() => t.controller.abortAll());
+    dialogs[0]!.grant(true);
+    expect(code(await result)).toBe('cancelled');
+    expect(t.chrome.permissions.remove).toHaveBeenCalledWith({ origins: origins('example.com') });
+    expect(t.browser.driver.create).not.toHaveBeenCalled();
+  });
+
+  it.each(['example.com', 'other.test'])('leaves a newer card for %s alone on a late grant', async (site) => {
+    const { t, dialogs, result } = await asked();
+    t.controller.abortAll();
+    await result;
+    const next = t.call({ action: 'open', url: `https://${site}/` });
+    const card = await t.answer('site');
+    t.chrome.permissions.remove.mockClear();
+    dialogs[0]!.grant(true);
+    await settle();
+    expect(t.state().card).toMatchObject({ id: card.id, waiting: true });
+    // Same site: what the newer card is asking for is left to its own answer.
+    expect(t.chrome.permissions.remove).toHaveBeenCalledTimes(site === 'example.com' ? 0 : 1);
+    dialogs[1]!.grant(false);
+    await vi.waitFor(() => expect(siteError(t.state().card)).toBeDefined());
+    expect(t.chrome.permissions.remove).toHaveBeenCalledWith({ origins: origins('example.com') });
+    t.controller.respond(card.id, 'deny');
+    expect(code(await next)).toBe('denied');
+  });
+
+  it('never gives back what a granted site uses', async () => {
+    const t = setup();
+    await t.open();
+    const dialogs = chromeDialog(t);
+    t.browser.tabs.set(1, { id: 1, url: 'https://example.com/', title: 'x' });
+    await t.controller.prepareShare();
+    const card = await t.answer('site');
+    t.controller.respond(card.id, 'deny');
+    dialogs[0]!.grant(true);
+    await settle();
+    expect(t.chrome.permissions.remove).not.toHaveBeenCalled();
+  });
+});
+
+describe('share consent', () => {
+  const asked = async () => {
+    const t = setup();
+    const dialogs = chromeDialog(t);
+    await t.controller.prepareShare();
+    const card = await t.answer('site');
+    return { t, dialogs, card };
+  };
+
+  it('keeps the card until Chrome allows, retrying after a refusal', async () => {
+    const { t, dialogs, card } = await asked();
+    expect(t.state().card).toMatchObject({ id: card.id, waiting: true });
+    t.controller.respond(card.id, 'site');
+    expect(dialogs).toHaveLength(1);
+    dialogs[0]!.grant(false);
+    await vi.waitFor(() => expect(siteError(t.state().card)).toBe('Chrome did not grant access.'));
+    expect(t.state().shared).toBeNull();
+    t.controller.respond(card.id, 'site');
+    expect(dialogs).toHaveLength(2);
+    dialogs[1]!.grant(true);
+    await vi.waitFor(() => expect(t.state().shared).toBe('Inbox'));
+    expect(t.state().card).toBeNull();
+  });
+
+  it.each([
+    ['Deny', (t: ReturnType<typeof setup>, id: number) => t.controller.respond(id, 'deny')],
+    ['Stop', (t: ReturnType<typeof setup>) => t.controller.stop()],
+    ['abortAll', (t: ReturnType<typeof setup>) => t.controller.abortAll()],
+    ['dispose', (t: ReturnType<typeof setup>) => t.controller.dispose()],
+  ])('gives back a permission granted after %s', async (_name, end) => {
+    const { t, dialogs, card } = await asked();
+    end(t, card.id);
+    expect(t.state().card).toBeNull();
+    t.chrome.permissions.remove.mockClear();
+    dialogs[0]!.grant(true);
+    await settle();
+    expect(t.chrome.permissions.remove).toHaveBeenCalledWith({ origins: origins('private.example.net') });
+    expect(t.state()).toMatchObject({ card: null, shared: null, controlling: null });
+  });
+
+  it('is not dropped by an agent request while Chrome is asking', async () => {
+    const { t, dialogs } = await asked();
+    expect(code(await t.call({ action: 'read' }))).toBe('no_tab');
+    dialogs[0]!.grant(true);
+    await vi.waitFor(() => expect(t.state().shared).toBe('Inbox'));
   });
 });

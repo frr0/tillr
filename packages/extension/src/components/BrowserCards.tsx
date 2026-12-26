@@ -25,6 +25,9 @@ export function BrowserCard({ card, onRespond }: { card: Card; onRespond: (id: n
           {card.kind === 'share' && <p className="text-xs break-words">{plainText(card.title)}</p>}
           <p className="text-xs">The agent will be able to read pages on {plainText(card.site)}.</p>
           <pre className="code" aria-label="Address">{plainText(card.url)}</pre>
+          <p className="text-xs">Chrome will ask next: choose Allow.</p>
+          {card.waiting && <p role="status" className="text-xs">Waiting for Chrome…</p>}
+          {card.error && <p role="alert" className="text-xs break-words text-red-500">{plainText(card.error)}</p>}
         </>
       )}
       <div className="mt-2 flex flex-wrap gap-2">
@@ -36,14 +39,9 @@ export function BrowserCard({ card, onRespond }: { card: Card; onRespond: (id: n
             Allow once
           </button>
         )}
-        {card.kind === 'site' && (
-          <button type="button" className="btn-primary" onClick={answer('site')}>
-            Allow site
-          </button>
-        )}
-        {card.kind === 'share' && (
-          <button type="button" className="btn-primary" onClick={answer('site')}>
-            Share
+        {card.kind !== 'action' && (
+          <button type="button" className="btn-primary" disabled={card.waiting} onClick={answer('site')}>
+            {card.error ? 'Try again' : card.kind === 'site' ? 'Allow site' : 'Share'}
           </button>
         )}
         {card.kind === 'action' && card.grantable && (

@@ -21,9 +21,20 @@ import { checkUrl, siteOf, sitePatterns } from './urlRules';
 
 export type Choice = 'once' | 'site' | 'deny';
 
+/** State of a card that needs Chrome's own permission dialog. */
+interface ChromeAccess {
+  waiting?: boolean;
+  /** Why Chrome did not give access on the last attempt. */
+  error?: string;
+}
+
+type AccessCard = ChromeAccess & { id: number; url: string; site: string } & (
+    | { kind: 'site' }
+    | { kind: 'share'; title: string }
+  );
+
 export type Card =
-  | { kind: 'site'; id: number; url: string; site: string }
-  | { kind: 'share'; id: number; url: string; site: string; title: string }
+  | AccessCard
   | {
       kind: 'action';
       id: number;
@@ -93,7 +104,7 @@ export class BrowserController {
   private queue: Promise<unknown> = Promise.resolve();
   private target: { tabId: number; shared: boolean } | null = null;
   private seen: Seen | null = null;
-  private answer: ((choice: Choice, access?: Promise<boolean>) => void) | null = null;
+  private answer: ((choice: Choice) => void) | null = null;
   private cardIds = 0;
   /** Bumped by Stop, so that a permission answered later is given back. */
   private epoch = 0;
@@ -157,14 +168,36 @@ export class BrowserController {
   respond(cardId: number, choice: Choice): void {
     const card = this.state.card;
     if (!card || card.id !== cardId) return;
-    const access =
-      card.kind !== 'action' && choice !== 'deny' ? this.requestAccess(card.site) : undefined;
-    this.update({ card: null });
-    if (card.kind === 'share') {
-      if (access) void this.share(card.site, access);
+    if (card.kind !== 'action' && choice !== 'deny') {
+      if (!card.waiting) this.askChrome(card, choice);
       return;
     }
-    this.answer?.(choice, access);
+    this.update({ card: null });
+    if (card.kind !== 'share') this.answer?.(choice);
+  }
+
+  /** The card stays until Chrome gives access or the user denies; a refusal can be retried. */
+  private askChrome(card: AccessCard, choice: Choice): void {
+    const epoch = this.epoch;
+    const tabId = this.shareTab!;
+    const access = this.requestAccess(card.site);
+    this.update({ card: { ...card, waiting: true, error: undefined } });
+    const current = () => !this.disposed && epoch === this.epoch && this.state.card?.id === card.id;
+    const refused = (error: string) => {
+      if (current()) this.update({ card: { ...card, waiting: false, error } });
+      this.giveBack(card.site);
+    };
+    void access.then(
+      (granted) => {
+        // Stopped, denied or cancelled while Chrome was asking: give it back.
+        if (!current()) return this.giveBack(card.site);
+        if (!granted) return refused('Chrome did not grant access.');
+        this.update({ card: null });
+        if (card.kind === 'share') void this.share(card.site, tabId);
+        else this.answer?.(choice);
+      },
+      (err) => refused(`Chrome did not grant access: ${err instanceof Error ? err.message : String(err)}`),
+    );
   }
 
   revokeShare(): void {
@@ -173,10 +206,8 @@ export class BrowserController {
     this.release();
   }
 
-  private async share(site: string, access: Promise<boolean>): Promise<void> {
-    const tabId = this.shareTab!;
+  private async share(site: string, tabId: number): Promise<void> {
     const epoch = this.epoch;
-    if (!(await access)) return this.update({ notice: 'Chrome did not grant access to this site.' });
     const tab = await this.options.driver.get(tabId);
     const url = tab && checkUrl(tab.url, this.options.daemonHost);
     if (epoch !== this.epoch) return;
@@ -194,20 +225,14 @@ export class BrowserController {
   private requestAccess(site: string): Promise<boolean> {
     const origins = sitePatterns(site);
     for (const origin of origins) this.origins.add(origin);
-    const epoch = this.epoch;
-    return chrome.permissions.request({ origins }).then(
-      (granted) => {
-        // Stopped while Chrome was asking: give it back.
-        if (granted && epoch !== this.epoch) void this.removeOrigins(origins);
-        return granted;
-      },
-      () => false,
-    );
+    return chrome.permissions.request({ origins });
   }
 
   /** Returns the access of a site that ended up not granted, keeping what granted sites use. */
   private giveBack(site: string): void {
-    if (this.sites.has(site)) return;
+    // A card waiting on the same site settles this with its own answer.
+    const card = this.state.card;
+    if (this.sites.has(site) || (card && card.kind !== 'action' && card.waiting && card.site === site)) return;
     const used = new Set([...this.sites].flatMap(sitePatterns));
     const unused = sitePatterns(site).filter((origin) => !used.has(origin));
     for (const origin of unused) this.origins.delete(origin);
@@ -248,7 +273,8 @@ export class BrowserController {
     try {
       if (signal.aborted || this.disposed) throw cancelled();
       // A share confirmation must not be answered in place of an agent's card.
-      if (this.state.card?.kind === 'share') this.update({ card: null });
+      // One the user already answered stays while Chrome asks.
+      if (this.state.card?.kind === 'share' && !this.state.card.waiting) this.update({ card: null });
       const page = await this.perform(action, signal);
       this.check(signal);
       return { ...base, ok: true, page };
@@ -286,7 +312,7 @@ export class BrowserController {
     }
   }
 
-  private ask(signal: AbortSignal, card: Card): Promise<{ choice: Choice; access?: Promise<boolean> }> {
+  private ask(signal: AbortSignal, card: Card): Promise<Choice> {
     this.check(signal);
     return new Promise((resolve, reject) => {
       const onAbort = () => {
@@ -295,10 +321,10 @@ export class BrowserController {
         reject(cancelled());
       };
       signal.addEventListener('abort', onAbort, { once: true });
-      this.answer = (choice, access) => {
+      this.answer = (choice) => {
         this.answer = null;
         signal.removeEventListener('abort', onAbort);
-        resolve({ choice, access });
+        resolve(choice);
       };
       this.update({ card, notice: null });
     });
@@ -317,9 +343,13 @@ export class BrowserController {
       const held = await this.step(signal, chrome.permissions.contains({ origins: [`${url.protocol}//${url.hostname}/*`] }));
       if (held) return;
     }
-    const { choice, access } = await this.ask(signal, { kind: 'site', id: ++this.cardIds, url: url.href, site });
+    const choice = await this.ask(signal, { kind: 'site', id: ++this.cardIds, url: url.href, site });
     if (choice === 'deny') throw new BrowserError('denied', 'The user did not allow this site');
-    if (!(await this.step(signal, access!))) throw new BrowserError('denied', 'Chrome did not grant access to this site');
+    // Cancelled right after Chrome granted: the access is not kept.
+    if (signal.aborted || this.disposed) {
+      this.giveBack(site);
+      throw cancelled();
+    }
     this.sites.add(site);
   }
 
@@ -471,7 +501,7 @@ export class BrowserController {
     const site = siteOf(url);
     const grantable = isGrantable(action.action, descriptor, { pageUrl: url, daemonHost, submit });
     if (!grantable || !this.interactions.has(site)) {
-      const { choice } = await this.ask(signal, {
+      const choice = await this.ask(signal, {
         kind: 'action',
         id: ++this.cardIds,
         site,
