@@ -2,7 +2,7 @@
 name = "tillr"
 description = "tillr: daemon, desktop client and terminal UI for supervising coding agents"
 version = "0.2.0"
-repository = "https://github.com/frr0/tillr"
-homepage = "https://github.com/frr0/tillr"
+repository = "https://github.com/tillr-dev/tillr"
+homepage = "https://github.com/tillr-dev/tillr"
 binaries = ["tillr", "lazytillr", "tillr-daemon", "tillr-pty"]
 build-command = ["node", "../scripts/dist-build.mjs"]

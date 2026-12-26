@@ -17,7 +17,7 @@ permissions:
 
 env:
   TAG: ${{ github.event.release.tag_name || inputs.tag }}
-  BASE: https://github.com/frr0/tillr/releases/download/${{ github.event.release.tag_name || inputs.tag }}
+  BASE: https://github.com/tillr-dev/tillr/releases/download/${{ github.event.release.tag_name || inputs.tag }}
 
 jobs:
   installer:
@@ -100,7 +100,7 @@ jobs:
       - name: Homebrew (stable tags only)
         if: runner.os == 'macOS' && !contains(env.TAG, '-')
         run: |
-          for i in 1 2 3 4 5 6; do brew install frr0/tillr/tillr && ok=1 && break; sleep 30; done
+          for i in 1 2 3 4 5 6; do brew install tillr-dev/tillr/tillr && ok=1 && break; sleep 30; done
           [ "${ok:-}" = 1 ]
           "$(brew --prefix)/bin/tillr-daemon" --version | grep -qF "${TAG#v}"
           test -x "$(brew --prefix)/bin/tillr-pty"

@@ -332,7 +332,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: true
-          repository: "frr0/homebrew-tillr"
+          repository: "tillr-dev/homebrew-tillr"
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
       # So we have access to the formula
       - name: Fetch homebrew formulae
