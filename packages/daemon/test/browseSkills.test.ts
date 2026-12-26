@@ -398,7 +398,7 @@ describe('/api/browse', () => {
   it('requires auth, knows only skills and validates the query', async () => {
     expect((await app.inject({ method: 'GET', url: '/api/browse/skill' })).statusCode).toBe(401);
     expect((await app.inject({ method: 'POST', url: '/api/browse/skill/install', payload: {} })).statusCode).toBe(401);
-    expect((await get('/api/browse/mcp')).statusCode).toBe(404);
+    expect((await get('/api/browse/plugin')).statusCode).toBe(404);
     for (const query of ['limit=0', 'limit=101', 'offset=-1', 'offset=x', `q=${'a'.repeat(201)}`, 'q=a&q=b']) {
       expect((await get(`/api/browse/skill?${query}`)).statusCode, query).toBe(400);
     }

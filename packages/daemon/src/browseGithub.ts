@@ -1,4 +1,7 @@
-/** The only network access of the extension browser: anonymous GitHub reads, no user data sent. */
+/**
+ * The only network access of the extension browser: anonymous reads from a fixed list of hosts (GitHub,
+ * and the MCP Registry for server lookups), no user data sent.
+ */
 import { createHash } from 'node:crypto';
 
 export type BrowseFetcher = (url: string, init: RequestInit) => Promise<Response>;
@@ -28,17 +31,27 @@ const encodePath = (p: string) => p.split('/').map(encodeURIComponent).join('/')
 export const rawUrl = (owner: string, repo: string, ref: string, file: string) =>
   `https://${RAW_HOST}/${encodePath(`${owner}/${repo}/${ref}/${file}`)}`;
 
-export async function githubFetch(
-  fetcher: BrowseFetcher,
-  url: string,
-  opts: { method?: string; accept?: string; timeoutMs?: number } = {},
-): Promise<Response> {
+/** Hosts one kind of request may reach, redirects included. */
+export interface Origin {
+  label: string;
+  hosts: readonly string[];
+}
+
+const GITHUB: Origin = { label: 'GitHub', hosts: [API_HOST, RAW_HOST] };
+
+interface FetchOptions {
+  method?: string;
+  accept?: string;
+  timeoutMs?: number;
+}
+
+async function pinnedFetch(fetcher: BrowseFetcher, url: string, origin: Origin, opts: FetchOptions): Promise<Response> {
   const signal = AbortSignal.timeout(opts.timeoutMs ?? 15_000);
   let target = new URL(url);
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const allowed = target.hostname === API_HOST || target.hostname === RAW_HOST;
+    const allowed = origin.hosts.includes(target.hostname);
     if (!allowed || target.protocol !== 'https:' || target.port || target.username || target.password) {
-      throw new BrowseError(502, 'GitHub redirected to an unexpected address');
+      throw new BrowseError(502, `${origin.label} redirected to an unexpected address`);
     }
     const res = await fetcher(target.href, {
       method: opts.method ?? 'GET',
@@ -51,11 +64,14 @@ export async function githubFetch(
     await res.body?.cancel();
     target = new URL(location, target);
   }
-  throw new BrowseError(502, 'Too many redirects from GitHub');
+  throw new BrowseError(502, `Too many redirects from ${origin.label}`);
 }
 
+export const githubFetch = (fetcher: BrowseFetcher, url: string, opts: FetchOptions = {}) =>
+  pinnedFetch(fetcher, url, GITHUB, opts);
+
 /** Reads the body, giving up as soon as it gets larger than `max`. */
-async function readCapped(res: Response, max: number): Promise<Buffer> {
+async function readCapped(res: Response, max: number, label: string): Promise<Buffer> {
   const chunks: Uint8Array[] = [];
   let size = 0;
   const reader = res.body?.getReader();
@@ -65,7 +81,7 @@ async function readCapped(res: Response, max: number): Promise<Buffer> {
     size += value.length;
     if (size > max) {
       await reader.cancel();
-      throw new BrowseError(502, 'GitHub sent more data than expected');
+      throw new BrowseError(502, `${label} sent more data than expected`);
     }
     chunks.push(value);
   }
@@ -77,23 +93,25 @@ export async function download(
   url: string,
   max: number,
   accept?: string,
+  origin: Origin = GITHUB,
+  timeoutMs = 30_000,
 ): Promise<Buffer> {
   try {
-    const res = await githubFetch(fetcher, url, { accept, timeoutMs: 30_000 });
+    const res = await pinnedFetch(fetcher, url, origin, { accept, timeoutMs });
     if (!res.ok) {
       await res.body?.cancel();
       const limited = res.status === 403 || res.status === 429;
       throw new BrowseError(
         502,
         limited
-          ? `GitHub rate limit reached (HTTP ${res.status}): try again later`
-          : `GitHub returned HTTP ${res.status}`,
+          ? `${origin.label} rate limit reached (HTTP ${res.status}): try again later`
+          : `${origin.label} returned HTTP ${res.status}`,
       );
     }
-    return await readCapped(res, max);
+    return await readCapped(res, max, origin.label);
   } catch (err) {
     if (err instanceof BrowseError) throw err;
-    throw new BrowseError(502, `Could not reach GitHub: ${(err as Error).message}`);
+    throw new BrowseError(502, `Could not reach ${origin.label}: ${(err as Error).message}`);
   }
 }
 

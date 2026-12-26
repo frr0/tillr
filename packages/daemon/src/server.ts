@@ -8,6 +8,7 @@ import {
 import { listSharedExtensionItems, managedSummary, stillLoadsMcpReason, stillLoadsNativeMcp } from './sharedExtensions.js';
 import { createSharedSkill, linkClaudeSkills, SHARED_SKILLS_ORIGIN, SharedSkillError } from './sharedSkills.js';
 import { BrowseError, type BrowseFetcher } from './browseGithub.js';
+import { McpBrowser } from './browseMcp.js';
 import { SkillBrowser } from './browseSkills.js';
 import { DAEMON_VERSION } from './version.js';
 import { execFile } from 'node:child_process';
@@ -701,14 +702,19 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   app.put('/api/mcp/servers', async (request, reply) => {
     const validated = validateManagedMcp(request.body, config.mcpServers);
     if (!validated.ok) return reply.code(400).send({ error: validated.error });
-    const nextConfig: DaemonConfig = { ...config };
-    if (validated.value) nextConfig.mcpServers = validated.value;
-    else delete nextConfig.mcpServers;
-    saveConfigAtomic(configPath, nextConfig);
-    if (validated.value) config.mcpServers = validated.value;
-    else delete config.mcpServers;
+    saveMcpServers(validated.value);
     return redactManagedMcp(config.mcpServers);
   });
+
+  /** Persists validated MCP servers. Synchronous, so writers of the config cannot interleave. */
+  function saveMcpServers(value: DaemonConfig['mcpServers']): void {
+    const nextConfig: DaemonConfig = { ...config };
+    if (value) nextConfig.mcpServers = value;
+    else delete nextConfig.mcpServers;
+    saveConfigAtomic(configPath, nextConfig);
+    if (value) config.mcpServers = value;
+    else delete config.mcpServers;
+  }
 
   /**
    * Every configured server of the engine, disabled ones included. Common ones are shared rows:
@@ -862,10 +868,11 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     return sharedExtensionsResponse();
   });
 
-  // Only skills can be browsed for now; other kinds answer 404.
   const skillBrowser = new SkillBrowser({ fetcher: deps.browseFetcher, homeDir: extensionsHomeDir });
+  const mcpBrowser = new McpBrowser({ fetcher: deps.browseFetcher, servers: () => config.mcpServers });
+  const browserFor = (params: unknown) => ((params as { kind: string }).kind === 'mcp' ? mcpBrowser : skillBrowser);
   const browse = async (request: { params: unknown }, reply: FastifyReply, run: () => unknown) => {
-    if ((request.params as { kind: string }).kind !== 'skill') {
+    if (!['skill', 'mcp'].includes((request.params as { kind: string }).kind)) {
       return reply.code(404).send({ error: 'Nothing to browse for this kind' });
     }
     try {
@@ -885,7 +892,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       if (typeof q !== 'string' || q.length > 200) throw new BrowseError(400, 'q must be at most 200 characters');
       if (Number.isNaN(count(offset))) throw new BrowseError(400, 'offset must be a non-negative integer');
       if (!(count(limit) >= 1 && count(limit) <= 100)) throw new BrowseError(400, 'limit must be between 1 and 100');
-      return skillBrowser.search(q, count(offset), count(limit));
+      return browserFor(request.params).search(q, count(offset), count(limit));
     }),
   );
 
@@ -893,12 +900,21 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     browse(request, reply, () => {
       const id = (request.body as { id?: unknown } | null | undefined)?.id;
       if (typeof id !== 'string' || !id) throw new BrowseError(400, 'id is required');
-      return skillBrowser.preview(id);
+      return browserFor(request.params).preview(id);
     }),
   );
 
   app.post('/api/browse/:kind/install', async (request, reply) =>
     browse(request, reply, () => {
+      if (browserFor(request.params) === mcpBrowser) {
+        mcpBrowser.install(request.body, (id, server) => {
+          const current = config.mcpServers;
+          const validated = validateManagedMcp({ ...current, common: { ...current?.common, [id]: server } }, current);
+          if (!validated.ok) throw new BrowseError(400, validated.error);
+          saveMcpServers(validated.value);
+        });
+        return sharedExtensionsResponse();
+      }
       const name = skillBrowser.install(request.body);
       if (config.disabledSharedSkills?.includes(name)) setSkillDisabled(name, false);
       linkClaudeSkills(extensionsHomeDir, process.platform, config.disabledSharedSkills);
