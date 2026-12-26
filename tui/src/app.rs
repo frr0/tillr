@@ -2877,7 +2877,7 @@ impl App {
         if shared.is_none() && engine.is_none() {
             return;
         }
-        if self.ext_write.is_some() {
+        if self.ext_write.is_some() || self.settings_pending.is_some() {
             self.status_banner = "Wait for the previous change".to_string();
             self.refresh_settings_popup();
             return;
@@ -2955,6 +2955,11 @@ impl App {
 
     /// Writes the managed MCP config (add / edit / remove); the response replaces the cache.
     fn submit_mcp_config(&mut self, next: ManagedMcpConfig) -> Option<u64> {
+        // The PUT carries every `enabled` flag, so it must not race with a toggle.
+        if self.ext_write.is_some() {
+            self.status_banner = "Wait for the previous change".to_string();
+            return None;
+        }
         let id = self.begin_settings_mutation("Updating MCP servers...")?;
         self.ext_mcp_seq += 1;
         let client = self.client.clone();
@@ -10082,6 +10087,25 @@ mod tests {
             Some(Modal::Popup(st)) => &st.popup,
             _ => panic!("no popup"),
         }
+    }
+
+    #[tokio::test]
+    async fn mcp_edits_and_toggles_never_overlap() {
+        let mut app = loaded_extensions_app();
+        app.handle_modal_key(key(KeyCode::Char(' ')));
+        let seq = app.ext_write.expect("toggle in flight");
+        assert_eq!(app.submit_mcp_config(ManagedMcpConfig::default()), None);
+        assert_eq!(app.status_banner, "Wait for the previous change");
+        assert!(app.settings_pending.is_none());
+
+        app.handle_action(AppAction::ExtWritten {
+            seq,
+            result: Err("boom".into()),
+        });
+        assert!(app.submit_mcp_config(ManagedMcpConfig::default()).is_some());
+        app.handle_modal_key(key(KeyCode::Char(' ')));
+        assert!(app.ext_write.is_none(), "toggle waits for the edit");
+        assert_eq!(app.status_banner, "Wait for the previous change");
     }
 
     #[tokio::test]

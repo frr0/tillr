@@ -533,7 +533,6 @@ fn wrap(text: &str) -> Vec<String> {
     lines
 }
 
-/// A plain toggle, or a submenu when the row also has actions or reasons to show.
 /// Width of the name column: fits the longest name of the view, within limits.
 fn name_width<'a>(rows: impl Iterator<Item = &'a ExtRow>) -> usize {
     rows.map(|r| r.name.chars().count())
@@ -542,6 +541,7 @@ fn name_width<'a>(rows: impl Iterator<Item = &'a ExtRow>) -> usize {
         .clamp(16, 32)
 }
 
+/// A plain toggle, or a submenu when the row also has actions or reasons to show.
 fn popup_row(row: &ExtRow, cfg: Option<&ManagedMcpConfig>, name_w: usize) -> PopupItem {
     let mark = match (row.switch, row.enabled) {
         (Switch::None, _) => "-",
