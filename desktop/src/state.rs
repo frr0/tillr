@@ -830,7 +830,7 @@ pub enum AppAction {
     TurnCancelled(Result<bool, String>),
     /// Image files chosen in the native attach dialog.
     ImagesPicked(Vec<std::path::PathBuf>),
-    /// Result of answering a permission request (`false` = daemon no longer knows it).
+    /// Browser grant of a chat, read or changed.
     BrowserLoaded {
         ticket: crate::browser::GetTicket,
         result: Result<Option<SessionBrowserStatus>, String>,
@@ -839,6 +839,7 @@ pub enum AppAction {
         ticket: crate::browser::PutTicket,
         result: Result<SessionBrowserStatus, String>,
     },
+    /// Result of answering a permission request (`false` = daemon no longer knows it).
     ApprovalAnswered {
         session_id: String,
         request_id: String,
