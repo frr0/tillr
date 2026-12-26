@@ -965,9 +965,9 @@ export class SessionManager {
     includeManagedRules = true,
   ): { permissionPolicy: PermissionPolicy; permissionMode: ClaudePermissionMode | undefined } {
     const configuredPolicy = this.permissions ?? DEFAULT_PERMISSION_POLICY;
-    // autoAllow is claude-only: agy ACP tool calls do not normalize to `mcp__<server>__<tool>`, and
+    // autoAllow applies to claude and native: agy ACP tool calls do not normalize to `mcp__<server>__<tool>`, and
     // delegated sessions (includeManagedRules=false) never get the managed servers injected.
-    const allowRules = includeManagedRules && session.agent === 'claude'
+    const allowRules = includeManagedRules && (session.agent === 'claude' || session.agent === 'native')
       ? autoAllowRules(this.managedMcpFor(session) ?? {})
       : [];
     const permissionPolicy: PermissionPolicy = {

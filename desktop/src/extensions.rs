@@ -6,12 +6,14 @@ use crate::protocol::{
 use std::collections::{BTreeMap, HashMap};
 
 /// Engines that accept tillr-managed MCP servers (scope choices besides `common`).
-pub const MCP_ENGINES: [AgentType; 5] = [
+pub const MCP_ENGINES: [AgentType; 7] = [
     AgentType::Claude,
     AgentType::Agy,
     AgentType::Opencode,
     AgentType::Codex,
     AgentType::Copilot,
+    AgentType::Kimi,
+    AgentType::Native,
 ];
 
 /// UI state of the Settings › Extensions section.
@@ -484,10 +486,11 @@ mod tests {
     }
 
     #[test]
-    fn native_has_no_managed_entries_and_keeps_tillr_rows() {
+    fn native_lists_managed_entries_once() {
         let mut cfg = ManagedMcpConfig::default();
         cfg.common.insert("m".into(), stdio("c"));
-        assert!(managed_entries(&cfg, AgentType::Native).is_empty());
+        assert_eq!(managed_entries(&cfg, AgentType::Native).len(), 1);
+        assert_eq!(managed_entries(&cfg, AgentType::Kimi).len(), 1);
         let cat = ExtensionsResponse {
             agent: AgentType::Native,
             mcps: vec![item("m", "tillr", true)],
@@ -496,7 +499,7 @@ mod tests {
         };
         let rows = build_rows(Some(&cat), Some(&cfg), AgentType::Native);
         assert_eq!(rows.len(), 1);
-        assert!(!rows[0].managed);
+        assert!(rows[0].managed);
     }
 
     #[test]
