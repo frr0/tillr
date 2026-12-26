@@ -19,6 +19,7 @@ pub struct DaemonClient {
 }
 
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum StreamSignal {
     Event {
         session_id: String,
@@ -142,6 +143,21 @@ impl DaemonClient {
 
     fn url(&self, path: &str) -> String {
         format!("{}{}", self.base_url, path)
+    }
+
+    /// Builds an API URL with every dynamic path segment percent-encoded and dot segments rejected.
+    fn api_url(&self, segments: &[&str]) -> Result<Url> {
+        let mut url = Url::parse(&self.base_url)?;
+        for seg in segments {
+            if seg.is_empty() || *seg == "." || *seg == ".." {
+                return Err(anyhow!("Invalid path segment: {seg:?}"));
+            }
+        }
+        url.path_segments_mut()
+            .map_err(|_| anyhow!("Base URL cannot be a base: {}", self.base_url))?
+            .pop_if_empty()
+            .extend(segments.iter().copied());
+        Ok(url)
     }
 
     async fn parse_response<T: DeserializeOwned>(resp: reqwest::Response) -> Result<T> {
@@ -455,16 +471,55 @@ impl DaemonClient {
         session_id: &str,
         queue_id: &str,
     ) -> Result<Vec<QueuedMessageItem>> {
-        let path = format!("/api/sessions/{session_id}/queue/{queue_id}");
-        let resp = self.http.delete(self.url(&path)).send().await?;
-        let val: serde_json::Value = Self::parse_response(resp).await?;
-        let queue = val
-            .get("queue")
-            .cloned()
-            .map(serde_json::from_value)
-            .transpose()?
-            .unwrap_or_default();
-        Ok(queue)
+        Ok(self
+            .remove_queued_message_status(session_id, queue_id)
+            .await?
+            .queue)
+    }
+
+    pub async fn remove_queued_message_status(
+        &self,
+        session_id: &str,
+        queue_id: &str,
+    ) -> Result<RemoveQueuedResponse> {
+        let url = self.api_url(&["api", "sessions", session_id, "queue", queue_id])?;
+        let resp = self.http.delete(url).send().await?;
+        Self::parse_response(resp).await
+    }
+
+    /// Runs the message in a parallel agent without interrupting the active turn.
+    pub async fn send_side(
+        &self,
+        session_id: &str,
+        text: String,
+        images: Option<Vec<ImageAttachment>>,
+    ) -> Result<SendSideResponse> {
+        let url = self.api_url(&["api", "sessions", session_id, "side"])?;
+        let payload = SendMessageRequest { text, images };
+        let resp = self.http.post(url).json(&payload).send().await?;
+        Self::parse_response(resp).await
+    }
+
+    pub async fn cancel_side(&self, session_id: &str, side_id: &str) -> Result<CancelSideResponse> {
+        let url = self.api_url(&["api", "sessions", session_id, "side", side_id, "cancel"])?;
+        let resp = self.http.post(url).send().await?;
+        Self::parse_response(resp).await
+    }
+
+    pub async fn side_diff(&self, session_id: &str, side_id: &str) -> Result<SideDiffResponse> {
+        let url = self.api_url(&["api", "sessions", session_id, "side", side_id, "diff"])?;
+        let resp = self.http.get(url).send().await?;
+        Self::parse_response(resp).await
+    }
+
+    pub async fn discard_side_worktree(
+        &self,
+        session_id: &str,
+        side_id: &str,
+    ) -> Result<DiscardSideWorktreeResponse> {
+        let url = self.api_url(&["api", "sessions", session_id, "side", side_id, "worktree"])?;
+        let resp = self.http.delete(url).send().await?;
+        Self::parse_response(resp).await
     }
 
     pub async fn interrupt_and_send(
@@ -913,5 +968,32 @@ mod tests {
         let uris = server.await.unwrap();
         assert!(uris[0].ends_with("sinceSeq=3"));
         assert!(uris[1].ends_with("sinceSeq=7"));
+    }
+
+    #[test]
+    fn api_url_percent_encodes_special_path_segments() {
+        let client = DaemonClient::new(&AppConfig {
+            base_url: "http://127.0.0.1:7890/".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        })
+        .unwrap();
+        let url = client
+            .api_url(&["api", "sessions", "a/b?c#d", "side", "id 1%2", "cancel"])
+            .unwrap();
+        assert_eq!(
+            url.as_str(),
+            "http://127.0.0.1:7890/api/sessions/a%2Fb%3Fc%23d/side/id%201%252/cancel"
+        );
+        let q_url = client
+            .api_url(&["api", "sessions", "s1", "queue", "q/1?x#y"])
+            .unwrap();
+        assert_eq!(
+            q_url.as_str(),
+            "http://127.0.0.1:7890/api/sessions/s1/queue/q%2F1%3Fx%23y"
+        );
+        // Dot segments are rejected instead of traversing paths.
+        assert!(client.api_url(&["api", "sessions", "..", "side"]).is_err());
+        assert!(client.api_url(&["api", "sessions", ".", "side"]).is_err());
     }
 }
