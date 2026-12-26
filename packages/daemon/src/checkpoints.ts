@@ -23,7 +23,13 @@ export interface Checkpoint {
   ref: string;
   tree: string;
   commit: string;
+  /** File contents are stored byte for byte (absent on checkpoints from older versions). */
+  verbatim?: boolean;
 }
+
+/** Without this, `core.autocrlf` (on by default in Git for Windows) rewrites the user's line endings on restore. */
+const VERBATIM_CONFIG = ['-c', 'core.autocrlf=false'];
+const VERBATIM_MARKER = 'eol: verbatim';
 
 export interface RestoreResult {
   restoredFiles: string[];
@@ -175,14 +181,14 @@ export class CheckpointStore {
     return trimOutput ? stdout.trim() : stdout;
   }
 
-  private async stageTree(cwd: string, index: string): Promise<string> {
+  private async stageTree(cwd: string, index: string, verbatim = true): Promise<string> {
     try {
       const head = await this.git(cwd, index, ['rev-parse', '--verify', 'HEAD']);
       await this.git(cwd, index, ['read-tree', head]);
     } catch {
       await this.git(cwd, index, ['read-tree', '--empty']);
     }
-    await this.git(cwd, index, ['add', '-A', '--', '.']);
+    await this.git(cwd, index, [...(verbatim ? VERBATIM_CONFIG : []), 'add', '-A', '--', '.']);
     return this.git(cwd, index, ['write-tree']);
   }
 
@@ -203,6 +209,7 @@ export class CheckpointStore {
     }
     const message = [
       'tillr checkpoint',
+      VERBATIM_MARKER,
       ...(sequence !== undefined ? [`seq: ${sequence}`] : []),
       ...(label ? [`label-base64: ${Buffer.from(label).toString('base64url')}`] : []),
     ].join('\n');
@@ -219,18 +226,21 @@ export class CheckpointStore {
     const tree = await this.withIndex((index) => this.stageTree(root, index));
     const { commit, ref } = await this.commitSnapshot(root, key, refSuffix ?? seq, tree, label, seq);
     const createdAt = await this.git(root, undefined, ['show', '-s', '--format=%cI', commit]);
-    return { seq, createdAt, ...(label ? { label } : {}), filesChanged: await this.changedFromParent(root, commit), ref, tree, commit };
+    return { seq, createdAt, ...(label ? { label } : {}), filesChanged: await this.changedFromParent(root, commit, tree), ref, tree, commit, verbatim: true };
   }
 
-  private async changedFromParent(cwd: string, commit: string): Promise<string[]> {
+  private async changedFromParent(cwd: string, commit: string, tree: string): Promise<string[]> {
     let parent: string;
     try {
       parent = await this.git(cwd, undefined, ['rev-parse', `${commit}^`]);
     } catch {
       parent = '';
     }
+    // Repository blobs are normalized under autocrlf, so compare them with an equally normalized tree.
+    const autocrlf = await this.git(cwd, undefined, ['config', '--get', 'core.autocrlf']).catch(() => 'false');
+    const current = parent && autocrlf !== 'false' ? await this.withIndex((index) => this.stageTree(cwd, index, false)) : tree;
     const args = parent
-      ? ['diff-tree', '--no-commit-id', '--name-only', '-z', '-r', parent, commit]
+      ? ['diff-tree', '--name-only', '-z', '-r', parent, current]
       : ['ls-tree', '-r', '--name-only', '-z', commit];
     const output = await this.git(cwd, undefined, args, undefined, false);
     return splitNullDelimited(output);
@@ -289,7 +299,8 @@ export class CheckpointStore {
       if (!Number.isSafeInteger(seq) || seq < 0) continue;
       const labelLine = messageLines.find((entry) => entry.startsWith('label-base64: '));
       const label = labelLine ? Buffer.from(labelLine.slice('label-base64: '.length), 'base64url').toString() : undefined;
-      items.push({ seq, createdAt: createdAt.trim(), ...(label ? { label } : {}), ref, tree, commit });
+      const verbatim = messageLines.includes(VERBATIM_MARKER);
+      items.push({ seq, createdAt: createdAt.trim(), ...(label ? { label } : {}), ref, tree, commit, ...(verbatim ? { verbatim } : {}) });
     }
     return items.sort((a, b) => a.seq - b.seq);
   }
@@ -317,7 +328,9 @@ export class CheckpointStore {
     const safetyName = `safety-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const currentTree = await this.withIndex((index) => this.stageTree(root, index));
     const safety = await this.commitSnapshot(root, key, safetyName, currentTree, 'Safety snapshot before rewind');
-    const changed = await this.git(root, undefined, ['diff', '--name-only', '-z', currentTree, target.tree], undefined, false);
+    const verbatim = target.verbatim ?? false;
+    const comparableTree = verbatim ? currentTree : await this.withIndex((index) => this.stageTree(root, index, false));
+    const changed = await this.git(root, undefined, ['diff', '--name-only', '-z', comparableTree, target.tree], undefined, false);
     const restoredFiles = await this.withIndex(async (index) => {
       await this.git(root, index, ['read-tree', target.commit]);
       const targetFiles = new Set(splitNullDelimited(await this.git(root, index, ['ls-files', '-z'], undefined, false)));
@@ -332,7 +345,7 @@ export class CheckpointStore {
       for (const file of targetFiles) {
         await fs.mkdir(path.dirname(path.join(root, file)), { recursive: true });
       }
-      await this.git(root, index, ['checkout-index', '--all', '--force']);
+      await this.git(root, index, [...(verbatim ? VERBATIM_CONFIG : []), 'checkout-index', '--all', '--force']);
       return splitNullDelimited(changed);
     });
     return { restoredFiles, safetyRef: safety.ref };

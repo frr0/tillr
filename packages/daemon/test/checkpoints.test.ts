@@ -669,6 +669,40 @@ describe('CheckpointStore', { timeout: 15_000 }, () => {
     expect(await fs.readFile(path.join(cwd, name), 'utf8')).toBe('saved\n');
   });
 
+  it('restores exact line endings when core.autocrlf is enabled', async () => {
+    await git(cwd, 'config', 'core.autocrlf', 'true');
+    await fs.writeFile(path.join(cwd, 'crlf.txt'), 'one\r\ntwo\r\n');
+    await git(cwd, 'add', 'crlf.txt');
+    await git(cwd, 'commit', '-qm', 'crlf file');
+    await fs.writeFile(path.join(cwd, 'lf.txt'), 'one\ntwo\n');
+
+    const checkpoint = await store.snapshot(cwd, 'session-eol', 1);
+    // Unmodified files must not show up as changed because of their line endings.
+    expect(checkpoint!.filesChanged).toEqual(['lf.txt']);
+
+    await fs.writeFile(path.join(cwd, 'lf.txt'), 'changed\n');
+    const result = await store.restore(cwd, 'session-eol', 1);
+
+    expect(result!.restoredFiles).toEqual(['lf.txt']);
+    expect(await fs.readFile(path.join(cwd, 'lf.txt'), 'utf8')).toBe('one\ntwo\n');
+    expect(await fs.readFile(path.join(cwd, 'crlf.txt'), 'utf8')).toBe('one\r\ntwo\r\n');
+  });
+
+  it('keeps converting line endings for checkpoints taken before they were stored verbatim', async () => {
+    await git(cwd, 'config', 'core.autocrlf', 'true');
+    await fs.writeFile(path.join(cwd, 'crlf.txt'), 'one\r\n');
+    await git(cwd, 'add', 'crlf.txt');
+    const tree = await git(cwd, 'write-tree');
+    const commit = await git(cwd, 'commit-tree', tree, '-p', 'HEAD', '-m', 'tillr checkpoint\nseq: 1');
+    await git(cwd, 'update-ref', 'refs/helm/checkpoints/claude/session-old/1', commit);
+
+    await fs.writeFile(path.join(cwd, 'later.txt'), 'later\r\n');
+    const result = await store.restore(cwd, 'session-old', 1);
+
+    expect(result!.restoredFiles).toEqual(['later.txt']);
+    expect(await fs.readFile(path.join(cwd, 'crlf.txt'), 'utf8')).toBe('one\r\n');
+  });
+
   it('restores a checkpoint, removes later files, and creates a safety ref', async () => {
     await fs.writeFile(path.join(cwd, 'first.txt'), 'first\n');
     const checkpoint = await store.snapshot(cwd, 'session-1', 1);

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveShell } from '../src/platform/shell.js';
-import { TerminalManager } from '../src/terminals.js';
+import { TerminalManager, type TerminalAttachment, type TerminalListener } from '../src/terminals.js';
 
 const waitFor = async (pred: () => boolean, timeoutMs = 8000) => {
   const start = Date.now();
@@ -92,18 +92,40 @@ describe.skipIf(!nativeHelper)('TerminalManager (native tillr-pty helper)', () =
   });
   afterAll(() => mgr.shutdownAll());
 
+  /**
+   * Attaches like a real terminal: ConPTY holds back all output until its initial cursor position
+   * query (`ESC[6n`) is answered, which xterm.js does for the app.
+   */
+  const attachTerminal = (id: string, listener: TerminalListener) => {
+    let pending = 0;
+    let attachment: TerminalAttachment | undefined;
+    const answer = () => {
+      for (; attachment && pending > 0; pending--) attachment.write('\x1b[1;1R');
+    };
+    attachment = mgr.attach(id, {
+      ...listener,
+      onData: (c) => {
+        listener.onData(c);
+        pending += c.toString('latin1').split('\x1b[6n').length - 1;
+        answer();
+      },
+    })!;
+    answer();
+    return attachment;
+  };
+
   it('echoes input, survives resize and reports exit', async () => {
     const info = mgr.create(os.tmpdir(), 100, 30);
     let out = '';
     let exitCode: number | null | undefined;
-    const a = mgr.attach(info.id, {
+    const a = attachTerminal(info.id, {
       onData: (c) => {
         out += c.toString('utf8');
       },
       onExit: (c) => {
         exitCode = c;
       },
-    })!;
+    });
     a.write(win && !isBash ? 'echo ("marker-" + 42)\r' : 'echo marker-$((40+2))\r');
     await waitFor(() => out.includes('marker-42'));
     a.resize(120, 40);
@@ -113,16 +135,16 @@ describe.skipIf(!nativeHelper)('TerminalManager (native tillr-pty helper)', () =
     await waitFor(() => exitCode !== undefined, 15000);
     expect(exitCode).toBe(3);
     expect(mgr.kill(info.id)).toBe(true);
-  });
+  }, 40_000);
 
   it('survives a write larger than one frame', async () => {
     const info = mgr.create(os.tmpdir(), 80, 24);
     let out = '';
-    const a = mgr.attach(info.id, { onData: (c) => (out += c.toString('utf8')), onExit: () => {} })!;
+    const a = attachTerminal(info.id, { onData: (c) => (out += c.toString('utf8')), onExit: () => {} });
     a.write(`${' '.repeat(1.5 * 1024 * 1024)}${win && !isBash ? 'echo ("big-" + "ok")' : 'echo big-ok'}\r`);
     await waitFor(() => out.includes('big-ok'), 15000);
     mgr.kill(info.id);
-  });
+  }, 20_000);
 
   it('kill ends a running shell', async () => {
     const info = mgr.create(os.tmpdir(), 80, 24);
