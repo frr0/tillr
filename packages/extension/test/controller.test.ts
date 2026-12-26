@@ -13,7 +13,7 @@ const send = element({ tag: 'button', type: 'button', role: 'button', name: 'Sen
 const name = element({ tag: 'input', type: 'text', role: 'textbox', name: 'City', editable: true });
 const password = element({ tag: 'input', type: 'password', role: 'textbox', name: 'Password', editable: true });
 
-function setup(options: { granted?: boolean } = {}) {
+function setup(options: { granted?: boolean; always?: { has: (site: string) => Promise<boolean>; add: (site: string) => void } } = {}) {
   const { chrome } = fakeChrome();
   chrome.permissions.contains.mockResolvedValue(true);
   chrome.permissions.request.mockResolvedValue(options.granted ?? true);
@@ -25,6 +25,7 @@ function setup(options: { granted?: boolean } = {}) {
     driver: browser.driver,
     daemonHost: '100.100.1.2',
     requestAccess: (site) => chrome.permissions.request({ origins: sitePatterns(site) }),
+    always: options.always,
     // A daemon that agrees with every answer given here.
     confirm: {
       ask: (requestId, confirmId, confirm) => void asked.push({ requestId, confirmId, confirm }),
@@ -465,6 +466,22 @@ describe('waiting for Chrome', () => {
     expect(code(await result)).toBe('cancelled');
     expect(t.chrome.permissions.remove).toHaveBeenCalledWith({ origins: origins('example.com') });
     expect(t.browser.driver.create).not.toHaveBeenCalled();
+  });
+
+  it('does not remember an always-allowed site when cancelled right after the grant', async () => {
+    const always = { has: async () => false, add: vi.fn() };
+    const t = setup({ always });
+    const result = t.call({ action: 'open', url: 'https://example.com/' });
+    const card = await t.card();
+    let grant!: (value: boolean) => void;
+    const dialog = new Promise<boolean>((resolve) => (grant = resolve));
+    t.chrome.permissions.request.mockReturnValue(dialog);
+    t.controller.respond(card.id, 'always');
+    void dialog.then(() => t.controller.abortAll());
+    grant(true);
+    expect(code(await result)).toBe('cancelled');
+    expect(always.add).not.toHaveBeenCalled();
+    expect(t.chrome.permissions.remove).toHaveBeenCalledWith({ origins: sitePatterns('example.com') });
   });
 
   it.each(['example.com', 'other.test'])('leaves a newer card for %s alone on a late grant', async (site) => {

@@ -274,23 +274,28 @@ export class BrowserController {
     const access = this.options.requestAccess(card.site, failure);
     this.update({ card: { ...card, waiting: true, error: undefined } });
     const current = () => !this.disposed && epoch === this.epoch && this.state.card?.id === card.id;
+    const verified = () => {
+      if (this.verifying === card.id) this.verifying = null;
+    };
     const refused = (error: string) => {
-      this.verifying = null;
       if (current()) this.update({ card: { ...card, waiting: false, error } });
       this.giveBack(card.site);
     };
     void access.then(
       (granted) => {
+        verified();
         // Stopped, denied or cancelled while Chrome was asking: give it back.
         if (!current()) return this.giveBack(card.site);
         if (!granted) return refused('Chrome did not grant access.');
         this.pending.add(card.site);
-        if (choice === 'always') this.options.always?.add(card.site);
         this.update({ card: null });
         if (card.kind === 'share') void this.share(card.site, tabId);
         else this.answer?.(choice);
       },
-      (err) => refused(`Chrome did not grant access: ${err instanceof Error ? err.message : String(err)}`),
+      (err) => {
+        verified();
+        refused(`Chrome did not grant access: ${err instanceof Error ? err.message : String(err)}`);
+      },
     );
   }
 
@@ -481,6 +486,7 @@ export class BrowserController {
     this.pending.delete(site);
     // An always-allowed site is not a grant of this chat, so that removing it applies here too.
     if (choice === 'always') {
+      this.options.always?.add(site);
       this.sites.delete(site);
       for (const origin of sitePatterns(site)) this.origins.delete(origin);
     } else {

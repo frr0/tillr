@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserAction } from '@tillr/shared';
 import { startBrowserHost, CHAT_PREFIX, CLIENT_ID_KEY, LINK_ALARM } from '../src/browser/linkHost';
 import { PANEL_PORT, type PanelMessage, type PanelState } from '../src/browser/port';
-import { ALWAYS_KEY, TEMPORARY_KEY } from '../src/browser/sites';
+import { ALWAYS_KEY, SitePermissions, TEMPORARY_KEY } from '../src/browser/sites';
 import { sitePatterns } from '../src/browser/urlRules';
 import { element, fakeBrowser } from './browserFakes';
 import { EXTENSION_ID, fakeChrome, fakeDaemon, PANEL_URL, type FakeSocket } from './fakes';
@@ -316,6 +316,16 @@ describe('site access', () => {
     await vi.waitFor(() => expect(t.data).not.toHaveProperty(ALWAYS_KEY));
     expect(t.granted.size).toBe(0);
   });
+
+  it('removes a permission whose list entry is still being written on unpair', async () => {
+    const fake = fakeChrome();
+    const sites = new SitePermissions();
+    for (const origin of sitePatterns('example.com')) fake.granted.add(origin);
+    sites.allowAlways('example.com');
+    await sites.wipe(connection.host);
+    expect(fake.granted.size).toBe(0);
+    expect(fake.data).not.toHaveProperty(ALWAYS_KEY);
+  });
 });
 
 describe('confirmations', () => {
@@ -437,6 +447,16 @@ describe('stop, share and badge', () => {
     expect((await t.p.card()).card).toMatchObject({ kind: 'share', site: 'private.example.net' });
     await t.p.allow();
     await vi.waitFor(() => expect(t.p.state()?.shared).toEqual([{ sessionId: 's1', title: 'Inbox' }]));
+  });
+
+  it('does not share while another Chrome has the link', async () => {
+    const t = await connected();
+    t.daemon.state.browser.enabled = true;
+    t.s.onclose?.({ code: 4009 });
+    await vi.waitFor(() => expect(t.p.state()?.status).toBe('in_use'));
+    t.p.post({ type: 'share', sessionId: 's1', tabId: 1 });
+    await settle();
+    expect(t.p.state()?.card).toBeNull();
   });
 
   it('ends control when the tab is closed', async () => {

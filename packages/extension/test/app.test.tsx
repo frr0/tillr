@@ -1,7 +1,9 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { TillrClient } from '@tillr/shared/client';
 import { App } from '../src/App';
 import { startBrowserHost } from '../src/browser/linkHost';
+import { useBrowserGrant } from '../src/browser/useBrowser';
 import { sitePatterns } from '../src/browser/urlRules';
 import { fakeBrowser } from './browserFakes';
 import { loadLocalChats } from '../src/storage';
@@ -166,6 +168,22 @@ describe('chat', () => {
     fireEvent.click(toggle);
     await waitFor(() => expect(toggle.checked).toBe(false));
     expect(screen.queryByText('Share this tab')).toBeNull();
+  });
+
+  it('ignores a late answer for a chat no longer shown', async () => {
+    const status = { available: true, enabled: true, connected: true, approvalsRequired: true };
+    let fail!: (err: Error) => void;
+    const client = {
+      getSessionBrowser: async () => status,
+      setSessionBrowser: () => new Promise((_, reject) => (fail = reject)),
+    } as unknown as TillrClient;
+    const { result, rerender } = renderHook(({ id }) => useBrowserGrant(client, id, undefined), { initialProps: { id: 'a' } });
+    await waitFor(() => expect(result.current.status).toBeDefined());
+    act(() => void result.current.set(false));
+    rerender({ id: 'b' });
+    await waitFor(() => expect(result.current.status).toBeDefined());
+    await act(async () => fail(new Error('late')));
+    expect(result.current).toMatchObject({ status, error: undefined });
   });
 
   it('follows browser_status events of the chat', async () => {

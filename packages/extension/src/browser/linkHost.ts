@@ -311,7 +311,7 @@ export function startBrowserHost(options: HostOptions = {}): void {
 
   const share = async (sessionId: string, tabId: number) => {
     const current = paired;
-    if (!current) return;
+    if (!current || status !== 'connected') return;
     const before = drops;
     const granted = await current.client.getSessionBrowser(sessionId).then((s) => s.enabled, () => false);
     if (!granted || paired !== current || before !== drops) return;

@@ -81,9 +81,9 @@ export function useBrowser(client: TillrClient) {
   /** Stops the chat here at once; the daemon turns the grant off. */
   const stop = useCallback(
     (sessionId: string) => {
+      setError(null);
       const sent = post({ type: 'stop', sessionId });
       if (sent && status.current === 'connected') return;
-      setError(null);
       void client
         .setSessionBrowser(sessionId, false)
         .catch((err) => setError(`Could not turn the browser off in the daemon: ${failureOf(err)}`));
@@ -107,6 +107,8 @@ export function useBrowser(client: TillrClient) {
 export function useBrowserGrant(client: TillrClient, sessionId: string | null, event: SessionBrowserStatus | undefined) {
   const [grant, setGrant] = useState<{ sessionId: string; status?: SessionBrowserStatus; error?: string } | null>(null);
   const events = useRef(0);
+  const active = useRef(sessionId);
+  active.current = sessionId;
 
   useEffect(() => {
     if (!sessionId) return;
@@ -136,9 +138,11 @@ export function useBrowserGrant(client: TillrClient, sessionId: string | null, e
     async (enabled: boolean) => {
       if (!sessionId) return;
       try {
-        setGrant({ sessionId, status: await client.setSessionBrowser(sessionId, enabled) });
+        const status = await client.setSessionBrowser(sessionId, enabled);
+        // Another chat may be shown by now.
+        if (active.current === sessionId) setGrant({ sessionId, status });
       } catch (err) {
-        setGrant((current) => ({ sessionId, status: current?.status, error: failureOf(err) }));
+        if (active.current === sessionId) setGrant((current) => ({ sessionId, status: current?.status, error: failureOf(err) }));
       }
     },
     [client, sessionId],

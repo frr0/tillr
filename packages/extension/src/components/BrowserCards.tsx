@@ -48,7 +48,7 @@ export function BrowserCard({
       )}
       {answered && <p role="status" className="text-xs">Waiting for the daemon…</p>}
       <div className="mt-2 flex flex-wrap gap-2">
-        <button type="button" className="btn" onClick={answer('deny')}>
+        <button type="button" className="btn" disabled={answered} onClick={answer('deny')}>
           Deny
         </button>
         {card.kind === 'action' && (
@@ -128,7 +128,7 @@ export function BrowserBar({
         </label>
       )}
       {sessionId && status?.enabled && (
-        <button type="button" className="btn" onClick={onShare}>
+        <button type="button" className="btn" disabled={state.status !== 'connected'} onClick={onShare}>
           Share this tab
         </button>
       )}

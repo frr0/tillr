@@ -21,8 +21,8 @@ async function remove(origins: string[], daemonHost: string): Promise<void> {
 }
 
 /** Unpairing: every access the browser tools asked for goes, and both lists with it. */
-export async function wipeSites(daemonHost: string): Promise<void> {
-  const sites = [...(await loadList(ALWAYS_KEY)), ...(await loadList(TEMPORARY_KEY))];
+export async function wipeSites(daemonHost: string, known: string[] = []): Promise<void> {
+  const sites = [...known, ...(await loadList(ALWAYS_KEY)), ...(await loadList(TEMPORARY_KEY))];
   await remove([...new Set(sites.flatMap(sitePatterns))], daemonHost);
   await chrome.storage.local.remove([ALWAYS_KEY, TEMPORARY_KEY]);
 }
@@ -94,10 +94,12 @@ export class SitePermissions {
   }
 
   async wipe(daemonHost: string): Promise<void> {
+    // Taken before clearing: a queued write would otherwise empty the lists on disk first.
+    const known = [...this.always, ...this.temporary];
     this.always.clear();
     this.temporary.clear();
     await this.saving;
-    await wipeSites(daemonHost);
+    await wipeSites(daemonHost, known);
   }
 
   // Writes go out in order, each with the list as it is by then.
