@@ -182,19 +182,23 @@ describe('Supervisor', () => {
     } finally { watchdog.supervisor.dispose(); await fs.rm(watchdog.root, { recursive: true, force: true }); }
   });
 
-  // Skipped on Windows: Git Bash children outlive taskkill /T (#296), and `$!` is an MSYS PID there, so this
-  // would check an unrelated process.
-  it.skipIf(process.platform === 'win32')('kills the whole verification process group when cancelled', async () => {
+  it('kills the whole verification process group when cancelled', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-kill-'));
     const pidFile = path.join(root, 'child.pid');
     const controller = new AbortController();
     try {
-      const check = runVerificationCommand(`sleep 30 & echo $! > '${pidFile}'; wait`, root, controller.signal);
+      // In Git Bash `$!` is an MSYS PID; the Windows PID that process.kill() needs is in /proc/<pid>/winpid. Wait for
+      // the exec first: until then winpid still names the intermediate process that is about to exit.
+      const writePid = process.platform === 'win32'
+        ? `until grep -q sleep /proc/$!/exename; do :; done; cat /proc/$!/winpid > '${pidFile}'`
+        : `echo $! > '${pidFile}'`;
+      const check = runVerificationCommand(`sleep 30 & ${writePid}; wait`, root, controller.signal);
       let childPid = 0;
       await vi.waitFor(async () => {
         childPid = Number(await fs.readFile(pidFile, 'utf8').catch(() => '')) || 0;
         expect(childPid).toBeGreaterThan(0);
       }, { timeout: 5000, interval: 25 });
+      expect(() => process.kill(childPid, 0)).not.toThrow();
       controller.abort();
       expect(await check).toMatchObject({ exitCode: 130 });
       await vi.waitFor(async () => {

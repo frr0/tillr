@@ -173,7 +173,7 @@ describe('killProcessTree / killChild', () => {
 
   it('uses taskkill /PID /T /F on win32', () => {
     const { calls, fn } = fakeSpawn();
-    killProcessTree({ pid: 42, kill: () => true }, 'win32', fn);
+    killProcessTree({ pid: 42, kill: () => true }, 'win32', fn, null);
     expect(calls[0].slice(0, 2)).toEqual(['taskkill', ['/PID', '42', '/T', '/F']]);
     const again = fakeSpawn();
     killChild({ pid: 7, kill: () => true }, 'SIGINT', 'win32', again.fn);
@@ -184,7 +184,7 @@ describe('killProcessTree / killChild', () => {
     const handlers: Record<string, () => void> = {};
     const calls: unknown[][] = [];
     const fn = ((...a: unknown[]) => { calls.push(a); return { on: (ev: string, h: () => void) => { handlers[ev] = h; } }; }) as unknown as typeof spawn;
-    const result = killProcessTree({ pid: 5, kill: () => true }, 'win32', fn);
+    const result = killProcessTree({ pid: 5, kill: () => true }, 'win32', fn, null);
     let settled = false;
     void (result as Promise<void>).then(() => { settled = true; });
     await new Promise((r) => setTimeout(r, 20));
