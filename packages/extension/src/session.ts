@@ -18,8 +18,8 @@ export interface SessionChoice {
 }
 
 /**
- * The only way the extension builds a session request. Approvals are always required, and agents
- * that cannot ask for them are always read-only.
+ * The only way the extension builds a session request. Approvals are always required, browser
+ * tools are always offered (consent is asked in the panel), and agents that cannot ask for them are always read-only.
  */
 export function buildSessionRequest(choice: SessionChoice): CreateSessionRequest {
   return {
@@ -29,6 +29,7 @@ export function buildSessionRequest(choice: SessionChoice): CreateSessionRequest
     ...(choice.model ? { model: choice.model } : {}),
     ...(choice.agent === 'native' && choice.billingMode ? { billingMode: choice.billingMode } : {}),
     requireApprovals: true,
+    browserTools: true,
     ...(isReadOnlyAgent(choice.agent) ? { permissionMode: 'plan' as const } : {}),
   };
 }

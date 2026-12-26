@@ -385,6 +385,8 @@ export interface CreateSessionRequest {
    * that cannot ask for approval run in plan mode. Sticky, and inherited by handoffs and delegations.
    */
   requireApprovals?: boolean;
+  /** Give this session the browser tools, served by the Chrome extension. Sticky; not inherited by delegations. */
+  browserTools?: boolean;
 }
 
 export type HandoffMode = 'off' | 'ask' | 'auto';
@@ -578,7 +580,7 @@ export interface ExecPromptResponse {
   shell: string;
 }
 
-export type AuthTicketPurpose = 'stream' | 'apk' | 'notifications' | 'terminal';
+export type AuthTicketPurpose = 'stream' | 'apk' | 'notifications' | 'terminal' | 'browser';
 
 export interface AuthTicketRequest {
   purpose: AuthTicketPurpose;

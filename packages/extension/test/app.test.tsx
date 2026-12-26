@@ -1,13 +1,16 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
+import { loadLocalChats } from '../src/storage';
 import { fakeChrome, fakeDaemon } from './fakes';
 
 const connection = { host: '100.100.1.2', port: 7890, token: 'super-secret' };
 const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  // Queued storage reads still need the fake `chrome`; this one runs after them.
+  await loadLocalChats().catch(() => {});
   vi.unstubAllGlobals();
 });
 
@@ -63,12 +66,70 @@ describe('chat', () => {
     return daemon.sockets[0];
   };
 
+  it('connects the browser bridge to the shown chat and asks in the panel', async () => {
+    paired();
+    const daemon = fakeDaemon();
+    await sendFirst(daemon);
+    await waitFor(() => expect(daemon.browserSockets).toHaveLength(1));
+    expect(daemon.requests.map((r) => r.body)).toContainEqual({ purpose: 'browser', sessionId: 's1' });
+    const bridge = daemon.browserSockets[0];
+    bridge.onopen?.();
+    expect(bridge.url).toBe('ws://100.100.1.2:7890/api/browser/stream?ticket=browser');
+    const request = { type: 'browser_request', requestId: 'b1', request: { action: 'open', url: 'https://example.com/a' } };
+    act(() => bridge.onmessage?.({ data: JSON.stringify(request) }));
+    expect((await screen.findByLabelText('Address')).textContent).toBe('https://example.com/a');
+    fireEvent.click(screen.getByText('Deny'));
+    await waitFor(() => expect(JSON.parse(bridge.sent[0])).toMatchObject({ requestId: 'b1', ok: false, code: 'denied' }));
+
+    act(() => bridge.onmessage?.({ data: JSON.stringify({ ...request, requestId: 'b2' }) }));
+    await screen.findByLabelText('Address');
+    act(() => bridge.onmessage?.({ data: JSON.stringify({ type: 'browser_cancel', requestId: 'b2' }) }));
+    expect(screen.queryByLabelText('Address')).toBeNull();
+
+    act(() => bridge.onmessage?.({ data: JSON.stringify({ ...request, requestId: 'b3' }) }));
+    await screen.findByLabelText('Address');
+    fireEvent.click(screen.getByLabelText('New chat'));
+    expect(screen.queryByLabelText('Address')).toBeNull();
+  });
+
+  it('stops when another window takes the browser over, and takes it back on demand', async () => {
+    paired();
+    const daemon = fakeDaemon();
+    await sendFirst(daemon);
+    await waitFor(() => expect(daemon.browserSockets).toHaveLength(1));
+    act(() => daemon.browserSockets[0].onclose?.({ code: 4000 }));
+    expect(await screen.findByText('Browser control moved to another window.')).toBeTruthy();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(daemon.browserSockets).toHaveLength(1);
+    fireEvent.click(screen.getByText('Take it back'));
+    await waitFor(() => expect(daemon.browserSockets).toHaveLength(2));
+    expect(screen.queryByText('Browser control moved to another window.')).toBeNull();
+  });
+
+  it('stops asking for a browser ticket the daemon refuses', async () => {
+    paired();
+    const daemon = fakeDaemon();
+    daemon.state.browserTicketStatus = 400;
+    await sendFirst(daemon);
+    await screen.findByText('Browser tools are not available for this chat.');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(daemon.requests.filter((r) => r.body?.purpose === 'browser')).toHaveLength(1);
+  });
+
+  it('offers no browser bar for agy', async () => {
+    paired({ 'tillr.newChat': { agent: 'agy', cwd: '/general' } });
+    const daemon = fakeDaemon();
+    await sendFirst(daemon);
+    expect(screen.queryByText('Share this tab')).toBeNull();
+    expect(daemon.requests.some((r) => r.body?.purpose === 'browser')).toBe(false);
+  });
+
   it('creates a restricted session and resolves approvals and multi-select questions', async () => {
     const { data } = paired();
     const daemon = fakeDaemon();
     const socket = await sendFirst(daemon);
     expect(daemon.requests.find((r) => r.path === '/api/sessions')?.body).toEqual({
-      agent: 'claude', cwd: '/general', requireApprovals: true,
+      agent: 'claude', cwd: '/general', requireApprovals: true, browserTools: true,
     });
     act(() => {
       socket.emit(1, { type: 'approval_requested', requestId: 'r1', action: 'Run', tool: 'Bash', preview: 'ls' });

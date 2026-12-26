@@ -18,9 +18,13 @@ describe('manifest', () => {
     expect(chromeVersion('1.2.3+build.4')).toBe('1.2.3');
   });
 
-  it('asks for no more than the side panel and storage at install', () => {
-    expect(manifest.permissions).toEqual(['sidePanel', 'storage']);
+  it('asks for exactly these permissions, and no host access at install', () => {
+    expect(manifest.permissions).toEqual(['sidePanel', 'storage', 'scripting', 'tabs', 'tabGroups']);
+    expect(manifest.optional_host_permissions).toEqual(['http://*/*', 'https://*/*']);
+    expect(manifest).not.toHaveProperty('optional_permissions');
     expect(manifest).not.toHaveProperty('host_permissions');
     expect(manifest).not.toHaveProperty('content_scripts');
+    expect(manifest).not.toHaveProperty('externally_connectable');
+    expect(manifest).not.toHaveProperty('web_accessible_resources');
   });
 });

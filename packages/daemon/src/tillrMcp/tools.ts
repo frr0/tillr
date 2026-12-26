@@ -1,9 +1,10 @@
 import crypto from 'node:crypto';
 import { z } from 'zod';
-import type { StreamEventPayload } from '@tillr/shared';
+import type { BrowserAction, BrowserPage, StreamEventPayload } from '@tillr/shared';
 import type { ToolSpec } from '../native/modelProvider.js';
 import type { McpResolution } from './requestRegistry.js';
 import { askQuestionBatch, parseQuestionBatch } from './questions.js';
+import { BROWSER_TOOLS } from './browserTools.js';
 
 /** Result of a helm tool call, independent of the transport (MCP or in-process). */
 export interface TillrToolResult {
@@ -49,6 +50,8 @@ export function approvalPreview(toolName: string, input: unknown): string | unde
 /** Host capabilities the tools need for one session. */
 export interface TillrToolDeps {
   sessionId: string;
+  /** Present only for sessions with browser tools. */
+  browser?(action: BrowserAction, signal: AbortSignal): Promise<BrowserPage>;
   interactiveApprovals: boolean;
   evaluate(toolName: string, input: unknown): {
     effect: 'allow' | 'ask' | 'deny';
@@ -89,6 +92,8 @@ export interface TillrToolDef {
    * permission prompt to answer, so `approve` is excluded from its toolbox.
    */
   native: boolean;
+  /** Registered only for sessions with browser tools. */
+  browser?: boolean;
   run(deps: TillrToolDeps, args: Record<string, unknown>, signal: AbortSignal): Promise<TillrToolResult>;
 }
 
@@ -292,15 +297,23 @@ export const TILLR_TOOLS: TillrToolDef[] = [
   },
 ];
 
-/** JSON Schema (derived from the zod shape) of the tools exposed to the native loop. */
-let nativeSpecsCache: ToolSpec[] | undefined;
+/** Every tillr tool, the browser ones included. */
+const allTools = (): TillrToolDef[] => [...TILLR_TOOLS, ...BROWSER_TOOLS];
 
-export function listNativeToolSpecs(): ToolSpec[] {
-  return (nativeSpecsCache ??= TILLR_TOOLS.filter((t) => t.native).map((t) => {
-    const schema = z.toJSONSchema(z.object(t.shape)) as Record<string, unknown>;
-    delete schema.$schema;
-    return { name: t.name, description: t.description, parameters: schema };
-  }));
+/** JSON Schema (derived from the zod shape) of the tools exposed to the native loop. */
+const nativeSpecsCache = new Map<boolean, ToolSpec[]>();
+
+export function listNativeToolSpecs(browser = false): ToolSpec[] {
+  let specs = nativeSpecsCache.get(browser);
+  if (!specs) {
+    specs = allTools().filter((t) => t.native && (browser || !t.browser)).map((t) => {
+      const schema = z.toJSONSchema(z.object(t.shape)) as Record<string, unknown>;
+      delete schema.$schema;
+      return { name: t.name, description: t.description, parameters: schema };
+    });
+    nativeSpecsCache.set(browser, specs);
+  }
+  return specs;
 }
 
 /** Validates args against the tool's schema and runs it. Never throws for bad input. */
@@ -311,7 +324,7 @@ export async function runTillrTool(
   signal: AbortSignal,
   opts: { nativeOnly?: boolean } = {},
 ): Promise<TillrToolResult> {
-  const def = TILLR_TOOLS.find((t) => t.name === name && (!opts.nativeOnly || t.native));
+  const def = allTools().find((t) => t.name === name && (!opts.nativeOnly || t.native) && (!t.browser || deps.browser));
   if (!def) return fail(`Unknown tool: ${name}`);
   const parsed = z.object(def.shape).safeParse(args ?? {});
   if (!parsed.success) return fail(`Invalid arguments for ${name}: ${parsed.error.message}`);

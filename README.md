@@ -116,7 +116,17 @@ A side panel client for your daemon (Chrome 116 or later).
 2. Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked** and select `packages/extension/dist`.
 3. Click the tillr toolbar icon and pair with the pairing URI, or with host, port and token. Chrome asks for access to that host only. The host must be `localhost`, a Tailscale IP or a `*.ts.net` name, and the daemon must be up to date.
 
-The extension never runs an agent without approvals. Only `claude` and `native` can ask for approval; `agy`, `codex`, `opencode`, `copilot` and `kimi` are **read-only** (plan mode) there.
+The extension never runs an agent without approvals. Only `claude` and `native` can ask for approval; `agy`, `codex`, `opencode`, `copilot` and `kimi` are **read-only** (plan mode) there: they cannot change files or run commands, and their browser actions ask in the panel. Browser tools do not work with `agy` yet.
+
+### Browser tools
+
+While a chat is shown in the side panel, its agent can open, read and operate one web page. Closing the panel or switching chat ends that control.
+
+- The agent reaches only its own tab (in a group titled "tillr"), or the tab you hand over with **Share this tab**. It never sees your other tabs.
+- Each new site asks for permission. Clicks and typing ask too; "Allow on this site" covers only links, toggles, checkboxes, ordinary text fields and searches. Anything that sends, buys, deletes, signs in or out, downloads or is not recognized always asks.
+- Password, one-time code, payment, file and hidden fields are never used, and field values are never read.
+- `localhost`, private and Tailscale addresses, your daemon and the Chrome Web Store are blocked. The check is on the address: a public name that resolves to a private IP is not detected.
+- Grants last as long as the chat stays open in the panel and are never saved. **Stop** ends control and forgets them.
 
 ## 4. Authentication, Billing & Provider Terms
 

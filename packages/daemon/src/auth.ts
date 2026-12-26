@@ -74,6 +74,13 @@ export class TicketStore {
     return { ticket, expiresInMs: ttlMs };
   }
 
+  /** Consumes a single-use ticket and returns the session it was bound to, or null. */
+  consumeBound(ticket: unknown, purpose: AuthTicketPurpose): string | null {
+    if (typeof ticket !== 'string') return null;
+    const sessionId = this.tickets.get(ticket)?.sessionId;
+    return this.consume(ticket, purpose) && sessionId ? sessionId : null;
+  }
+
   consume(
     ticket: unknown,
     expectedPurpose: AuthTicketPurpose,

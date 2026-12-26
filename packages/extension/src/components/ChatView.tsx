@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { ConversationSummary } from '@tillr/shared';
 import type { TillrClient } from '@tillr/shared/client';
+import { useBrowser } from '../browser/useBrowser';
 import { isReadOnlyAgent } from '../session';
 import { loadChoice, loadLocalChats, saveChoice, type LocalChat, type NewChatChoice } from '../storage';
 import { useChat } from '../useChat';
+import { BrowserBar, BrowserCard } from './BrowserCards';
 import { MessageView } from './MessageView';
 import { Pickers } from './Pickers';
 import { ApprovalCard, QuestionCard } from './RequestCards';
@@ -32,6 +34,9 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
   const [settings, setSettings] = useState(false);
   const [draft, setDraft] = useState('');
   const bottom = useRef<HTMLDivElement>(null);
+  // agy has no browser tools yet.
+  const browserSession = phase === 'ready' && chat && chat.agent !== 'agy' && chat.sessionId ? chat.sessionId : null;
+  const browser = useBrowser(client, browserSession);
 
   const refreshChats = useCallback(() => {
     void Promise.all([client.listConversations().catch(() => null), loadLocalChats()]).then(([listed, local]) => {
@@ -56,7 +61,7 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
 
   useEffect(() => {
     bottom.current?.scrollIntoView?.({ block: 'end' });
-  }, [state.messages, state.approvals, state.questions]);
+  }, [state.messages, state.approvals, state.questions, browser.state.card]);
 
   const changeChoice = useCallback((update: (current: NewChatChoice) => NewChatChoice) => {
     setChoice((current) => (current ? update(current) : current));
@@ -120,7 +125,8 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
       {isReadOnlyAgent(agent) && (
         <p className="border-b border-zinc-200 px-2 py-1 text-xs dark:border-zinc-800">
           <span className="mr-1 rounded bg-sky-600 px-1.5 py-0.5 font-medium text-white">Read-only</span>
-          {agent} cannot ask for approval, so it runs in plan mode here.
+          {agent} cannot change files or run commands;{' '}
+          {agent === 'agy' ? 'browser tools are not available with it yet.' : 'browser actions ask here.'}
         </p>
       )}
 
@@ -162,8 +168,13 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
         {state.questions.map((q) => (
           <QuestionCard key={q.requestId} request={q} onResolve={resolve} />
         ))}
+        {browser.state.card && <BrowserCard key={browser.state.card.id} card={browser.state.card} onRespond={browser.respond} />}
         <div ref={bottom} />
       </main>
+
+      {browserSession && (
+        <BrowserBar state={browser.state} stopped={browser.stopped} onTakeBack={browser.takeBack} onShare={browser.share} onRevoke={browser.revoke} onStop={browser.stop} />
+      )}
 
       <form className="flex items-end gap-2 border-t border-zinc-200 p-2 dark:border-zinc-800" onSubmit={(e) => void submit(e)}>
         <textarea
@@ -181,7 +192,7 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
           }}
         />
         {state.running ? (
-          <button type="button" className="btn-primary" onClick={() => void stop()}>Stop</button>
+          <button type="button" className="btn-primary" onClick={() => { browser.abort(); void stop(); }}>Stop</button>
         ) : (
           <button type="submit" className="btn-primary" disabled={!canSend || !draft.trim()}>Send</button>
         )}

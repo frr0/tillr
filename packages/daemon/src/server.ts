@@ -92,6 +92,7 @@ import type { HarnessEventLog } from './harnessLog.js';
 import { defaultWorktreesRoot, UnbornGitRepositoryError } from './checkpoints.js';
 import type { TillrMcpHost } from './tillrMcp/host.js';
 import type { DelegationManager } from './delegation/delegationManager.js';
+import type { BrowserBridge } from './browserBridge.js';
 import type { McpResolution } from './tillrMcp/requestRegistry.js';
 
 export interface ServerDeps {
@@ -131,6 +132,7 @@ export interface ServerDeps {
   quotaService?: QuotaService;
   cliLoginService?: Pick<CliLoginService, 'getStatuses' | 'invalidate'>;
   delegationManager?: Pick<DelegationManager, 'cancel' | 'log' | 'diff' | 'discard'>;
+  browserBridge?: BrowserBridge;
   handoffManager?: HandoffManager;
 }
 
@@ -207,6 +209,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   });
   const handoffManager = deps.handoffManager ?? new HandoffManager({ manager: sessionManager, getConfig: () => config });
   const ticketStore = new TicketStore();
+  /** Session of each authenticated browser stream request, taken from its ticket. */
+  const browserStreams = new WeakMap<object, string>();
   app.addHook('onClose', async () => {
     supervisor.dispose();
     if (!deps.handoffManager) handoffManager.dispose();
@@ -286,12 +290,21 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       return reply.code(429).header('Retry-After', '60').send({ error: 'Too many failed auth attempts' });
     }
 
+    const pathname = new URL(request.url, 'http://localhost').pathname;
+    const query = request.query as Record<string, unknown>;
+    // The ticket names the session, so it is consumed even next to a bearer token.
+    if (pathname === '/api/browser/stream') {
+      const sessionId = ticketStore.consumeBound(query?.ticket, 'browser');
+      if (sessionId) {
+        browserStreams.set(request.raw, sessionId);
+        return;
+      }
+    }
+
     if (verifyBearerToken(config.authToken, request.headers.authorization)) {
       return;
     }
 
-    const pathname = new URL(request.url, 'http://localhost').pathname;
-    const query = request.query as Record<string, unknown>;
     const streamMatch = /^\/api\/sessions\/([^/]+)\/stream$/.exec(pathname);
     if (streamMatch) {
       let sessionId: string;
@@ -330,7 +343,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       (body.purpose !== 'stream' &&
         body.purpose !== 'apk' &&
         body.purpose !== 'notifications' &&
-        body.purpose !== 'terminal')
+        body.purpose !== 'terminal' &&
+        body.purpose !== 'browser')
     ) {
       return reply.code(400).send({ error: 'Invalid ticket purpose' });
     }
@@ -339,6 +353,12 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
         return reply.code(400).send({ error: 'A valid terminal id is required for terminal tickets' });
       }
       return reply.code(201).send(ticketStore.issue('terminal', body.sessionId.trim()));
+    }
+    if (body.purpose === 'browser') {
+      if (typeof body.sessionId !== 'string' || !sessionManager.hasBrowserTools(body.sessionId.trim())) {
+        return reply.code(400).send({ error: 'A session with browser tools is required for browser tickets' });
+      }
+      return reply.code(201).send(ticketStore.issue('browser', body.sessionId.trim()));
     }
     if (body.purpose === 'stream') {
       if (typeof body.sessionId !== 'string' || !body.sessionId.trim()) {
@@ -1132,6 +1152,16 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (body.handoffFromSessionId !== undefined && typeof body.handoffFromSessionId !== 'string') {
       return reply.code(400).send({ error: 'Invalid handoffFromSessionId' });
     }
+    if (body.browserTools !== undefined && typeof body.browserTools !== 'boolean') {
+      return reply.code(400).send({ error: 'Invalid browserTools' });
+    }
+    if (
+      body.browserTools &&
+      !body.requireApprovals &&
+      !(body.handoffFromSessionId && sessionManager.requiresApprovals(body.handoffFromSessionId))
+    ) {
+      return reply.code(400).send({ error: 'browserTools requires requireApprovals' });
+    }
     if (body.chrome !== undefined && typeof body.chrome !== 'boolean') {
       return reply.code(400).send({ error: 'Invalid chrome setting' });
     }
@@ -1679,6 +1709,16 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
         }
       });
       socket.on('close', () => attachment.detach());
+    });
+
+    wsApp.get('/api/browser/stream', { websocket: true }, (socket, request) => {
+      const sessionId = browserStreams.get(request.raw);
+      if (!sessionId || !deps.browserBridge || !sessionManager.hasBrowserTools(sessionId)) {
+        socket.close(1008, 'Browser tools unavailable');
+        return;
+      }
+      deps.browserBridge.attach(sessionId, socket);
+      console.info(`[browser] ${sessionId}: client connected`);
     });
 
     wsApp.get('/api/sessions/:id/stream', { websocket: true }, (socket, request) => {

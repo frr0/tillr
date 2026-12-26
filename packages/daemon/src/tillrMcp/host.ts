@@ -18,6 +18,8 @@ import {
   parseQuestionBatch,
 } from './questions.js';
 import type { ToolSpec } from '../native/modelProvider.js';
+import { BrowserBridge } from '../browserBridge.js';
+import { BROWSER_TOOLS } from './browserTools.js';
 
 export const TILLR_MCP_TIMEOUT_MS = 10 * 60 * 1000;
 
@@ -67,6 +69,8 @@ export interface TillrMcpRegistration {
  */
 export class TillrMcpHost {
   readonly registry = new PendingRequestRegistry();
+  readonly browser = new BrowserBridge();
+  private readonly browserSessions = new Set<string>();
   private readonly tokens = new Map<string, string>(); // sessionId -> token
   private readonly bySessionToken = new Map<string, string>(); // sha256(token) hex -> sessionId
   private readonly timeoutMs: number;
@@ -108,6 +112,7 @@ export class TillrMcpHost {
 
   async close(): Promise<void> {
     this.registry.cancelAll();
+    this.browser.close();
     const server = this.server;
     this.server = null;
     if (!server) return;
@@ -133,10 +138,11 @@ export class TillrMcpHost {
   /** Idempotent: a session keeps its token across respawns. */
   registerSession(
     sessionId: string,
-    options?: { policy?: PermissionPolicy; workspace?: string; allowDelegate?: boolean; parentSessionId?: string },
+    options?: { policy?: PermissionPolicy; workspace?: string; allowDelegate?: boolean; parentSessionId?: string; browserTools?: boolean },
   ): TillrMcpRegistration {
     if (!this.port) throw new Error('TillrMcpHost is not started');
     if (options?.allowDelegate === false) this.noDelegate.add(sessionId);
+    if (options?.browserTools) this.browserSessions.add(sessionId);
     if (options?.parentSessionId) this.parents.set(sessionId, options.parentSessionId);
     if (options?.policy) this.policies.set(sessionId, options.policy);
     if (options?.workspace) this.workspaces.set(sessionId, options.workspace);
@@ -152,6 +158,7 @@ export class TillrMcpHost {
   /** Cancels pending requests for a session without dropping its token or config. */
   cancelPending(sessionId: string): void {
     this.registry.cancelSession(sessionId);
+    this.browser.cancelSession(sessionId);
   }
 
   unregisterSession(sessionId: string): void {
@@ -172,6 +179,8 @@ export class TillrMcpHost {
     }
     this.childRequests.delete(sessionId);
     this.noDelegate.delete(sessionId);
+    this.browserSessions.delete(sessionId);
+    this.browser.endSession(sessionId);
     this.parents.delete(sessionId);
     try {
       removeTillrMcpConfig(sessionId);
@@ -425,6 +434,9 @@ export class TillrMcpHost {
   private toolDeps(sessionId: string): TillrToolDeps {
     return {
       sessionId,
+      ...(this.browserSessions.has(sessionId)
+        ? { browser: (action, signal) => this.browser.request(sessionId, action, signal) }
+        : {}),
       interactiveApprovals: this.interactiveApprovals,
       evaluate: (tool, input) => this.evaluateSession(sessionId, tool, input),
       addGrant: (key) => this.grants.add(sessionId, key),
@@ -442,8 +454,8 @@ export class TillrMcpHost {
   }
 
   /** JSON Schema specs of the tools available to in-process (native) agents. */
-  listToolSpecs(): ToolSpec[] {
-    return listNativeToolSpecs();
+  listToolSpecs(sessionId?: string): ToolSpec[] {
+    return listNativeToolSpecs(sessionId !== undefined && this.browserSessions.has(sessionId));
   }
 
   /** In-process tool call for native agents; same code path as the MCP tools. Never throws. */
@@ -493,7 +505,7 @@ export class TillrMcpHost {
   private createMcpServer(sessionId: string): McpServer {
     const server = new McpServer({ name: 'tillr', version: '0.1.0' });
     const deps = this.toolDeps(sessionId);
-    for (const def of TILLR_TOOLS) {
+    for (const def of [...TILLR_TOOLS, ...(this.browserSessions.has(sessionId) ? BROWSER_TOOLS : [])]) {
       if (def.name === 'delegate' && this.noDelegate.has(sessionId)) continue;
       server.registerTool(
         def.name,

@@ -9,6 +9,7 @@ import { SessionGrants } from '../permissions/grants.js';
 import { normalizeAcpCall } from '../permissions/normalizeAcp.js';
 import { AGY_PRE_TOOL_DENY_PREFIX, TILLR_ANSWERED_PREFIX } from '../tillrMcp/questions.js';
 import { killChild } from '../platform/shell.js';
+import { BROWSER_TOOL_NAMES } from '../tillrMcp/browserTools.js';
 
 interface RpcMessage {
   id?: number | string;
@@ -47,13 +48,14 @@ function permissionReply(
   home: string,
   grants: SessionGrants,
   processSessionId?: string,
+  browserToolTitlePrefix?: string,
 ): { outcome: Record<string, unknown> } {
   const options = Array.isArray(params.options) ? params.options : [];
   const policy = opts.permissionPolicy;
   const requestSessionId = typeof params.sessionId === 'string' ? params.sessionId : processSessionId;
   let allow = true;
   let sessionGrantKey: string | undefined;
-  if (policy) {
+  if (policy && !isBrowserToolRequest(params.toolCall, opts, browserToolTitlePrefix)) {
     const effective = opts.permissionMode === 'plan' && policy.preset !== 'strict'
       ? { ...policy, preset: 'strict' as const }
       : policy;
@@ -92,6 +94,18 @@ function permissionReply(
     }
   }
   return { outcome: { outcome: 'cancelled' } };
+}
+
+/**
+ * Exact match of a tillr browser tool in an engine whose approval title is the registered tool name
+ * (no other server or builtin can produce it). Consent is enforced by the extension.
+ */
+function isBrowserToolRequest(toolCall: unknown, opts: SpawnOptions, prefix: string | undefined): boolean {
+  if (!prefix || !opts.tillrMcp?.browserTools || opts.managedMcp?.tillr) return false;
+  if (!toolCall || typeof toolCall !== 'object') return false;
+  const { title, kind, rawInput } = toolCall as Record<string, unknown>;
+  if (kind !== undefined || rawInput !== undefined) return false;
+  return BROWSER_TOOL_NAMES.some((name) => title === `${prefix}${name}`);
 }
 
 const thoughtLevels = {
@@ -141,6 +155,8 @@ export interface AcpEngine {
   effortValues?: Partial<Record<string, string>>;
   /** Value of the `mode` config option that auto-approves everything, set when no permission policy is active. */
   autoModeValue?: string;
+  /** Set only when permission titles are the engine's own tool names; see `isBrowserToolRequest`. */
+  browserToolTitlePrefix?: string;
 }
 
 export function spawnAcpProcess(
@@ -267,7 +283,7 @@ export function spawnAcpProcess(
 
   const handleMessage = (message: RpcMessage) => {
     if (message.method === 'session/request_permission') {
-      respond(message, permissionReply(message.params ?? {}, opts, home, grants, sessionId));
+      respond(message, permissionReply(message.params ?? {}, opts, home, grants, sessionId, engine.browserToolTitlePrefix));
       return;
     }
     if (message.method === 'session/update') {

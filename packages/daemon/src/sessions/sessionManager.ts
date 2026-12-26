@@ -114,6 +114,10 @@ interface ManagedSession {
   requireApprovals?: boolean;
   /** The running process was spawned with the approval restriction in place. */
   processRestricted?: boolean;
+  /** Sticky: see `CreateSessionRequest.browserTools`. */
+  browserTools?: boolean;
+  /** The running process was spawned with the browser tools. */
+  processBrowserTools?: boolean;
 }
 
 export interface SessionManagerOptions {
@@ -410,7 +414,8 @@ export class SessionManager {
     if (req.conversationId) {
       for (const existing of this.sessions.values()) {
         if (existing.agent === req.agent && existing.conversationId === req.conversationId) {
-          if (req.requireApprovals) this.restrictSession(existing);
+          if (req.requireApprovals || req.browserTools) this.restrictSession(existing);
+          if (req.browserTools) this.enableBrowserTools(existing);
           const latestSeq = existing.nextSeq - 1;
           const resumeFromSeq =
             existing.status === 'running'
@@ -480,10 +485,10 @@ export class SessionManager {
       : null;
     const sessionCwd = worktreePath ?? validCwd;
 
-    const requireApprovals = Boolean(
-      req.requireApprovals ||
-      (req.handoffFromSessionId && this.sessions.get(req.handoffFromSessionId)?.requireApprovals),
-    );
+    const handoffFrom = req.handoffFromSessionId ? this.sessions.get(req.handoffFromSessionId) : undefined;
+    const browserTools = Boolean(req.browserTools || handoffFrom?.browserTools);
+    // Browser tools never run without the approval restriction.
+    const requireApprovals = Boolean(req.requireApprovals || handoffFrom?.requireApprovals || browserTools);
 
     const session: ManagedSession = {
       sessionId,
@@ -521,6 +526,7 @@ export class SessionManager {
       ...(worktreePath ? { worktreePath, worktreeBranch } : {}),
       ...(req.handoffFromSessionId ? { handoffFromSessionId: req.handoffFromSessionId } : {}),
       ...(requireApprovals ? { requireApprovals } : {}),
+      ...(browserTools ? { browserTools } : {}),
     };
 
     this.sessions.set(sessionId, session);
@@ -604,9 +610,27 @@ export class SessionManager {
     if (session.status === 'idle') this.retireProcess(session);
   }
 
+  /** Adds the browser tools to a live session; a process spawned without them is replaced. */
+  private enableBrowserTools(session: ManagedSession): void {
+    if (session.browserTools) return;
+    session.browserTools = true;
+    if (session.status === 'idle') this.retireProcess(session);
+  }
+
+  hasBrowserTools(sessionId: string): boolean {
+    return Boolean(this.sessions.get(sessionId)?.browserTools);
+  }
+
+  requiresApprovals(sessionId: string): boolean {
+    return Boolean(this.sessions.get(sessionId)?.requireApprovals);
+  }
+
   private ensureProcess(session: ManagedSession): AgentProcess {
     if (session.process) {
-      if (!session.requireApprovals || session.processRestricted) return session.process;
+      if (
+        (!session.requireApprovals || session.processRestricted) &&
+        (!session.browserTools || session.processBrowserTools)
+      ) return session.process;
       // Spawned before the restriction: never hand it another message.
       if (session.status === 'running') throw new SessionBusyError();
       this.retireProcess(session);
@@ -647,9 +671,12 @@ export class SessionManager {
           ? (() => {
               const registration = this.tillrMcp.registerSession(
                 session.sessionId,
-                session.agent === 'claude' || session.agent === 'native'
-                  ? { policy: permissionPolicy, workspace: session.cwd }
-                  : undefined,
+                {
+                  ...(session.agent === 'claude' || session.agent === 'native'
+                    ? { policy: permissionPolicy, workspace: session.cwd }
+                    : {}),
+                  ...(session.browserTools ? { browserTools: true } : {}),
+                },
               );
               const hookUrl =
                 session.agent === 'claude'
@@ -661,12 +688,14 @@ export class SessionManager {
                 sessionId: session.sessionId,
                 ...registration,
                 ...(hookUrl ? { hookUrl } : {}),
+                ...(session.browserTools ? { browserTools: true } : {}),
               };
             })()
           : undefined,
     });
     session.process = proc;
     session.processRestricted = Boolean(session.requireApprovals);
+    session.processBrowserTools = Boolean(session.browserTools);
     session.resumeConversationId = undefined;
     session.resumeAtMessageId = undefined;
     session.forkSession = undefined;

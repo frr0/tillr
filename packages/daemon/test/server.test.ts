@@ -17,6 +17,9 @@ import { HarnessEventLog } from '../src/harnessLog.js';
 import { buildServer } from '../src/server.js';
 import { TerminalManager } from '../src/terminals.js';
 
+/** Turns of messages starting with "hold:" stay open until this is called. */
+let releaseHeldTurns: () => void = () => {};
+
 class EchoAdapter implements AgentAdapter {
   readonly agent = 'claude' as const;
   buildArgs(): string[] {
@@ -26,12 +29,14 @@ class EchoAdapter implements AgentAdapter {
     const listeners = new Set<(ev: StreamEventPayload) => void>();
     return {
       sendUserMessage(text: string) {
-        setTimeout(() => {
+        const reply = () => {
           for (const cb of listeners) {
             cb({ type: 'text_delta', text: `Reply: ${text}` });
             cb({ type: 'turn_complete', conversationId: 'c1' });
           }
-        }, 5);
+        };
+        if (text.startsWith('hold:')) releaseHeldTurns = reply;
+        else setTimeout(reply, 5);
       },
       cancel() {},
       kill() {},
@@ -789,7 +794,7 @@ describe('daemon HTTP/WS server', () => {
     const busySession = await sessionManager.createSession({ agent: 'codex', cwd });
     const busySend = await app.inject({
       method: 'POST', url: `/api/sessions/${busySession.sessionId}/messages`,
-      headers: { authorization: `Bearer ${token}` }, payload: { text: 'still working' },
+      headers: { authorization: `Bearer ${token}` }, payload: { text: 'hold: still working' },
     });
     expect(busySend.statusCode).toBe(202);
     const busy = await app.inject({
@@ -797,6 +802,7 @@ describe('daemon HTTP/WS server', () => {
       headers: { authorization: `Bearer ${token}` }, payload: { seq: 1 },
     });
     expect(busy.statusCode).toBe(409);
+    releaseHeldTurns();
 
     const send = await app.inject({
       method: 'POST', url: `/api/sessions/${session.sessionId}/messages`,
@@ -977,7 +983,7 @@ describe('daemon HTTP/WS server', () => {
     const created = await app.inject({ method: 'POST', url: '/api/sessions', headers, payload: { agent: 'claude', cwd } });
     const sessionId = created.json().sessionId as string;
     expect(created.json().supervisor).toMatchObject({ enabled: true, maxRetries: 3, quotaThresholdPct: 15 });
-    sessionManager.sendMessage(sessionId, 'keep running');
+    sessionManager.sendMessage(sessionId, 'hold: keep running');
     expect(sessionManager.getSupervisorContext(sessionId)).toBeDefined();
     const changed = await app.inject({
       method: 'PATCH', url: `/api/sessions/${sessionId}/supervisor`, headers,
@@ -992,6 +998,7 @@ describe('daemon HTTP/WS server', () => {
     expect(sessionManager.getSupervisorContext(sessionId)).toBeDefined();
     expect((await app.inject({ method: 'GET', url: `/api/sessions/${sessionId}/supervisor`, headers })).json())
       .toMatchObject({ enabled: true, maxRetries: 5 });
+    releaseHeldTurns();
     await new Promise((resolve) => setTimeout(resolve, 10));
   });
 

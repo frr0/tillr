@@ -9,6 +9,7 @@ describe('buildSessionRequest', () => {
   it.each(['claude', 'native'] as const)('runs %s in normal mode with approvals required', (agent) => {
     const req = buildSessionRequest({ agent, cwd: '/p' });
     expect(req.requireApprovals).toBe(true);
+    expect(req.browserTools).toBe(true);
     expect(req).not.toHaveProperty('permissionMode');
   });
 
@@ -17,6 +18,7 @@ describe('buildSessionRequest', () => {
       const req = buildSessionRequest({ agent, cwd: '/p', conversationId });
       expect(req.permissionMode).toBe('plan');
       expect(req.requireApprovals).toBe(true);
+      expect(req.browserTools).toBe(true);
     }
   });
 

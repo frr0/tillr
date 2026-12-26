@@ -31,6 +31,10 @@ export class FakeSocket {
   emit(n: number, event: StreamEventPayload) {
     this.onmessage?.({ data: JSON.stringify(seq(n, event)) });
   }
+  sent: string[] = [];
+  send(data: string) {
+    this.sent.push(data);
+  }
   close() {}
 }
 
@@ -38,7 +42,8 @@ export class FakeSocket {
 export function fakeDaemon() {
   const requests: { method: string; path: string; body?: any }[] = [];
   const sockets: FakeSocket[] = [];
-  const state = { sessions: 0, tickets: 0, health: 200, resumeFromSeq: 0, down: false, historyStatus: 200, status: 'idle', history: [] as unknown[],
+  const browserSockets: FakeSocket[] = [];
+  const state = { sessions: 0, tickets: 0, health: 200, browserTicketStatus: 200, resumeFromSeq: 0, down: false, historyStatus: 200, status: 'idle', history: [] as unknown[],
     projects: [] as { name: string; path: string }[], conversations: [] as unknown[], models: [] as unknown[],
     /** Responses for these paths wait for the promise. */
     hold: {} as Record<string, Promise<void>> };
@@ -53,7 +58,12 @@ export function fakeDaemon() {
     if (url.pathname === '/api/health') {
       return reply(state.health === 200 ? { ok: true, generalDir: '/general' } : { error: 'Unauthorized' }, state.health);
     }
-    if (url.pathname === '/api/auth/ticket') return reply({ ticket: `t${++state.tickets}`, expiresInMs: 1 });
+    if (url.pathname === '/api/auth/ticket') {
+      // Browser tickets are numbered apart, so that stream tickets stay predictable.
+      if (body.purpose === 'browser' && state.browserTicketStatus !== 200) return reply({ error: 'No' }, state.browserTicketStatus);
+      const ticket = body.purpose === 'browser' ? 'browser' : `t${++state.tickets}`;
+      return reply({ ticket, expiresInMs: 1 });
+    }
     if (url.pathname === '/api/sessions') {
       return reply({
         sessionId: `s${++state.sessions}`, agent: body.agent, cwd: body.cwd, status: state.status,
@@ -70,8 +80,9 @@ export function fakeDaemon() {
   }) as unknown as typeof fetch;
   const wsFactory = (url: string) => {
     const socket = new FakeSocket(url);
-    sockets.push(socket);
+    // Browser bridge sockets are kept apart from the chat streams.
+    (url.includes('/api/browser/') ? browserSockets : sockets).push(socket);
     return socket as unknown as WebSocket;
   };
-  return { requests, sockets, state, options: { fetchImpl, wsFactory, reconnectDelayMs: 1 } };
+  return { requests, sockets, browserSockets, state, options: { fetchImpl, wsFactory, reconnectDelayMs: 1 } };
 }

@@ -3,6 +3,7 @@ import type { PermissionPolicy, PermissionRule } from '@tillr/shared';
 import { DESTRUCTIVE_COMMANDS, presetFor } from '../permissions/presets.js';
 import { spawnCommand } from '../platform/spawnCommand.js';
 import { killChild } from '../platform/shell.js';
+import { BROWSER_TOOL_NAMES } from '../tillrMcp/browserTools.js';
 
 /**
  * Per-session restrictions for opencode. tillr-enabled processes use a dedicated configured server;
@@ -351,6 +352,8 @@ export interface PrepareSessionInput {
   env?: Record<string, string | undefined>;
   server?: string;
   tillrEnabled?: boolean;
+  /** Allow the tillr browser tools: consent is enforced by the extension. */
+  browserTools?: boolean;
 }
 
 export const wantsRestrictions = (i: {
@@ -383,7 +386,11 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
     ),
   ];
   const questionRules = input.tillrEnabled ? [QUESTION_RULE] : [];
-  const ownedMetadataRules = [...questionRules, ...policyRules];
+  // Placed before the policy rules (last match wins), so an explicit tillr deny still applies.
+  const browserRules: OpencodeRule[] = input.browserTools
+    ? BROWSER_TOOL_NAMES.map((name) => ({ action: `${mcpNamespace('tillr')}_${name}`, resource: '*', effect: 'allow' }))
+    : [];
+  const ownedMetadataRules = [...questionRules, ...browserRules, ...policyRules];
   const metadata = { [TILLR_RULES_KEY]: ownedMetadataRules };
 
   if (!input.sessionId) {
@@ -402,6 +409,7 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
         serverNames,
         tillrEnabled: input.tillrEnabled,
       }),
+      ...browserRules,
       ...policyRules,
     ];
     const res = await opencodeApi(
@@ -431,7 +439,7 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
   // Exact set of tillr rules applied last time (metadata), else the bare presets as a fallback.
   const stored = session?.data?.metadata?.[TILLR_RULES_KEY] ?? session?.data?.metadata?.[LEGACY_HELM_RULES_KEY];
   const ownedPolicyRules: OpencodeRule[] = Array.isArray(stored)
-    ? [...(stored as OpencodeRule[]), ...policyRules]
+    ? [...(stored as OpencodeRule[]), ...browserRules, ...policyRules]
     : fallbackOwned;
   const needNames = server !== undefined || input.enabledMcps !== undefined || hasMcpLikeRule(existing);
   const serverNames = needNames ? await listServerNames(binary, cwd, signal, env, server, input.tillrEnabled) : [];
@@ -444,6 +452,7 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
       serverNames,
       tillrEnabled: input.tillrEnabled,
     }),
+    ...browserRules,
     ...policyRules,
   ];
   const metadataSame = Array.isArray(stored)
