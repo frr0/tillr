@@ -12971,13 +12971,18 @@ fn draw_settings_extensions_section(app: &mut TillrApp, ui: &mut Ui) {
     let agent = app.ext_settings.agent;
     let all = app.ext_settings.all;
 
+    // Keep the floating scrollbar off the buttons and cards.
+    let scroll = ui.spacing().scroll;
+    let reserved = scroll.bar_width + scroll.bar_inner_margin + scroll.bar_outer_margin;
+    ui.set_width((ui.available_width() - reserved).max(0.0));
+
     // "All", then one tab per engine.
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
         if ext_tab(ui, "All", all) {
             action = Some(ExtAction::SelectAll);
         }
-        for a in AGENT_ORDER {
+        for a in crate::extensions::MCP_ENGINES {
             if matches!(a, AgentType::Copilot | AgentType::Kimi) && app.ext_settings.mcp.is_none() {
                 continue;
             }
@@ -13183,15 +13188,15 @@ fn draw_ext_row(
                                 resp.on_hover_text(hover);
                             }
                         }
-                        let rest: Vec<&str> = [&row.note, &row.subtitle]
-                            .into_iter()
-                            .filter_map(|s| s.as_deref())
-                            .collect();
-                        if !rest.is_empty() {
+                        if let Some(ref sub) = row.subtitle {
                             // Truncated labels show their full text on hover.
-                            ui.add(egui::Label::new(meta(&rest.join(" · "))).truncate());
+                            ui.add(egui::Label::new(meta(sub)).truncate());
                         }
                     });
+                    if let Some(ref note) = row.note {
+                        let text = RichText::new(note).size(10.5).color(theme::TEXT_MUTED);
+                        ui.add(egui::Label::new(text).wrap());
+                    }
                 },
             );
         },

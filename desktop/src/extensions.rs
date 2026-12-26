@@ -6,7 +6,8 @@ use crate::protocol::{
 };
 use std::collections::{BTreeMap, HashMap};
 
-/// Engines that accept tillr-managed MCP servers (scope choices besides `common`).
+/// Engines that accept tillr-managed MCP servers (scope choices besides `common`), in the
+/// order of the Extensions tabs.
 pub const MCP_ENGINES: [AgentType; 7] = [
     AgentType::Claude,
     AgentType::Agy,
@@ -269,15 +270,18 @@ fn item_row(kind: RowKind, it: &ExtensionItem, agent: AgentType) -> ExtRow {
         None | Some("native") => format!("{} only", engine_title(agent)),
         Some(other) => other.to_string(),
     };
-    let toggleable = it.toggleable.unwrap_or(true) && !it.managed;
-    let switch = if it.shared {
+    // The daemon refuses to toggle these, e.g. a shared skill hidden by a name conflict.
+    let fixed = it.toggleable == Some(false);
+    let switch = if fixed {
+        Switch::Hidden
+    } else if it.shared {
         Switch::Shared
     } else if it.inactive {
         Switch::Hidden
-    } else if toggleable {
-        Switch::Engine
-    } else {
+    } else if it.managed {
         Switch::Locked
+    } else {
+        Switch::Engine
     };
     let note = it
         .inactive_reason
@@ -295,9 +299,9 @@ fn item_row(kind: RowKind, it: &ExtensionItem, agent: AgentType) -> ExtRow {
         enabled: it.enabled,
         switch,
         managed: false,
-        inactive: it.inactive && !it.shared,
+        inactive: it.inactive && (!it.shared || fixed),
         // A switched-off shared item is not "unsupported".
-        note: note.filter(|_| !it.shared || it.enabled),
+        note: note.filter(|_| !it.shared || it.enabled || fixed),
         subtitle: None,
     }
 }
@@ -312,15 +316,14 @@ pub fn build_engine_rows(
 ) -> Sections {
     let mut out = Sections::default();
     let managed = cfg.map_or_else(Vec::new, |c| managed_entries(c, agent));
-    let overridden = |id: &str| managed.iter().any(|(s, i, _)| i == id && s != SCOPE_COMMON);
+    // A common server stays shared when the engine overrides it; edits act on the override.
+    let overrides_common = |id: &str| cfg.is_some_and(|c| c.common.contains_key(id));
 
     for it in shared.map_or(&[][..], |s| &s.items) {
         let Some(kind) = shared_kind(&it.kind) else {
             continue;
         };
-        if (kind == RowKind::Mcp && overridden(&it.id))
-            || out.shared.iter().any(|r| r.kind == kind && r.id == it.id)
-        {
+        if out.shared.iter().any(|r| r.kind == kind && r.id == it.id) {
             continue;
         }
         let mut row = shared_row(kind, it, cfg);
@@ -330,11 +333,19 @@ pub fn build_engine_rows(
             .filter(|e| e.active != it.enabled)
             .and_then(|e| e.reason.clone());
         row.inactive = it.enabled && it.engines.get(agent.as_str()).is_some_and(|e| !e.active);
+        if let Some((scope, _, server)) = managed
+            .iter()
+            .find(|(_, id, _)| kind == RowKind::Mcp && *id == it.id)
+        {
+            row.scope = scope.clone();
+            row.subtitle = Some(server_subtitle(server));
+            row.managed = true;
+        }
         out.shared.push(row);
     }
 
     for (scope, id, server) in &managed {
-        let common = scope == SCOPE_COMMON;
+        let common = scope == SCOPE_COMMON || overrides_common(id);
         if common
             && out
                 .shared
@@ -394,6 +405,10 @@ pub fn build_engine_rows(
                 continue;
             }
             let row = item_row(kind, it, agent);
+            // A conflict row (`shared:<name>`) stands in for the shared item on this engine.
+            if let Some(name) = it.id.strip_prefix("shared:").filter(|_| it.shared) {
+                out.shared.retain(|r| r.kind != kind || r.id != name);
+            }
             // Plugins always stay engine-only.
             if it.shared && kind != RowKind::Plugin {
                 out.shared.push(row);
@@ -753,6 +768,60 @@ mod tests {
         assert_eq!(out.only[1].switch, Switch::Engine);
         assert_eq!(out.only[1].label.as_ref().unwrap().text, "Claude only");
         assert_eq!(out.only[3].label.as_ref().unwrap().text, "plugin");
+    }
+
+    #[test]
+    fn name_conflict_row_has_no_switch_and_keeps_the_own_skill() {
+        let mut conflict = item("shared:s", "tillr", false);
+        conflict.name = "s".into();
+        conflict.shared = true;
+        conflict.toggleable = Some(false);
+        conflict.inactive = true;
+        conflict.enabled = false;
+        conflict.inactive_reason = Some("name taken".into());
+        let mut c = cat(AgentType::Claude, vec![]);
+        c.skills = vec![item("s", "native", false), conflict];
+        let response = SharedExtensionsResponse {
+            items: vec![shared_item("skill", "s", true, &["claude"])],
+            ..Default::default()
+        };
+        for shared in [None, Some(&response)] {
+            let out = build_engine_rows(Some(&c), None, shared, AgentType::Claude);
+            assert_eq!(ids(&out.shared), vec![(RowKind::Skill, "shared:s")]);
+            assert_eq!(out.shared[0].switch, Switch::Hidden);
+            assert_eq!(out.shared[0].note.as_deref(), Some("name taken"));
+            assert_eq!(ids(&out.only), vec![(RowKind::Skill, "s")]);
+            assert_eq!(out.only[0].switch, Switch::Engine);
+        }
+    }
+
+    #[test]
+    fn overridden_common_server_is_shared_but_edits_the_override() {
+        let mut cfg = ManagedMcpConfig::default();
+        cfg.common.insert("m".into(), stdio("common"));
+        cfg.engines
+            .entry("claude".into())
+            .or_default()
+            .insert("m".into(), stdio("override"));
+        let mut copy = item("m", "tillr", true);
+        copy.shared = true;
+        let c = cat(AgentType::Claude, vec![copy]);
+        let response = SharedExtensionsResponse {
+            items: vec![shared_item("mcp", "m", true, &[])],
+            ..Default::default()
+        };
+        for shared in [None, Some(&response)] {
+            let out = build_engine_rows(Some(&c), Some(&cfg), shared, AgentType::Claude);
+            assert_eq!(ids(&out.shared), vec![(RowKind::Mcp, "m")]);
+            assert!(out.only.is_empty());
+            let row = &out.shared[0];
+            assert!(row.managed);
+            assert_eq!(row.scope, "claude");
+            assert_eq!(row.subtitle.as_deref(), Some("override"));
+        }
+        let all = build_all_rows(&response, Some(&cfg));
+        assert_eq!(all[0].scope, "common");
+        assert_eq!(all[0].subtitle.as_deref(), Some("common"));
     }
 
     #[test]
