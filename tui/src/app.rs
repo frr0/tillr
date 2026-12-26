@@ -1,5 +1,6 @@
+use crate::browse::{self, BrowseState};
 use crate::browser::{ApprovalModal, BrowserState, PendingApproval};
-use crate::client::{DaemonClient, StreamSignal};
+use crate::client::{BrowseError, DaemonClient, StreamSignal};
 use crate::clipboard::{
     ClipboardContent, copy_to_clipboard, extract_last_code_block, read_clipboard,
     try_load_image_from_text,
@@ -7,7 +8,7 @@ use crate::clipboard::{
 use crate::commands::{
     self, AgentCommandMode, CommandEntry, CommandGroup, EntryAction, Parsed, TillrCommand,
 };
-use crate::extensions;
+use crate::extensions::{self, ExtView};
 use crate::popup::{ItemKind, Popup, PopupItem, PopupOutcome};
 use crate::protocol::*;
 use crate::selection::{ChatText, Point, Selection};
@@ -485,6 +486,7 @@ pub enum Modal {
     Remote(crate::remote::RemoteModal),
     SideDiff(crate::side_agent::SideDiffModal),
     SideDiscard(crate::side_agent::SideDiscardConfirm),
+    Browse(Box<BrowseState>),
 }
 
 #[derive(Debug)]
@@ -659,6 +661,21 @@ pub enum AppAction {
         seq: u64,
         result: Result<Option<SharedExtensionsResponse>, String>,
     },
+    BrowseLoaded {
+        seq: u64,
+        result: Result<BrowseResponse, BrowseError>,
+    },
+    BrowsePreviewed {
+        seq: u64,
+        result: Result<BrowsePreview, BrowseError>,
+    },
+    BrowseInstalled {
+        seq: u64,
+        kind: BrowseKind,
+        id: String,
+        name: String,
+        result: Result<SharedExtensionsResponse, BrowseError>,
+    },
     NotificationEvent(NotificationStreamEvent),
     CheckpointsLoaded {
         session_id: String,
@@ -697,6 +714,11 @@ pub struct App {
     pub selection: Option<Selection>,
     drag: Option<Drag>,
     pub clipboard_writer: fn(&str) -> anyhow::Result<()>,
+    pub url_opener: fn(&str) -> anyhow::Result<()>,
+    /// Sequence of Browse requests, to drop stale answers.
+    browse_seq: u64,
+    /// An install is in flight: other extension writes wait for it.
+    browse_install: Option<u64>,
     pub composer_scroll: usize,
     pub composer_max_scroll: usize,
     pub composer_pin: Option<ComposerPin>,
@@ -873,6 +895,9 @@ impl App {
             selection: None,
             drag: None,
             clipboard_writer: copy_to_clipboard,
+            url_opener: browse::open_url,
+            browse_seq: 0,
+            browse_install: None,
             composer_scroll: 0,
             composer_max_scroll: 0,
             composer_pin: None,
@@ -1979,6 +2004,10 @@ impl App {
         }
         if let Some(Modal::Input(m)) = self.modal.as_mut() {
             m.push_str(&text);
+            return;
+        }
+        if let Some(Modal::Browse(m)) = self.modal.as_mut() {
+            m.paste(&text);
             return;
         }
         if self.modal.is_some() {
@@ -3553,17 +3582,195 @@ impl App {
     }
 
     fn cycle_ext_view(&mut self, back: bool) {
-        (self.ext_all, self.ext_agent) = extensions::cycle_view(self.ext_all, self.ext_agent, back);
+        let view = if self.ext_all {
+            ExtView::All
+        } else {
+            ExtView::Engine
+        };
+        self.show_ext_view(extensions::cycle_view(view, self.ext_agent, back));
+    }
+
+    fn show_ext_view(&mut self, (view, agent): (ExtView, AgentType)) {
+        self.ext_agent = agent;
+        if view == ExtView::Browse {
+            self.open_browse();
+            return;
+        }
+        self.ext_all = view == ExtView::All;
         if !self.ext_all {
             self.ext_catalog = None;
             self.fetch_ext_catalog(self.ext_agent);
         }
-        self.refresh_settings_popup();
+        if matches!(self.modal, Some(Modal::Browse(_))) {
+            self.restore_settings();
+        } else {
+            self.refresh_settings_popup();
+        }
         if let Some(Modal::Popup(st)) = &mut self.modal
             && st.kind == PopupKind::Settings
         {
             st.popup.restore(vec![settings::EXTENSIONS_INDEX], 0);
             st.popup.selected = extensions::first_row(st.popup.items());
+        }
+    }
+
+    fn restore_settings(&mut self) {
+        self.modal = Some(Modal::Popup(PopupState {
+            kind: PopupKind::Settings,
+            popup: self.build_settings_popup(),
+        }));
+    }
+
+    fn open_browse(&mut self) {
+        let mut state = Box::<BrowseState>::default();
+        let effect = state.begin_load(&mut self.browse_seq, 0);
+        self.modal_scroll = 0;
+        self.modal = Some(Modal::Browse(state));
+        self.run_browse_effect(effect);
+    }
+
+    fn handle_browse_key(&mut self, mut state: Box<BrowseState>, key: KeyEvent) {
+        let effect = state.handle_key(key, &mut self.browse_seq, &mut self.modal_scroll);
+        self.modal = Some(Modal::Browse(state));
+        self.run_browse_effect(effect);
+    }
+
+    fn run_browse_effect(&mut self, effect: browse::Effect) {
+        use browse::Effect;
+        let Some(Modal::Browse(state)) = &self.modal else {
+            return;
+        };
+        let (kind, query) = (state.kind, state.query.clone());
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        match effect {
+            Effect::None => {}
+            Effect::Close => {
+                self.ext_all = true;
+                self.restore_settings();
+                if let Some(Modal::Popup(st)) = &mut self.modal {
+                    st.popup.restore(Vec::new(), settings::EXTENSIONS_INDEX);
+                }
+            }
+            Effect::View { back } => {
+                self.show_ext_view(extensions::cycle_view(
+                    ExtView::Browse,
+                    self.ext_agent,
+                    back,
+                ));
+            }
+            Effect::Load { seq, offset } => {
+                tokio::spawn(async move {
+                    let result = client
+                        .browse_extensions(kind, &query, offset, browse::PAGE)
+                        .await;
+                    let _ = tx.send(AppAction::BrowseLoaded { seq, result });
+                });
+            }
+            Effect::Preview { seq, id } => {
+                tokio::spawn(async move {
+                    let result = client.preview_extension(kind, &id).await;
+                    let _ = tx.send(AppAction::BrowsePreviewed { seq, result });
+                });
+            }
+            Effect::Install {
+                id,
+                name,
+                preview_id,
+                values,
+            } => self.install_browsed(kind, id, name, preview_id, values),
+            Effect::Open(url) => {
+                let notice = match (self.url_opener)(&url) {
+                    Ok(()) => format!("Opening {url}"),
+                    Err(err) => format!("Could not open a browser ({err}): {url}"),
+                };
+                self.status_banner = notice.clone();
+                if let Some(Modal::Browse(state)) = &mut self.modal {
+                    state.notice = Some(notice);
+                }
+            }
+            Effect::Message(text) => {
+                self.status_banner = text.to_string();
+                if let Some(Modal::Browse(state)) = &mut self.modal {
+                    state.notice = Some(text.to_string());
+                }
+            }
+        }
+    }
+
+    /// Sends `confirm: true` for a preview the user accepted.
+    fn install_browsed(
+        &mut self,
+        kind: BrowseKind,
+        id: String,
+        name: String,
+        preview_id: String,
+        values: Option<std::collections::BTreeMap<String, String>>,
+    ) {
+        // An MCP config write in flight could drop the server this install adds.
+        if self.browse_install.is_some()
+            || self.ext_write.is_some()
+            || self.settings_pending.is_some()
+        {
+            self.status_banner = "Wait for the previous change".to_string();
+            return;
+        }
+        self.browse_seq += 1;
+        let seq = self.browse_seq;
+        self.browse_install = Some(seq);
+        if let Some(Modal::Browse(state)) = &mut self.modal {
+            state.start_install(seq, name.clone());
+        }
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let req = BrowseInstallRequest {
+                preview_id,
+                values,
+                confirm: true,
+            };
+            let result = client.install_extension(kind, &req).await;
+            let _ = tx.send(AppAction::BrowseInstalled {
+                seq,
+                kind,
+                id,
+                name,
+                result,
+            });
+        });
+    }
+
+    fn finish_browse_install(
+        &mut self,
+        seq: u64,
+        kind: BrowseKind,
+        id: &str,
+        name: &str,
+        result: Result<SharedExtensionsResponse, BrowseError>,
+    ) {
+        if self.browse_install != Some(seq) {
+            return;
+        }
+        self.browse_install = None;
+        let name = browse::clean(name);
+        let error = match result {
+            Ok(resp) => {
+                self.apply_shared(resp);
+                // The install changed the MCP config: a later save must start from the new one.
+                if kind == BrowseKind::Mcp {
+                    self.mcp_config = None;
+                }
+                self.fetch_extensions_data();
+                self.status_banner = format!("Installed {name}");
+                None
+            }
+            Err(err) => {
+                self.status_banner = format!("Install failed: {}", browse::clean(&err.message));
+                Some(err)
+            }
+        };
+        if let Some(Modal::Browse(state)) = &mut self.modal {
+            state.finish_install(seq, kind, id, error.as_ref());
         }
     }
 
@@ -3573,7 +3780,10 @@ impl App {
         if shared.is_none() && engine.is_none() {
             return;
         }
-        if self.ext_write.is_some() || self.settings_pending.is_some() {
+        if self.ext_write.is_some()
+            || self.settings_pending.is_some()
+            || self.browse_install.is_some()
+        {
             self.status_banner = "Wait for the previous change".to_string();
             self.refresh_settings_popup();
             return;
@@ -3652,7 +3862,7 @@ impl App {
     /// Writes the managed MCP config (add / edit / remove); the response replaces the cache.
     fn submit_mcp_config(&mut self, next: ManagedMcpConfig) -> Option<u64> {
         // The PUT carries every `enabled` flag, so it must not race with a toggle.
-        if self.ext_write.is_some() {
+        if self.ext_write.is_some() || self.browse_install.is_some() {
             self.status_banner = "Wait for the previous change".to_string();
             return None;
         }
@@ -4333,6 +4543,7 @@ impl App {
         self.ext_shared_unsupported = false;
         self.ext_shared_error = None;
         self.ext_write = None;
+        self.browse_install = None;
         // Answers to the previous daemon are stale.
         self.ext_shared_seq += 1;
         self.ext_mcp_seq += 1;
@@ -5031,6 +5242,23 @@ impl App {
                 self.fetch_extensions_data();
                 self.refresh_settings_popup();
             }
+            AppAction::BrowseLoaded { seq, result } => {
+                if let Some(Modal::Browse(state)) = &mut self.modal {
+                    state.apply_list(seq, result);
+                }
+            }
+            AppAction::BrowsePreviewed { seq, result } => {
+                if let Some(Modal::Browse(state)) = &mut self.modal {
+                    state.apply_preview(seq, result);
+                }
+            }
+            AppAction::BrowseInstalled {
+                seq,
+                kind,
+                id,
+                name,
+                result,
+            } => self.finish_browse_install(seq, kind, &id, &name, result),
             AppAction::McpConfigLoaded { seq, result } => {
                 // A write in flight is followed by a refetch.
                 if seq != self.ext_mcp_seq || self.ext_write.is_some() {
@@ -5989,7 +6217,8 @@ impl App {
                 | Modal::Approval(_)
                 | Modal::NewChat(_)
                 | Modal::ModelPicker(_)
-                | Modal::Handoff(_),
+                | Modal::Handoff(_)
+                | Modal::Browse(_),
             ) => self.handle_modal_key(arrow),
             _ => {}
         }
@@ -7036,6 +7265,7 @@ impl App {
                     | Modal::SideDiff(_)
                     | Modal::SideDiscard(_)
                     | Modal::Approval(_)
+                    | Modal::Browse(_)
             )
         {
             return;
@@ -7139,6 +7369,7 @@ impl App {
                 }
             }
             Modal::Input(m) => self.handle_input_key(m, key),
+            Modal::Browse(m) => self.handle_browse_key(m, key),
             Modal::Remote(m) => self.handle_remote_key(m, key),
             Modal::Question(m) => self.handle_question_key(m, key),
             Modal::Approval(m) => self.handle_approval_key(m, key),
@@ -11072,6 +11303,11 @@ mod tests {
         assert!(st.popup.current_title().starts_with("Extensions   [All]"));
         assert!(app.ext_all);
         app.run_settings_action("ext:view");
+        assert!(
+            matches!(app.modal, Some(Modal::Browse(_))),
+            "Browse follows All"
+        );
+        app.handle_modal_key(key(KeyCode::Tab));
         assert!(!app.ext_all);
         assert_eq!(app.ext_agent, AgentType::ALL[0]);
         assert!(app.ext_catalog.is_none());
@@ -11136,7 +11372,10 @@ mod tests {
             "hint line"
         );
         app.handle_modal_key(key(KeyCode::Tab));
+        assert!(matches!(app.modal, Some(Modal::Browse(_))));
+        app.handle_modal_key(key(KeyCode::Tab));
         assert!(popup(&app).current_title().contains("[agy]"));
+        app.handle_modal_key(key(KeyCode::BackTab));
         app.handle_modal_key(key(KeyCode::BackTab));
         assert!(app.ext_all);
 
@@ -11154,6 +11393,58 @@ mod tests {
         assert!(!app.ext_write.is_some());
         assert_eq!(app.status_banner, "Extensions error: boom");
         assert!(app.ext_shared_seq > seq, "data is fetched again");
+    }
+
+    #[tokio::test]
+    async fn browse_installs_once_and_updates_the_shared_list() {
+        let mut app = loaded_extensions_app();
+        app.handle_modal_key(key(KeyCode::Tab));
+        let seq = app.browse_seq;
+        app.handle_action(AppAction::BrowseLoaded {
+            seq,
+            result: Ok(BrowseResponse {
+                items: vec![BrowseItem {
+                    id: "x".into(),
+                    name: "x".into(),
+                    installable: true,
+                    ..Default::default()
+                }],
+                total: 1,
+                ..Default::default()
+            }),
+        });
+        app.handle_modal_key(key(KeyCode::Enter));
+        app.handle_modal_key(key(KeyCode::Enter));
+        assert_eq!(app.browse_install, None, "no install before confirm");
+        let seq = app.browse_seq;
+        app.handle_action(AppAction::BrowsePreviewed {
+            seq,
+            result: Ok(BrowsePreview {
+                preview_id: Some("p".into()),
+                name: "x".into(),
+                ..Default::default()
+            }),
+        });
+        app.handle_modal_key(key(KeyCode::Right));
+        app.handle_modal_key(key(KeyCode::Enter));
+        let seq = app.browse_install.expect("install sent");
+        app.handle_modal_key(key(KeyCode::Enter));
+        assert_eq!(app.browse_seq, seq, "sent once");
+        app.handle_action(AppAction::BrowseInstalled {
+            seq,
+            kind: BrowseKind::Skill,
+            id: "x".into(),
+            name: "x".into(),
+            result: Ok(shared_resp("x", true)),
+        });
+        assert_eq!(app.ext_shared.as_ref().unwrap().items[0].id, "x");
+        assert_eq!(app.status_banner, "Installed x");
+        let Some(Modal::Browse(state)) = &app.modal else {
+            panic!("still browsing")
+        };
+        assert!(state.items[0].installed);
+        app.handle_modal_key(key(KeyCode::Esc));
+        assert!(popup(&app).current_title().starts_with("Settings"));
     }
 
     #[tokio::test]
@@ -11176,6 +11467,7 @@ mod tests {
         assert_eq!(popup(&app).items()[0].label, extensions::OLD_DAEMON);
         app.handle_modal_key(key(KeyCode::Char('s')));
         assert_eq!(app.status_banner, extensions::OLD_DAEMON);
+        app.handle_modal_key(key(KeyCode::Tab));
         app.handle_modal_key(key(KeyCode::Tab));
         assert!(!app.ext_all, "engine views still work");
     }
@@ -11257,11 +11549,13 @@ mod tests {
     async fn engine_view_cursor_starts_on_the_first_row_not_a_header() {
         let mut app = loaded_extensions_app();
         app.handle_modal_key(key(KeyCode::Tab));
+        app.handle_modal_key(key(KeyCode::Tab));
         assert_eq!(popup(&app).selected, 1);
         assert!(popup(&app).items()[1].value.is_some());
         // Loaded but empty shared list: there is no header to skip.
         let mut app = loaded_extensions_app();
         app.ext_shared = Some(SharedExtensionsResponse::default());
+        app.handle_modal_key(key(KeyCode::Tab));
         app.handle_modal_key(key(KeyCode::Tab));
         assert_eq!(popup(&app).selected, 0);
     }

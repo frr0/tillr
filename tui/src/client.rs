@@ -18,6 +18,13 @@ pub struct DaemonClient {
     http: reqwest::Client,
 }
 
+/// A failed browse call; the status tells an old daemon (404) or an expired preview (410) apart.
+#[derive(Debug, Clone)]
+pub struct BrowseError {
+    pub status: Option<u16>,
+    pub message: String,
+}
+
 #[derive(Debug)]
 pub enum StreamSignal {
     Event {
@@ -539,6 +546,62 @@ impl DaemonClient {
             .send()
             .await?;
         Self::parse_response(resp).await
+    }
+
+    async fn parse_browse<T: DeserializeOwned>(
+        req: reqwest::RequestBuilder,
+    ) -> std::result::Result<T, BrowseError> {
+        // A first catalog load or a preview can take about a minute.
+        let resp = req
+            .timeout(std::time::Duration::from_secs(90))
+            .send()
+            .await
+            .map_err(|e| BrowseError {
+                status: None,
+                message: e.to_string(),
+            })?;
+        let status = resp.status().as_u16();
+        Self::parse_response(resp).await.map_err(|e| BrowseError {
+            status: Some(status),
+            message: e.to_string(),
+        })
+    }
+
+    pub async fn browse_extensions(
+        &self,
+        kind: BrowseKind,
+        q: &str,
+        offset: usize,
+        limit: usize,
+    ) -> std::result::Result<BrowseResponse, BrowseError> {
+        let mut params = vec![("limit", limit.to_string())];
+        if !q.is_empty() {
+            params.push(("q", q.to_string()));
+        }
+        if offset > 0 {
+            params.push(("offset", offset.to_string()));
+        }
+        let url = self.url(&format!("/api/browse/{}", kind.as_str()));
+        Self::parse_browse(self.http.get(url).query(&params)).await
+    }
+
+    pub async fn preview_extension(
+        &self,
+        kind: BrowseKind,
+        id: &str,
+    ) -> std::result::Result<BrowsePreview, BrowseError> {
+        let url = self.url(&format!("/api/browse/{}/preview", kind.as_str()));
+        let body = serde_json::json!({ "id": id });
+        Self::parse_browse(self.http.post(url).json(&body)).await
+    }
+
+    pub async fn install_extension(
+        &self,
+        kind: BrowseKind,
+        req: &BrowseInstallRequest,
+    ) -> std::result::Result<SharedExtensionsResponse, BrowseError> {
+        let url = self.url(&format!("/api/browse/{}/install", kind.as_str()));
+        Self::parse_browse(self.http.post(url).json(req)).await
     }
 
     pub async fn get_mcp_servers(&self) -> Result<ManagedMcpConfig> {
