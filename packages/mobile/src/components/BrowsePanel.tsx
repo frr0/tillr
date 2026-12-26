@@ -153,14 +153,15 @@ export function BrowsePanel({
     setReview(null);
   };
 
-  const install = async (previewId: string) => {
+  const install = async (previewId: string, values?: Record<string, string>) => {
     if (!review || installingRef.current) return;
     installingRef.current = true;
     const { kind: forKind, item } = review;
     const gen = actionGen.current;
     setInstalling(true);
     try {
-      const res = await new TillrClient(config).installExtension(forKind, { previewId, confirm: true });
+      const req = values ? { previewId, confirm: true as const, values } : { previewId, confirm: true as const };
+      const res = await new TillrClient(config).installExtension(forKind, req);
       if (actionGen.current !== gen) return;
       onInstalled(res, forKind);
       setInstalled((prev) => new Set(prev).add(`${forKind}:${item.id}`));
@@ -336,7 +337,7 @@ export function BrowsePanel({
           previewing={pending !== null}
           installing={installing}
           onCancel={cancel}
-          onInstall={(id) => void install(id)}
+          onInstall={(id, values) => void install(id, values)}
           onRetry={() => void preview(review.kind, review.item)}
         />
       )}

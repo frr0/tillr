@@ -69,7 +69,7 @@ function openBrowse() {
 
 const installRow = async () => fireEvent.click(await screen.findByRole('button', { name: 'Install notes' }));
 const confirmButton = async () => within(await screen.findByRole('dialog')).findByRole('button', { name: 'Install' });
-const installs = (calls: Array<{ path: string }>) => calls.filter((c) => c.path.endsWith('/install'));
+const installs = <T extends { path: string }>(calls: T[]) => calls.filter((c) => c.path.endsWith('/install'));
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -246,5 +246,127 @@ describe('Browse tab', () => {
     fail = false;
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByText('No skills found.')).toBeInTheDocument();
+  });
+
+  it('edits MCP variables with default prefill, required gating, secret toggle, choices, and read-only vars', async () => {
+    const mcpPreview: BrowsePreview = {
+      previewId: 'm1',
+      kind: 'mcp',
+      name: 'docs',
+      source: { url: 'https://github.com/o/docs' },
+      commands: ['npx -y docs-mcp'],
+      files: [],
+      warnings: [],
+      variables: [
+        { name: 'API_KEY', editable: true, required: true, secret: true, description: 'Secret token' },
+        { name: 'REGION', editable: true, required: true, choices: ['us', 'eu'], description: 'Target region' },
+        { name: 'MODE', editable: true, default: 'read', choices: ['read', 'write'] },
+        { name: 'NOTES', editable: true, description: 'Optional notes' },
+        { name: 'FIXED_ENV', editable: false, default: 'production', description: 'Publisher value' },
+      ],
+    };
+    const calls = stub({
+      list: () => json(page([item('docs')])),
+      preview: () => json(mcpPreview),
+    });
+    openBrowse();
+    fireEvent.click(screen.getByRole('tab', { name: 'MCP' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Install docs' }));
+    const dialog = await screen.findByRole('dialog');
+    const installBtn = within(dialog).getByRole('button', { name: 'Install' });
+
+    // Non-editable variable is read-only with its default value.
+    expect(within(dialog).getByText('FIXED_ENV')).toBeInTheDocument();
+    expect(within(dialog).getByText('production')).toBeInTheDocument();
+    expect(within(dialog).getByText('Publisher value')).toBeInTheDocument();
+    expect(within(dialog).queryByLabelText(/FIXED_ENV/)).not.toBeInTheDocument();
+
+    // Required editable variables without defaults disable Install and show a hint.
+    expect(installBtn).toBeDisabled();
+    expect(within(dialog).getByText('Fill required: API_KEY, REGION')).toBeInTheDocument();
+
+    // Secret input starts masked and supports show/hide toggle.
+    const apiKeyInput = within(dialog).getByLabelText(/^API_KEY/);
+    expect(apiKeyInput).toHaveAttribute('type', 'password');
+    const toggleSecret = within(dialog).getByRole('button', { name: 'Show API_KEY' });
+    fireEvent.click(toggleSecret);
+    expect(apiKeyInput).toHaveAttribute('type', 'text');
+    expect(within(dialog).getByRole('button', { name: 'Hide API_KEY' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Hide API_KEY' }));
+    expect(apiKeyInput).toHaveAttribute('type', 'password');
+
+    // Choice default is prefilled.
+    const modeSelect = within(dialog).getByLabelText(/MODE/);
+    expect(modeSelect).toHaveValue('read');
+
+    // Fill only API_KEY: REGION still gates Install.
+    fireEvent.change(apiKeyInput, { target: { value: 'sk-123' } });
+    expect(installBtn).toBeDisabled();
+    expect(within(dialog).getByText('Fill required: REGION')).toBeInTheDocument();
+
+    // Select required REGION: Install becomes enabled.
+    fireEvent.change(within(dialog).getByLabelText(/REGION/), { target: { value: 'eu' } });
+    expect(installBtn).toBeEnabled();
+    expect(within(dialog).queryByText(/Fill required:/)).not.toBeInTheDocument();
+
+    // Empty optional NOTES and read-only FIXED_ENV must not be sent.
+    fireEvent.click(installBtn);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(installs(calls)).toEqual([
+      expect.objectContaining({
+        body: { previewId: 'm1', confirm: true, values: { API_KEY: 'sk-123', REGION: 'eu', MODE: 'read' } },
+      }),
+    ]);
+  });
+
+  it('omits values when editable variables are all empty and resets drafts on a new preview', async () => {
+    let previewCount = 0;
+    const calls = stub({
+      list: () => json(page([item('docs')])),
+      preview: () => {
+        previewCount += 1;
+        return json({
+          previewId: `m${previewCount}`,
+          kind: 'mcp',
+          name: 'docs',
+          source: { url: 'https://github.com/o/docs' },
+          commands: ['npx -y docs-mcp'],
+          files: [],
+          warnings: [],
+          variables: [
+            { name: 'OPT_HOST', editable: true, default: previewCount === 1 ? 'first.local' : '' },
+            { name: 'OPT_MODE', editable: true, choices: ['fast', 'safe'] },
+          ],
+        } satisfies BrowsePreview);
+      },
+      install: () =>
+        previewCount === 1
+          ? json({ error: 'preview expired' }, 410)
+          : json({ items: [], browser: { connected: false } }),
+    });
+    openBrowse();
+    fireEvent.click(screen.getByRole('tab', { name: 'MCP' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Install docs' }));
+    let dialog = await screen.findByRole('dialog');
+
+    const hostInput = within(dialog).getByLabelText(/OPT_HOST/);
+    expect(hostInput).toHaveValue('first.local');
+    fireEvent.change(hostInput, { target: { value: 'custom.local' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Install' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('preview expired');
+
+    // Retry preview: values reset to the new preview's defaults (empty).
+    fireEvent.click(screen.getByRole('button', { name: 'Preview again' }));
+    dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByLabelText(/OPT_HOST/)).toHaveValue('');
+    expect(within(dialog).getByLabelText(/OPT_MODE/)).toHaveValue('');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Install' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    const sent = installs(calls).map((c) => c.body);
+    expect(sent).toEqual([
+      { previewId: 'm1', confirm: true, values: { OPT_HOST: 'custom.local' } },
+      { previewId: 'm2', confirm: true },
+    ]);
   });
 });

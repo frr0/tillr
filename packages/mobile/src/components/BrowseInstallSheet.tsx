@@ -1,9 +1,33 @@
-import type { ReactNode } from 'react';
-import type { BrowseKind, BrowsePreview } from '@tillr/shared';
+import { useEffect, useId, useState, type ReactNode } from 'react';
+import type { BrowseKind, BrowsePreview, BrowsePreviewVariable } from '@tillr/shared';
 import { BottomSheet } from './BottomSheet';
 import { isHttps, KIND_NOUN, openHttps, PRIMARY_BUTTON, SECONDARY_BUTTON } from './browseShared';
 
 const WRAP = 'min-w-0 [overflow-wrap:anywhere]';
+const INPUT_CLASS =
+  'min-h-11 w-full min-w-0 rounded-md border border-white/[0.1] bg-[#0a0a0b] px-3 text-sm text-[#f4f4f5] placeholder:text-zinc-500 focus:border-white/[0.25] focus:outline-none disabled:opacity-50';
+
+function initialValues(preview?: BrowsePreview): Record<string, string> {
+  const values: Record<string, string> = {};
+  for (const v of preview?.variables ?? []) {
+    if (v.editable) values[v.name] = v.default ?? '';
+  }
+  return values;
+}
+
+function collectValues(
+  preview: BrowsePreview | undefined,
+  draft: Record<string, string>,
+): Record<string, string> | undefined {
+  if (!preview) return undefined;
+  const values: Record<string, string> = {};
+  for (const v of preview.variables) {
+    if (!v.editable) continue;
+    const value = draft[v.name];
+    if (value) values[v.name] = value;
+  }
+  return Object.keys(values).length > 0 ? values : undefined;
+}
 
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -20,7 +44,98 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function PreviewDetails({ preview }: { preview: BrowsePreview }) {
+function VariableField({
+  variable,
+  inputId,
+  value,
+  revealed,
+  disabled,
+  onChange,
+  onToggleReveal,
+}: {
+  variable: BrowsePreviewVariable;
+  inputId: string;
+  value: string;
+  revealed: boolean;
+  disabled: boolean;
+  onChange: (value: string) => void;
+  onToggleReveal: () => void;
+}) {
+  const hasChoices = !!variable.choices?.length;
+  const needsEmptyOption =
+    hasChoices && (!variable.required || !variable.default || !variable.choices!.includes(variable.default));
+  return (
+    <div className="space-y-1">
+      <label htmlFor={inputId} className={`block ${WRAP}`}>
+        <span className="font-mono text-[#f4f4f5]">{variable.name}</span>
+        {variable.required && <span className="ml-2 text-amber-300">required</span>}
+        {variable.secret && <span className="ml-2 text-amber-300">secret</span>}
+      </label>
+      {variable.description && <p className={`text-zinc-400 ${WRAP}`}>{variable.description}</p>}
+      {hasChoices ? (
+        <select
+          id={inputId}
+          value={value}
+          required={variable.required}
+          disabled={disabled}
+          onChange={(e) => onChange(e.target.value)}
+          className={INPUT_CLASS}
+        >
+          {needsEmptyOption && <option value="">Select…</option>}
+          {variable.choices!.map((choice) => (
+            <option key={choice} value={choice}>
+              {choice}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <div className="flex items-center gap-2">
+          <input
+            id={inputId}
+            type={variable.secret && !revealed ? 'password' : 'text'}
+            value={value}
+            required={variable.required}
+            disabled={disabled}
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            onChange={(e) => onChange(e.target.value)}
+            className={INPUT_CLASS}
+          />
+          {variable.secret && (
+            <button
+              type="button"
+              disabled={disabled}
+              aria-label={revealed ? `Hide ${variable.name}` : `Show ${variable.name}`}
+              aria-pressed={revealed}
+              onClick={onToggleReveal}
+              className={`shrink-0 ${SECONDARY_BUTTON}`}
+            >
+              {revealed ? 'Hide' : 'Show'}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PreviewDetails({
+  preview,
+  values,
+  revealed,
+  installing,
+  onValueChange,
+  onToggleReveal,
+}: {
+  preview: BrowsePreview;
+  values: Record<string, string>;
+  revealed: Record<string, boolean>;
+  installing: boolean;
+  onValueChange: (name: string, value: string) => void;
+  onToggleReveal: (name: string) => void;
+}) {
+  const idPrefix = useId();
   const { source, files, commands, variables, warnings } = preview;
   const total = files.reduce((sum, f) => sum + f.size, 0);
   return (
@@ -94,13 +209,28 @@ function PreviewDetails({ preview }: { preview: BrowsePreview }) {
         {variables.length === 0 ? (
           <p>None found</p>
         ) : (
-          <ul className="space-y-1">
-            {variables.map((v) => (
+          <ul className="space-y-3">
+            {variables.map((v, i) => (
               <li key={v.name} className={WRAP}>
-                <span className="font-mono text-[#f4f4f5]">{v.name}</span>
-                {v.required && <span className="ml-2 text-amber-300">required</span>}
-                {v.secret && <span className="ml-2 text-amber-300">secret</span>}
-                {v.description && <p className="text-zinc-400">{v.description}</p>}
+                {v.editable ? (
+                  <VariableField
+                    variable={v}
+                    inputId={`${idPrefix}-var-${i}`}
+                    value={values[v.name] ?? ''}
+                    revealed={!!revealed[v.name]}
+                    disabled={installing}
+                    onChange={(val) => onValueChange(v.name, val)}
+                    onToggleReveal={() => onToggleReveal(v.name)}
+                  />
+                ) : (
+                  <>
+                    <span className="font-mono text-[#f4f4f5]">{v.name}</span>
+                    {v.required && <span className="ml-2 text-amber-300">required</span>}
+                    {v.secret && <span className="ml-2 text-amber-300">secret</span>}
+                    {v.default !== undefined && <p className={`font-mono text-zinc-400 ${WRAP}`}>{v.default}</p>}
+                    {v.description && <p className="text-zinc-400">{v.description}</p>}
+                  </>
+                )}
               </li>
             ))}
           </ul>
@@ -129,35 +259,61 @@ export function BrowseInstallSheet({
   previewing: boolean;
   installing: boolean;
   onCancel: () => void;
-  onInstall: (previewId: string) => void;
+  onInstall: (previewId: string, values?: Record<string, string>) => void;
   onRetry: () => void;
 }) {
+  const [values, setValues] = useState<Record<string, string>>(() => initialValues(preview));
+  const [revealed, setRevealed] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    setValues(initialValues(preview));
+    setRevealed({});
+  }, [preview]);
+
   const previewId = preview && !preview.blocked ? preview.previewId : undefined;
+  const missingRequired = (preview?.variables ?? []).filter((v) => v.editable && v.required && !values[v.name]);
+  const canInstall = !!previewId && missingRequired.length === 0;
+
   return (
     <BottomSheet
       open
       onClose={onCancel}
       title={`Install ${KIND_NOUN[kind]}`}
       footer={
-        <div className="flex flex-wrap justify-end gap-2">
-          <button type="button" onClick={onCancel} disabled={installing} className={SECONDARY_BUTTON}>
-            Cancel
-          </button>
-          {preview && !previewId && isHttps(itemUrl) && (
-            <button type="button" onClick={() => openHttps(itemUrl)} className={SECONDARY_BUTTON}>
-              Open repo
-            </button>
+        <div className="space-y-2">
+          {previewId && missingRequired.length > 0 && (
+            <p className={`text-right text-[11px] text-amber-300 ${WRAP}`}>
+              Fill required: {missingRequired.map((v) => v.name).join(', ')}
+            </p>
           )}
-          {error && (
-            <button type="button" onClick={onRetry} aria-disabled={previewing} className={PRIMARY_BUTTON}>
-              {previewing ? 'Loading preview…' : 'Preview again'}
+          <div className="flex flex-wrap justify-end gap-2">
+            <button type="button" onClick={onCancel} disabled={installing} className={SECONDARY_BUTTON}>
+              Cancel
             </button>
-          )}
-          {previewId && (
-            <button type="button" onClick={() => onInstall(previewId)} disabled={installing} className={PRIMARY_BUTTON}>
-              {installing ? 'Installing…' : 'Install'}
-            </button>
-          )}
+            {preview && !previewId && isHttps(itemUrl) && (
+              <button type="button" onClick={() => openHttps(itemUrl)} className={SECONDARY_BUTTON}>
+                Open repo
+              </button>
+            )}
+            {error && (
+              <button type="button" onClick={onRetry} aria-disabled={previewing} className={PRIMARY_BUTTON}>
+                {previewing ? 'Loading preview…' : 'Preview again'}
+              </button>
+            )}
+            {previewId && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (!canInstall) return;
+                  onInstall(previewId, collectValues(preview, values));
+                }}
+                disabled={installing || !canInstall}
+                className={PRIMARY_BUTTON}
+              >
+                {installing ? 'Installing…' : 'Install'}
+              </button>
+            )}
+          </div>
         </div>
       }
     >
@@ -166,7 +322,16 @@ export function BrowseInstallSheet({
           {error}
         </p>
       )}
-      {preview && <PreviewDetails preview={preview} />}
+      {preview && (
+        <PreviewDetails
+          preview={preview}
+          values={values}
+          revealed={revealed}
+          installing={installing}
+          onValueChange={(name, value) => setValues((prev) => ({ ...prev, [name]: value }))}
+          onToggleReveal={(name) => setRevealed((prev) => ({ ...prev, [name]: !prev[name] }))}
+        />
+      )}
       {preview && !previewId && !preview.blocked && (
         <p role="alert" className="mt-4 text-xs text-red-400">
           This item cannot be installed.
