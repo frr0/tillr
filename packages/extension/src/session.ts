@@ -15,11 +15,14 @@ export interface SessionChoice {
   conversationId?: string;
   model?: string;
   billingMode?: NativeBillingMode;
+  /** Browser grant asked for a new chat; an existing one keeps what the daemon saved. */
+  browser?: boolean;
 }
 
 /**
  * The only way the extension builds a session request. Approvals are always required, browser
- * tools are always offered (consent is asked in the panel), and agents that cannot ask for them are always read-only.
+ * tools only when the user turned them on for a new chat, and agents that cannot ask for approval
+ * are always read-only.
  */
 export function buildSessionRequest(choice: SessionChoice): CreateSessionRequest {
   return {
@@ -29,7 +32,7 @@ export function buildSessionRequest(choice: SessionChoice): CreateSessionRequest
     ...(choice.model ? { model: choice.model } : {}),
     ...(choice.agent === 'native' && choice.billingMode ? { billingMode: choice.billingMode } : {}),
     requireApprovals: true,
-    browserTools: true,
+    ...(choice.browser === true && !choice.conversationId && !isReadOnlyAgent(choice.agent) ? { browserTools: true } : {}),
     ...(isReadOnlyAgent(choice.agent) ? { permissionMode: 'plan' as const } : {}),
   };
 }

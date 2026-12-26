@@ -10,14 +10,15 @@ async function worker() {
   const fake = fakeChrome();
   const listeners: Record<string, (...args: any[]) => void> = {};
   const event = (name: string) => ({ addListener: (listener: (...args: any[]) => void) => void (listeners[name] = listener) });
+  // The browser host listens to it too.
+  listeners.installed = () => fake.events.installed.emit();
   const sidePanel = { setPanelBehavior: vi.fn(async () => {}), open: vi.fn(async () => {}) };
   const contextMenus = { create: vi.fn(), removeAll: vi.fn(async () => {}), onClicked: event('menu') };
   vi.stubGlobal('chrome', {
     ...fake.chrome,
     sidePanel,
     contextMenus,
-    action: { onClicked: event('action') },
-    runtime: { onInstalled: event('installed') },
+    action: { ...fake.chrome.action, onClicked: event('action') },
   });
   await import('../src/background');
   const waiting = () => Object.entries(fake.session);

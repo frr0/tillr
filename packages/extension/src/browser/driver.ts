@@ -8,8 +8,6 @@ export interface TabInfo {
 }
 
 export interface Driver {
-  /** The active tab of the panel's window; used only when the user asks to share it. */
-  activeTab(): Promise<TabInfo | null>;
   get(tabId: number): Promise<TabInfo | null>;
   /** Creates an active tab in a group titled "tillr". */
   create(url: string): Promise<number>;
@@ -30,7 +28,6 @@ const SETTLE_DELAY_MS = 300;
 const SETTLE_LIMIT_MS = 8_000;
 
 export const chromeDriver: Driver = {
-  activeTab: async () => info((await chrome.tabs.query({ active: true, currentWindow: true }))[0]),
   get: (tabId) => chrome.tabs.get(tabId).then(info, () => null),
   async create(url) {
     const tab = await chrome.tabs.create({ url, active: true });

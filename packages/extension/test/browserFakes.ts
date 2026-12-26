@@ -28,7 +28,6 @@ export function fakeBrowser(elements: Record<string, Descriptor> = {}) {
   const tabs = new Map<number, TabInfo>([[1, { id: 1, url: 'https://private.example.net/inbox', title: 'Inbox' }]]);
   const commands: (PageCommand & { tabId: number })[] = [];
   const state = {
-    active: 1,
     text: 'hello',
     docId: 'doc1',
     elements,
@@ -42,7 +41,6 @@ export function fakeBrowser(elements: Record<string, Descriptor> = {}) {
     state.redirect = null;
   };
   const driver = {
-    activeTab: vi.fn(async () => tabs.get(state.active) ?? null),
     get: vi.fn(async (id: number) => tabs.get(id) ?? null),
     create: vi.fn(async (url: string) => {
       const id = next++;

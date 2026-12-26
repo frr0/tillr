@@ -9,16 +9,18 @@ describe('buildSessionRequest', () => {
   it.each(['claude', 'native'] as const)('runs %s in normal mode with approvals required', (agent) => {
     const req = buildSessionRequest({ agent, cwd: '/p' });
     expect(req.requireApprovals).toBe(true);
-    expect(req.browserTools).toBe(true);
+    expect(req).not.toHaveProperty('browserTools');
     expect(req).not.toHaveProperty('permissionMode');
+    expect(buildSessionRequest({ agent, cwd: '/p', browser: true }).browserTools).toBe(true);
+    expect(buildSessionRequest({ agent, cwd: '/p', browser: true, conversationId: 'c1' })).not.toHaveProperty('browserTools');
   });
 
   it.each(['agy', 'codex', 'opencode', 'copilot', 'kimi'] as const)('runs %s read-only', (agent) => {
     for (const conversationId of [undefined, 'c1']) {
-      const req = buildSessionRequest({ agent, cwd: '/p', conversationId });
+      const req = buildSessionRequest({ agent, cwd: '/p', conversationId, browser: true });
       expect(req.permissionMode).toBe('plan');
       expect(req.requireApprovals).toBe(true);
-      expect(req.browserTools).toBe(true);
+      expect(req).not.toHaveProperty('browserTools');
     }
   });
 

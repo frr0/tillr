@@ -1,4 +1,4 @@
-import type { AgentType, ChatMessage, SequencedEvent, StreamEventPayload, ToolCallBlock } from '@tillr/shared';
+import type { AgentType, ChatMessage, SequencedEvent, SessionBrowserStatus, StreamEventPayload, ToolCallBlock } from '@tillr/shared';
 
 export type ApprovalRequest = Extract<StreamEventPayload, { type: 'approval_requested' }>;
 export type QuestionRequest = Extract<StreamEventPayload, { type: 'user_question' }>;
@@ -20,6 +20,8 @@ export interface ChatState {
   error?: string;
   interrupted?: boolean;
   handoff?: { sessionId: string; agent: AgentType };
+  /** Latest `browser_status` of the stream. */
+  browser?: SessionBrowserStatus;
 }
 
 export const initialChatState: ChatState = {
@@ -170,6 +172,8 @@ function applyEvent(state: ChatState, seq: number, ev: StreamEventPayload): Chat
         : { ...state, questions: [...state.questions, ev] };
     case 'mcp_request_resolved':
       return closeRequest(state, ev.requestId);
+    case 'browser_status':
+      return { ...state, browser: ev.browser };
     case 'handoff_completed':
       return { ...state, handoff: { sessionId: ev.newSessionId, agent: ev.agent } };
     default:

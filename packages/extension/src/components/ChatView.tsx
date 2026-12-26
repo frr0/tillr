@@ -4,12 +4,12 @@ import type { TillrClient } from '@tillr/shared/client';
 import { captureScreenshot, captureSelection } from '../attachments/capture';
 import { composeMessage } from '../attachments/message';
 import { useAttachments, useInbox } from '../attachments/useAttachments';
-import { useBrowser } from '../browser/useBrowser';
+import { useBrowser, useBrowserGrant } from '../browser/useBrowser';
 import { isReadOnlyAgent } from '../session';
 import { loadChoice, loadLocalChats, saveChoice, type LocalChat, type NewChatChoice } from '../storage';
 import { chatDraftKey, useChat } from '../useChat';
 import { AttachmentChips } from './Attachments';
-import { BrowserBar, BrowserCard } from './BrowserCards';
+import { AlwaysSites, BrowserBar, BrowserCard } from './BrowserCards';
 import { MessageView } from './MessageView';
 import { Pickers } from './Pickers';
 import { ApprovalCard, QuestionCard } from './RequestCards';
@@ -44,9 +44,15 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
   const [settings, setSettings] = useState(false);
   const [draft, setDraft] = useState('');
   const bottom = useRef<HTMLDivElement>(null);
-  // agy has no browser tools yet.
-  const browserSession = phase === 'ready' && chat && chat.agent !== 'agy' && chat.sessionId ? chat.sessionId : null;
-  const browser = useBrowser(client, browserSession);
+  const sessionId = phase === 'ready' && chat?.sessionId ? chat.sessionId : null;
+  const browser = useBrowser(client);
+  const grant = useBrowserGrant(client, sessionId, state.browser);
+  const pendingCard = browser.state.card;
+  // Never carried over to the next new chat.
+  const [newChatBrowser, setNewChatBrowser] = useState(false);
+  useEffect(() => {
+    if (phase !== 'new') setNewChatBrowser(false);
+  }, [phase]);
 
   const refreshChats = useCallback(() => {
     void Promise.all([client.listConversations().catch(() => null), loadLocalChats()]).then(([listed, local]) => {
@@ -71,7 +77,7 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
 
   useEffect(() => {
     bottom.current?.scrollIntoView?.({ block: 'end' });
-  }, [state.messages, state.approvals, state.questions, browser.state.card]);
+  }, [state.messages, state.approvals, state.questions, pendingCard?.card.id]);
 
   const changeChoice = useCallback((update: (current: NewChatChoice) => NewChatChoice) => {
     setChoice((current) => (current ? update(current) : current));
@@ -90,7 +96,8 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
     if ((!text && !sent.length) || !canSend) return;
     const message = composeMessage(text, sent);
     setDraft('');
-    if (await send(message.text, current, message.images, message.title)) attachments.remove(sent.map((a) => a.id));
+    const request = { ...current, browser: newChatBrowser };
+    if (await send(message.text, request, message.images, message.title)) attachments.remove(sent.map((a) => a.id));
     else setDraft(text);
   };
 
@@ -138,14 +145,20 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
           <button type="button" className="btn" onClick={onDisconnect}>Disconnect</button>
         </div>
       )}
+      {settings && <AlwaysSites sites={browser.state.always} onRemove={(site) => browser.post({ type: 'remove_site', site })} />}
 
       {phase === 'new' && choice && <Pickers client={client} online={connection === 'online'} choice={choice} onChange={changeChoice} />}
+      {phase === 'new' && choice && !isReadOnlyAgent(choice.agent) && (
+        <label className="flex items-center gap-1 border-b border-zinc-200 px-2 py-1 text-xs dark:border-zinc-800">
+          <input type="checkbox" checked={newChatBrowser} onChange={(e) => setNewChatBrowser(e.target.checked)} />
+          Browser
+        </label>
+      )}
 
       {isReadOnlyAgent(agent) && (
         <p className="border-b border-zinc-200 px-2 py-1 text-xs dark:border-zinc-800">
           <span className="mr-1 rounded bg-sky-600 px-1.5 py-0.5 font-medium text-white">Read-only</span>
-          {agent} cannot change files or run commands;{' '}
-          {agent === 'agy' ? 'browser tools are not available with it yet.' : 'browser actions ask here.'}
+          {agent} cannot change files or run commands, and has no browser tools.
         </p>
       )}
 
@@ -187,7 +200,15 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
         {state.questions.map((q) => (
           <QuestionCard key={q.requestId} request={q} onResolve={resolve} />
         ))}
-        {browser.state.card && <BrowserCard key={browser.state.card.id} card={browser.state.card} onRespond={browser.respond} />}
+        {pendingCard && (
+          <BrowserCard
+            key={pendingCard.card.id}
+            card={pendingCard.card}
+            otherChat={pendingCard.sessionId !== chat?.sessionId}
+            asking={browser.asking === pendingCard.card.id}
+            onRespond={(choice) => browser.respond(pendingCard.sessionId, pendingCard.card, choice)}
+          />
+        )}
         <div ref={bottom} />
       </main>
 
@@ -198,9 +219,20 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
         <button type="button" className="btn" aria-label="Attach screenshot" title="Attach screenshot" onClick={() => void attach(captureScreenshot)}>
           🖼
         </button>
-        {browserSession && (
-          <BrowserBar state={browser.state} stopped={browser.stopped} onTakeBack={browser.takeBack} onShare={browser.share} onRevoke={browser.revoke} onStop={browser.stop} />
-        )}
+        <BrowserBar
+          state={browser.state}
+          sessionId={sessionId}
+          grant={grant}
+          error={browser.error}
+          onToggle={(enabled) => {
+            // Off applies here at once, whatever the daemon answers.
+            if (!enabled) browser.post({ type: 'stop', sessionId: sessionId! });
+            void grant.set(enabled);
+          }}
+          onShare={() => void browser.share(sessionId!)}
+          onStop={browser.stop}
+          onPost={browser.post}
+        />
         {attachments.notice?.chat === draftKey && (
           <p role="alert" className="w-full text-red-500">{attachments.notice.message}</p>
         )}
@@ -226,7 +258,16 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
           }}
         />
         {state.running ? (
-          <button type="button" className="btn-primary" onClick={() => { browser.abort(); void stop(); }}>Stop</button>
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={() => {
+              if (chat?.sessionId) browser.post({ type: 'abort', sessionId: chat.sessionId });
+              void stop();
+            }}
+          >
+            Stop
+          </button>
         ) : (
           <button type="submit" className="btn-primary" disabled={!canSend || (!draft.trim() && !pending.length)}>Send</button>
         )}
