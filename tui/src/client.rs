@@ -344,6 +344,68 @@ impl DaemonClient {
         Ok(r.queue)
     }
 
+    fn side_url(&self, session_id: &str, side_id: Option<&str>, tail: Option<&str>) -> Result<Url> {
+        let mut url = Url::parse(&self.base_url).context("Invalid daemon base URL")?;
+        {
+            let mut segs = url
+                .path_segments_mut()
+                .map_err(|_| anyhow!("Daemon base URL cannot be a base"))?;
+            segs.pop_if_empty();
+            segs.push("api");
+            segs.push("sessions");
+            segs.push(session_id);
+            segs.push("side");
+            if let Some(sid) = side_id {
+                segs.push(sid);
+            }
+            if let Some(t) = tail {
+                segs.push(t);
+            }
+        }
+        Ok(url)
+    }
+
+    /// Runs the message in a parallel side agent, leaving the main turn alone.
+    pub async fn send_side(
+        &self,
+        session_id: &str,
+        text: String,
+        images: Option<Vec<ImageAttachment>>,
+    ) -> Result<SendSideResponse> {
+        let url = self.side_url(session_id, None, None)?;
+        let mut body = serde_json::Map::new();
+        body.insert("text".into(), serde_json::Value::String(text));
+        if let Some(imgs) = images
+            && !imgs.is_empty()
+        {
+            body.insert("images".into(), serde_json::to_value(imgs)?);
+        }
+        let resp = self.http.post(url).json(&body).send().await?;
+        Self::parse_response(resp).await
+    }
+
+    pub async fn cancel_side(&self, session_id: &str, side_id: &str) -> Result<CancelSideResponse> {
+        let url = self.side_url(session_id, Some(side_id), Some("cancel"))?;
+        let resp = self.http.post(url).send().await?;
+        Self::parse_response(resp).await
+    }
+
+    pub async fn side_diff(&self, session_id: &str, side_id: &str) -> Result<SideDiffResponse> {
+        let url = self.side_url(session_id, Some(side_id), Some("diff"))?;
+        let resp = self.http.get(url).send().await?;
+        Self::parse_response(resp).await
+    }
+
+    pub async fn discard_side_worktree(
+        &self,
+        session_id: &str,
+        side_id: &str,
+    ) -> Result<DiscardSideWorktreeResponse> {
+        let url = self.side_url(session_id, Some(side_id), Some("worktree"))?;
+        let resp = self.http.delete(url).send().await?;
+        Self::parse_response(resp).await
+    }
+
     pub async fn get_models(&self, agent: AgentType) -> Result<ModelsResponse> {
         let resp = self
             .http
@@ -717,5 +779,33 @@ mod tests {
         assert!(reconnect_delay(3) > reconnect_delay(2));
         assert_eq!(reconnect_delay(6), Duration::from_secs(10));
         assert_eq!(reconnect_delay(u32::MAX), Duration::from_secs(10));
+    }
+
+    #[test]
+    fn side_url_percent_encodes_segments() {
+        let client = DaemonClient::new(&crate::config::TuiConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "t".into(),
+            projects_root: None,
+        })
+        .unwrap();
+        assert_eq!(
+            client
+                .side_url("sess/1?a=b", Some("id#2/.."), Some("diff"))
+                .unwrap()
+                .as_str(),
+            "http://127.0.0.1:7890/api/sessions/sess%2F1%3Fa=b/side/id%232%2F../diff"
+        );
+        assert_eq!(
+            client.side_url("s 1", None, None).unwrap().as_str(),
+            "http://127.0.0.1:7890/api/sessions/s%201/side"
+        );
+        assert_eq!(
+            client
+                .side_url("s1", Some("side/x"), Some("worktree"))
+                .unwrap()
+                .as_str(),
+            "http://127.0.0.1:7890/api/sessions/s1/side/side%2Fx/worktree"
+        );
     }
 }

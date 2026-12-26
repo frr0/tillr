@@ -60,6 +60,14 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             Modal::Input(ref m) => draw_input_modal(frame, m),
             Modal::Rewind(ref m) => draw_rewind_modal(frame, m),
             Modal::Remote(ref m) => draw_remote_modal(frame, m),
+            Modal::SideDiff(mut m) => {
+                let rect = draw_side_diff_modal(frame, &mut m);
+                if let Some(Modal::SideDiff(ref mut real)) = app.modal {
+                    real.scroll = m.scroll;
+                }
+                rect
+            }
+            Modal::SideDiscard(ref m) => draw_side_discard_modal(frame, m),
         };
         app.layout.modal = Some(modal_rect);
     }
@@ -261,6 +269,136 @@ struct ChatView<'a> {
     checkpoints: &'a std::collections::HashMap<String, u64>,
     /// Active/finished items in the Activity panel, used to suppress duplicate spinners.
     subagents: &'a [SubagentInfo],
+    /// Parallel "Send now" side agents, interleaved into the chat timeline.
+    side_entries: &'a [crate::side_agent::SideEntry],
+}
+
+/// Renders one inline parallel side-agent card into `lines`.
+fn render_side_card(
+    lines: &mut Vec<Line<'static>>,
+    entry: &crate::side_agent::SideEntry,
+    width: usize,
+    now: chrono::DateTime<chrono::Utc>,
+) {
+    use crate::protocol::SideAgentStatus;
+    let info = &entry.info;
+    let elapsed =
+        crate::side_agent::format_elapsed(&info.started_at, info.ended_at.as_deref(), now);
+    let (status_text, status_color, border_color) = match info.status {
+        SideAgentStatus::Running => (
+            format!("● running {elapsed}"),
+            theme::TEXT_MUTED,
+            theme::BORDER_STRONG,
+        ),
+        SideAgentStatus::Done => (
+            format!("✓ done {elapsed}"),
+            theme::EMERALD_SOFT,
+            theme::EMERALD,
+        ),
+        SideAgentStatus::Failed => (format!("✕ failed {elapsed}"), theme::RED, theme::RED),
+        SideAgentStatus::Cancelled => (format!("✕ cancelled {elapsed}"), theme::RED, theme::RED),
+    };
+    let bar = Span::styled(" │ ", Style::default().fg(border_color));
+    let bar_w = 3usize;
+    let inner_w = width.saturating_sub(bar_w + 1).max(10);
+
+    push_block_gap(lines);
+    let title = "⚡ Your message";
+    let status_w = unicode_width::UnicodeWidthStr::width(status_text.as_str());
+    let title_w = unicode_width::UnicodeWidthStr::width(title);
+    let gap = inner_w.saturating_sub(title_w + status_w).max(2);
+    lines.push(Line::from(vec![
+        bar.clone(),
+        Span::styled(
+            title,
+            Style::default()
+                .fg(theme::TEXT_PRIMARY)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" ".repeat(gap)),
+        Span::styled(status_text, Style::default().fg(status_color)),
+    ]));
+
+    let prompt = if info.text.trim().is_empty() {
+        "[image]".to_string()
+    } else {
+        format!("“{}”", info.text.trim())
+    };
+    for p_line in prompt.lines() {
+        for row in wrap_line(p_line, inner_w) {
+            lines.push(Line::from(vec![
+                bar.clone(),
+                Span::styled(row, Style::default().fg(theme::TEXT_MUTED)),
+            ]));
+        }
+    }
+
+    if !info.output.is_empty() {
+        lines.push(Line::from(vec![bar.clone()]));
+        for o_line in info.output.lines() {
+            if o_line.trim().is_empty() {
+                lines.push(Line::from(vec![bar.clone()]));
+                continue;
+            }
+            for row in wrap_line(o_line, inner_w) {
+                lines.push(Line::from(vec![
+                    bar.clone(),
+                    Span::styled(row, Style::default().fg(theme::TEXT_BODY)),
+                ]));
+            }
+        }
+    }
+
+    if !matches!(
+        info.status,
+        SideAgentStatus::Running | SideAgentStatus::Done
+    ) {
+        let err_msg =
+            info.error
+                .as_deref()
+                .unwrap_or(if info.status == SideAgentStatus::Cancelled {
+                    "Cancelled"
+                } else {
+                    "Parallel agent failed"
+                });
+        for row in wrap_line(err_msg, inner_w) {
+            lines.push(Line::from(vec![
+                bar.clone(),
+                Span::styled(row, Style::default().fg(theme::RED)),
+            ]));
+        }
+    }
+
+    let files = info.files_changed.unwrap_or(0);
+    if info.status != SideAgentStatus::Running && files > 0 {
+        let word = if files == 1 { "file" } else { "files" };
+        let badge = if entry.discarded || info.branch.is_none() {
+            format!("{files} {word} changed · discarded")
+        } else {
+            format!(
+                "{files} {word} changed · {}",
+                info.branch.as_deref().unwrap_or("")
+            )
+        };
+        lines.push(Line::from(vec![
+            bar.clone(),
+            Span::styled(
+                cut_end(&badge, inner_w),
+                Style::default().fg(theme::TEXT_DIM),
+            ),
+        ]));
+    }
+
+    if info.status == SideAgentStatus::Running || entry.has_worktree() {
+        lines.push(Line::from(vec![
+            bar,
+            Span::styled(
+                "/side to stop, diff, discard",
+                Style::default().fg(theme::TEXT_DIM),
+            ),
+        ]));
+    }
+    push_block_gap(lines);
 }
 
 /// Longest input preview shown on a collapsed tool row; keeps the row short.
@@ -551,7 +689,12 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
     let marker = || Span::styled(" › ", Style::default().fg(theme::TEXT_DIM));
     let indent = || Span::raw("   ");
 
-    for msg in v.messages {
+    let now = chrono::Utc::now();
+    for entry in v.side_entries.iter().filter(|e| e.after_message_count == 0) {
+        render_side_card(&mut lines, entry, width, now);
+    }
+
+    for (msg_idx, msg) in v.messages.iter().enumerate() {
         match msg.role {
             MessageRole::User => {
                 push_block_gap(&mut lines);
@@ -762,6 +905,22 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
                 push_block_gap(&mut lines);
             }
         }
+        let after = msg_idx + 1;
+        for entry in v
+            .side_entries
+            .iter()
+            .filter(|e| e.after_message_count == after)
+        {
+            render_side_card(&mut lines, entry, width, now);
+        }
+    }
+
+    for entry in v
+        .side_entries
+        .iter()
+        .filter(|e| e.after_message_count > v.messages.len())
+    {
+        render_side_card(&mut lines, entry, width, now);
     }
 
     if v.running {
@@ -863,7 +1022,7 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
         && app
             .active_session
             .as_ref()
-            .is_none_or(|s| s.status != SessionStatus::Running)
+            .is_none_or(|s| s.status != SessionStatus::Running && s.side_agents.entries.is_empty())
     {
         app.chat_max_scroll = 0;
         app.chat_scroll = 0;
@@ -877,6 +1036,7 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
     let inner_height = area.height as usize;
 
     let empty_subs: &[SubagentInfo] = &[];
+    let empty_sides: &[crate::side_agent::SideEntry] = &[];
     let view = ChatView {
         messages: &app.messages,
         width: inner_width as usize,
@@ -895,6 +1055,11 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
             .as_ref()
             .map(|s| s.subagents.as_slice())
             .unwrap_or(empty_subs),
+        side_entries: app
+            .active_session
+            .as_ref()
+            .map(|s| s.side_agents.entries.as_slice())
+            .unwrap_or(empty_sides),
     };
     let (lines, selected_line) = build_chat_lines(&view);
     let reveal = std::mem::take(&mut app.reveal_item_cursor);
@@ -1370,7 +1535,8 @@ fn build_composer_paragraph(app: &App, width: u16) -> (Paragraph<'static>, usize
         content.push(Line::from(chip_spans));
     }
 
-    const QUEUE_HINT: &str = "Enter queue · Ctrl+Enter / Alt+Shift+S send now · /queue manage";
+    const QUEUE_HINT: &str =
+        "Enter queue · Ctrl+Enter/Alt+Shift+S parallel · Alt+Shift+I stop & send · /queue /side";
     if app.composer.is_empty() && app.can_queue() && app.pending_images.is_empty() {
         let inner = (width as usize).saturating_sub(2);
         let gap = inner.saturating_sub(QUEUE_HINT.chars().count());
@@ -2976,6 +3142,135 @@ fn draw_rewind_modal(frame: &mut Frame, m: &crate::app::RewindModal) -> Rect {
     area
 }
 
+fn draw_side_discard_modal(frame: &mut Frame, m: &crate::side_agent::SideDiscardConfirm) -> Rect {
+    let screen = frame.area();
+    let width = 60
+        .min(screen.width.saturating_sub(2))
+        .max(24)
+        .min(screen.width);
+    let inner_w = width.saturating_sub(4) as usize;
+    let word = if m.files_changed == 1 {
+        "file"
+    } else {
+        "files"
+    };
+    let branch = m.branch.as_deref().unwrap_or("worktree");
+    let lines = vec![
+        Line::from(Span::styled(
+            cut_end(
+                &format!("Branch: {branch} ({} {word} changed)", m.files_changed),
+                inner_w,
+            ),
+            Style::default().fg(theme::TEXT_BODY),
+        )),
+        Line::from(Span::styled(
+            "This removes the side agent's worktree and uncommitted changes.",
+            Style::default().fg(theme::TEXT_MUTED),
+        )),
+        Line::from(Span::styled(
+            "y/Enter Discard · n/Esc Keep",
+            Style::default().fg(theme::TEXT_DIM),
+        )),
+    ];
+    let height = ((lines.len() + 2) as u16)
+        .min(screen.height.saturating_sub(2))
+        .max(5)
+        .min(screen.height);
+    let area = Rect {
+        x: screen.x + screen.width.saturating_sub(width) / 2,
+        y: screen.y + screen.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+    frame.render_widget(Clear, area);
+    let block = Block::default()
+        .title(" Discard side agent worktree? ")
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::RED))
+        .style(Style::default().bg(theme::BG_POPUP).fg(theme::TEXT_BODY));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    area
+}
+
+fn draw_side_diff_modal(frame: &mut Frame, m: &mut crate::side_agent::SideDiffModal) -> Rect {
+    let screen = frame.area();
+    let width = screen
+        .width
+        .saturating_sub(6)
+        .clamp(32, 110)
+        .min(screen.width);
+    let height = screen
+        .height
+        .saturating_sub(4)
+        .clamp(8, 40)
+        .min(screen.height);
+    let area = Rect {
+        x: screen.x + screen.width.saturating_sub(width) / 2,
+        y: screen.y + screen.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+    let inner_w = width.saturating_sub(2).max(1) as usize;
+    let title = match m.branch.as_deref() {
+        Some(b) => format!(" Parallel agent diff · {b} (Esc / q close) "),
+        None => " Parallel agent diff (Esc / q close) ".to_string(),
+    };
+    let lines: Vec<Line<'static>> = if let Some(ref err) = m.error {
+        wrap_line(err, inner_w)
+            .into_iter()
+            .map(|r| Line::from(Span::styled(r, Style::default().fg(theme::RED))))
+            .collect()
+    } else if let Some(ref diff) = m.diff {
+        if diff.trim().is_empty() {
+            vec![Line::from(Span::styled(
+                "No diff output.",
+                Style::default().fg(theme::TEXT_DIM),
+            ))]
+        } else {
+            diff.lines()
+                .flat_map(|l| {
+                    let color = if l.starts_with("+++") || l.starts_with("---") {
+                        theme::TEXT_PRIMARY
+                    } else if l.starts_with('+') {
+                        theme::EMERALD_SOFT
+                    } else if l.starts_with('-') {
+                        theme::RED
+                    } else if l.starts_with("@@") {
+                        theme::AGY
+                    } else {
+                        theme::TEXT_BODY
+                    };
+                    wrap_line(l, inner_w)
+                        .into_iter()
+                        .map(move |r| Line::from(Span::styled(r, Style::default().fg(color))))
+                })
+                .collect()
+        }
+    } else {
+        vec![Line::from(Span::styled(
+            "Loading diff…",
+            Style::default().fg(theme::TEXT_DIM),
+        ))]
+    };
+    let max_scroll = lines
+        .len()
+        .saturating_sub(height.saturating_sub(2) as usize)
+        .min(usize::from(u16::MAX));
+    m.scroll = m.scroll.min(max_scroll);
+    let scroll = m.scroll as u16;
+    frame.render_widget(Clear, area);
+    let block = Block::default()
+        .title(cut_end(&title, width.saturating_sub(2) as usize))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::BORDER_STRONG))
+        .style(Style::default().bg(theme::BG_POPUP).fg(theme::TEXT_BODY));
+    let p = Paragraph::new(lines).scroll((scroll, 0)).block(block);
+    frame.render_widget(p, area);
+    area
+}
+
 fn draw_system_modal(frame: &mut Frame, app: &mut App) -> Rect {
     let area = centered_rect(65, 65, frame.area());
     frame.render_widget(Clear, area);
@@ -3132,10 +3427,11 @@ fn draw_help_modal(frame: &mut Frame, vim: bool, scroll: &mut usize) -> Rect {
         Line::from("   Ctrl+w / Ctrl+u         Delete word / clear to start "),
         Line::from("   Ctrl+v / Ctrl+x         Paste image from clipboard / remove last image"),
         Line::from("   Enter                   Send (queue while the agent is running)"),
-        Line::from("   Ctrl+Enter / Alt+Shift+S Send now, interrupting the running turn"),
+        Line::from("   Ctrl+Enter / Alt+Shift+S Send now in a parallel agent (does not interrupt)"),
+        Line::from("   Alt+Shift+I / /stop-send Stop & send (interrupts the running turn)"),
         Line::from("   Shift/Alt+Enter, Ctrl+j Insert newline"),
         Line::from("   Up / Down               Move lines · ↑/↓ history at top/bottom"),
-        Line::from("   /queue  /resume         Manage queued messages / continue"),
+        Line::from("   /queue  /side  /resume  Manage queue / parallel agents / continue"),
         Line::from(""),
         heading(" Commands & Mouse"),
         Line::from(
@@ -3477,6 +3773,7 @@ mod tests {
             spinner: 2,
             checkpoints: &std::collections::HashMap::new(),
             subagents: &[],
+            side_entries: &[],
         };
         let rows = render_chat(&view, 78, 6);
         assert!(rows.iter().any(|r| r == " ⠹ Thinking…"), "{rows:#?}");
@@ -3996,6 +4293,7 @@ mod tests {
             spinner: 0,
             checkpoints: &std::collections::HashMap::new(),
             subagents: &[],
+            side_entries: &[],
         };
         let (lines, _) = build_chat_lines(&view);
         let row_text: Vec<String> = lines
@@ -4026,6 +4324,7 @@ mod tests {
             spinner: 0,
             checkpoints: &std::collections::HashMap::new(),
             subagents: &[],
+            side_entries: &[],
         };
         let rows = render_chat(&view, 78, 12);
         // Thinking is collapsed to two dim lines with a trailing hint.
@@ -4061,6 +4360,7 @@ mod tests {
             spinner: 0,
             checkpoints: &std::collections::HashMap::new(),
             subagents: &[],
+            side_entries: &[],
         };
         let (lines, selected) = build_chat_lines(&view);
         assert_eq!(selected, Some(4));
@@ -4090,6 +4390,7 @@ mod tests {
             spinner: 0,
             checkpoints: &std::collections::HashMap::new(),
             subagents: &[],
+            side_entries: &[],
         };
         render_chat(&view, 78, 20)
     }
@@ -4182,6 +4483,7 @@ mod tests {
             spinner: 2,
             checkpoints: &std::collections::HashMap::new(),
             subagents: &[],
+            side_entries: &[],
         };
         let rows = render_chat(&view, 78, 12);
         assert!(
@@ -4212,6 +4514,7 @@ mod tests {
             spinner: 0,
             checkpoints: &std::collections::HashMap::new(),
             subagents: &[],
+            side_entries: &[],
         };
         let rows = render_chat(&view, 78, 6);
         assert_eq!(rows[0], " Error: rate limited");
@@ -4235,6 +4538,7 @@ mod tests {
             spinner: 0,
             checkpoints: &std::collections::HashMap::new(),
             subagents: &[],
+            side_entries: &[],
         };
         let (lines, _) = build_chat_lines(&view);
         assert!(
@@ -4273,6 +4577,7 @@ mod tests {
             spinner: 0,
             checkpoints: &cps,
             subagents: &[],
+            side_entries: &[],
         };
         let (lines, _) = build_chat_lines(&view);
         let text: Vec<String> = lines
@@ -4453,6 +4758,7 @@ mod tests {
             spinner: 0,
             checkpoints: &std::collections::HashMap::new(),
             subagents: &[],
+            side_entries: &[],
         };
         let rows = render_chat(&view, 78, 3);
         assert_eq!(rows[0], " › hello there");
@@ -4640,6 +4946,7 @@ mod tests {
             spinner: 2,
             checkpoints: &std::collections::HashMap::new(),
             subagents: &subs,
+            side_entries: &[],
         };
         let rows = render_chat(&view, 80, 10);
         let joined = rows.join("\n");
@@ -4658,5 +4965,144 @@ mod tests {
             "{rows:#?}"
         );
         assert!(!rows.iter().any(|r| r.contains("Thinking")), "{rows:#?}");
+    }
+
+    #[test]
+    fn renders_side_agent_cards_anchored_in_timeline() {
+        use crate::protocol::{SideAgentInfo, SideAgentStatus};
+        use crate::side_agent::SideEntry;
+        let msgs = vec![
+            ChatMessage {
+                id: "m1".into(),
+                role: MessageRole::User,
+                text: "first user".into(),
+                images: None,
+                thinking: None,
+                tool_calls: None,
+                parts: None,
+                question_options: None,
+                usage: None,
+                context_tokens: None,
+                context_window: None,
+                created_at: "2026-12-26T10:00:00Z".into(),
+            },
+            ChatMessage {
+                id: "m2".into(),
+                role: MessageRole::Assistant,
+                text: "second assistant".into(),
+                images: None,
+                thinking: None,
+                tool_calls: None,
+                parts: None,
+                question_options: None,
+                usage: None,
+                context_tokens: None,
+                context_window: None,
+                created_at: "2026-12-26T10:02:00Z".into(),
+            },
+        ];
+        let side_entries = vec![
+            SideEntry {
+                info: SideAgentInfo {
+                    id: "s1".into(),
+                    session_id: "sess".into(),
+                    agent: AgentType::Claude,
+                    text: "side done".into(),
+                    status: SideAgentStatus::Done,
+                    started_at: "2026-12-26T10:01:00Z".into(),
+                    ended_at: Some("2026-12-26T10:01:12Z".into()),
+                    output: "all good".into(),
+                    error: None,
+                    isolated: true,
+                    branch: Some("tillr/side-1".into()),
+                    worktree_path: Some("/tmp/wt".into()),
+                    files_changed: Some(2),
+                },
+                discarded: false,
+                after_message_count: 1,
+            },
+            SideEntry {
+                info: SideAgentInfo {
+                    id: "s2".into(),
+                    session_id: "sess".into(),
+                    agent: AgentType::Claude,
+                    text: "side fail".into(),
+                    status: SideAgentStatus::Failed,
+                    started_at: "2026-12-26T10:03:00Z".into(),
+                    ended_at: Some("2026-12-26T10:03:05Z".into()),
+                    output: String::new(),
+                    error: Some("Daemon restarted".into()),
+                    isolated: true,
+                    branch: Some("tillr/side-2".into()),
+                    worktree_path: None,
+                    files_changed: Some(1),
+                },
+                discarded: true,
+                after_message_count: 2,
+            },
+        ];
+        let toggled = HashSet::new();
+        let view = ChatView {
+            messages: &msgs,
+            width: 80,
+            show_all: false,
+            toggled: &toggled,
+            cursor: None,
+            running: false,
+            quick_replies: false,
+            spinner: 0,
+            checkpoints: &std::collections::HashMap::new(),
+            subagents: &[],
+            side_entries: &side_entries,
+        };
+        let (lines, _) = build_chat_lines(&view);
+        let text: String = lines
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let idx_m1 = text.find("first user").unwrap();
+        let idx_s1 = text.find("side done").unwrap();
+        let idx_m2 = text.find("second assistant").unwrap();
+        let idx_s2 = text.find("side fail").unwrap();
+        assert!(
+            idx_m1 < idx_s1 && idx_s1 < idx_m2 && idx_m2 < idx_s2,
+            "{text}"
+        );
+        assert!(text.contains("⚡ Your message"), "{text}");
+        assert!(text.contains("✓ done 12s"), "{text}");
+        assert!(text.contains("2 files changed · tillr/side-1"), "{text}");
+        assert!(text.contains("/side to stop, diff, discard"), "{text}");
+        assert!(text.contains("✕ failed 5s"), "{text}");
+        assert!(text.contains("Daemon restarted"), "{text}");
+        assert!(text.contains("1 file changed · discarded"), "{text}");
+    }
+
+    #[test]
+    fn side_diff_modal_clamps_scroll_and_wraps_long_lines() {
+        let backend = ratatui::backend::TestBackend::new(40, 12);
+        let mut modal = crate::side_agent::SideDiffModal {
+            side_id: "s1".into(),
+            branch: Some("side/1".into()),
+            diff: Some(format!(
+                "+{}\n+line2\n+line3\n+line4\n+line5\n+line6\n+line7\n+line8\n+line9\n+line10",
+                "a".repeat(80)
+            )),
+            error: None,
+            scroll: usize::from(u16::MAX),
+        };
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        term.draw(|f| {
+            draw_side_diff_modal(f, &mut modal);
+        })
+        .unwrap();
+        // 3 wrapped lines for 80 'a's at inner_w=32 + 9 more lines = 12 total; height=8 -> inner=6 -> max_scroll=6.
+        assert_eq!(modal.scroll, 6);
+        assert!(modal.scroll < usize::from(u16::MAX));
     }
 }
