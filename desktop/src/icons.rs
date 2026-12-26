@@ -299,6 +299,54 @@ pub fn paint_copy(p: &egui::Painter, r: Rect, color: Color32) {
     );
 }
 
+/// Pencil (edit) icon
+pub fn paint_pencil(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    let s = r.width().min(r.height());
+    let stroke = Stroke::new(1.3_f32, color);
+    let at = |x: f32, y: f32| pos2(c.x + x * s, c.y + y * s);
+    p.add(egui::Shape::closed_line(
+        vec![
+            at(-0.46, 0.46),
+            at(-0.38, 0.18),
+            at(0.22, -0.42),
+            at(0.42, -0.22),
+            at(-0.18, 0.38),
+        ],
+        stroke,
+    ));
+    p.line_segment([at(0.08, -0.28), at(0.28, -0.08)], stroke);
+}
+
+/// Trash can (remove) icon
+pub fn paint_trash(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    let s = r.width().min(r.height());
+    let stroke = Stroke::new(1.3_f32, color);
+    let at = |x: f32, y: f32| pos2(c.x + x * s, c.y + y * s);
+    p.line_segment([at(-0.46, -0.28), at(0.46, -0.28)], stroke);
+    p.add(egui::Shape::line(
+        vec![
+            at(-0.16, -0.28),
+            at(-0.16, -0.46),
+            at(0.16, -0.46),
+            at(0.16, -0.28),
+        ],
+        stroke,
+    ));
+    p.add(egui::Shape::line(
+        vec![
+            at(-0.34, -0.28),
+            at(-0.28, 0.46),
+            at(0.28, 0.46),
+            at(0.34, -0.28),
+        ],
+        stroke,
+    ));
+    p.line_segment([at(-0.1, -0.08), at(-0.1, 0.26)], stroke);
+    p.line_segment([at(0.1, -0.08), at(0.1, 0.26)], stroke);
+}
+
 /// Settings gear icon
 pub fn paint_settings(p: &egui::Painter, r: Rect, color: Color32) {
     let c = r.center();
