@@ -151,13 +151,12 @@ describe('engine switches', () => {
     expect([...codexNativeMcpIds(home)].sort()).toEqual(['a', 'b', 'c']);
   });
 
-  it('denies disabled items in opencode and re-allows prefix neighbours', () => {
+  it('denies disabled items in opencode without allowing prefix neighbours back', () => {
     expect(wantsRestrictions({ disabledMcps: ['a'] })).toBe(true);
     expect(wantsRestrictions({ disabledSkills: ['s'] })).toBe(true);
     expect(buildDisabledRules({ disabledMcps: ['a'], disabledSkills: ['s'] }, ['a', 'a_b', 'c'])).toEqual([
       { action: 'skill', resource: 's', effect: 'deny' },
       { action: 'a_*', resource: '*', effect: 'deny' },
-      { action: 'a_b_*', resource: '*', effect: 'allow' },
     ]);
     expect(buildOpencodeRules({ serverNames: [] })).toEqual([]);
   });

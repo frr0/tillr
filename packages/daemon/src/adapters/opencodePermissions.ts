@@ -33,6 +33,8 @@ const MCP_READY_POLL_MS = 500;
 const TILLR_RULES_KEY = 'helmRules';
 // Pre-rename metadata key; still read so rules applied by older versions get cleaned up.
 const LEGACY_HELM_RULES_KEY = 'shellguiHelmRules';
+/** Rules of the globally disabled items, kept apart: they are removed one instance each. */
+const TILLR_DISABLED_KEY = 'tillrDisabledRules';
 const SKILL_RULE: OpencodeRule = { action: 'skill', resource: '*', effect: 'deny' };
 const QUESTION_RULE: OpencodeRule = { action: 'question', resource: '*', effect: 'deny' };
 
@@ -339,20 +341,49 @@ async function listServerNames(
   }
 }
 
-/** Deny rules for globally disabled items; "foo_*" also matches "foo_bar", which is allowed back. */
+/** `rule` restricted to the tools of server namespace `ns`, never matching more than it did there. */
+function scopeRule(rule: OpencodeRule, ns: string): OpencodeRule | undefined {
+  const prefix = `${ns}_`;
+  if (rule.action.startsWith(prefix)) return rule;
+  const pattern = new RegExp(`^${rule.action.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`);
+  // A trailing "*" that matches the prefix covers the whole server.
+  if (rule.action.endsWith('*') && pattern.test(`${prefix}\0`)) return { ...rule, action: mcpAction(ns) };
+  // Partial globs such as "*_write": restrict the whole server, or drop an allow.
+  if (rule.action.includes('*') && rule.effect !== 'allow') return { ...rule, action: mcpAction(ns) };
+  return undefined;
+}
+
+/**
+ * Deny rules for globally disabled items, to be appended to `base`. The deny of "foo_*" also hits
+ * "foo_bar", which gets back only the rules of `base` that already applied to it. Longer namespaces
+ * come later, so they win.
+ */
 export function buildDisabledRules(
   input: { disabledMcps?: string[]; disabledSkills?: string[] },
   serverNames: string[],
+  base: OpencodeRule[] = [],
 ): OpencodeRule[] {
   const rules: OpencodeRule[] = (input.disabledSkills ?? []).map((name) => ({ action: 'skill', resource: name, effect: 'deny' }));
   const denied = new Set((input.disabledMcps ?? []).map(mcpNamespace));
-  for (const ns of denied) rules.push({ action: mcpAction(ns), resource: '*', effect: 'deny' });
-  for (const ns of new Set(serverNames.map(mcpNamespace))) {
-    if (!denied.has(ns) && [...denied].some((d) => ns.startsWith(`${d}_`))) {
-      rules.push({ action: mcpAction(ns), resource: '*', effect: 'allow' });
-    }
+  const overlapping = serverNames
+    .map(mcpNamespace)
+    .filter((ns) => !denied.has(ns) && [...denied].some((d) => ns.startsWith(`${d}_`)));
+  for (const ns of [...new Set([...denied, ...overlapping])].sort((a, b) => a.length - b.length)) {
+    if (denied.has(ns)) rules.push({ action: mcpAction(ns), resource: '*', effect: 'deny' });
+    else rules.push(...base.flatMap((rule) => scopeRule(rule, ns) ?? []));
   }
   return rules;
+}
+
+/** Removes one instance of each rule, from the end: equal rules of the user are kept. */
+function removeAppended(existing: OpencodeRule[], appended: OpencodeRule[]): OpencodeRule[] {
+  const rest = [...existing];
+  for (const rule of [...appended].reverse()) {
+    let i = rest.length - 1;
+    while (i >= 0 && !(rest[i]!.action === rule.action && rest[i]!.resource === rule.resource && rest[i]!.effect === rule.effect)) i--;
+    if (i >= 0) rest.splice(i, 1);
+  }
+  return rest;
 }
 
 export interface PrepareSessionInput {
@@ -415,13 +446,7 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
     ? BROWSER_TOOL_NAMES.map((name) => ({ action: `${mcpNamespace('tillr')}_${name}`, resource: '*', effect: 'allow' }))
     : [];
   const hasDisabled = Boolean(input.disabledMcps?.length || input.disabledSkills?.length);
-  // Stored in the session metadata too, so that turning the item back on removes its rule.
-  const ownedRulesFor = (serverNames: string[]) => [
-    ...questionRules,
-    ...browserRules,
-    ...policyRules,
-    ...buildDisabledRules(input, serverNames),
-  ];
+  const ownedMetadataRules = [...questionRules, ...browserRules, ...policyRules];
 
   if (!input.sessionId) {
     if (!restricted) {
@@ -432,7 +457,7 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
       input.server !== undefined || input.enabledMcps !== undefined || input.disabledMcps?.length
         ? await listServerNames(binary, cwd, signal, env, server, input.tillrEnabled)
         : [];
-    const permissions = [
+    const base = [
       ...buildOpencodeRules({
         disableSkills: input.disableSkills,
         enabledMcps: input.enabledMcps,
@@ -441,9 +466,13 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
       }),
       ...browserRules,
       ...policyRules,
-      ...buildDisabledRules(input, serverNames),
     ];
-    const metadata = { [TILLR_RULES_KEY]: ownedRulesFor(serverNames) };
+    const disabledRules = buildDisabledRules(input, serverNames, base);
+    const permissions = [...base, ...disabledRules];
+    const metadata = {
+      [TILLR_RULES_KEY]: ownedMetadataRules,
+      ...(hasDisabled ? { [TILLR_DISABLED_KEY]: disabledRules } : {}),
+    };
     const res = await opencodeApi(
       binary,
       cwd,
@@ -477,8 +506,11 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
     server !== undefined || input.enabledMcps !== undefined || Boolean(input.disabledMcps?.length) || hasMcpLikeRule(existing);
   const serverNames = needNames ? await listServerNames(binary, cwd, signal, env, server, input.tillrEnabled) : [];
   if (!restricted && existing.length === 0) return undefined;
-  const next = [
-    ...stripOwnedRules(existing, serverNames, ownedPolicyRules),
+  const storedDisabled: OpencodeRule[] = Array.isArray(session?.data?.metadata?.[TILLR_DISABLED_KEY])
+    ? session.data.metadata[TILLR_DISABLED_KEY]
+    : [];
+  const base = [
+    ...stripOwnedRules(removeAppended(existing, storedDisabled), serverNames, ownedPolicyRules),
     ...buildOpencodeRules({
       disableSkills: input.disableSkills,
       enabledMcps: input.enabledMcps,
@@ -487,13 +519,18 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
     }),
     ...browserRules,
     ...policyRules,
-    ...buildDisabledRules(input, serverNames),
   ];
-  const ownedMetadataRules = ownedRulesFor(serverNames);
-  const metadata = { [TILLR_RULES_KEY]: ownedMetadataRules };
-  const metadataSame = Array.isArray(stored)
-    ? sameRules(stored, ownedMetadataRules)
-    : ownedMetadataRules.length === 0;
+  const disabledRules = buildDisabledRules(input, serverNames, base);
+  const next = [...base, ...disabledRules];
+  const writeOwned = Boolean(input.permissionPolicy || input.tillrEnabled || Array.isArray(stored));
+  const writeDisabled = hasDisabled || storedDisabled.length > 0;
+  const metadata = {
+    ...(writeOwned ? { [TILLR_RULES_KEY]: ownedMetadataRules } : {}),
+    ...(writeDisabled ? { [TILLR_DISABLED_KEY]: disabledRules } : {}),
+  };
+  const metadataSame =
+    (Array.isArray(stored) ? sameRules(stored, ownedMetadataRules) : ownedMetadataRules.length === 0) &&
+    sameRules(storedDisabled, disabledRules);
   if (!sameRules(existing, next) || !metadataSame) {
     // Preserve unrelated metadata keys in case PATCH replaces the whole object instead of merging.
     const currentMetadata = session?.data?.metadata;
@@ -508,9 +545,7 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
       sessionPath,
       {
         permissions: next,
-        ...(input.permissionPolicy || input.tillrEnabled || Array.isArray(stored)
-          ? { metadata: mergedMetadata }
-          : {}),
+        ...(writeOwned || writeDisabled ? { metadata: mergedMetadata } : {}),
       },
       signal,
       env,

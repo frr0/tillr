@@ -540,10 +540,13 @@ export function parseGeminiSkillsList(stdout: string, homeDir: string = os.homed
   const items: ExtensionItem[] = [];
   let current: ExtensionItem | null = null;
   for (const line of stdout.split(/\r?\n/)) {
-    const head = /^(\S+) \[(Enabled|Disabled)\]\s*$/.exec(line);
+    const head = /^(\S+) \[(Enabled|Disabled)\](.*)$/.exec(line);
     if (head) {
-      current = { id: head[1], name: head[1], enabled: head[2] === 'Enabled', source: 'native' };
-      items.push(current);
+      // Built-ins are not listed, but their lines must not leak into the previous skill.
+      current = head[3].includes('[Built-in]')
+        ? null
+        : { id: head[1], name: head[1], enabled: head[2] === 'Enabled', source: 'native' };
+      if (current) items.push(current);
       continue;
     }
     if (!current) continue;

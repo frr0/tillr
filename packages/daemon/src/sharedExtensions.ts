@@ -12,7 +12,7 @@ import {
 import { AGENT_TYPES } from './agents.js';
 import { listAgyMcpsSync } from './extensions.js';
 import { codexNativeMcpIds, configuredManagedMcp, maskUrl, type ManagedMcpConfig } from './managedMcp.js';
-import { discoverSharedSkills, SHARED_SKILLS_ORIGIN, sharedSkillState, truncateSummary } from './sharedSkills.js';
+import { SHARED_SKILLS_ORIGIN, sharedSkillState, skillSnapshot, truncateSummary } from './sharedSkills.js';
 
 /** Note: tokens embedded in a URL path or in stdio args are not masked (use headers/env/query). */
 export function managedSummary(server: ManagedMcpServer): string {
@@ -45,11 +45,22 @@ export const stillLoadsMcpReason = (agent: AgentType) =>
 function mcpState(config: ManagedMcpConfig | undefined, agent: AgentType, id: string, homeDir: string): SharedExtensionEngineState {
   if (!MANAGED_MCP_ENGINES.includes(agent)) return { active: false, reason: `tillr cannot add MCP servers to ${agent}.` };
   const server = configuredManagedMcp(config, agent)[id];
-  if (server && server.enabled !== false) return { active: true };
-  if (stillLoadsNativeMcp(agent, id, homeDir)) return { active: true, reason: stillLoadsMcpReason(agent) };
+  const on = server !== undefined && server.enabled !== false;
+  const common = config?.common?.[id];
+  const override = config?.engines?.[agent]?.[id] !== undefined && on !== (common?.enabled !== false);
+  if (on) return { active: true, ...(override ? { reason: `Still on for ${agent} by its engine override.` } : {}) };
+  const off = override ? `Turned off for ${agent} by its engine override` : 'Turned off';
+  if (stillLoadsNativeMcp(agent, id, homeDir)) {
+    return {
+      active: true,
+      reason: override
+        ? `${off}, but ${agent} still loads its own server with this id: tillr has no switch for it.`
+        : stillLoadsMcpReason(agent),
+    };
+  }
   // codex can only switch off the servers found in its config files.
   const native = agent === 'codex' && codexNativeMcpIds(path.join(homeDir, '.codex')).has(id);
-  return { active: false, reason: native ? 'Turned off, including the codex server with this id.' : 'Turned off.' };
+  return { active: false, reason: native ? `${off}, including the codex server with this id.` : `${off}.` };
 }
 
 function engineStates(state: (agent: AgentType) => SharedExtensionEngineState): SharedExtensionItem['engines'] {
@@ -70,7 +81,8 @@ export function listSharedExtensionItems(
     origin: 'tillr',
     engines: engineStates((agent) => mcpState(config, agent, id, homeDir)),
   }));
-  const skills: SharedExtensionItem[] = discoverSharedSkills(homeDir).map((skill) => {
+  const snapshot = skillSnapshot(homeDir);
+  const skills: SharedExtensionItem[] = snapshot.skills().map((skill) => {
     const disabled = disabledSkills.includes(skill.name);
     return {
       kind: 'skill',
@@ -79,7 +91,7 @@ export function listSharedExtensionItems(
       ...(skill.description ? { summary: truncateSummary(skill.description) } : {}),
       enabled: !disabled,
       origin: SHARED_SKILLS_ORIGIN,
-      engines: engineStates((agent) => sharedSkillState(agent, skill, disabled, homeDir)),
+      engines: engineStates((agent) => sharedSkillState(agent, skill, disabled, snapshot)),
     };
   });
   return [...mcps, ...skills].sort((a, b) => a.name.localeCompare(b.name));

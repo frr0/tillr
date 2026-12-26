@@ -168,13 +168,13 @@ interface ClaudeLinkPlan {
   state: 'linked' | 'incompatible' | 'conflict' | 'missing';
 }
 
-function planClaudeLinks(homeDir: string): ClaudeLinkPlan[] {
-  const skills = discoverSharedSkills(homeDir);
+function planClaudeLinks(homeDir: string, read = readSkillDir): ClaudeLinkPlan[] {
+  const skills = read(path.join(homeDir, '.agents', 'skills'));
   if (skills.length === 0) return [];
   const claudeRoot = path.join(homeDir, '.claude', 'skills');
   const sharedRoot = realpathOrNull(path.join(homeDir, '.agents', 'skills'));
   const wholeFolder = realpathOrNull(claudeRoot) === sharedRoot;
-  const claude = wholeFolder ? [] : readSkillDir(claudeRoot);
+  const claude = wholeFolder ? [] : read(claudeRoot);
   // Every entry counts here, including the ones deduped by name above.
   let entries: string[] = [];
   try {
@@ -237,11 +237,17 @@ export function disabledSharedSkillEntries(homeDir: string = os.homedir(), disab
 }
 
 /** A different skill with the same name in a folder the engine also reads. */
-function engineDirClash(homeDir: string, agent: AgentType, skill: SkillEntry, extraDirs: string[] = []): string | undefined {
+function engineDirClash(
+  homeDir: string,
+  agent: AgentType,
+  skill: SkillEntry,
+  extraDirs: string[] = [],
+  read = readSkillDir,
+): string | undefined {
   const dirs = [...(ENGINE_SKILL_DIRS[agent] ?? []).map((d) => ({ label: `~/${d}`, root: path.join(homeDir, d) })),
     ...extraDirs.map((root) => ({ label: root, root }))];
   return dirs.find(({ root }) =>
-    readSkillDir(root).some((e) => (e.name === skill.name || e.dirName === skill.dirName) && e.realPath !== skill.realPath),
+    read(root).some((e) => (e.name === skill.name || e.dirName === skill.dirName) && e.realPath !== skill.realPath),
   )?.label;
 }
 
@@ -282,22 +288,39 @@ const DISABLED_REASON = 'Turned off for all engines.';
 const stillLoadsReason = (agent: AgentType) =>
   `Turned off, but ${agent} still loads it by itself from ${SHARED_SKILLS_ORIGIN}: tillr has no switch for it.`;
 
+/** Reads each skill folder once, for the length of one request. */
+export function skillSnapshot(homeDir: string = os.homedir()) {
+  const dirs = new Map<string, SkillEntry[]>();
+  const read = (root: string): SkillEntry[] => {
+    let entries = dirs.get(root);
+    if (!entries) dirs.set(root, (entries = readSkillDir(root)));
+    return entries;
+  };
+  let plan: ClaudeLinkPlan[] | undefined;
+  return {
+    homeDir,
+    read,
+    skills: () => read(path.join(homeDir, '.agents', 'skills')),
+    claudePlan: () => (plan ??= planClaudeLinks(homeDir, read)),
+  };
+}
+
 /** How one shared skill behaves in new chats of an engine. */
 export function sharedSkillState(
   agent: AgentType,
   skill: SkillEntry,
   disabled: boolean,
-  homeDir: string = os.homedir(),
+  snapshot = skillSnapshot(),
 ): { active: boolean; reason?: string } {
   let linked = false;
   if (agent === 'claude') {
-    const state = planClaudeLinks(homeDir).find((p) => p.skill.name === skill.name)?.state;
+    const state = snapshot.claudePlan().find((p) => p.skill.name === skill.name)?.state;
     if (state === 'conflict') {
       return { active: false, reason: 'claude has a different skill with this name in ~/.claude/skills.' };
     }
     linked = state === 'linked';
   } else {
-    const clash = engineDirClash(homeDir, agent, skill);
+    const clash = engineDirClash(snapshot.homeDir, agent, skill, [], snapshot.read);
     if (clash) return { active: false, reason: `${agent} has a different skill with this name in ${clash}.` };
   }
   if (disabled) {
