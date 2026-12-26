@@ -424,6 +424,110 @@ describe('SideAgentManager', () => {
   });
 });
 
+describe('side agent closure', () => {
+  const app = (
+    t: Awaited<ReturnType<typeof setup>>,
+    harnessLog: Pick<HarnessEventLog, 'read' | 'append'> = t.log,
+    sideAgentManager?: Pick<SideAgentManager, 'start' | 'cancel' | 'diff' | 'discard' | 'knows'>,
+  ) => buildServer({
+    config: { host: '127.0.0.1', port: 0, authToken: 'tok', projectsRoot: t.dir },
+    configPath: path.join(t.dir, 'config.json'),
+    sessionManager: new SessionManager({} as never),
+    ...(sideAgentManager ? { sideAgentManager } : {}),
+    systemMonitor: new SystemMonitor({ statePath: path.join(t.dir, 'energy.json') }),
+    harnessLog,
+  });
+  const get = async (server: ReturnType<typeof buildServer>) => {
+    const res = await server.inject({ url: '/api/conversations/claude/conv-1/events', headers: { authorization: 'Bearer tok' } });
+    return (res.json().events as Array<{ event: StreamEventPayload }>).filter((e) => e.event.type === 'side_finished');
+  };
+  const logged = async (t: Awaited<ReturnType<typeof setup>>) =>
+    (await t.log.read('claude', 'conv-1')).filter((e) => e.event.type === 'side_finished');
+  const running = async () => {
+    const t = await setup();
+    t.startMain().emit({ type: 'session_started', sessionId: t.sessionId, conversationId: 'conv-1' });
+    const { side } = await t.side.start(t.sessionId, 'x');
+    await t.log.flush();
+    return { t, id: side!.id };
+  };
+  /** Drops the session the way pruning does. */
+  const removeSession = (t: Awaited<ReturnType<typeof setup>>) => {
+    const internals = t.sessions as unknown as { sessions: Map<string, unknown>; notifySessionRemoved(id: string): void };
+    internals.sessions.delete(t.sessionId);
+    internals.notifySessionRemoved(t.sessionId);
+  };
+
+  it('closes an orphan once for concurrent history requests', async () => {
+    const { t } = await running();
+    t.sessions.shutdownAll();
+    const server = app(t);
+    const results = await Promise.all([get(server), get(server), get(server)]);
+    expect(results.map((r) => r.length)).toEqual([1, 1, 1]);
+    expect(await logged(t)).toHaveLength(1);
+    await server.close();
+  });
+
+  it('does not append again for a request that read the log before the close', async () => {
+    const { t } = await running();
+    t.sessions.shutdownAll();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let reads = 0;
+    const server = app(t, {
+      append: t.log.append.bind(t.log),
+      read: async (...args) => {
+        const first = ++reads === 1;
+        const events = await t.log.read(...args);
+        if (first) await gate;
+        return events;
+      },
+    });
+    const stale = get(server);
+    await waitFor(() => reads === 1);
+    expect(await get(server)).toHaveLength(1);
+    release();
+    expect(await stale).toHaveLength(1);
+    expect(await logged(t)).toHaveLength(1);
+    await server.close();
+  });
+
+  it('closes an orphan once when the chat is reopened during a history request', async () => {
+    const { t } = await running();
+    t.sessions.shutdownAll();
+    const server = app(t);
+    const restarted = new SessionManager(t.adapters, { projectsRoot: t.dir, harnessLog: t.log });
+    await Promise.all([get(server), restarted.createSession({ agent: 'claude', cwd: t.root, conversationId: 'conv-1' })]);
+    await t.log.flush();
+    expect(await logged(t)).toHaveLength(1);
+    restarted.shutdownAll();
+    await server.close();
+  });
+
+  it('logs a side agent stopped by closing its session as cancelled', async () => {
+    const { t, id } = await running();
+    const server = app(t, t.log, t.side);
+    removeSession(t);
+    // A request racing the close must not report an interruption either.
+    const racing = get(server);
+    await waitFor(() => !t.side.knows(id));
+    const [raced, finished] = await Promise.all([racing, get(server)]);
+    expect(raced).not.toMatchObject([{ event: { side: { error: 'Interrupted by a daemon restart' } } }]);
+    expect(finished).toMatchObject([{ event: { side: { id, status: 'cancelled' } } }]);
+    expect(await logged(t)).toHaveLength(1);
+    await server.close();
+  });
+
+  it('does not recreate a deleted log when closing a session', async () => {
+    const { t, id } = await running();
+    const file = path.join(t.dir, 'events', 'claude', 'conv-1.jsonl');
+    await fs.rm(file);
+    removeSession(t);
+    await waitFor(() => !t.side.knows(id));
+    await t.log.flush();
+    await expect(fs.access(file)).rejects.toThrow();
+  });
+});
+
 describe('side agent context', () => {
   it('keeps the most recent content within the budget', () => {
     const events = ['old '.repeat(100), 'recent'].map((text, i) => ({

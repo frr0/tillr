@@ -159,6 +159,7 @@ export class SideAgentManager {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let announce!: () => void;
     const announced = new Promise<void>((resolve) => { announce = resolve; });
+    const emitFinished = this.options.sessions.sideFinisher(sessionId);
 
     const flush = () => {
       clearTimeout(timer);
@@ -194,19 +195,18 @@ export class SideAgentManager {
         info.output = output;
         info.endedAt = new Date().toISOString();
         if (error) info.error = error;
-        record.completed = true;
-        if (this.records.has(id)) {
-          emit(sessionId, { type: 'side_finished', side: { ...info } });
-          if (!record.silent) {
-            this.options.sessions.addSideReport(sessionId, {
-              id,
-              message: text,
-              status,
-              summary: summary.value || error || '',
-              ...(info.branch ? { branch: info.branch } : {}),
-            });
-          }
+        const written = emitFinished({ ...info });
+        if (!record.silent) {
+          this.options.sessions.addSideReport(sessionId, {
+            id,
+            message: text,
+            status,
+            summary: summary.value || error || '',
+            ...(info.branch ? { branch: info.branch } : {}),
+          });
         }
+        await written;
+        record.completed = true;
         this.evictFinished();
       });
     };
@@ -331,9 +331,14 @@ export class SideAgentManager {
     for (const [id, record] of this.records) {
       if (record.sessionId !== sessionId) continue;
       record.silent = true;
-      if (!record.info) record.aborted = 'removed';
-      else record.finish?.('cancelled', 'Parent session closed');
-      this.records.delete(id);
+      if (!record.info) {
+        record.aborted = 'removed';
+        this.records.delete(id);
+        continue;
+      }
+      record.finish?.('cancelled', 'Parent session closed');
+      // Stay known until the finish event is logged, so history does not take it for an interruption.
+      void record.done?.finally(() => this.records.delete(id));
     }
   }
 

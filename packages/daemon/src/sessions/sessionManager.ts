@@ -44,7 +44,7 @@ import type { HarnessEventLog } from '../harnessLog.js';
 import type { DaemonConfig } from '../config.js';
 import { CheckpointStore, createSessionWorktree, defaultWorktreesRoot, MAX_CHECKPOINT_LABEL_LENGTH } from '../checkpoints.js';
 import { validateImages as validateNativeImages } from '../native/nativeImages.js';
-import { loggedInterruptedSides, orphanedSides, withSideReports, type SideReport } from '../delegation/sideContext.js';
+import { loggedInterruptedSides, orphanedSides, withSideClosureLock, withSideReports, type SideReport } from '../delegation/sideContext.js';
 import type { SideAgentManager } from '../delegation/sideAgentManager.js';
 import { findClaudeResumeMessageId } from '../history/claudeHistory.js';
 import { APPROVAL_CAPABLE_AGENTS, DEFAULT_PERMISSION_POLICY, type PermissionPolicy } from '@tillr/shared';
@@ -643,7 +643,17 @@ export class SessionManager {
     session.browserStatus = JSON.stringify(this.browserStatusOf(session));
     if (interruptedSides.length > 0 || loggedSides.length > 0) {
       session.interruptedSides = [...loggedSides, ...interruptedSides];
-      for (const side of interruptedSides) this.pushEvent(session, { type: 'side_finished', side: { ...side } });
+      if (interruptedSides.length > 0) {
+        const logId = resolvedHeadId ?? req.conversationId!;
+        // A history request may have closed them since `priorEvents` was read.
+        await withSideClosureLock(`${req.agent}:${logId}`, async () => {
+          const events = await this.harnessLog!.read!(req.agent, logId, { hydrateImages: false });
+          const open = new Set(orphanedSides(events, (id) => this.sideAgents?.knows(id) ?? false).map((side) => side.id));
+          for (const side of interruptedSides) {
+            if (open.has(side.id)) this.pushEvent(session, { type: 'side_finished', side: { ...side } });
+          }
+        }).catch((err) => console.warn(`[harness-log] ${sessionId}: could not close side agents:`, (err as Error).message));
+      }
     }
     if (req.chrome !== undefined) this.syncChrome(session, true);
     else if (session.chrome) session.chromePersistedId = session.conversationId;
@@ -1417,6 +1427,30 @@ export class SessionManager {
       outcome: session.queue.includes(item) ? 'queued' : 'sent',
       queue: this.cloneQueue(session),
       ...(reason ? { reason } : {}),
+    };
+  }
+
+  /**
+   * Emits a side agent's finish event. If the session was closed meanwhile it only goes to its log,
+   * and only where the log still holds the start: a deleted log is not recreated.
+   */
+  sideFinisher(sessionId: string): (side: SideAgentInfo) => Promise<void> {
+    const session = this.sessions.get(sessionId);
+    return async (side) => {
+      const event = { type: 'side_finished' as const, side };
+      if (!session) return;
+      if (this.sessions.get(sessionId) === session) {
+        this.pushEvent(session, event);
+        return;
+      }
+      const logId = session.harnessConversationId ?? session.conversationId;
+      if (!logId || !this.harnessLog?.read) return;
+      await withSideClosureLock(`${session.agent}:${logId}`, async () => {
+        const events = await this.harnessLog!.read!(session.agent, logId, { hydrateImages: false });
+        if (orphanedSides(events).some((open) => open.id === side.id)) {
+          await this.harnessLog!.append!(session.agent, logId, sessionId, event);
+        }
+      }).catch((err) => console.warn(`[harness-log] ${sessionId}: could not log a closed side agent:`, (err as Error).message));
     };
   }
 

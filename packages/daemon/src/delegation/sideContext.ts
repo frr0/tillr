@@ -91,3 +91,16 @@ export function loggedInterruptedSides(events: HarnessEvent[]) {
   return events.flatMap(({ event }) =>
     event.type === 'side_finished' && event.side.error === INTERRUPTED_SIDE_ERROR ? [event.side] : []);
 }
+
+const closures = new Map<string, Promise<unknown>>();
+
+/** One writer of missing finish events per log: `task` must re-read the log before appending. */
+export function withSideClosureLock(logKey: string, task: () => Promise<void>): Promise<void> {
+  const run = (closures.get(logKey) ?? Promise.resolve()).then(task);
+  const tail = run.catch(() => undefined);
+  closures.set(logKey, tail);
+  void tail.then(() => {
+    if (closures.get(logKey) === tail) closures.delete(logKey);
+  });
+  return run;
+}
