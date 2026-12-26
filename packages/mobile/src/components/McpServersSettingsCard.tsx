@@ -17,6 +17,7 @@ import {
   type McpLocation,
   type McpScope,
 } from '../mcpServers';
+import { useReveal } from './useReveal';
 
 type Pair = { key: string; value: string };
 
@@ -88,7 +89,9 @@ function draftFromEntry(e: McpEntry): Draft {
   };
 }
 
-function serverFromDraft(d: Draft): ManagedMcpServer {
+/** `enabled` comes from the stored entry, so editing never re-enables a disabled server. */
+function serverFromDraft(d: Draft, enabled: boolean | undefined): ManagedMcpServer {
+  const state = enabled === false ? { enabled: false } : {};
   if (d.type === 'http') {
     const headers = fromPairs(d.headers);
     return {
@@ -96,6 +99,7 @@ function serverFromDraft(d: Draft): ManagedMcpServer {
       url: d.url.trim(),
       ...(headers ? { headers } : {}),
       ...(d.autoAllow ? { autoAllow: true } : {}),
+      ...state,
     };
   }
   const args = d.args.filter((a) => a.trim() !== '');
@@ -106,6 +110,7 @@ function serverFromDraft(d: Draft): ManagedMcpServer {
     ...(args.length > 0 ? { args } : {}),
     ...(env ? { env } : {}),
     ...(d.autoAllow ? { autoAllow: true } : {}),
+    ...state,
   };
 }
 
@@ -194,10 +199,29 @@ interface McpServerFormProps {
   target: McpLocation | null;
   onSaved: (next: ManagedMcpConfig) => void;
   onClose: () => void;
+  /** Changes on every open request, to reveal the form again. */
+  revealSignal?: unknown;
+}
+
+/** Which stored entry is being edited, when the engine is not obvious from the list. */
+function editedEntryNote(cfg: ManagedMcpConfig, { scope, id }: McpLocation): string | null {
+  if (scope !== 'common') {
+    const overrides = entriesForScope(cfg, 'common').some((e) => e.id === id);
+    return overrides
+      ? `Editing the ${AGENT_META[scope].label} override; the common server is not changed.`
+      : `Editing the ${AGENT_META[scope].label} server.`;
+  }
+  const overridden = MANAGED_MCP_ENGINES.filter((a) => entriesForScope(cfg, a).some((e) => e.id === id));
+  const note = 'Editing the common server, used by all engines.';
+  return overridden.length > 0
+    ? `${note} Overridden on ${overridden.map((a) => AGENT_META[a].label).join(', ')}.`
+    : note;
 }
 
 /** Add/edit form for one tillr-managed MCP server; the list itself lives in the unified Extensions list. */
-export function McpServersSettingsCard({ config, cfg, target, onSaved, onClose }: McpServerFormProps) {
+export function McpServersSettingsCard({ config, cfg, target, onSaved, onClose, revealSignal }: McpServerFormProps) {
+  const formRef = useRef<HTMLFormElement>(null);
+  useReveal(formRef, revealSignal);
   const [draft, setDraft] = useState<Draft>(() => {
     const entry = target ? entriesForScope(cfg, target.scope).find((e) => e.id === target.id) : undefined;
     return entry ? draftFromEntry(entry) : emptyDraft();
@@ -242,7 +266,10 @@ export function McpServersSettingsCard({ config, cfg, target, onSaved, onClose }
       setFormError(`A server with ID "${id}" already exists in this scope.`);
       return;
     }
-    void persist(applyUpsert(cfg, draft.original, dest, serverFromDraft(draft)));
+    const stored = draft.original
+      ? entriesForScope(cfg, draft.original.scope).find((e) => e.id === draft.original?.id)?.server
+      : undefined;
+    void persist(applyUpsert(cfg, draft.original, dest, serverFromDraft(draft, stored?.enabled)));
   };
 
   const handleDelete = () => {
@@ -255,6 +282,7 @@ export function McpServersSettingsCard({ config, cfg, target, onSaved, onClose }
 
   return (
     <form
+      ref={formRef}
       aria-label={editing ? 'Edit server' : 'Add server'}
       onSubmit={(e) => {
         e.preventDefault();
@@ -265,6 +293,7 @@ export function McpServersSettingsCard({ config, cfg, target, onSaved, onClose }
       <h2 className="text-sm font-semibold text-[#f4f4f5]">
         {editing ? 'Edit server' : 'Add server'}
       </h2>
+      {draft.original && <p className="text-xs text-zinc-200">{editedEntryNote(cfg, draft.original)}</p>}
       <p className="text-xs text-zinc-400">
         tillr-managed servers are injected per session (replaces Claude Code&apos;s config; merges on other engines). On OpenCode and Codex, managed credentials are passed via the engine process environment and Codex merges keys over ~/.codex/config.toml.
       </p>

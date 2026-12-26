@@ -1,11 +1,13 @@
 //! Settings › Extensions: unified catalog rows and managed-MCP editing (pure logic).
 
 use crate::protocol::{
-    AgentType, ExtensionItem, ExtensionsResponse, ManagedMcpConfig, ManagedMcpServer,
+    AGENT_ORDER, AgentType, ExtensionItem, ExtensionsResponse, ManagedMcpConfig, ManagedMcpServer,
+    SharedExtensionItem, SharedExtensionsResponse,
 };
 use std::collections::{BTreeMap, HashMap};
 
-/// Engines that accept tillr-managed MCP servers (scope choices besides `common`).
+/// Engines that accept tillr-managed MCP servers (scope choices besides `common`), in the
+/// order of the Extensions tabs.
 pub const MCP_ENGINES: [AgentType; 7] = [
     AgentType::Claude,
     AgentType::Agy,
@@ -19,6 +21,8 @@ pub const MCP_ENGINES: [AgentType; 7] = [
 /// UI state of the Settings › Extensions section.
 #[derive(Debug, Clone)]
 pub struct ExtSettings {
+    /// The "All" tab is selected; `agent` is the engine tab otherwise.
+    pub all: bool,
     pub agent: AgentType,
     pub catalog: HashMap<AgentType, ExtensionsResponse>,
     pub loading: bool,
@@ -31,18 +35,46 @@ pub struct ExtSettings {
     pub draft: Option<McpDraft>,
     /// The in-flight save was the open draft's (not a delete).
     pub saving_draft: bool,
+    pub shared: Option<SharedExtensionsResponse>,
+    /// The daemon has no shared extensions API.
+    pub shared_unsupported: bool,
+    pub shared_error: Option<String>,
+    /// Latest shared request; older answers are ignored.
+    pub shared_seq: u64,
+    pub skill: Option<SkillDraft>,
+    pub skill_saving: bool,
 }
 
 impl ExtSettings {
     /// Managed-MCP edits need the server config loaded and no save in flight.
     pub fn can_edit_mcp(&self) -> bool {
-        self.mcp.is_some() && !self.saving
+        self.mcp.is_some() && !self.saving && self.toggling.is_none()
+    }
+
+    /// A shared write is in flight; its answer carries the fresh list.
+    pub fn shared_busy(&self) -> bool {
+        self.toggling.is_some() || self.skill_saving
+    }
+
+    /// Stores a fresh shared list and mirrors its switches into the cached MCP config, so a
+    /// later save does not send a stale `enabled`.
+    pub fn apply_shared(&mut self, resp: SharedExtensionsResponse) {
+        if let Some(cfg) = self.mcp.as_mut() {
+            for it in resp.items.iter().filter(|i| i.kind == "mcp") {
+                if let Some(server) = cfg.common.get_mut(&it.id) {
+                    server.set_enabled((!it.enabled).then_some(false));
+                }
+            }
+        }
+        self.shared = Some(resp);
+        self.shared_unsupported = false;
     }
 }
 
 impl Default for ExtSettings {
     fn default() -> Self {
         Self {
+            all: true,
             agent: AgentType::Claude,
             catalog: HashMap::new(),
             loading: false,
@@ -53,6 +85,12 @@ impl Default for ExtSettings {
             saving: false,
             draft: None,
             saving_draft: false,
+            shared: None,
+            shared_unsupported: false,
+            shared_error: None,
+            shared_seq: 0,
+            skill: None,
+            skill_saving: false,
         }
     }
 }
@@ -85,73 +123,301 @@ impl RowKind {
     }
 }
 
+/// Form of `+ Skill`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SkillDraft {
+    pub name: String,
+    pub description: String,
+    pub instructions: String,
+    pub error: Option<String>,
+}
+
+/// Which switch a row shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Switch {
+    Hidden,
+    /// Shown but not clickable.
+    Locked,
+    /// Per-engine default.
+    Engine,
+    /// Global, for every engine.
+    Shared,
+}
+
+/// Short text with an optional longer explanation on hover.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Label {
+    pub text: String,
+    pub hover: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtRow {
     pub kind: RowKind,
     pub id: String,
     pub name: String,
-    /// Scope or source: `common`, an engine id, `native`, `plugin`, `claude.ai`, ...
+    /// Config scope of a managed server (`common` or an engine id), for edit and remove.
     pub scope: String,
+    /// Availability (shared rows) or origin (engine-only rows).
+    pub label: Option<Label>,
     pub enabled: bool,
-    pub toggleable: bool,
-    /// tillr-managed MCP server: edited/removed instead of toggled.
+    pub switch: Switch,
+    /// tillr-managed MCP server: can be edited and removed.
     pub managed: bool,
-    /// Overridden by tillr-managed MCPs: listed but not used by new chats.
+    /// Not used by new chats of this engine: dimmed.
     pub inactive: bool,
-    /// Command/URL line for managed servers.
+    /// Why the row is not (or still is) used by this engine.
+    pub note: Option<String>,
+    /// Command/URL line for managed servers, or the shared item's summary.
     pub subtitle: Option<String>,
 }
 
-fn item_row(kind: RowKind, it: &ExtensionItem) -> ExtRow {
+/// Rows of an engine tab.
+#[derive(Debug, Default)]
+pub struct Sections {
+    pub shared: Vec<ExtRow>,
+    pub only: Vec<ExtRow>,
+}
+
+pub fn engine_title(agent: AgentType) -> &'static str {
+    match agent {
+        AgentType::Agy => "Agy",
+        AgentType::Claude => "Claude",
+        AgentType::Opencode => "Opencode",
+        AgentType::Codex => "Codex",
+        AgentType::Copilot => "Copilot",
+        AgentType::Kimi => "Kimi",
+        AgentType::Native => "Native",
+    }
+}
+
+/// "all engines", or which engines do not get the item (reasons on hover). A disabled item
+/// is just "off"; only engines that ignore the switch are called out.
+pub fn availability(item: &SharedExtensionItem) -> Label {
+    let mut names = Vec::new();
+    let mut reasons = Vec::new();
+    for a in AGENT_ORDER {
+        let Some(state) = item.engines.get(a.as_str()) else {
+            continue;
+        };
+        // Enabled: engines missing it. Disabled: engines still using it.
+        if state.active != item.enabled {
+            names.push(a.as_str());
+            if let Some(r) = &state.reason {
+                reasons.push(format!("{}: {r}", a.as_str()));
+            }
+        }
+    }
+    let text = match (item.enabled, names.is_empty()) {
+        (true, true) => "all engines".to_string(),
+        (true, false) => format!("not on {}", names.join(", ")),
+        (false, true) => "off".to_string(),
+        (false, false) => format!("off, still on {}", names.join(", ")),
+    };
+    Label {
+        text,
+        hover: (!reasons.is_empty()).then(|| reasons.join("\n")),
+    }
+}
+
+fn shared_kind(kind: &str) -> Option<RowKind> {
+    match kind {
+        "mcp" => Some(RowKind::Mcp),
+        "skill" => Some(RowKind::Skill),
+        _ => None,
+    }
+}
+
+fn shared_row(kind: RowKind, it: &SharedExtensionItem, cfg: Option<&ManagedMcpConfig>) -> ExtRow {
+    let server = cfg
+        .filter(|_| kind == RowKind::Mcp)
+        .and_then(|c| c.common.get(&it.id));
     ExtRow {
         kind,
         id: it.id.clone(),
         name: it.name.clone(),
-        scope: it.source.clone().unwrap_or_else(|| "native".to_string()),
+        scope: SCOPE_COMMON.to_string(),
+        label: Some(availability(it)),
         enabled: it.enabled,
-        toggleable: it.toggleable.unwrap_or(true) && !it.managed && !it.inactive,
+        switch: Switch::Shared,
+        managed: server.is_some(),
+        inactive: false,
+        note: None,
+        subtitle: server.map(server_subtitle).or_else(|| it.summary.clone()),
+    }
+}
+
+/// Rows of the "All" tab: MCP servers first, then skills.
+pub fn build_all_rows(
+    shared: &SharedExtensionsResponse,
+    cfg: Option<&ManagedMcpConfig>,
+) -> Vec<ExtRow> {
+    let mut rows: Vec<ExtRow> = Vec::new();
+    for kind in [RowKind::Mcp, RowKind::Skill] {
+        for it in &shared.items {
+            if shared_kind(&it.kind) == Some(kind)
+                && !rows.iter().any(|r| r.kind == kind && r.id == it.id)
+            {
+                rows.push(shared_row(kind, it, cfg));
+            }
+        }
+    }
+    rows
+}
+
+fn item_row(kind: RowKind, it: &ExtensionItem, agent: AgentType) -> ExtRow {
+    let origin = match it.source.as_deref() {
+        None | Some("native") => format!("{} only", engine_title(agent)),
+        Some(other) => other.to_string(),
+    };
+    // The daemon refuses to toggle these, e.g. a shared skill hidden by a name conflict.
+    let fixed = it.toggleable == Some(false);
+    let switch = if fixed {
+        Switch::Hidden
+    } else if it.shared {
+        Switch::Shared
+    } else if it.inactive {
+        Switch::Hidden
+    } else if it.managed {
+        Switch::Locked
+    } else {
+        Switch::Engine
+    };
+    let note = it
+        .inactive_reason
+        .clone()
+        .or_else(|| it.inactive.then(|| "overridden by tillr MCP".to_string()));
+    ExtRow {
+        kind,
+        id: it.id.clone(),
+        name: it.name.clone(),
+        scope: SCOPE_COMMON.to_string(),
+        label: (!it.shared).then_some(Label {
+            text: origin,
+            hover: None,
+        }),
+        enabled: it.enabled,
+        switch,
         managed: false,
-        inactive: it.inactive,
+        inactive: it.inactive && (!it.shared || fixed),
+        // A switched-off shared item is not "unsupported".
+        note: note.filter(|_| !it.shared || it.enabled || fixed),
         subtitle: None,
     }
 }
 
-/// Single flat list: managed MCPs (from the managed config, scoped to `agent`), then native
-/// MCPs, skills and plugins from the catalog. Managed catalog entries are replaced by the
-/// config entries so they can be edited.
-pub fn build_rows(
+/// Engine tab: shared items first, then the engine's own ones. A native MCP server with the
+/// id of a tillr one is folded into the tillr row. `shared` is `None` on older daemons.
+pub fn build_engine_rows(
     cat: Option<&ExtensionsResponse>,
     cfg: Option<&ManagedMcpConfig>,
+    shared: Option<&SharedExtensionsResponse>,
     agent: AgentType,
-) -> Vec<ExtRow> {
-    let mut rows = Vec::new();
-    if let Some(cfg) = cfg {
-        for (scope, id, server) in managed_entries(cfg, agent) {
-            rows.push(ExtRow {
-                subtitle: Some(server_subtitle(&server)),
-                inactive: false,
-                kind: RowKind::Mcp,
-                name: id.clone(),
-                id,
-                scope,
-                enabled: true,
-                toggleable: false,
-                managed: true,
-            });
+) -> Sections {
+    let mut out = Sections::default();
+    let managed = cfg.map_or_else(Vec::new, |c| managed_entries(c, agent));
+    // A common server stays shared when the engine overrides it; edits act on the override.
+    let overrides_common = |id: &str| cfg.is_some_and(|c| c.common.contains_key(id));
+
+    for it in shared.map_or(&[][..], |s| &s.items) {
+        let Some(kind) = shared_kind(&it.kind) else {
+            continue;
+        };
+        if out.shared.iter().any(|r| r.kind == kind && r.id == it.id) {
+            continue;
+        }
+        let mut row = shared_row(kind, it, cfg);
+        row.note = it
+            .engines
+            .get(agent.as_str())
+            .filter(|e| e.active != it.enabled)
+            .and_then(|e| e.reason.clone());
+        row.inactive = it.enabled && it.engines.get(agent.as_str()).is_some_and(|e| !e.active);
+        if let Some((scope, _, server)) = managed
+            .iter()
+            .find(|(_, id, _)| kind == RowKind::Mcp && *id == it.id)
+        {
+            row.scope = scope.clone();
+            row.subtitle = Some(server_subtitle(server));
+            row.managed = true;
+        }
+        out.shared.push(row);
+    }
+
+    for (scope, id, server) in &managed {
+        let common = scope == SCOPE_COMMON || overrides_common(id);
+        if common
+            && out
+                .shared
+                .iter()
+                .any(|r| r.kind == RowKind::Mcp && r.id == *id)
+        {
+            continue;
+        }
+        let enabled = server.enabled() != Some(false);
+        let row = ExtRow {
+            kind: RowKind::Mcp,
+            id: id.clone(),
+            name: id.clone(),
+            scope: scope.clone(),
+            label: (!common).then(|| Label {
+                text: format!("{} only", engine_title(agent)),
+                hover: None,
+            }),
+            enabled,
+            switch: if common && shared.is_some() {
+                Switch::Shared
+            } else {
+                Switch::Hidden
+            },
+            managed: true,
+            inactive: false,
+            note: (!enabled && shared.is_none()).then(|| "off".to_string()),
+            subtitle: Some(server_subtitle(server)),
+        };
+        if common {
+            out.shared.push(row);
+        } else {
+            out.only.push(row);
         }
     }
-    if let Some(cat) = cat {
-        let skip_managed = cfg.is_some() && MCP_ENGINES.contains(&agent);
-        for it in &cat.mcps {
-            if skip_managed && (it.managed || it.source.as_deref() == Some("tillr")) {
+
+    let Some(cat) = cat else {
+        return out;
+    };
+    let skip_managed = cfg.is_some() && MCP_ENGINES.contains(&agent);
+    let lists = [
+        (RowKind::Mcp, &cat.mcps),
+        (RowKind::Skill, &cat.skills),
+        (RowKind::Plugin, &cat.plugins),
+    ];
+    for (kind, items) in lists {
+        for it in items {
+            let listed = out
+                .shared
+                .iter()
+                .chain(&out.only)
+                .any(|r| r.kind == kind && r.id == it.id && (r.managed || it.shared));
+            let managed_copy = kind == RowKind::Mcp
+                && skip_managed
+                && (it.managed || it.source.as_deref() == Some("tillr"));
+            if listed || managed_copy {
                 continue;
             }
-            rows.push(item_row(RowKind::Mcp, it));
+            let row = item_row(kind, it, agent);
+            // A conflict row (`shared:<name>`) stands in for the shared item on this engine.
+            if let Some(name) = it.id.strip_prefix("shared:").filter(|_| it.shared) {
+                out.shared.retain(|r| r.kind != kind || r.id != name);
+            }
+            // Plugins always stay engine-only.
+            if it.shared && kind != RowKind::Plugin {
+                out.shared.push(row);
+            } else {
+                out.only.push(row);
+            }
         }
-        rows.extend(cat.skills.iter().map(|i| item_row(RowKind::Skill, i)));
-        rows.extend(cat.plugins.iter().map(|i| item_row(RowKind::Plugin, i)));
     }
-    rows
+    out
 }
 
 /// Managed servers visible to `agent`: common ones, plus the agent's own overrides.
@@ -223,6 +489,7 @@ impl McpDraft {
                 args,
                 env,
                 auto_allow,
+                ..
             } => {
                 d.command = command.clone();
                 d.args = args.join("\n");
@@ -233,6 +500,7 @@ impl McpDraft {
                 url,
                 headers,
                 auto_allow,
+                ..
             } => {
                 d.http = true;
                 d.url = url.clone();
@@ -255,6 +523,7 @@ impl McpDraft {
                 url: url.to_string(),
                 headers: pairs,
                 auto_allow: self.auto_allow,
+                enabled: None,
             })
         } else {
             let command = self.command.trim();
@@ -271,6 +540,7 @@ impl McpDraft {
                     .collect(),
                 env: pairs,
                 auto_allow: self.auto_allow,
+                enabled: None,
             })
         }
     }
@@ -330,7 +600,16 @@ fn scope_map<'a>(
 
 /// Returns `cfg` with the draft applied (moving it when its scope or name changed).
 pub fn apply_upsert(cfg: &ManagedMcpConfig, draft: &McpDraft) -> Result<ManagedMcpConfig, String> {
-    let server = draft.to_server()?;
+    let mut server = draft.to_server()?;
+    // Editing keeps the on/off state of the stored server.
+    if let Some((scope, id)) = &draft.original {
+        let stored = if scope == SCOPE_COMMON {
+            cfg.common.get(id)
+        } else {
+            cfg.engines.get(scope).and_then(|m| m.get(id))
+        };
+        server.set_enabled(stored.and_then(ManagedMcpServer::enabled));
+    }
     // Renaming would make the daemon resolve redacted placeholders by the new id.
     let id = match &draft.original {
         Some((_, orig)) => orig.clone(),
@@ -387,6 +666,7 @@ mod tests {
             args: vec![],
             env: BTreeMap::new(),
             auto_allow: false,
+            enabled: None,
         }
     }
 
@@ -418,34 +698,221 @@ mod tests {
         assert!(out["engines"]["claude"]["h"].get("autoAllow").is_none());
     }
 
+    fn cat(agent: AgentType, mcps: Vec<ExtensionItem>) -> ExtensionsResponse {
+        ExtensionsResponse {
+            agent,
+            mcps,
+            plugins: vec![],
+            skills: vec![],
+            replaces_native_mcps: false,
+        }
+    }
+
+    fn shared_item(kind: &str, id: &str, enabled: bool, off: &[&str]) -> SharedExtensionItem {
+        let engines: serde_json::Map<String, serde_json::Value> = AGENT_ORDER
+            .iter()
+            .map(|a| {
+                let active = enabled && !off.contains(&a.as_str());
+                let reason = off.contains(&a.as_str()).then_some("no support");
+                let state = serde_json::json!({ "active": active, "reason": reason });
+                (a.as_str().to_string(), state)
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "kind": kind, "id": id, "name": id, "enabled": enabled, "engines": engines
+        }))
+        .unwrap()
+    }
+
+    fn ids(rows: &[ExtRow]) -> Vec<(RowKind, &str)> {
+        rows.iter().map(|r| (r.kind, r.id.as_str())).collect()
+    }
+
     #[test]
-    fn rows_group_managed_native_skills_plugins() {
-        let cat = ExtensionsResponse {
-            agent: AgentType::Claude,
-            mcps: vec![item("n", "native", false), item("m", "tillr", true)],
-            plugins: vec![item("p", "plugin", false)],
-            skills: vec![item("s", "native", false)],
-        };
+    fn engine_tab_splits_shared_and_engine_only() {
+        let mut shared_skill = item("s", "native", false);
+        shared_skill.shared = true;
+        let mut c = cat(
+            AgentType::Claude,
+            vec![item("n", "native", false), item("m", "tillr", true)],
+        );
+        c.plugins = vec![item("p", "plugin", false)];
+        c.skills = vec![shared_skill, item("own", "native", false)];
         let mut cfg = ManagedMcpConfig::default();
         cfg.common.insert("m".into(), stdio("c"));
         cfg.engines
-            .entry("agy".into())
+            .entry("claude".into())
             .or_default()
-            .insert("other".into(), stdio("c"));
-        let rows = build_rows(Some(&cat), Some(&cfg), AgentType::Claude);
-        let kinds: Vec<_> = rows.iter().map(|r| (r.kind, r.id.as_str())).collect();
+            .insert("mine".into(), stdio("c"));
+        let shared = SharedExtensionsResponse {
+            items: vec![shared_item("mcp", "m", true, &[])],
+            ..Default::default()
+        };
+        let out = build_engine_rows(Some(&c), Some(&cfg), Some(&shared), AgentType::Claude);
         assert_eq!(
-            kinds,
+            ids(&out.shared),
+            vec![(RowKind::Mcp, "m"), (RowKind::Skill, "s")]
+        );
+        assert_eq!(
+            ids(&out.only),
             vec![
-                (RowKind::Mcp, "m"),
+                (RowKind::Mcp, "mine"),
                 (RowKind::Mcp, "n"),
-                (RowKind::Skill, "s"),
+                (RowKind::Skill, "own"),
                 (RowKind::Plugin, "p"),
             ]
         );
-        assert!(rows[0].managed && !rows[0].toggleable);
-        assert_eq!(rows[0].scope, "common");
-        assert!(rows[1].toggleable);
+        assert!(out.shared[0].managed && out.shared[0].switch == Switch::Shared);
+        assert_eq!(out.shared[1].switch, Switch::Shared);
+        assert!(out.only[0].managed && out.only[0].switch == Switch::Hidden);
+        assert_eq!(out.only[1].switch, Switch::Engine);
+        assert_eq!(out.only[1].label.as_ref().unwrap().text, "Claude only");
+        assert_eq!(out.only[3].label.as_ref().unwrap().text, "plugin");
+    }
+
+    #[test]
+    fn name_conflict_row_has_no_switch_and_keeps_the_own_skill() {
+        let mut conflict = item("shared:s", "tillr", false);
+        conflict.name = "s".into();
+        conflict.shared = true;
+        conflict.toggleable = Some(false);
+        conflict.inactive = true;
+        conflict.enabled = false;
+        conflict.inactive_reason = Some("name taken".into());
+        let mut c = cat(AgentType::Claude, vec![]);
+        c.skills = vec![item("s", "native", false), conflict];
+        let response = SharedExtensionsResponse {
+            items: vec![shared_item("skill", "s", true, &["claude"])],
+            ..Default::default()
+        };
+        for shared in [None, Some(&response)] {
+            let out = build_engine_rows(Some(&c), None, shared, AgentType::Claude);
+            assert_eq!(ids(&out.shared), vec![(RowKind::Skill, "shared:s")]);
+            assert_eq!(out.shared[0].switch, Switch::Hidden);
+            assert_eq!(out.shared[0].note.as_deref(), Some("name taken"));
+            assert_eq!(ids(&out.only), vec![(RowKind::Skill, "s")]);
+            assert_eq!(out.only[0].switch, Switch::Engine);
+        }
+    }
+
+    #[test]
+    fn overridden_common_server_is_shared_but_edits_the_override() {
+        let mut cfg = ManagedMcpConfig::default();
+        cfg.common.insert("m".into(), stdio("common"));
+        cfg.engines
+            .entry("claude".into())
+            .or_default()
+            .insert("m".into(), stdio("override"));
+        let mut copy = item("m", "tillr", true);
+        copy.shared = true;
+        let c = cat(AgentType::Claude, vec![copy]);
+        let response = SharedExtensionsResponse {
+            items: vec![shared_item("mcp", "m", true, &[])],
+            ..Default::default()
+        };
+        for shared in [None, Some(&response)] {
+            let out = build_engine_rows(Some(&c), Some(&cfg), shared, AgentType::Claude);
+            assert_eq!(ids(&out.shared), vec![(RowKind::Mcp, "m")]);
+            assert!(out.only.is_empty());
+            let row = &out.shared[0];
+            assert!(row.managed);
+            assert_eq!(row.scope, "claude");
+            assert_eq!(row.subtitle.as_deref(), Some("override"));
+        }
+        let all = build_all_rows(&response, Some(&cfg));
+        assert_eq!(all[0].scope, "common");
+        assert_eq!(all[0].subtitle.as_deref(), Some("common"));
+    }
+
+    #[test]
+    fn native_duplicate_is_folded_into_the_shared_row() {
+        let c = cat(AgentType::Agy, vec![item("m", "native", false)]);
+        let mut cfg = ManagedMcpConfig::default();
+        cfg.common.insert("m".into(), stdio("c"));
+        let shared = SharedExtensionsResponse {
+            items: vec![
+                shared_item("mcp", "m", true, &[]),
+                shared_item("mcp", "m", true, &[]),
+            ],
+            ..Default::default()
+        };
+        let out = build_engine_rows(Some(&c), Some(&cfg), Some(&shared), AgentType::Agy);
+        assert_eq!(ids(&out.shared), vec![(RowKind::Mcp, "m")]);
+        assert!(out.only.is_empty());
+        assert_eq!(build_all_rows(&shared, Some(&cfg)).len(), 1);
+    }
+
+    #[test]
+    fn older_daemon_keeps_engine_rows_without_shared_switch() {
+        let mut cfg = ManagedMcpConfig::default();
+        cfg.common.insert("m".into(), stdio("c"));
+        let out = build_engine_rows(None, Some(&cfg), None, AgentType::Kimi);
+        assert_eq!(out.shared[0].switch, Switch::Hidden);
+        assert!(out.shared[0].managed);
+    }
+
+    #[test]
+    fn availability_labels() {
+        let all = availability(&shared_item("mcp", "a", true, &[]));
+        assert_eq!((all.text.as_str(), all.hover), ("all engines", None));
+        let some = availability(&shared_item("mcp", "a", true, &["kimi", "codex"]));
+        assert_eq!(some.text, "not on codex, kimi");
+        assert_eq!(
+            some.hover.as_deref(),
+            Some("codex: no support\nkimi: no support")
+        );
+        assert_eq!(
+            availability(&shared_item("mcp", "a", false, &[])).text,
+            "off"
+        );
+        let mut stuck = shared_item("skill", "a", false, &[]);
+        stuck.engines.get_mut("agy").unwrap().active = true;
+        assert_eq!(availability(&stuck).text, "off, still on agy");
+    }
+
+    #[test]
+    fn engine_reason_shown_only_while_enabled() {
+        let shared = SharedExtensionsResponse {
+            items: vec![
+                shared_item("mcp", "on", true, &["codex"]),
+                shared_item("mcp", "off", false, &["codex"]),
+            ],
+            ..Default::default()
+        };
+        let out = build_engine_rows(None, None, Some(&shared), AgentType::Codex);
+        assert!(out.shared[0].inactive);
+        assert_eq!(out.shared[0].note.as_deref(), Some("no support"));
+        assert!(!out.shared[1].inactive && out.shared[1].note.is_none());
+    }
+
+    #[test]
+    fn enabled_round_trips_and_survives_edits() {
+        let json = r#"{"common":{"a":{"type":"stdio","command":"c","enabled":false},
+            "b":{"type":"http","url":"http://u"}},"engines":{}}"#;
+        let cfg: ManagedMcpConfig = serde_json::from_str(json).unwrap();
+        let out = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(out["common"]["a"]["enabled"], false);
+        assert!(out["common"]["b"].get("enabled").is_none());
+        let mut d = McpDraft::from_server("common", "a", &cfg.common["a"]);
+        d.command = "other".into();
+        let next = apply_upsert(&cfg, &d).unwrap();
+        assert_eq!(next.common["a"].enabled(), Some(false));
+        d.scope = "claude".into();
+        let moved = apply_upsert(&cfg, &d).unwrap();
+        assert_eq!(moved.engines["claude"]["a"].enabled(), Some(false));
+    }
+
+    #[test]
+    fn shared_answer_updates_cached_switches() {
+        let mut ext = ExtSettings::default();
+        let mut cfg = ManagedMcpConfig::default();
+        cfg.common.insert("m".into(), stdio("c"));
+        ext.mcp = Some(cfg);
+        ext.apply_shared(SharedExtensionsResponse {
+            items: vec![shared_item("mcp", "m", false, &[])],
+            ..Default::default()
+        });
+        assert_eq!(ext.mcp.as_ref().unwrap().common["m"].enabled(), Some(false));
     }
 
     #[test]
@@ -491,32 +958,28 @@ mod tests {
         cfg.common.insert("m".into(), stdio("c"));
         assert_eq!(managed_entries(&cfg, AgentType::Native).len(), 1);
         assert_eq!(managed_entries(&cfg, AgentType::Kimi).len(), 1);
-        let cat = ExtensionsResponse {
-            agent: AgentType::Native,
-            mcps: vec![item("m", "tillr", true)],
-            plugins: vec![],
-            skills: vec![],
-        };
-        let rows = build_rows(Some(&cat), Some(&cfg), AgentType::Native);
-        assert_eq!(rows.len(), 1);
-        assert!(rows[0].managed);
+        let c = cat(AgentType::Native, vec![item("m", "tillr", true)]);
+        let out = build_engine_rows(Some(&c), Some(&cfg), None, AgentType::Native);
+        assert_eq!((out.shared.len(), out.only.len()), (1, 0));
+        assert!(out.shared[0].managed);
     }
 
     #[test]
-    fn inactive_rows_are_not_toggleable_and_subtitles_precomputed() {
+    fn inactive_rows_show_the_reason_and_have_no_switch() {
         let mut inactive = item("n", "native", false);
         inactive.inactive = true;
-        let cat = ExtensionsResponse {
-            agent: AgentType::Claude,
-            mcps: vec![inactive],
-            plugins: vec![],
-            skills: vec![],
-        };
-        let mut cfg = ManagedMcpConfig::default();
-        cfg.common.insert("m".into(), stdio("cmd"));
-        let rows = build_rows(Some(&cat), Some(&cfg), AgentType::Claude);
-        assert_eq!(rows[0].subtitle.as_deref(), Some("cmd"));
-        assert!(rows[1].inactive && !rows[1].toggleable);
+        let mut reasoned = item("r", "native", false);
+        reasoned.inactive = true;
+        reasoned.inactive_reason = Some("why".into());
+        let c = cat(AgentType::Claude, vec![inactive, reasoned]);
+        let out = build_engine_rows(Some(&c), None, None, AgentType::Claude);
+        assert_eq!(out.only[0].note.as_deref(), Some("overridden by tillr MCP"));
+        assert_eq!(out.only[1].note.as_deref(), Some("why"));
+        assert!(
+            out.only
+                .iter()
+                .all(|r| r.inactive && r.switch == Switch::Hidden)
+        );
     }
 
     #[test]
@@ -547,6 +1010,7 @@ mod tests {
             args: vec!["--msg".into(), "hello world".into(), " lead".into()],
             env: BTreeMap::new(),
             auto_allow: false,
+            enabled: None,
         };
         let d = McpDraft::from_server("common", "x", &s);
         assert_eq!(d.to_server().unwrap(), s);
@@ -564,6 +1028,7 @@ mod tests {
                 args: vec![],
                 env,
                 auto_allow: false,
+                enabled: None,
             },
         );
         let mut d = McpDraft::from_server("common", "a", &cfg.common["a"].clone());

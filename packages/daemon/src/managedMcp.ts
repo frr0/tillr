@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   MANAGED_MCP_ENGINES,
   MANAGED_MCP_REDACTED,
@@ -69,7 +71,7 @@ function isDeniedCodexEnv(name: string): boolean {
 }
 
 /** Valid TOML 1.0 basic string (JSON.stringify leaves DEL U+007F unescaped). */
-function tomlString(value: string): string {
+export function tomlString(value: string): string {
   return JSON.stringify(value).replace(/\x7f/g, '\\u007f');
 }
 
@@ -204,16 +206,73 @@ export function toCodexMcpConfig(servers: ManagedMcpServers): {
   return { args, env, excludeEnv: Object.keys(env) };
 }
 
-/** Effective set for an engine, optionally filtered by the per-chat `enabledMcps` selection. */
+/** Every server configured for an engine, disabled ones included. Never inject these directly. */
+export function configuredManagedMcp(config: ManagedMcpConfig | undefined, agent: AgentType): ManagedMcpServers {
+  return { ...(config?.common ?? {}), ...(config?.engines?.[agent] ?? {}) };
+}
+
+/** Enabled set for an engine, optionally filtered by the per-chat `enabledMcps` selection. */
 export function resolveManagedMcp(
   config: ManagedMcpConfig | undefined,
   agent: AgentType,
   enabledMcps?: string[],
 ): ManagedMcpServers {
-  const merged: ManagedMcpServers = { ...(config?.common ?? {}), ...(config?.engines?.[agent] ?? {}) };
-  if (!enabledMcps) return merged;
-  const allowed = new Set(enabledMcps);
-  return Object.fromEntries(Object.entries(merged).filter(([id]) => allowed.has(id)));
+  const allowed = enabledMcps ? new Set(enabledMcps) : undefined;
+  return Object.fromEntries(
+    Object.entries(configuredManagedMcp(config, agent)).filter(
+      ([id, server]) => server.enabled !== false && (!allowed || allowed.has(id)),
+    ),
+  );
+}
+
+export function disabledManagedMcpIds(config: ManagedMcpConfig | undefined, agent: AgentType): string[] {
+  return Object.entries(configuredManagedMcp(config, agent))
+    .filter(([, server]) => server.enabled === false)
+    .map(([id]) => id);
+}
+
+/** Sets the global state of a common server, on its engine overrides too. */
+export function setManagedMcpEnabled(config: ManagedMcpConfig, id: string, enabled: boolean): ManagedMcpConfig {
+  const apply = (servers: ManagedMcpServers): ManagedMcpServers => {
+    const server = servers[id];
+    if (!server) return servers;
+    const { enabled: _previous, ...rest } = server;
+    return { ...servers, [id]: enabled ? rest : { ...rest, enabled: false } };
+  };
+  return {
+    ...(config.common ? { common: apply(config.common) } : {}),
+    ...(config.engines
+      ? { engines: Object.fromEntries(Object.entries(config.engines).map(([agent, s]) => [agent, apply(s ?? {})])) }
+      : {}),
+  };
+}
+
+/**
+ * Server ids in codex's own config (user and project). `enabled=false` can only be passed for these:
+ * codex rejects an entry that has no transport.
+ */
+export function codexNativeMcpIds(codexHome: string, cwd?: string): Set<string> {
+  const ids = new Set<string>();
+  const files = [path.join(codexHome, 'config.toml'), ...(cwd ? [path.join(cwd, '.codex', 'config.toml')] : [])];
+  for (const file of files) {
+    let text: string;
+    try {
+      text = fs.readFileSync(file, 'utf8');
+    } catch {
+      continue;
+    }
+    let inServers = false;
+    for (const line of text.split(/\r?\n/)) {
+      const table = /^\s*\[+([^\]]*)\]/.exec(line);
+      if (table) inServers = table[1]!.trim() === 'mcp_servers';
+      const m =
+        /^\s*\[\s*mcp_servers\s*\.\s*["']?([A-Za-z0-9_-]+)["']?\s*[.\]]/.exec(line) ??
+        /^\s*mcp_servers\s*\.\s*["']?([A-Za-z0-9_-]+)["']?\s*[.=]/.exec(line) ??
+        (inServers && !table ? /^\s*["']?([A-Za-z0-9_-]+)["']?\s*[.=]/.exec(line) : null);
+      if (m) ids.add(m[1]!);
+    }
+  }
+  return ids;
 }
 
 /** Allow rules for servers flagged `autoAllow`. */
@@ -297,9 +356,15 @@ function validateServers(value: unknown, label: string, previous: ManagedMcpServ
     if (entry.autoAllow !== undefined && typeof entry.autoAllow !== 'boolean') {
       return { ok: false, error: `${label}.${id}.autoAllow must be a boolean` };
     }
+    if (entry.enabled !== undefined && typeof entry.enabled !== 'boolean') {
+      return { ok: false, error: `${label}.${id}.enabled must be a boolean` };
+    }
     const autoAllow = entry.autoAllow === true ? { autoAllow: true } : {};
     // Same scope first, then other scopes, so moving a server keeps its stored secrets.
     const prev = previous.map((scope) => scope[id]).find((entry) => entry !== undefined);
+    // Older clients drop the field: keep the stored state then.
+    const off = entry.enabled === undefined ? prev?.enabled === false : entry.enabled === false;
+    const disabled = off ? { enabled: false } : {};
     // Redacted placeholders keep the stored secret for that key.
     const restore = (record: Record<string, string> | undefined, stored?: Record<string, string>) => {
       if (!record) return { value: undefined };
@@ -325,7 +390,7 @@ function validateServers(value: unknown, label: string, previous: ManagedMcpServ
       let finalUrl = entry.url;
       if (prev?.type === 'http' && maskUrl(prev.url) === entry.url) finalUrl = prev.url;
       else if (urlHasPlaceholder(entry.url)) return { ok: false, error: `${label}.${id}.url has a masked value with no stored match` };
-      out[id] = { type: 'http', url: finalUrl, ...(resolved.value ? { headers: resolved.value } : {}), ...autoAllow };
+      out[id] = { type: 'http', url: finalUrl, ...(resolved.value ? { headers: resolved.value } : {}), ...autoAllow, ...disabled };
     } else if (entry.type === 'stdio') {
       if (typeof entry.command !== 'string' || !entry.command.trim() || BAD_TEXT_RE.test(entry.command)) {
         return { ok: false, error: `${label}.${id}.command is required` };
@@ -344,6 +409,7 @@ function validateServers(value: unknown, label: string, previous: ManagedMcpServ
         ...(entry.args ? { args: entry.args as string[] } : {}),
         ...(resolved.value ? { env: resolved.value } : {}),
         ...autoAllow,
+        ...disabled,
       };
     } else {
       return { ok: false, error: `${label}.${id}.type must be "stdio" or "http"` };

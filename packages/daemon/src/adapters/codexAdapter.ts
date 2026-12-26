@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ImageAttachment, StreamEventPayload } from '@tillr/shared';
 import { tillrEnv } from '../legacy.js';
-import { toCodexMcpConfig, tomlStringArray } from '../managedMcp.js';
+import { codexNativeMcpIds, toCodexMcpConfig, tomlString, tomlStringArray } from '../managedMcp.js';
+import { disabledSharedSkillEntries } from '../sharedSkills.js';
 import { NdjsonLineSplitter } from './ndjsonLineSplitter.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';
 import { spawnCommand } from '../platform/spawnCommand.js';
@@ -80,7 +81,31 @@ function formatErrorMessage(raw: string, code: number | null): string {
 export class CodexAdapter implements AgentAdapter {
   readonly agent = 'codex' as const;
 
-  constructor(private readonly getEnv: EnvProvider = defaultEnv) {}
+  constructor(
+    private readonly getEnv: EnvProvider = defaultEnv,
+    private readonly homeDir?: string,
+  ) {}
+
+  /** Per-run switches for disabled shared items the user's codex config would still load. */
+  private disabledArgs(opts: SpawnOptions): string[] {
+    const args: string[] = [];
+    if (opts.disabledMcps?.length) {
+      const env = this.getEnv();
+      const codexHome = env.CODEX_HOME || path.join(env.HOME || os.homedir(), '.codex');
+      const native = codexNativeMcpIds(codexHome, opts.cwd);
+      for (const id of opts.disabledMcps) {
+        if (native.has(id)) args.push('-c', `mcp_servers.${id}.enabled=false`);
+      }
+    }
+    if (opts.disabledSkills?.length) {
+      // By path, so an own codex skill with the same name stays on.
+      const entries = disabledSharedSkillEntries(this.homeDir, opts.disabledSkills).map(
+        (s) => `{path=${tomlString(path.join(s.path, 'SKILL.md'))},enabled=false}`,
+      );
+      if (entries.length > 0) args.push('-c', `skills.config=[${entries.join(',')}]`);
+    }
+    return args;
+  }
 
   /** Arguments of one turn, with image flags before `--` and without the trailing `-` stdin marker. */
   buildArgs(opts: SpawnOptions, imagePaths: string[] = []): string[] {
@@ -122,7 +147,7 @@ export class CodexAdapter implements AgentAdapter {
         ]
       : [];
     const skillArgs = opts.disableSkills || opts.safeMode ? ['-c', 'skills.include_instructions=false'] : [];
-    const mcpConfigArgs = [...skillArgs, ...managedConfigArgs, ...tillrConfigArgs];
+    const mcpConfigArgs = [...skillArgs, ...this.disabledArgs(opts), ...managedConfigArgs, ...tillrConfigArgs];
     if (opts.conversationId) {
       const args = ['exec', 'resume', '--json', '--skip-git-repo-check'];
       if (opts.model) args.push('-m', opts.model);

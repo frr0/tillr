@@ -76,6 +76,59 @@ export interface ExtensionItem {
   inactiveReason?: string;
   /** False when the item cannot be toggled from tillr (e.g. managed MCPs: edit or delete instead). */
   toggleable?: boolean;
+  /**
+   * Shared with the other engines (a common tillr MCP server or a skill from the shared folder); toggled
+   * for every engine through `POST /api/extensions/shared/toggle`. Absent means engine-only.
+   */
+  shared?: boolean;
+}
+
+/** State of a shared item on one engine. */
+export interface SharedExtensionEngineState {
+  /** Used by new chats of this engine. */
+  active: boolean;
+  /** Why it is not active, or why turning it off has no effect on this engine. */
+  reason?: string;
+}
+
+/** An item available to every engine. */
+export interface SharedExtensionItem {
+  kind: 'mcp' | 'skill';
+  id: string;
+  name: string;
+  summary?: string;
+  /** Global switch, for every engine. */
+  enabled: boolean;
+  origin?: string;
+  engines: Record<AgentType, SharedExtensionEngineState>;
+}
+
+/** The tillr Chrome extension, as seen by the daemon. */
+export interface BrowserExtensionStatus {
+  /** At least one Chrome side panel chat is connected right now. */
+  connected: boolean;
+}
+
+/** `GET /api/extensions/shared` */
+export interface SharedExtensionsResponse {
+  items: SharedExtensionItem[];
+  browser: BrowserExtensionStatus;
+}
+
+/** `POST /api/extensions/shared/toggle`; answers with the updated `SharedExtensionsResponse`. */
+export interface ToggleSharedExtensionRequest {
+  kind: 'mcp' | 'skill';
+  id: string;
+  enabled: boolean;
+}
+
+/** `POST /api/skills`: creates a skill in the shared folder; answers with `SharedExtensionsResponse`. */
+export interface CreateSharedSkillRequest {
+  /** Folder and skill name: lowercase letters, digits and single hyphens, at most 64 characters. */
+  name: string;
+  description: string;
+  /** Markdown body of SKILL.md. */
+  instructions: string;
 }
 
 export type ExtensionSource = 'tillr' | 'native' | 'plugin' | 'claude.ai';
@@ -94,7 +147,11 @@ export interface ExtensionsResponse {
  * Settings-level catalog for one engine (`GET /api/extensions/catalog?agent=`): tillr-managed and
  * native MCPs together, plugins and skills, each with its source. Toggles set the default for new chats.
  */
-export type ExtensionsCatalog = Required<Pick<ExtensionsResponse, 'skills'>> & ExtensionsResponse;
+export type ExtensionsCatalog = Required<Pick<ExtensionsResponse, 'skills'>> &
+  ExtensionsResponse & {
+    /** tillr MCP servers replace all of this engine's own ones, including the claude.ai connectors. */
+    replacesNativeMcps?: boolean;
+  };
 
 export interface ToggleExtensionRequest {
   agent: AgentType;
@@ -726,6 +783,8 @@ export interface ManagedMcpStdio {
   env?: Record<string, string>;
   /** Allow every tool of this server (`mcp__<id>__*`) without prompting. */
   autoAllow?: boolean;
+  /** Only `false` is stored. A PUT without this field keeps the stored state, so older clients don't reset it. */
+  enabled?: boolean;
 }
 
 export interface ManagedMcpHttp {
@@ -733,6 +792,8 @@ export interface ManagedMcpHttp {
   url: string;
   headers?: Record<string, string>;
   autoAllow?: boolean;
+  /** See `ManagedMcpStdio.enabled`. */
+  enabled?: boolean;
 }
 
 export type ManagedMcpServer = ManagedMcpStdio | ManagedMcpHttp;

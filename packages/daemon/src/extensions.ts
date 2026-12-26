@@ -229,6 +229,7 @@ export function buildClaudeSessionSettings(
   enabledMcps?: string[],
   homeDir: string = os.homedir(),
   tillrHookUrl?: string,
+  skillsOff: string[] = [],
 ): string {
   const settings = readJsonSync(claudeSettingsPath(homeDir));
   const connectors = enabledMcps
@@ -244,6 +245,8 @@ export function buildClaudeSessionSettings(
       .filter((mcp) => !enabledMcps.includes(mcp.id))
       .map((mcp) => ({ serverName: mcp.id }));
   }
+  // Merged over the user's own skillOverrides for this session only.
+  if (skillsOff.length > 0) out.skillOverrides = Object.fromEntries(skillsOff.map((name) => [name, 'off']));
   if (tillrHookUrl) Object.assign(out, claudeHookSettings(tillrHookUrl));
   return JSON.stringify(out);
 }
@@ -537,10 +540,13 @@ export function parseGeminiSkillsList(stdout: string, homeDir: string = os.homed
   const items: ExtensionItem[] = [];
   let current: ExtensionItem | null = null;
   for (const line of stdout.split(/\r?\n/)) {
-    const head = /^(\S+) \[(Enabled|Disabled)\]\s*$/.exec(line);
+    const head = /^(\S+) \[(Enabled|Disabled)\](.*)$/.exec(line);
     if (head) {
-      current = { id: head[1], name: head[1], enabled: head[2] === 'Enabled', source: 'native' };
-      items.push(current);
+      // Built-ins are not listed, but their lines must not leak into the previous skill.
+      current = head[3].includes('[Built-in]')
+        ? null
+        : { id: head[1], name: head[1], enabled: head[2] === 'Enabled', source: 'native' };
+      if (current) items.push(current);
       continue;
     }
     if (!current) continue;
@@ -570,6 +576,8 @@ export type GeminiRunner = (
 const defaultGeminiRunner: GeminiRunner = (args, options) => execFileAsync('gemini', args, options);
 
 export interface ExtensionsOptions {
+  /** Shared skills turned off for every engine. */
+  disabledSkills?: readonly string[];
   /** List skills even where that spawns a CLI (agy). Claude skills are a cheap fs read and always listed. */
   includeSkills?: boolean;
   runGemini?: GeminiRunner;
@@ -645,10 +653,10 @@ export async function listExtensions(
   options: ExtensionsOptions = {},
 ): Promise<ExtensionsResponse> {
   if (agent === 'opencode') {
-    return { agent, mcps: listOpencodeMcpsSync(homeDir), plugins: [], skills: mergeSharedSkills(agent, [], homeDir) };
+    return { agent, mcps: listOpencodeMcpsSync(homeDir), plugins: [], skills: mergeSharedSkills(agent, [], homeDir, undefined, options.disabledSkills) };
   }
   if (agent === 'codex' || agent === 'copilot' || agent === 'kimi' || agent === 'native') {
-    return { agent, mcps: [], plugins: [], skills: mergeSharedSkills(agent, [], homeDir) };
+    return { agent, mcps: [], plugins: [], skills: mergeSharedSkills(agent, [], homeDir, undefined, options.disabledSkills) };
   }
   if (agent === 'agy') {
     const [mcps, plugins, skills] = await Promise.all([
@@ -656,15 +664,15 @@ export async function listExtensions(
       listAgyPlugins(env),
       options.includeSkills ? listAgySkills(homeDir, env, options.runGemini) : Promise.resolve(undefined),
     ]);
-    return { agent, mcps, plugins, ...(skills ? { skills: mergeSharedSkills(agent, skills, homeDir) } : {}) };
+    return { agent, mcps, plugins, ...(skills ? { skills: mergeSharedSkills(agent, skills, homeDir, undefined, options.disabledSkills) } : {}) };
   }
   const [mcps, plugins] = await Promise.all([
     Promise.resolve(listClaudeMcpsSync(homeDir)),
     listClaudePlugins(env),
   ]);
   // The catalog (the only caller asking for skills) also creates the missing links.
-  const failures = options.includeSkills ? linkClaudeSkills(homeDir) : undefined;
-  return { agent, mcps, plugins, skills: mergeSharedSkills(agent, listClaudeSkillsSync(homeDir), homeDir, failures) };
+  const failures = options.includeSkills ? linkClaudeSkills(homeDir, process.platform, options.disabledSkills) : undefined;
+  return { agent, mcps, plugins, skills: mergeSharedSkills(agent, listClaudeSkillsSync(homeDir), homeDir, failures, options.disabledSkills) };
 }
 
 export async function toggleExtension(
@@ -679,7 +687,7 @@ export async function toggleExtension(
   if (req.agent === 'opencode') {
     if (req.kind !== 'mcp') throw new Error(`${req.kind === 'skill' ? 'Skills' : 'Plugins'} are not supported for opencode`);
     await toggleOpencodeMcp(req.id, req.enabled, homeDir);
-    return listExtensions('opencode', homeDir, env);
+    return listExtensions('opencode', homeDir, env, { disabledSkills: options.disabledSkills });
   }
   if (req.agent === 'codex' || req.agent === 'copilot' || req.agent === 'kimi' || req.agent === 'native') {
     throw new Error(
@@ -708,7 +716,7 @@ export async function toggleExtension(
       timeout: 20_000,
       env: env ?? { ...process.env, FORCE_COLOR: '0' },
     });
-    return listExtensions(req.agent, homeDir, env);
+    return listExtensions(req.agent, homeDir, env, { disabledSkills: options.disabledSkills });
   }
 
   // kind === 'mcp'
@@ -730,7 +738,7 @@ export async function toggleExtension(
     }
     servers[req.id] = updated;
     await writeJsonAtomic(filePath, { ...cfg, mcpServers: servers });
-    return listExtensions('agy', homeDir);
+    return listExtensions('agy', homeDir, env, { disabledSkills: options.disabledSkills });
   }
 
   // claude global MCP toggle via deniedMcpServers in ~/.claude/settings.json
@@ -739,7 +747,7 @@ export async function toggleExtension(
   if (req.id === CLAUDE_AI_CONNECTORS_ID) {
     const env = { ...settingsEnv(settings), [CONNECTORS_ENV]: String(req.enabled) };
     await writeJsonAtomic(filePath, { ...settings, env });
-    return listExtensions('claude', homeDir);
+    return listExtensions('claude', homeDir, env, { disabledSkills: options.disabledSkills });
   }
   const current = Array.isArray(settings.deniedMcpServers)
     ? (settings.deniedMcpServers as Array<{ serverName?: string }>)
@@ -749,7 +757,7 @@ export async function toggleExtension(
     filtered.push({ serverName: req.id });
   }
   await writeJsonAtomic(filePath, { ...settings, deniedMcpServers: filtered });
-  return listExtensions('claude', homeDir);
+  return listExtensions('claude', homeDir, env, { disabledSkills: options.disabledSkills });
 }
 
 /**

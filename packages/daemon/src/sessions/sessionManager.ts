@@ -24,7 +24,14 @@ import type {
 import type { AgentAdapter, AgentProcess } from '../adapters/types.js';
 import type { ChromeChatStore } from '../chromeChats.js';
 import type { TillrChatRegistry } from '../tillrChats.js';
-import { autoAllowRules, MANAGED_MCP_ENGINES, resolveManagedMcp, type ManagedMcpServers } from '../managedMcp.js';
+import {
+  autoAllowRules,
+  configuredManagedMcp,
+  disabledManagedMcpIds,
+  MANAGED_MCP_ENGINES,
+  resolveManagedMcp,
+  type ManagedMcpServers,
+} from '../managedMcp.js';
 import type { TillrMcpHost } from '../tillrMcp/host.js';
 import { validateProjectCwd } from '../projects.js';
 import type { TurnStore } from '../turnStore.js';
@@ -147,6 +154,8 @@ export interface SessionManagerOptions {
   permissions?: DaemonConfig['permissions'];
   /** Optional: live tillr-managed MCP server config (replace mode). */
   managedMcp?: () => DaemonConfig['mcpServers'];
+  /** Optional: live list of shared skills turned off for every engine. */
+  disabledSharedSkills?: () => DaemonConfig['disabledSharedSkills'];
 }
 
 export class SessionNotFoundError extends Error {
@@ -232,6 +241,7 @@ export class SessionManager {
   private readonly claudeProjectsDir?: string;
   private readonly managedMcpConfig?: () => DaemonConfig['mcpServers'];
   private readonly warnedManagedMcp = new Set<string>();
+  private readonly disabledSharedSkills?: () => DaemonConfig['disabledSharedSkills'];
   private readonly tillrMcp?: Pick<TillrMcpHost, 'registerSession' | 'unregisterSession' | 'cancelPending' | 'hookUrl' | 'agyHookUrl'>;
   private readonly permissions: DaemonConfig['permissions'];
   /** Events seen before the conversation id is known, per session, logged once it is. */
@@ -264,6 +274,7 @@ export class SessionManager {
     this.claudeProjectsDir = options.claudeProjectsDir;
     this.tillrMcp = options.tillrMcp;
     this.managedMcpConfig = options.managedMcp;
+    this.disabledSharedSkills = options.disabledSharedSkills;
     this.permissions = options.permissions ?? DEFAULT_PERMISSION_POLICY;
     this.storeReady = this.loadTurnStore();
     this.tillrChats = options.tillrChats;
@@ -673,6 +684,8 @@ export class SessionManager {
     const adapter = this.adapters[session.agent];
     const { permissionPolicy, permissionMode } = this.effectivePermissions(session);
     const managedMcp = this.managedMcpFor(session);
+    const disabledMcps = disabledManagedMcpIds(this.managedMcpConfig?.(), session.agent);
+    const disabledSkills = this.disabledSharedSkills?.() ?? [];
     const proc = adapter.spawn({
       cwd: session.cwd,
       conversationId: session.resumeConversationId ?? session.conversationId,
@@ -690,6 +703,8 @@ export class SessionManager {
       safeMode: session.safeMode,
       enabledMcps: session.enabledMcps,
       ...(managedMcp ? { managedMcp } : {}),
+      ...(disabledMcps.length > 0 ? { disabledMcps } : {}),
+      ...(disabledSkills.length > 0 ? { disabledSkills } : {}),
       billingMode: session.billingMode,
       tillrMcp:
         ['claude', 'codex', 'opencode', 'agy', 'copilot', 'kimi', 'native'].includes(session.agent) && this.tillrMcp
@@ -981,10 +996,12 @@ export class SessionManager {
   /**
    * tillr-managed MCP servers for this session, filtered by the per-chat selection. Undefined when
    * none are configured for the engine (legacy behavior) or the engine has no injection path.
+   * Empty when all are disabled: like an empty selection, never a fallback to native servers.
    */
   private managedMcpFor(session: Pick<ManagedSession, 'agent'> & { enabledMcps?: string[] }): ManagedMcpServers | undefined {
     const config = this.managedMcpConfig?.();
-    if (Object.keys(resolveManagedMcp(config, session.agent)).length === 0) return undefined;
+    const configured = configuredManagedMcp(config, session.agent);
+    if (Object.keys(configured).length === 0) return undefined;
     if (!MANAGED_MCP_ENGINES.includes(session.agent)) {
       if (!this.warnedManagedMcp.has(session.agent)) {
         this.warnedManagedMcp.add(session.agent);
@@ -995,7 +1012,7 @@ export class SessionManager {
     const all = resolveManagedMcp(config, session.agent);
     const selection = session.enabledMcps;
     // A non-empty selection naming no managed server (legacy chats) is treated as no filter; [] means none.
-    if (selection?.length && !selection.some((id) => id in all)) return all;
+    if (selection?.length && !selection.some((id) => id in configured)) return all;
     return resolveManagedMcp(config, session.agent, selection);
   }
 

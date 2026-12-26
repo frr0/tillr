@@ -133,7 +133,7 @@ export class NativeAdapter implements AgentAdapter {
         : undefined;
     const skills =
       host && sessionId && !opts.disableSkills && !opts.safeMode
-        ? skillToolExecutor(host, sessionId, this.homeDir)
+        ? skillToolExecutor(host, sessionId, this.homeDir, opts.disabledSkills)
         : undefined;
     return new NativeAgentProcess({
       conversationId,

@@ -309,6 +309,21 @@ describe('skills', () => {
     ]);
   });
 
+  it('skips built-in skills as whole blocks', () => {
+    const out = [
+      'mine [Enabled]',
+      '  Description: Mine',
+      '  Location:    /somewhere/mine/SKILL.md',
+      '',
+      'skill-creator [Enabled] [Built-in]',
+      '  Description: Built in',
+      '  Location:    /usr/lib/builtin/skill-creator/SKILL.md',
+    ].join('\n');
+    expect(parseGeminiSkillsList(out)).toEqual([
+      { id: 'mine', name: 'mine', enabled: true, source: 'native', summary: 'Mine', origin: '/somewhere/mine' },
+    ]);
+  });
+
   it('lists and toggles agy skills through an injected gemini runner', async () => {
     const home = makeTempHome();
     const calls: string[][] = [];

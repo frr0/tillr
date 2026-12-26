@@ -1,4 +1,12 @@
-import { MANAGED_MCP_ENGINES, maskUrl, redactManagedMcp, resolveManagedMcp, validateManagedMcp } from './managedMcp.js';
+import {
+  configuredManagedMcp,
+  MANAGED_MCP_ENGINES,
+  redactManagedMcp,
+  setManagedMcpEnabled,
+  validateManagedMcp,
+} from './managedMcp.js';
+import { listSharedExtensionItems, managedSummary, stillLoadsMcpReason, stillLoadsNativeMcp } from './sharedExtensions.js';
+import { createSharedSkill, SHARED_SKILLS_ORIGIN, SharedSkillError } from './sharedSkills.js';
 import { DAEMON_VERSION } from './version.js';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
@@ -38,6 +46,8 @@ import type {
   SendMessageRequest,
   SetProviderKeyRequest,
   ToggleExtensionRequest,
+  ToggleSharedExtensionRequest,
+  SharedExtensionsResponse,
   UpdateEnergySettingsRequest,
   UpdateNativeConfigRequest,
   UpdateSessionRequest,
@@ -684,19 +694,53 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     return redactManagedMcp(config.mcpServers);
   });
 
+  /**
+   * Every configured server of the engine, disabled ones included. Common ones are shared rows:
+   * `enabled` is their global switch and engine-specific state goes in `inactive`.
+   */
   function managedExtensionItems(agent: AgentType): ExtensionItem[] {
-    const managed = MANAGED_MCP_ENGINES.includes(agent) ? resolveManagedMcp(config.mcpServers, agent) : {};
-    return Object.entries(managed).map(([id, server]) => ({
-      id,
-      name: id,
-      enabled: true,
-      // maskUrl hides userinfo and query values only; tokens embedded in the path are not masked (use headers/query).
-      summary: server.type === 'http' ? maskUrl(server.url) : [server.command, ...(server.args ?? [])].join(' '),
-      managed: true,
-      source: 'tillr',
-      origin: 'tillr',
-      toggleable: false,
-    }));
+    if (!MANAGED_MCP_ENGINES.includes(agent)) return [];
+    return Object.entries(configuredManagedMcp(config.mcpServers, agent)).map(([id, server]) => {
+      const common = config.mcpServers?.common?.[id];
+      const enabled = (common ?? server).enabled !== false;
+      const off = server.enabled === false;
+      const reason =
+        off && stillLoadsNativeMcp(agent, id, extensionsHomeDir)
+          ? stillLoadsMcpReason(agent)
+          : off && enabled
+            ? `Turned off for ${agent} by its engine override.`
+            : !off && !enabled
+              ? `Still on for ${agent} by its engine override.`
+              : undefined;
+      return {
+        id,
+        name: id,
+        enabled,
+        summary: managedSummary(server),
+        managed: true,
+        source: 'tillr',
+        origin: 'tillr',
+        ...(common ? { shared: true } : { toggleable: false }),
+        ...(reason ? { inactive: true, inactiveReason: reason } : {}),
+      };
+    });
+  }
+
+  /** Marks the skills of the shared folder, whose toggle goes through `/api/extensions/shared/toggle`. */
+  function asSharedSkill(item: ExtensionItem): ExtensionItem {
+    if (item.source !== 'tillr' || item.origin !== SHARED_SKILLS_ORIGIN) return item;
+    // Name conflict: the row only reports it.
+    const conflict = item.id.startsWith('shared:');
+    const enabled = !config.disabledSharedSkills?.includes(item.name);
+    const { toggleable: _toggleable, ...rest } = item;
+    const offHere = enabled && !item.enabled && !item.inactive;
+    return {
+      ...rest,
+      enabled,
+      shared: true,
+      ...(conflict ? { toggleable: false } : {}),
+      ...(offHere ? { inactive: true, inactiveReason: 'Turned off in the engine\'s own settings.' } : {}),
+    };
   }
 
   app.get('/api/extensions', async (request, reply) => {
@@ -704,10 +748,14 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (!isAgentType(agent)) {
       return reply.code(400).send({ error: 'Invalid agent' });
     }
-    const result = await listExtensions(agent, extensionsHomeDir, buildProviderEnv(agent, config));
+    const result = await listExtensions(agent, extensionsHomeDir, buildProviderEnv(agent, config), {
+      disabledSkills: config.disabledSharedSkills,
+    });
     const managed = managedExtensionItems(agent);
     if (managed.length === 0) return result;
-    return { ...result, mcps: managed };
+    // Empty when all are disabled: the native list must not come back.
+    const usable = configuredManagedMcp(config.mcpServers, agent);
+    return { ...result, mcps: managed.filter((m) => usable[m.id]?.enabled !== false).map((m) => ({ ...m, enabled: true })) };
   });
 
   app.get('/api/extensions/catalog', async (request, reply) => {
@@ -717,17 +765,85 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     }
     const result = await listExtensions(agent, extensionsHomeDir, buildProviderEnv(agent, config), {
       includeSkills: true,
+      disabledSkills: config.disabledSharedSkills,
     });
     const managed = managedExtensionItems(agent);
     // Claude runs in replace mode (--strict-mcp-config) when tillr-managed servers are configured.
     const replaced = agent === 'claude' && managed.length > 0;
-    const native: ExtensionItem[] = result.mcps.map((m) =>
-      replaced
-        ? { ...m, inactive: true, inactiveReason: 'tillr-managed MCPs replace native ones for this engine' }
-        : m,
-    );
-    const catalog: ExtensionsCatalog = { ...result, mcps: [...managed, ...native], skills: result.skills ?? [] };
+    const managedIds = new Set(managed.map((m) => m.id));
+    const native: ExtensionItem[] = result.mcps
+      .filter((m) => !managedIds.has(m.id))
+      .map((m) =>
+        replaced
+          ? { ...m, inactive: true, inactiveReason: 'tillr-managed MCPs replace native ones for this engine' }
+          : m,
+      );
+    const skills = (result.skills ?? []).map(asSharedSkill);
+    const catalog: ExtensionsCatalog = {
+      ...result,
+      mcps: [...managed, ...native],
+      skills,
+      ...(replaced ? { replacesNativeMcps: true } : {}),
+    };
     return catalog;
+  });
+
+  function sharedExtensionsResponse(): SharedExtensionsResponse {
+    return {
+      items: listSharedExtensionItems(config.mcpServers, config.disabledSharedSkills, extensionsHomeDir),
+      browser: { connected: deps.browserBridge?.hasClient() ?? false },
+    };
+  }
+
+  function setSkillDisabled(name: string, disabled: boolean): void {
+    const names = new Set(config.disabledSharedSkills);
+    if (disabled) names.add(name);
+    else names.delete(name);
+    const nextConfig: DaemonConfig = { ...config };
+    if (names.size > 0) nextConfig.disabledSharedSkills = [...names];
+    else delete nextConfig.disabledSharedSkills;
+    saveConfigAtomic(configPath, nextConfig);
+    if (names.size > 0) config.disabledSharedSkills = [...names];
+    else delete config.disabledSharedSkills;
+  }
+
+  app.get('/api/extensions/shared', async () => sharedExtensionsResponse());
+
+  app.post('/api/extensions/shared/toggle', async (request, reply) => {
+    const body = request.body as Partial<ToggleSharedExtensionRequest> | undefined;
+    if (
+      !body ||
+      (body.kind !== 'mcp' && body.kind !== 'skill') ||
+      typeof body.id !== 'string' ||
+      !body.id ||
+      typeof body.enabled !== 'boolean'
+    ) {
+      return reply.code(400).send({ error: 'Invalid shared extension toggle payload' });
+    }
+    const { kind, id, enabled } = body;
+    if (!sharedExtensionsResponse().items.some((i) => i.kind === kind && i.id === id)) {
+      return reply.code(404).send({ error: 'Shared extension not found' });
+    }
+    if (kind === 'skill') {
+      setSkillDisabled(id, !enabled);
+    } else {
+      const mcpServers = setManagedMcpEnabled(config.mcpServers ?? {}, id, enabled);
+      saveConfigAtomic(configPath, { ...config, mcpServers });
+      config.mcpServers = mcpServers;
+    }
+    return sharedExtensionsResponse();
+  });
+
+  app.post('/api/skills', async (request, reply) => {
+    try {
+      const name = createSharedSkill(request.body, extensionsHomeDir);
+      // A leftover switch of a deleted skill must not apply to the new one.
+      if (config.disabledSharedSkills?.includes(name)) setSkillDisabled(name, false);
+    } catch (err) {
+      if (err instanceof SharedSkillError) return reply.code(err.status).send({ error: err.message });
+      throw err;
+    }
+    return sharedExtensionsResponse();
   });
 
   app.post('/api/extensions/toggle', async (request, reply) => {
@@ -743,7 +859,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       return reply.code(400).send({ error: 'Invalid extension toggle payload' });
     }
     try {
-      return await toggleExtension(
+      const result = await toggleExtension(
         {
           agent: body.agent,
           kind: body.kind,
@@ -752,7 +868,9 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
         },
         extensionsHomeDir,
         buildProviderEnv(body.agent, config),
+        { disabledSkills: config.disabledSharedSkills },
       );
+      return result.skills ? { ...result, skills: result.skills.map(asSharedSkill) } : result;
     } catch (err) {
       return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
     }

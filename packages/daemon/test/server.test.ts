@@ -897,7 +897,7 @@ describe('daemon HTTP/WS server', () => {
     expect(cat.body).not.toContain('pass@');
     const body = cat.json();
     expect(body.skills).toEqual([]);
-    expect(body.mcps[0]).toMatchObject({ id: 'pw', managed: true, source: 'tillr', toggleable: false });
+    expect(body.mcps[0]).toMatchObject({ id: 'pw', managed: true, source: 'tillr', shared: true });
     const native = body.mcps.find((m: { id: string }) => m.id === 'claude.ai');
     expect(native).toMatchObject({ source: 'claude.ai', inactive: true });
     expect(native.inactiveReason).toContain('tillr-managed');

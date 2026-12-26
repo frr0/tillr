@@ -1,5 +1,6 @@
+import type { ReactElement } from 'react';
 import { afterEach, describe, it, expect, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ExtensionItem, ManagedMcpConfig } from '@tillr/shared';
 import { ExtensionsSettingsCard } from '../src/components/ExtensionsSettingsCard';
 
@@ -14,13 +15,15 @@ const INITIAL: ManagedMcpConfig = {
 
 function managedItems(cfg: ManagedMcpConfig): ExtensionItem[] {
   const merged = { ...(cfg.common ?? {}), ...(cfg.engines?.claude ?? {}) };
+  // Like the daemon: common servers are shared rows, engine-only ones have no toggle.
   return Object.keys(merged).map((id) => ({
     id,
     name: id,
     enabled: true,
     managed: true,
     source: 'tillr' as const,
-    toggleable: false,
+    origin: 'tillr',
+    ...(cfg.common?.[id] ? { shared: true } : { toggleable: false }),
   }));
 }
 
@@ -53,23 +56,30 @@ function stubFetch(initial: ManagedMcpConfig, putResponse?: (body: ManagedMcpCon
 
 afterEach(() => vi.unstubAllGlobals());
 
+/** The initial tab is All: these tests exercise an engine tab. */
+function renderClaude(ui: ReactElement) {
+  render(ui);
+  fireEvent.click(screen.getByRole('tab', { name: 'Claude Code' }));
+}
+
 describe('managed MCP servers in the unified Extensions list', () => {
   it('renders each managed server once, in the unified list, and reports the count', async () => {
     stubFetch(INITIAL);
     const onCount = vi.fn();
-    render(<ExtensionsSettingsCard config={CONFIG} onCountChange={onCount} />);
+    renderClaude(<ExtensionsSettingsCard config={CONFIG} onCountChange={onCount} />);
     expect(await screen.findByRole('button', { name: 'Edit playwright' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Edit ctx' })).toBeInTheDocument();
     expect(screen.getAllByText('playwright')).toHaveLength(1);
     expect(screen.getAllByText('ctx')).toHaveLength(1);
-    expect(screen.getAllByRole('list')).toHaveLength(1);
+    // One list for the shared server, one for the engine-only one.
+    expect(screen.getAllByRole('list')).toHaveLength(2);
     expect(screen.queryByText('Claude Code only')).not.toBeInTheDocument();
     expect(onCount).toHaveBeenLastCalledWith(2);
   });
 
   it('opens the edit form prefilled from the row', async () => {
     stubFetch(INITIAL);
-    render(<ExtensionsSettingsCard config={CONFIG} />);
+    renderClaude(<ExtensionsSettingsCard config={CONFIG} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Edit playwright' }));
     expect(screen.getByRole('form', { name: 'Edit server' })).toBeInTheDocument();
     expect(screen.getByLabelText('ID')).toHaveValue('playwright');
@@ -82,14 +92,14 @@ describe('managed MCP servers in the unified Extensions list', () => {
 
   it('shows the empty state', async () => {
     stubFetch({});
-    render(<ExtensionsSettingsCard config={CONFIG} />);
+    renderClaude(<ExtensionsSettingsCard config={CONFIG} />);
     expect(await screen.findByRole('button', { name: /Add MCP server/ })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Edit / })).not.toBeInTheDocument();
   });
 
   it('adds a stdio server and PUTs the full config', async () => {
     const puts = stubFetch(INITIAL);
-    render(<ExtensionsSettingsCard config={CONFIG} />);
+    renderClaude(<ExtensionsSettingsCard config={CONFIG} />);
     fireEvent.click(await screen.findByRole('button', { name: /Add MCP server/ }));
     fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'obsidian' } });
     fireEvent.change(screen.getByLabelText('Scope'), { target: { value: 'agy' } });
@@ -97,7 +107,7 @@ describe('managed MCP servers in the unified Extensions list', () => {
     fireEvent.click(screen.getByRole('button', { name: '+ arg' }));
     fireEvent.change(screen.getByLabelText('Arg 1'), { target: { value: 'srv.js' } });
     expect(screen.getByText(/Antigravity, OpenCode, Codex, and delegated sessions still ask/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('switch'));
+    fireEvent.click(screen.getByRole('switch', { name: 'Auto-allow tools' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(puts).toHaveLength(1));
     expect(puts[0].common).toEqual(INITIAL.common);
@@ -112,7 +122,7 @@ describe('managed MCP servers in the unified Extensions list', () => {
 
   it('keeps the masked secret when editing and moves scope', async () => {
     const puts = stubFetch(INITIAL);
-    render(<ExtensionsSettingsCard config={CONFIG} />);
+    renderClaude(<ExtensionsSettingsCard config={CONFIG} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Edit playwright' }));
     expect(screen.getByLabelText('ID')).toHaveAttribute('readonly');
     expect(screen.getByLabelText('Env value 1')).toHaveAttribute('type', 'password');
@@ -125,7 +135,7 @@ describe('managed MCP servers in the unified Extensions list', () => {
 
   it('replaces the mask on first edit and restores it when left empty', async () => {
     const puts = stubFetch(INITIAL);
-    render(<ExtensionsSettingsCard config={CONFIG} />);
+    renderClaude(<ExtensionsSettingsCard config={CONFIG} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Edit playwright' }));
     const input = screen.getByLabelText('Env value 1') as HTMLInputElement;
     fireEvent.focus(input);
@@ -143,7 +153,7 @@ describe('managed MCP servers in the unified Extensions list', () => {
 
   it('deletes after confirmation', async () => {
     const puts = stubFetch(INITIAL);
-    render(<ExtensionsSettingsCard config={CONFIG} />);
+    renderClaude(<ExtensionsSettingsCard config={CONFIG} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Edit ctx' }));
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     expect(puts).toHaveLength(0);
@@ -158,7 +168,7 @@ describe('managed MCP servers in the unified Extensions list', () => {
       INITIAL,
       () => new Response(JSON.stringify({ error: 'server id "a__b" must not contain "__"' }), { status: 400 }),
     );
-    render(<ExtensionsSettingsCard config={CONFIG} />);
+    renderClaude(<ExtensionsSettingsCard config={CONFIG} />);
     fireEvent.click(await screen.findByRole('button', { name: /Add MCP server/ }));
     fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'a__b' } });
     fireEvent.change(screen.getByLabelText('Command'), { target: { value: 'x' } });
@@ -172,15 +182,29 @@ describe('managed MCP servers in the unified Extensions list', () => {
       common: { dup: { type: 'stdio', command: 'common-cmd' } },
       engines: { claude: { dup: { type: 'stdio', command: 'claude-cmd' } } },
     });
-    render(<ExtensionsSettingsCard config={CONFIG} />);
+    renderClaude(<ExtensionsSettingsCard config={CONFIG} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Edit dup' }));
     expect(screen.getByLabelText('Command')).toHaveValue('claude-cmd');
     expect(screen.getByLabelText('Scope')).toHaveValue('claude');
+    expect(screen.getByText(/Editing the Claude Code override/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'All' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Claude Code' }));
+    expect(await screen.findByTestId('ext-mcp-dup')).toBeInTheDocument();
+  });
+
+  it('labels engine-only managed servers once, without repeating tillr', async () => {
+    stubFetch(INITIAL);
+    renderClaude(<ExtensionsSettingsCard config={CONFIG} />);
+    await screen.findByRole('button', { name: 'Edit ctx' });
+    const own = screen.getByTestId('ext-mcp-ctx');
+    await waitFor(() => expect(within(own).getByText('tillr-managed · Claude only')).toBeInTheDocument());
+    expect(within(own).queryByText('tillr')).not.toBeInTheDocument();
+    expect(within(screen.getByTestId('ext-mcp-playwright')).getByText('tillr-managed')).toBeInTheDocument();
   });
 
   it('switches directly from editing one server to another', async () => {
     stubFetch(INITIAL);
-    render(<ExtensionsSettingsCard config={CONFIG} />);
+    renderClaude(<ExtensionsSettingsCard config={CONFIG} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Edit playwright' }));
     expect(screen.getByLabelText('ID')).toHaveValue('playwright');
     fireEvent.click(screen.getByRole('button', { name: 'Edit ctx' }));
@@ -204,7 +228,7 @@ describe('managed MCP servers in the unified Extensions list', () => {
         return new Response(JSON.stringify({ error: 'boom' }), { status: 500 });
       }),
     );
-    render(<ExtensionsSettingsCard config={CONFIG} />);
+    renderClaude(<ExtensionsSettingsCard config={CONFIG} />);
     expect(await screen.findByTestId('ext-mcp-playwright')).toBeInTheDocument();
     expect(await screen.findByRole('alert')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Edit / })).not.toBeInTheDocument();
@@ -226,7 +250,7 @@ describe('managed MCP servers in the unified Extensions list', () => {
       }),
     );
     const onCount = vi.fn();
-    render(<ExtensionsSettingsCard config={CONFIG} onCountChange={onCount} />);
+    renderClaude(<ExtensionsSettingsCard config={CONFIG} onCountChange={onCount} />);
     // Rows and the count both depend on the async 404 fallback; wait for each instead of racing it.
     await waitFor(() => expect(screen.getAllByRole('button', { name: 'Edit dup' })).toHaveLength(2), { timeout: 5000 });
     expect(screen.getByTestId('ext-mcp-common:dup')).toBeInTheDocument();

@@ -119,6 +119,11 @@ export class BrowserBridge {
 
   constructor(private readonly timeoutMs: number = BROWSER_REQUEST_TIMEOUT_MS) {}
 
+  /** True when at least one extension client is connected. */
+  hasClient(): boolean {
+    return [...this.channels.values()].some((channel) => channel.socket.readyState === OPEN);
+  }
+
   /** Registers the client of a session, replacing (and failing the requests of) a previous one. */
   attach(sessionId: string, socket: BrowserSocket): void {
     const previous = this.channels.get(sessionId);

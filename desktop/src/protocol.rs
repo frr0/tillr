@@ -184,6 +184,11 @@ pub struct ExtensionItem {
     pub inactive: bool,
     #[serde(default)]
     pub toggleable: Option<bool>,
+    /// Shared with the other engines; toggled through the shared endpoint.
+    #[serde(default)]
+    pub shared: bool,
+    #[serde(default)]
+    pub inactive_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -197,6 +202,61 @@ pub struct ExtensionsResponse {
     /// Skills; absent on older daemons and in `/api/extensions`.
     #[serde(default)]
     pub skills: Vec<ExtensionItem>,
+    /// Catalog only: tillr MCP servers replace all of the engine's own ones.
+    #[serde(default)]
+    pub replaces_native_mcps: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SharedEngineState {
+    pub active: bool,
+    /// Why it is inactive, or why turning it off has no effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// An item available to every engine (`GET /api/extensions/shared`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SharedExtensionItem {
+    /// `mcp` or `skill`.
+    pub kind: String,
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub summary: Option<String>,
+    pub enabled: bool,
+    #[serde(default)]
+    pub origin: Option<String>,
+    /// Keyed by agent id.
+    #[serde(default)]
+    pub engines: BTreeMap<String, SharedEngineState>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BrowserExtensionStatus {
+    pub connected: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SharedExtensionsResponse {
+    #[serde(default)]
+    pub items: Vec<SharedExtensionItem>,
+    #[serde(default)]
+    pub browser: BrowserExtensionStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToggleSharedExtensionRequest {
+    pub kind: String,
+    pub id: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateSharedSkillRequest {
+    pub name: String,
+    pub description: String,
+    pub instructions: String,
 }
 
 /// One tillr-managed MCP server (`/api/mcp/servers`); secret values arrive redacted.
@@ -211,6 +271,9 @@ pub enum ManagedMcpServer {
         env: BTreeMap<String, String>,
         #[serde(default, rename = "autoAllow", skip_serializing_if = "is_false")]
         auto_allow: bool,
+        /// Only `Some(false)` is stored by the daemon.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        enabled: Option<bool>,
     },
     Http {
         url: String,
@@ -218,11 +281,28 @@ pub enum ManagedMcpServer {
         headers: BTreeMap<String, String>,
         #[serde(default, rename = "autoAllow", skip_serializing_if = "is_false")]
         auto_allow: bool,
+        /// Only `Some(false)` is stored by the daemon.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        enabled: Option<bool>,
     },
 }
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+impl ManagedMcpServer {
+    pub fn enabled(&self) -> Option<bool> {
+        match self {
+            Self::Stdio { enabled, .. } | Self::Http { enabled, .. } => *enabled,
+        }
+    }
+
+    pub fn set_enabled(&mut self, value: Option<bool>) {
+        match self {
+            Self::Stdio { enabled, .. } | Self::Http { enabled, .. } => *enabled = value,
+        }
+    }
 }
 
 pub type ManagedMcpServers = BTreeMap<String, ManagedMcpServer>;

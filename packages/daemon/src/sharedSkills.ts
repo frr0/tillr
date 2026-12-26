@@ -43,6 +43,18 @@ function frontmatterLines(text: string): string[] | undefined {
   return /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1].split(/\r?\n/);
 }
 
+/** JSON-style double quotes are unescaped; other quoted values are only stripped. */
+function unquote(value: string): string {
+  if (value.length > 1 && value.startsWith('"') && value.endsWith('"')) {
+    try {
+      return JSON.parse(value) as string;
+    } catch {
+      // YAML-only escapes: fall through.
+    }
+  }
+  return value.replace(/^(["'])(.*)\1$/, '$2');
+}
+
 /** Minimal frontmatter reader: `key: value` lines and `>`/`|` folded blocks of the first `---` block. */
 export function parseSkillFrontmatter(text: string): { name?: string; description?: string } {
   const lines = frontmatterLines(text);
@@ -57,8 +69,7 @@ export function parseSkillFrontmatter(text: string): { name?: string; descriptio
       while (i + 1 < lines.length && /^\s+\S/.test(lines[i + 1])) parts.push(lines[++i].trim());
       value = parts.join(' ');
     }
-    value = value.replace(/^(["'])(.*)\1$/, '$2');
-    out[m[1]] = value;
+    out[m[1]] = unquote(value);
   }
   return { name: out.name, description: out.description };
 }
@@ -157,13 +168,13 @@ interface ClaudeLinkPlan {
   state: 'linked' | 'incompatible' | 'conflict' | 'missing';
 }
 
-function planClaudeLinks(homeDir: string): ClaudeLinkPlan[] {
-  const skills = discoverSharedSkills(homeDir);
+function planClaudeLinks(homeDir: string, read = readSkillDir): ClaudeLinkPlan[] {
+  const skills = read(path.join(homeDir, '.agents', 'skills'));
   if (skills.length === 0) return [];
   const claudeRoot = path.join(homeDir, '.claude', 'skills');
   const sharedRoot = realpathOrNull(path.join(homeDir, '.agents', 'skills'));
   const wholeFolder = realpathOrNull(claudeRoot) === sharedRoot;
-  const claude = wholeFolder ? [] : readSkillDir(claudeRoot);
+  const claude = wholeFolder ? [] : read(claudeRoot);
   // Every entry counts here, including the ones deduped by name above.
   let entries: string[] = [];
   try {
@@ -192,11 +203,12 @@ function planClaudeLinks(homeDir: string): ClaudeLinkPlan[] {
 export function linkClaudeSkills(
   homeDir: string = os.homedir(),
   platform: NodeJS.Platform = process.platform,
+  disabled: readonly string[] = [],
 ): Map<string, string> {
   const failures = new Map<string, string>();
   try {
     for (const { skill, state } of planClaudeLinks(homeDir)) {
-      if (state !== 'missing') continue;
+      if (state !== 'missing' || disabled.includes(skill.name)) continue;
       try {
         const root = path.join(homeDir, '.claude', 'skills');
         fs.mkdirSync(root, { recursive: true });
@@ -218,6 +230,106 @@ function incompatibleReason(agent: AgentType): string {
   return ENFORCED.includes(agent)
     ? base
     : `${base} ${agent} still loads it by itself from ${SHARED_SKILLS_ORIGIN}; tillr only enforces this for claude and native.`;
+}
+
+export function disabledSharedSkillEntries(homeDir: string = os.homedir(), disabled: readonly string[]): SkillEntry[] {
+  return discoverSharedSkills(homeDir).filter((s) => disabled.includes(s.name));
+}
+
+/** A different skill with the same name in a folder the engine also reads. */
+function engineDirClash(
+  homeDir: string,
+  agent: AgentType,
+  skill: SkillEntry,
+  extraDirs: string[] = [],
+  read = readSkillDir,
+): string | undefined {
+  const dirs = [...(ENGINE_SKILL_DIRS[agent] ?? []).map((d) => ({ label: `~/${d}`, root: path.join(homeDir, d) })),
+    ...extraDirs.map((root) => ({ label: root, root }))];
+  return dirs.find(({ root }) =>
+    read(root).some((e) => (e.name === skill.name || e.dirName === skill.dirName) && e.realPath !== skill.realPath),
+  )?.label;
+}
+
+/** Disabled shared skills that can be denied by name without also denying an own skill of the engine. */
+export function deniableSkillNames(
+  agent: AgentType,
+  disabled: readonly string[],
+  homeDir: string = os.homedir(),
+  cwd?: string,
+): string[] {
+  const project = cwd ? [path.join(cwd, '.claude', 'skills'), path.join(cwd, '.opencode', 'skills')] : [];
+  return disabledSharedSkillEntries(homeDir, disabled)
+    .filter((skill) => !engineDirClash(homeDir, agent, skill, project))
+    .map((skill) => skill.name);
+}
+
+/** `skillOverrides` keys that keep claude from loading the linked shared skills that are disabled. */
+export function claudeSkillKeysOff(homeDir: string = os.homedir(), disabled: readonly string[], cwd?: string): string[] {
+  const skills = disabledSharedSkillEntries(homeDir, disabled);
+  if (skills.length === 0) return [];
+  const personal = readSkillDir(path.join(homeDir, '.claude', 'skills'));
+  const project = cwd ? readSkillDir(path.join(cwd, '.claude', 'skills')) : [];
+  const keys = new Set<string>();
+  for (const skill of skills) {
+    const own = [...personal, ...project].filter((e) => e.realPath !== skill.realPath);
+    for (const entry of personal.filter((e) => e.realPath === skill.realPath)) {
+      for (const key of [entry.name, entry.dirName]) {
+        if (!own.some((o) => o.name === key || o.dirName === key)) keys.add(key);
+      }
+    }
+  }
+  return [...keys];
+}
+
+/** Engines that read the shared folder themselves and offer tillr no per-skill switch. */
+const NO_SKILL_SWITCH: readonly AgentType[] = ['agy', 'copilot', 'kimi'];
+const DISABLED_REASON = 'Turned off for all engines.';
+const stillLoadsReason = (agent: AgentType) =>
+  `Turned off, but ${agent} still loads it by itself from ${SHARED_SKILLS_ORIGIN}: tillr has no switch for it.`;
+
+/** Reads each skill folder once, for the length of one request. */
+export function skillSnapshot(homeDir: string = os.homedir()) {
+  const dirs = new Map<string, SkillEntry[]>();
+  const read = (root: string): SkillEntry[] => {
+    let entries = dirs.get(root);
+    if (!entries) dirs.set(root, (entries = readSkillDir(root)));
+    return entries;
+  };
+  let plan: ClaudeLinkPlan[] | undefined;
+  return {
+    homeDir,
+    read,
+    skills: () => read(path.join(homeDir, '.agents', 'skills')),
+    claudePlan: () => (plan ??= planClaudeLinks(homeDir, read)),
+  };
+}
+
+/** How one shared skill behaves in new chats of an engine. */
+export function sharedSkillState(
+  agent: AgentType,
+  skill: SkillEntry,
+  disabled: boolean,
+  snapshot = skillSnapshot(),
+): { active: boolean; reason?: string } {
+  let linked = false;
+  if (agent === 'claude') {
+    const state = snapshot.claudePlan().find((p) => p.skill.name === skill.name)?.state;
+    if (state === 'conflict') {
+      return { active: false, reason: 'claude has a different skill with this name in ~/.claude/skills.' };
+    }
+    linked = state === 'linked';
+  } else {
+    const clash = engineDirClash(snapshot.homeDir, agent, skill, [], snapshot.read);
+    if (clash) return { active: false, reason: `${agent} has a different skill with this name in ${clash}.` };
+  }
+  if (disabled) {
+    return NO_SKILL_SWITCH.includes(agent) ? { active: true, reason: stillLoadsReason(agent) } : { active: false, reason: DISABLED_REASON };
+  }
+  if (!skill.engines.includes(agent)) {
+    return { active: linked || !ENFORCED.includes(agent), reason: incompatibleReason(agent) };
+  }
+  return { active: true };
 }
 
 function sharedItem(skill: SkillEntry, extra: Partial<ExtensionItem> = {}): ExtensionItem {
@@ -249,6 +361,7 @@ export function mergeSharedSkills(
   engineItems: ExtensionItem[],
   homeDir: string = os.homedir(),
   linkFailures: Map<string, string> = new Map(),
+  disabled: readonly string[] = [],
 ): ExtensionItem[] {
   const items = [...engineItems];
   const incompatible = (skill: SkillEntry): Partial<ExtensionItem> =>
@@ -303,5 +416,78 @@ export function mergeSharedSkills(
       else items.push(inactiveItem(skill, incompatibleReason(agent), { enabled: !ENFORCED.includes(agent) }));
     }
   }
-  return items.sort((a, b) => a.name.localeCompare(b.name));
+  const off = items.map((item) => {
+    if (item.origin !== SHARED_SKILLS_ORIGIN || item.id.startsWith('shared:') || !disabled.includes(item.name)) return item;
+    return NO_SKILL_SWITCH.includes(agent)
+      ? { ...item, inactive: true, inactiveReason: stillLoadsReason(agent), toggleable: false }
+      : { ...item, enabled: false, inactive: true, inactiveReason: DISABLED_REASON, toggleable: false };
+  });
+  return off.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export class SharedSkillError extends Error {
+  constructor(readonly status: 400 | 409, message: string) {
+    super(message);
+    this.name = 'SharedSkillError';
+  }
+}
+
+const SKILL_NAME_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+const MAX_DESCRIPTION = 1024;
+const MAX_INSTRUCTIONS_BYTES = 100 * 1024;
+
+/** Creates `~/.agents/skills/<name>/SKILL.md`; never overwrites anything. */
+export function createSharedSkill(body: unknown, homeDir: string = os.homedir()): string {
+  const bad = (message: string) => new SharedSkillError(400, message);
+  const { name, description, instructions } = (body ?? {}) as Record<string, unknown>;
+  if (typeof name !== 'string' || name.length > 64 || !SKILL_NAME_RE.test(name)) {
+    throw bad('name must be lowercase letters, digits and single hyphens, at most 64 characters');
+  }
+  if (
+    typeof description !== 'string' ||
+    !description.trim() ||
+    description.length > MAX_DESCRIPTION ||
+    /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(description)
+  ) {
+    throw bad(`description must be a single line of at most ${MAX_DESCRIPTION} characters`);
+  }
+  if (
+    typeof instructions !== 'string' ||
+    !instructions.trim() ||
+    instructions.includes('\0') ||
+    Buffer.byteLength(instructions) > MAX_INSTRUCTIONS_BYTES
+  ) {
+    throw bad(`instructions must be non-empty and at most ${MAX_INSTRUCTIONS_BYTES / 1024} KB`);
+  }
+  const root = path.join(homeDir, '.agents', 'skills');
+  const exists409 = () => new SharedSkillError(409, `A shared skill named "${name}" already exists`);
+  if (discoverSharedSkills(homeDir).some((s) => s.name === name)) throw exists409();
+  fs.mkdirSync(root, { recursive: true });
+  const dir = path.join(root, name);
+  try {
+    fs.mkdirSync(dir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') throw exists409();
+    throw err;
+  }
+  const file = path.join(dir, 'SKILL.md');
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(file, 'wx');
+    fs.writeFileSync(
+      fd,
+      `---\nname: ${JSON.stringify(name)}\ndescription: ${JSON.stringify(description.trim())}\n---\n\n${instructions.trimEnd()}\n`,
+    );
+  } catch (err) {
+    if (fd !== undefined) fs.rmSync(file, { force: true });
+    try {
+      fs.rmdirSync(dir);
+    } catch {
+      // Something else is in there: leave it.
+    }
+    throw err;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+  return name;
 }

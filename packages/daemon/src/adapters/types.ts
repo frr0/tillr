@@ -34,6 +34,10 @@ export interface SpawnOptions {
   enabledMcps?: string[];
   /** Resolved tillr-managed MCP servers (replace mode); undefined when none are configured for the engine (may be empty after the per-chat filter). Claude and agy ACP only. */
   managedMcp?: ManagedMcpServers;
+  /** Disabled tillr-managed server ids: a native server with the same id stays off too, where possible. */
+  disabledMcps?: string[];
+  /** Shared skills turned off for every engine. */
+  disabledSkills?: string[];
   binary?: string;
   /** Native agent only: billing mode resolved for this session. */
   billingMode?: NativeBillingMode;
