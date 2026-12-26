@@ -18,6 +18,7 @@ use ratatui::widgets::{
 };
 use std::collections::HashSet;
 
+use crate::browser::draw_approval_overlay;
 use crate::selection::{ChatText, wrap_markers};
 use crate::theme;
 
@@ -47,6 +48,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if let Some(modal) = app.modal.clone() {
         let modal_rect = match modal {
             Modal::Question(ref m) => draw_question_overlay(frame, app, m),
+            Modal::Approval(ref m) => draw_approval_overlay(frame, app, m),
             Modal::NewChat(ref m) => draw_new_chat_modal(frame, app, m),
             Modal::ModelPicker(ref m) => draw_model_picker_modal(
                 frame,
@@ -119,6 +121,19 @@ fn draw_chat_area(frame: &mut Frame, app: &mut App, area: Rect) {
         .as_ref()
         .map(|s| chat_banner_lines(&s.queue, s.interrupted.as_ref(), area.width as usize))
         .unwrap_or_default();
+    // Listed first so a short terminal drops the other banners before these.
+    let mut browser: Vec<Line> = app
+        .browser_banner()
+        .iter()
+        .map(|l| {
+            Line::from(Span::styled(
+                cut_end(&format!(" {l}"), (area.width as usize).saturating_sub(1)),
+                Style::default().fg(theme::AMBER),
+            ))
+        })
+        .collect();
+    browser.append(&mut banner);
+    let mut banner = browser;
     if app.handoff_busy {
         banner.push(Line::from(Span::styled(
             " ⏳ Preparing handoff note…",
@@ -3449,6 +3464,7 @@ fn draw_help_modal(frame: &mut Frame, vim: bool, scroll: &mut usize) -> Rect {
             "   Alt+p / Alt+a           Activity panel (↑/↓ move · Enter/Space details · Esc close)",
         ),
         Line::from("   Alt+Q  Reopen question · Alt+1..9  Quick replies"),
+        Line::from("   Alt+P  Reopen permission request · Alt+w  Stop browser control"),
         Line::from("   Alt+s  System/Energy · Alt+r  Refresh · Alt+?  Help"),
         Line::from("   Alt+x  Cancel turn · Ctrl+C  Cancel turn or quit"),
         Line::from("   Drag                    Select text in chat or composer and copy it"),

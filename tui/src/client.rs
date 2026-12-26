@@ -294,6 +294,72 @@ impl DaemonClient {
         Err(anyhow!("HTTP {}: {}", status.as_u16(), body))
     }
 
+    fn session_url(&self, session_id: &str, tail: &[&str]) -> Result<Url> {
+        let mut url = Url::parse(&self.base_url).context("Invalid daemon base URL")?;
+        {
+            let mut segs = url
+                .path_segments_mut()
+                .map_err(|_| anyhow!("Daemon base URL cannot be a base"))?;
+            segs.pop_if_empty();
+            segs.push("api");
+            segs.push("sessions");
+            segs.push(session_id);
+            for segment in tail {
+                segs.push(segment);
+            }
+        }
+        Ok(url)
+    }
+
+    /// Sends a permission decision; `false` when the request is no longer pending.
+    pub async fn decide_mcp_request(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        decision: ApprovalDecision,
+    ) -> Result<bool> {
+        let url = self.session_url(session_id, &["mcp-requests", request_id])?;
+        let resp = self
+            .http
+            .post(url)
+            .json(&serde_json::json!({ "decision": decision }))
+            .send()
+            .await?;
+        if resp.status().as_u16() == 404 {
+            return Ok(false);
+        }
+        Self::parse_response::<serde_json::Value>(resp).await?;
+        Ok(true)
+    }
+
+    /// `None` on a daemon without browser support (404).
+    pub async fn get_session_browser(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<SessionBrowserStatus>> {
+        let url = self.session_url(session_id, &["browser"])?;
+        let resp = self.http.get(url).send().await?;
+        if resp.status().as_u16() == 404 {
+            return Ok(None);
+        }
+        Self::parse_response(resp).await.map(Some)
+    }
+
+    pub async fn set_session_browser(
+        &self,
+        session_id: &str,
+        enabled: bool,
+    ) -> Result<SessionBrowserStatus> {
+        let url = self.session_url(session_id, &["browser"])?;
+        let resp = self
+            .http
+            .put(url)
+            .json(&serde_json::json!({ "enabled": enabled }))
+            .send()
+            .await?;
+        Self::parse_response(resp).await
+    }
+
     pub async fn enqueue_message(
         &self,
         session_id: &str,
@@ -806,6 +872,27 @@ mod tests {
                 .unwrap()
                 .as_str(),
             "http://127.0.0.1:7890/api/sessions/s1/side/side%2Fx/worktree"
+        );
+    }
+
+    #[test]
+    fn session_url_percent_encodes_segments() {
+        let client = DaemonClient::new(&crate::config::TuiConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "t".into(),
+            projects_root: None,
+        })
+        .unwrap();
+        assert_eq!(
+            client
+                .session_url("sess/1?a=b", &["mcp-requests", "req#2/.."])
+                .unwrap()
+                .as_str(),
+            "http://127.0.0.1:7890/api/sessions/sess%2F1%3Fa=b/mcp-requests/req%232%2F.."
+        );
+        assert_eq!(
+            client.session_url("s 1/2", &["browser"]).unwrap().as_str(),
+            "http://127.0.0.1:7890/api/sessions/s%201%2F2/browser"
         );
     }
 }
