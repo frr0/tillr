@@ -691,6 +691,59 @@ pub struct ExtensionItem {
     /// Listed but not used by new chats.
     #[serde(default)]
     pub inactive: bool,
+    #[serde(default)]
+    pub inactive_reason: Option<String>,
+    /// tillr-managed MCP server.
+    #[serde(default)]
+    pub managed: bool,
+    /// Toggled for every engine through the shared endpoint.
+    #[serde(default)]
+    pub shared: bool,
+}
+
+/// State of a shared item on one engine.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SharedExtensionEngineState {
+    #[serde(default)]
+    pub active: bool,
+    /// Why it is not active, or why turning it off has no effect on this engine.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// An item available to every engine.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SharedExtensionItem {
+    /// `mcp` or `skill`.
+    pub kind: String,
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub engines: BTreeMap<String, SharedExtensionEngineState>,
+}
+
+/// `GET /api/extensions/shared`
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SharedExtensionsResponse {
+    #[serde(default)]
+    pub items: Vec<SharedExtensionItem>,
+}
+
+/// `POST /api/extensions/shared/toggle`
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ToggleSharedExtensionRequest {
+    pub kind: String,
+    pub id: String,
+    pub enabled: bool,
+}
+
+/// `POST /api/skills`
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CreateSharedSkillRequest {
+    pub name: String,
+    pub description: String,
+    pub instructions: String,
 }
 
 /// `GET /api/extensions/catalog`: MCPs, plugins and skills of one engine.
@@ -725,6 +778,9 @@ pub struct ManagedMcpServer {
     pub headers: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_allow: Option<bool>,
+    /// `Some(false)` when switched off for every engine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
 }
 
 pub type ManagedMcpServers = BTreeMap<String, ManagedMcpServer>;

@@ -1900,7 +1900,13 @@ fn draw_popup_modal(frame: &mut Frame, popup: &crate::popup::Popup) -> Rect {
     let filter = popup.filter();
     let filter_rows = usize::from(filter.is_some());
     let screen = frame.area();
-    let width = 64
+    // Levels with their own header (Extensions) carry longer rows.
+    let max_width = if popup.current_hint().is_some() {
+        76
+    } else {
+        64
+    };
+    let width = max_width
         .min(screen.width.saturating_sub(2))
         .max(20)
         .min(screen.width);
@@ -1946,7 +1952,7 @@ fn draw_popup_modal(frame: &mut Frame, popup: &crate::popup::Popup) -> Rect {
             Style::default().fg(theme::TEXT_BODY)
         };
         let value = match (&it.kind, &it.value) {
-            (ItemKind::Toggle { on, .. }, _) => (if *on { "[on]" } else { "[off]" }).to_string(),
+            (ItemKind::Toggle { on, .. }, None) => (if *on { "[on]" } else { "[off]" }).to_string(),
             (_, Some(v)) if v == "current" => "✓".to_string(),
             (_, Some(v)) => v.clone(),
             _ => String::new(),
@@ -1994,9 +2000,9 @@ fn draw_popup_modal(frame: &mut Frame, popup: &crate::popup::Popup) -> Rect {
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
         popup
-            .hint
-            .clone()
-            .unwrap_or_else(|| " ↑↓ move · Enter/→ open · Space toggle · Esc back".to_string()),
+            .current_hint()
+            .unwrap_or(" ↑↓ move · Enter/→ open · Space toggle · Esc back")
+            .to_string(),
         Style::default().fg(theme::TEXT_DIM),
     )));
     frame.render_widget(
@@ -3329,6 +3335,36 @@ mod tests {
             .map(|y| row(&buf, y))
             .collect();
         assert!(text.contains("No matches"));
+    }
+
+    #[test]
+    fn extensions_list_shows_header_availability_and_hint() {
+        use crate::popup::{ItemKind, Popup, PopupItem};
+        let mut item =
+            PopupItem::action("● context7         MCP", "noop").with_value("all engines");
+        item.kind = ItemKind::Toggle {
+            id: "extshared:mcp:context7".into(),
+            on: true,
+        };
+        let title = crate::extensions::view_title(true, crate::protocol::AgentType::Claude);
+        let popup = Popup::new("Settings", vec![item]).with_level_header(
+            Vec::new(),
+            title.clone(),
+            crate::extensions::LIST_HINT,
+        );
+        let (area, buf) = render_popup(&popup);
+        let text: String = (area.y..area.y + area.height)
+            .map(|y| row(&buf, y))
+            .collect();
+        for expected in [
+            title.as_str(),
+            "context7         MCP",
+            "all engines",
+            crate::extensions::LIST_HINT,
+        ] {
+            assert!(text.contains(expected), "{expected}: {text}");
+        }
+        assert!(!text.contains("[on]"));
     }
 
     fn sub(name: &str, status: SubagentStatus, start: &str) -> SubagentInfo {

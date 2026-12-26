@@ -409,6 +409,7 @@ pub enum SettingsMutation {
     Keys(ProviderKeysResponse),
     Handoff(HandoffConfigResponse),
     Mcp(ManagedMcpConfig),
+    Skill(SharedExtensionsResponse),
 }
 
 /// Which queue operation a `QueueSynced` result belongs to (drives the status banner).
@@ -518,7 +519,20 @@ pub enum AppAction {
         agent: AgentType,
         result: Result<ExtensionsCatalog, String>,
     },
-    McpConfigLoaded(Result<ManagedMcpConfig, String>),
+    McpConfigLoaded {
+        seq: u64,
+        result: Result<ManagedMcpConfig, String>,
+    },
+    /// Shared extensions; `Ok(None)` when the daemon predates them.
+    ExtSharedLoaded {
+        seq: u64,
+        result: Result<Option<SharedExtensionsResponse>, String>,
+    },
+    /// An extension switch was written (engine switches answer with `None`).
+    ExtWritten {
+        seq: u64,
+        result: Result<Option<SharedExtensionsResponse>, String>,
+    },
     NotificationEvent(NotificationStreamEvent),
     CheckpointsLoaded {
         session_id: String,
@@ -660,6 +674,17 @@ pub struct App {
     pub ext_agent: AgentType,
     pub ext_catalog: Option<ExtensionsCatalog>,
     pub mcp_config: Option<ManagedMcpConfig>,
+    /// Extensions shows the "All" view; `ext_agent` is the engine view otherwise.
+    pub ext_all: bool,
+    pub ext_shared: Option<SharedExtensionsResponse>,
+    pub ext_shared_unsupported: bool,
+    pub ext_shared_error: Option<String>,
+    /// Latest shared request; older answers are ignored.
+    ext_shared_seq: u64,
+    /// Sequence of the extension switch in flight.
+    ext_write: Option<u64>,
+    /// Latest MCP config request or write; older answers are ignored.
+    ext_mcp_seq: u64,
     pub remote_access: Option<RemoteAccessStatus>,
     /// Launch parameters used to restart the local daemon after remote access is turned off.
     pub autostart: Option<crate::remote::AutostartParams>,
@@ -778,6 +803,13 @@ impl App {
             ext_agent: AgentType::Claude,
             ext_catalog: None,
             mcp_config: None,
+            ext_all: true,
+            ext_shared: None,
+            ext_shared_unsupported: false,
+            ext_shared_error: None,
+            ext_shared_seq: 0,
+            ext_write: None,
+            ext_mcp_seq: 0,
             remote_access: None,
             autostart: None,
             remote_phase: crate::remote::Phase::Idle,
@@ -2772,18 +2804,44 @@ impl App {
     pub fn open_extensions_settings(&mut self) {
         self.open_settings_popup();
         if let Some(Modal::Popup(st)) = &mut self.modal {
-            st.popup.restore(vec![1], 0);
+            st.popup.restore(vec![settings::EXTENSIONS_INDEX], 0);
         }
     }
 
-    fn fetch_extensions_data(&self) {
+    fn fetch_extensions_data(&mut self) {
         self.fetch_ext_catalog(self.ext_agent);
+        self.fetch_shared_extensions();
+        self.ext_mcp_seq += 1;
+        let seq = self.ext_mcp_seq;
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         tokio::spawn(async move {
-            let res = client.get_mcp_servers().await.map_err(|e| e.to_string());
-            let _ = tx.send(AppAction::McpConfigLoaded(res));
+            let result = client.get_mcp_servers().await.map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::McpConfigLoaded { seq, result });
         });
+    }
+
+    fn fetch_shared_extensions(&mut self) {
+        self.ext_shared_seq += 1;
+        let seq = self.ext_shared_seq;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let result = client
+                .get_shared_extensions()
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::ExtSharedLoaded { seq, result });
+        });
+    }
+
+    fn apply_shared(&mut self, resp: SharedExtensionsResponse) {
+        if let Some(cfg) = self.mcp_config.as_mut() {
+            extensions::mirror_enabled(cfg, &resp);
+        }
+        self.ext_shared = Some(resp);
+        self.ext_shared_unsupported = false;
+        self.ext_shared_error = None;
     }
 
     fn fetch_ext_catalog(&self, agent: AgentType) {
@@ -2798,40 +2856,112 @@ impl App {
         });
     }
 
-    fn cycle_ext_agent(&mut self) {
-        self.ext_agent = self.ext_agent.next();
-        self.ext_catalog = None;
-        self.fetch_ext_catalog(self.ext_agent);
+    fn cycle_ext_view(&mut self, back: bool) {
+        (self.ext_all, self.ext_agent) = extensions::cycle_view(self.ext_all, self.ext_agent, back);
+        if !self.ext_all {
+            self.ext_catalog = None;
+            self.fetch_ext_catalog(self.ext_agent);
+        }
         self.refresh_settings_popup();
+        if let Some(Modal::Popup(st)) = &mut self.modal
+            && st.kind == PopupKind::Settings
+        {
+            st.popup.restore(vec![settings::EXTENSIONS_INDEX], 0);
+            st.popup.selected = extensions::first_row(st.popup.items());
+        }
     }
 
     fn toggle_extension_item(&mut self, id: &str, on: bool) {
-        let Some((kind, ext_id)) = extensions::parse_toggle_id(id) else {
+        let shared = extensions::parse_shared_toggle_id(id);
+        let engine = extensions::parse_toggle_id(id);
+        if shared.is_none() && engine.is_none() {
             return;
-        };
-        let agent = self.ext_agent;
-        let req = ToggleExtensionRequest {
-            agent,
-            kind: kind.to_string(),
-            id: ext_id.to_string(),
-            enabled: on,
-        };
+        }
+        if self.ext_write.is_some() || self.settings_pending.is_some() {
+            self.status_banner = "Wait for the previous change".to_string();
+            self.refresh_settings_popup();
+            return;
+        }
+        // Fetches sent before this write are stale.
+        self.ext_shared_seq += 1;
+        self.ext_mcp_seq += 1;
+        let seq = self.ext_shared_seq;
+        self.ext_write = Some(seq);
         self.status_banner = "Updating extension...".to_string();
         let client = self.client.clone();
         let tx = self.action_tx.clone();
+        if let Some((kind, ext_id)) = shared {
+            let req = ToggleSharedExtensionRequest {
+                kind: kind.to_string(),
+                id: ext_id.to_string(),
+                enabled: on,
+            };
+            tokio::spawn(async move {
+                let result = client
+                    .toggle_shared_extension(&req)
+                    .await
+                    .map(Some)
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(AppAction::ExtWritten { seq, result });
+            });
+        } else if let Some((kind, ext_id)) = engine {
+            let req = ToggleExtensionRequest {
+                agent: self.ext_agent,
+                kind: kind.to_string(),
+                id: ext_id.to_string(),
+                enabled: on,
+            };
+            tokio::spawn(async move {
+                let result = client
+                    .toggle_extension(&req)
+                    .await
+                    .map(|_| None)
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(AppAction::ExtWritten { seq, result });
+            });
+        }
+    }
+
+    fn submit_skill(&mut self, req: CreateSharedSkillRequest) -> Option<u64> {
+        let id = self.begin_settings_mutation("Creating skill...")?;
+        self.ext_shared_seq += 1;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
         tokio::spawn(async move {
-            let result = match client.toggle_extension(&req).await {
-                Ok(_) => client.get_extensions_catalog(agent).await,
-                Err(e) => Err(e),
-            }
-            .map_err(|e| e.to_string());
-            let _ = tx.send(AppAction::ExtCatalogLoaded { agent, result });
+            let result = client
+                .create_shared_skill(&req)
+                .await
+                .map(SettingsMutation::Skill)
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::SettingsMutated { id, result });
         });
+        Some(id)
+    }
+
+    fn handle_extensions_key(&mut self, action: extensions::ListKey) {
+        use extensions::ListKey;
+        match action {
+            ListKey::View { back } => self.cycle_ext_view(back),
+            ListKey::Run(id) => self.run_settings_action(&id),
+            ListKey::Toggle(id, on) => self.toggle_extension_item(&id, on),
+            ListKey::Open(row) => {
+                if let Some(Modal::Popup(st)) = &mut self.modal {
+                    st.popup.restore(vec![settings::EXTENSIONS_INDEX, row], 0);
+                }
+            }
+            ListKey::Message(text) => self.status_banner = text.to_string(),
+        }
     }
 
     /// Writes the managed MCP config (add / edit / remove); the response replaces the cache.
     fn submit_mcp_config(&mut self, next: ManagedMcpConfig) -> Option<u64> {
+        // The PUT carries every `enabled` flag, so it must not race with a toggle.
+        if self.ext_write.is_some() {
+            self.status_banner = "Wait for the previous change".to_string();
+            return None;
+        }
         let id = self.begin_settings_mutation("Updating MCP servers...")?;
+        self.ext_mcp_seq += 1;
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         tokio::spawn(async move {
@@ -2886,6 +3016,10 @@ impl App {
             conn: &self.connection,
             vim_mode: self.vim_mode,
             ext: extensions::ExtensionsData {
+                all: self.ext_all,
+                shared: self.ext_shared.as_ref(),
+                shared_unsupported: self.ext_shared_unsupported,
+                shared_error: self.ext_shared_error.as_deref(),
                 agent: self.ext_agent,
                 catalog: self.ext_catalog.as_ref(),
                 config: self.mcp_config.as_ref(),
@@ -2894,6 +3028,7 @@ impl App {
     }
 
     pub fn open_settings_popup(&mut self) {
+        self.ext_all = true;
         if let Some(s) = &self.active_session {
             self.ext_agent = s.agent;
         }
@@ -3189,7 +3324,17 @@ impl App {
                     back,
                 )));
             }
-            "ext:agent" => self.cycle_ext_agent(),
+            "ext:view" => self.cycle_ext_view(false),
+            "ext:skill" if self.ext_shared_unsupported => {
+                self.status_banner = extensions::OLD_DAEMON.to_string();
+            }
+            "ext:skill" => {
+                self.modal = Some(Modal::Input(InputModal::new(
+                    InputKind::SkillName,
+                    "",
+                    back,
+                )));
+            }
             "app:vim" => self.toggle_vim_mode(),
             "conn:test" => self.test_connection(),
             "conn:apply" => self.apply_connection(),
@@ -3488,6 +3633,13 @@ impl App {
         self.extensions_cache = None;
         self.ext_catalog = None;
         self.mcp_config = None;
+        self.ext_shared = None;
+        self.ext_shared_unsupported = false;
+        self.ext_shared_error = None;
+        self.ext_write = None;
+        // Answers to the previous daemon are stale.
+        self.ext_shared_seq += 1;
+        self.ext_mcp_seq += 1;
         self.pending_questions.clear();
         self.unread_notifications.clear();
         self.daemon_online = false;
@@ -3570,6 +3722,18 @@ impl App {
                     }
                     self.modal = Some(Modal::Input(m));
                 }
+                Ok(InputSubmit::SkillName(name)) => {
+                    let kind = InputKind::SkillDescription { name };
+                    self.modal = Some(Modal::Input(InputModal::new(kind, "", m.back)));
+                }
+                Ok(InputSubmit::SkillDescription { name, description }) => {
+                    let kind = InputKind::SkillInstructions { name, description };
+                    self.modal = Some(Modal::Input(InputModal::new(kind, "", m.back)));
+                }
+                Ok(InputSubmit::Skill(req)) => {
+                    m.req_id = self.submit_skill(req);
+                    self.modal = Some(Modal::Input(m));
+                }
                 Ok(_) => self.modal = Some(Modal::Input(m)),
                 Err(e) => {
                     m.error = Some(e);
@@ -3596,6 +3760,11 @@ impl App {
                     SettingsMutation::Mcp(c) => {
                         self.mcp_config = Some(c);
                         self.fetch_ext_catalog(self.ext_agent);
+                        self.fetch_shared_extensions();
+                    }
+                    SettingsMutation::Skill(resp) => {
+                        self.apply_shared(resp);
+                        self.fetch_extensions_data();
                     }
                 }
                 self.status_banner = "Settings updated".to_string();
@@ -3609,6 +3778,9 @@ impl App {
             }
             Err(err) => match &mut self.modal {
                 Some(Modal::Input(m)) if owns_modal => {
+                    if matches!(m.kind, InputKind::SkillInstructions { .. }) {
+                        self.status_banner = format!("Skill error: {err}");
+                    }
                     m.req_id = None;
                     m.error = Some(err);
                 }
@@ -4108,13 +4280,60 @@ impl App {
                 }
                 Err(_) => {}
             },
-            AppAction::McpConfigLoaded(Ok(c)) => {
-                self.mcp_config = Some(c);
+            AppAction::ExtSharedLoaded { seq, result } => {
+                if seq != self.ext_shared_seq {
+                    return;
+                }
+                match result {
+                    Ok(Some(resp)) => self.apply_shared(resp),
+                    Ok(None) => {
+                        self.ext_shared = None;
+                        self.ext_shared_unsupported = true;
+                        self.ext_shared_error = None;
+                    }
+                    Err(err) => {
+                        if self.popup_kind_open(PopupKind::Settings) {
+                            self.status_banner = format!("Extensions error: {err}");
+                        }
+                        self.ext_shared_error = Some(err);
+                    }
+                }
                 self.refresh_settings_popup();
             }
-            AppAction::McpConfigLoaded(Err(err)) => {
-                if self.popup_kind_open(PopupKind::Settings) {
-                    self.status_banner = format!("MCP servers error: {err}");
+            AppAction::ExtWritten { seq, result } => {
+                if self.ext_write != Some(seq) {
+                    return;
+                }
+                self.ext_write = None;
+                match result {
+                    Ok(resp) => {
+                        if self.status_banner == "Updating extension..." {
+                            self.status_banner.clear();
+                        }
+                        if let Some(resp) = resp.filter(|_| seq == self.ext_shared_seq) {
+                            self.apply_shared(resp);
+                        }
+                    }
+                    Err(err) => self.status_banner = format!("Extensions error: {err}"),
+                }
+                self.fetch_extensions_data();
+                self.refresh_settings_popup();
+            }
+            AppAction::McpConfigLoaded { seq, result } => {
+                // A write in flight is followed by a refetch.
+                if seq != self.ext_mcp_seq || self.ext_write.is_some() {
+                    return;
+                }
+                match result {
+                    Ok(c) => {
+                        self.mcp_config = Some(c);
+                        self.refresh_settings_popup();
+                    }
+                    Err(err) => {
+                        if self.popup_kind_open(PopupKind::Settings) {
+                            self.status_banner = format!("MCP servers error: {err}");
+                        }
+                    }
                 }
             }
             AppAction::TurnCancelled(Ok(cancelled)) => {
@@ -5955,6 +6174,17 @@ impl App {
                 self.modal = Some(Modal::Popup(st));
                 if let Some(id) = id {
                     self.delete_queued(&id);
+                }
+            }
+            Modal::Popup(st)
+                if st.kind == PopupKind::Settings
+                    && st.popup.position().0 == [settings::EXTENSIONS_INDEX]
+                    && extensions::list_key(&st.popup, key).is_some() =>
+            {
+                let action = extensions::list_key(&st.popup, key);
+                self.modal = Some(Modal::Popup(st));
+                if let Some(action) = action {
+                    self.handle_extensions_key(action);
                 }
             }
             Modal::Input(m) => self.handle_input_key(m, key),
@@ -9821,11 +10051,233 @@ mod tests {
             panic!("no popup")
         };
         assert_eq!(st.kind, PopupKind::Settings);
-        assert_eq!(st.popup.current_title(), "Extensions");
-        let before = app.ext_agent;
-        app.run_settings_action("ext:agent");
-        assert_eq!(app.ext_agent, before.next());
+        assert!(st.popup.current_title().starts_with("Extensions   [All]"));
+        assert!(app.ext_all);
+        app.run_settings_action("ext:view");
+        assert!(!app.ext_all);
+        assert_eq!(app.ext_agent, AgentType::ALL[0]);
         assert!(app.ext_catalog.is_none());
+    }
+
+    fn shared_resp(id: &str, enabled: bool) -> SharedExtensionsResponse {
+        SharedExtensionsResponse {
+            items: vec![SharedExtensionItem {
+                kind: "skill".into(),
+                id: id.into(),
+                name: id.into(),
+                enabled,
+                ..Default::default()
+            }],
+        }
+    }
+
+    fn loaded_extensions_app() -> App {
+        let mut app = mk_app();
+        app.execute_tillr_command(TillrCommand::Extensions);
+        let seq = app.ext_shared_seq;
+        app.handle_action(AppAction::ExtSharedLoaded {
+            seq,
+            result: Ok(Some(shared_resp("a", true))),
+        });
+        app
+    }
+
+    fn popup(app: &App) -> &Popup {
+        match &app.modal {
+            Some(Modal::Popup(st)) => &st.popup,
+            _ => panic!("no popup"),
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_edits_and_toggles_never_overlap() {
+        let mut app = loaded_extensions_app();
+        app.handle_modal_key(key(KeyCode::Char(' ')));
+        let seq = app.ext_write.expect("toggle in flight");
+        assert_eq!(app.submit_mcp_config(ManagedMcpConfig::default()), None);
+        assert_eq!(app.status_banner, "Wait for the previous change");
+        assert!(app.settings_pending.is_none());
+
+        app.handle_action(AppAction::ExtWritten {
+            seq,
+            result: Err("boom".into()),
+        });
+        assert!(app.submit_mcp_config(ManagedMcpConfig::default()).is_some());
+        app.handle_modal_key(key(KeyCode::Char(' ')));
+        assert!(app.ext_write.is_none(), "toggle waits for the edit");
+        assert_eq!(app.status_banner, "Wait for the previous change");
+    }
+
+    #[tokio::test]
+    async fn extensions_keys_cycle_views_toggle_and_block_while_in_flight() {
+        let mut app = loaded_extensions_app();
+        assert!(popup(&app).current_title().contains("[All]"));
+        assert_eq!(
+            popup(&app).current_hint(),
+            Some(extensions::LIST_HINT),
+            "hint line"
+        );
+        app.handle_modal_key(key(KeyCode::Tab));
+        assert!(popup(&app).current_title().contains("[agy]"));
+        app.handle_modal_key(key(KeyCode::BackTab));
+        assert!(app.ext_all);
+
+        app.handle_modal_key(key(KeyCode::Char(' ')));
+        assert!(app.ext_write.is_some());
+        let seq = app.ext_shared_seq;
+        app.handle_modal_key(key(KeyCode::Char(' ')));
+        assert_eq!(app.ext_shared_seq, seq, "second write was not sent");
+        assert_eq!(app.status_banner, "Wait for the previous change");
+
+        app.handle_action(AppAction::ExtWritten {
+            seq,
+            result: Err("boom".into()),
+        });
+        assert!(!app.ext_write.is_some());
+        assert_eq!(app.status_banner, "Extensions error: boom");
+        assert!(app.ext_shared_seq > seq, "data is fetched again");
+    }
+
+    #[tokio::test]
+    async fn stale_shared_answers_are_ignored_and_404_is_reported() {
+        let mut app = loaded_extensions_app();
+        let old = app.ext_shared_seq;
+        app.fetch_shared_extensions();
+        app.handle_action(AppAction::ExtSharedLoaded {
+            seq: old,
+            result: Ok(Some(shared_resp("stale", true))),
+        });
+        assert_eq!(app.ext_shared.as_ref().unwrap().items[0].id, "a");
+
+        let seq = app.ext_shared_seq;
+        app.handle_action(AppAction::ExtSharedLoaded {
+            seq,
+            result: Ok(None),
+        });
+        assert!(app.ext_shared_unsupported);
+        assert_eq!(popup(&app).items()[0].label, extensions::OLD_DAEMON);
+        app.handle_modal_key(key(KeyCode::Char('s')));
+        assert_eq!(app.status_banner, extensions::OLD_DAEMON);
+        app.handle_modal_key(key(KeyCode::Tab));
+        assert!(!app.ext_all, "engine views still work");
+    }
+
+    #[tokio::test]
+    async fn late_mcp_config_cannot_restore_an_old_enabled_flag() {
+        let mut app = loaded_extensions_app();
+        let cfg = |enabled| {
+            let (_, mut srv) = extensions::parse_server_line("gh npx x").unwrap();
+            srv.enabled = enabled;
+            ManagedMcpConfig {
+                common: Some([("gh".to_string(), srv)].into()),
+                engines: None,
+            }
+        };
+        app.mcp_config = Some(cfg(Some(false)));
+        let before = app.ext_mcp_seq;
+        app.toggle_extension_item("extshared:mcp:gh", true);
+        app.mcp_config = Some(cfg(None));
+        // Sent before the write, or answered while it is in flight.
+        for seq in [before, app.ext_mcp_seq] {
+            app.handle_action(AppAction::McpConfigLoaded {
+                seq,
+                result: Ok(cfg(Some(false))),
+            });
+            assert_eq!(app.mcp_config, Some(cfg(None)));
+        }
+        let seq = app.ext_shared_seq;
+        app.handle_action(AppAction::ExtWritten {
+            seq,
+            result: Ok(None),
+        });
+        // Still older than the refetch that followed the write.
+        app.handle_action(AppAction::McpConfigLoaded {
+            seq: before,
+            result: Ok(cfg(Some(false))),
+        });
+        assert_eq!(app.mcp_config, Some(cfg(None)));
+        let seq = app.ext_mcp_seq;
+        app.handle_action(AppAction::McpConfigLoaded {
+            seq,
+            result: Ok(cfg(Some(false))),
+        });
+        assert_eq!(app.mcp_config, Some(cfg(Some(false))), "latest is applied");
+    }
+
+    #[tokio::test]
+    async fn answers_from_an_older_write_do_not_touch_a_newer_one() {
+        let mut app = loaded_extensions_app();
+        app.toggle_extension_item("extshared:skill:a", false);
+        let old = app.ext_shared_seq;
+        let cfg = crate::config::TuiConfig {
+            base_url: "http://127.0.0.1:7891".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        app.swap_client(&cfg, Default::default());
+        assert!(app.ext_write.is_none(), "not stuck after reconnect");
+        assert!(app.ext_shared_seq > old);
+
+        app.toggle_extension_item("extshared:skill:a", false);
+        let new = app.ext_write.expect("write in flight");
+        app.handle_action(AppAction::ExtWritten {
+            seq: old,
+            result: Ok(Some(shared_resp("old-daemon", true))),
+        });
+        assert_eq!(app.ext_write, Some(new));
+        assert!(app.ext_shared.is_none());
+        // Other fetches bump the sequence; the write still completes.
+        app.fetch_shared_extensions();
+        app.handle_action(AppAction::ExtWritten {
+            seq: new,
+            result: Ok(None),
+        });
+        assert!(app.ext_write.is_none());
+    }
+
+    #[tokio::test]
+    async fn engine_view_cursor_starts_on_the_first_row_not_a_header() {
+        let mut app = loaded_extensions_app();
+        app.handle_modal_key(key(KeyCode::Tab));
+        assert_eq!(popup(&app).selected, 1);
+        assert!(popup(&app).items()[1].value.is_some());
+        // Loaded but empty shared list: there is no header to skip.
+        let mut app = loaded_extensions_app();
+        app.ext_shared = Some(SharedExtensionsResponse::default());
+        app.handle_modal_key(key(KeyCode::Tab));
+        assert_eq!(popup(&app).selected, 0);
+    }
+
+    #[tokio::test]
+    async fn new_skill_asks_three_fields_and_keeps_the_modal_on_error() {
+        let mut app = loaded_extensions_app();
+        app.handle_modal_key(key(KeyCode::Char('s')));
+        let answer = |app: &mut App, text: &str| {
+            app.handle_paste(text.to_string());
+            app.handle_modal_key(key(KeyCode::Enter));
+        };
+        answer(&mut app, "Bad Name");
+        assert!(matches!(&app.modal, Some(Modal::Input(m)) if m.error.is_some()));
+        app.handle_modal_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        answer(&mut app, "my-skill");
+        answer(&mut app, "when to use");
+        app.handle_paste("# Title\r\nbody".to_string());
+        let Some(Modal::Input(m)) = &app.modal else {
+            panic!("no input")
+        };
+        assert_eq!(
+            m.validate(),
+            Ok(InputSubmit::Skill(CreateSharedSkillRequest {
+                name: "my-skill".into(),
+                description: "when to use".into(),
+                instructions: "# Title\nbody".into(),
+            }))
+        );
+        app.handle_modal_key(key(KeyCode::Enter));
+        let id = app.settings_pending.expect("request sent");
+        app.finish_settings_mutation(id, Err("HTTP 409: exists".into()));
+        assert!(matches!(&app.modal, Some(Modal::Input(m)) if m.error.is_some()));
+        assert_eq!(app.status_banner, "Skill error: HTTP 409: exists");
     }
 
     #[tokio::test]

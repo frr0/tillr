@@ -374,6 +374,45 @@ impl DaemonClient {
         Self::parse_response(resp).await
     }
 
+    /// `None` when the daemon predates the shared extensions API.
+    pub async fn get_shared_extensions(&self) -> Result<Option<SharedExtensionsResponse>> {
+        let resp = self
+            .http
+            .get(self.url("/api/extensions/shared"))
+            .send()
+            .await?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        Self::parse_response(resp).await.map(Some)
+    }
+
+    pub async fn toggle_shared_extension(
+        &self,
+        payload: &ToggleSharedExtensionRequest,
+    ) -> Result<SharedExtensionsResponse> {
+        let resp = self
+            .http
+            .post(self.url("/api/extensions/shared/toggle"))
+            .json(payload)
+            .send()
+            .await?;
+        Self::parse_response(resp).await
+    }
+
+    pub async fn create_shared_skill(
+        &self,
+        payload: &CreateSharedSkillRequest,
+    ) -> Result<SharedExtensionsResponse> {
+        let resp = self
+            .http
+            .post(self.url("/api/skills"))
+            .json(payload)
+            .send()
+            .await?;
+        Self::parse_response(resp).await
+    }
+
     pub async fn get_mcp_servers(&self) -> Result<ManagedMcpConfig> {
         let resp = self.http.get(self.url("/api/mcp/servers")).send().await?;
         Self::parse_response(resp).await

@@ -123,6 +123,9 @@ pub struct SettingsData<'a> {
     pub vim_mode: bool,
 }
 
+/// Position of the Extensions entry in the settings root.
+pub const EXTENSIONS_INDEX: usize = 1;
+
 pub fn settings_popup(d: &SettingsData) -> Popup {
     let system = match d.system {
         None => submenu(
@@ -275,6 +278,7 @@ pub fn settings_popup(d: &SettingsData) -> Popup {
             ],
         ),
     };
+    let ext_title = crate::extensions::view_title(d.ext.all, d.ext.agent);
     Popup::new(
         "Settings",
         vec![
@@ -286,6 +290,11 @@ pub fn settings_popup(d: &SettingsData) -> Popup {
             notifications,
             app,
         ],
+    )
+    .with_level_header(
+        vec![EXTENSIONS_INDEX],
+        ext_title,
+        crate::extensions::LIST_HINT,
     )
 }
 
@@ -302,6 +311,14 @@ pub enum InputKind {
     McpServer {
         scope: String,
         edit: Option<String>,
+    },
+    SkillName,
+    SkillDescription {
+        name: String,
+    },
+    SkillInstructions {
+        name: String,
+        description: String,
     },
 }
 
@@ -323,6 +340,12 @@ pub enum InputSubmit {
         name: String,
         server: crate::protocol::ManagedMcpServer,
     },
+    SkillName(String),
+    SkillDescription {
+        name: String,
+        description: String,
+    },
+    Skill(crate::protocol::CreateSharedSkillRequest),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -389,6 +412,21 @@ impl InputModal {
                 },
                 false,
             ),
+            InputKind::SkillName => (
+                "New skill (1/3)",
+                "Name: lowercase letters, digits, single hyphens".to_string(),
+                false,
+            ),
+            InputKind::SkillDescription { name } => (
+                "New skill (2/3)",
+                format!("Description of {name}: when to use it"),
+                false,
+            ),
+            InputKind::SkillInstructions { name, .. } => (
+                "New skill (3/3)",
+                format!("Instructions of {name} (Markdown, paste keeps lines)"),
+                false,
+            ),
             InputKind::HandoffThreshold => (
                 "Handoff threshold",
                 "Context usage % that triggers a handoff (10 - 95)".to_string(),
@@ -408,7 +446,13 @@ impl InputModal {
     }
 
     pub fn push_str(&mut self, text: &str) {
-        self.buf.extend(text.chars().filter(|c| !c.is_control()));
+        // Only the skill body is multi-line.
+        let multiline = matches!(self.kind, InputKind::SkillInstructions { .. });
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        self.buf.extend(
+            text.chars()
+                .filter(|&c| !c.is_control() || (multiline && c == '\n')),
+        );
         self.error = None;
     }
 
@@ -446,7 +490,29 @@ impl InputModal {
             }
             Ok(v)
         };
+        let required = || match self.buf.trim() {
+            "" => Err("Value cannot be empty".to_string()),
+            v => Ok(v.to_string()),
+        };
         match &self.kind {
+            InputKind::SkillName => {
+                let name = self.buf.trim();
+                if !crate::extensions::valid_skill_name(name) {
+                    return Err("Lowercase letters, digits, single hyphens, max 64".to_string());
+                }
+                Ok(InputSubmit::SkillName(name.to_string()))
+            }
+            InputKind::SkillDescription { name } => Ok(InputSubmit::SkillDescription {
+                name: name.clone(),
+                description: required()?,
+            }),
+            InputKind::SkillInstructions { name, description } => Ok(InputSubmit::Skill(
+                crate::protocol::CreateSharedSkillRequest {
+                    name: name.clone(),
+                    description: description.clone(),
+                    instructions: required()?,
+                },
+            )),
             InputKind::McpServer { scope, edit } => {
                 // Editing never renames: the daemon keys redacted secrets by server id.
                 let (name, server) = match edit {
@@ -511,7 +577,7 @@ impl InputModal {
         if self.masked {
             "•".repeat(self.buf.chars().count())
         } else {
-            self.buf.clone()
+            self.buf.replace('\n', "↵")
         }
     }
 }
@@ -580,6 +646,10 @@ mod tests {
                 remote: None,
                 conn: c,
                 ext: crate::extensions::ExtensionsData {
+                    all: true,
+                    shared: None,
+                    shared_unsupported: false,
+                    shared_error: None,
                     agent: crate::protocol::AgentType::Claude,
                     catalog: None,
                     config: None,
@@ -656,6 +726,10 @@ mod tests {
             remote: None,
             conn: &crate::connection::ConnectionUi::new(Default::default(), Source::Local),
             ext: crate::extensions::ExtensionsData {
+                all: true,
+                shared: None,
+                shared_unsupported: false,
+                shared_error: None,
                 agent: crate::protocol::AgentType::Claude,
                 catalog: None,
                 config: None,

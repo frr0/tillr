@@ -71,6 +71,15 @@ pub struct Popup {
     pub hint: Option<String>,
     /// Live type-to-filter query; `None` when the popup has no filter input.
     filter: Option<String>,
+    /// Title and hint of one specific submenu level.
+    level: Option<LevelHeader>,
+}
+
+#[derive(Debug, Clone)]
+struct LevelHeader {
+    path: Vec<usize>,
+    title: String,
+    hint: String,
 }
 
 impl Popup {
@@ -82,7 +91,34 @@ impl Popup {
             selected: 0,
             hint: None,
             filter: None,
+            level: None,
         }
+    }
+
+    /// Replaces title and footer hint while the submenu at `path` is open.
+    pub fn with_level_header(
+        mut self,
+        path: Vec<usize>,
+        title: impl Into<String>,
+        hint: impl Into<String>,
+    ) -> Self {
+        self.level = Some(LevelHeader {
+            path,
+            title: title.into(),
+            hint: hint.into(),
+        });
+        self
+    }
+
+    fn level_header(&self) -> Option<&LevelHeader> {
+        self.level.as_ref().filter(|l| l.path == self.path)
+    }
+
+    /// Footer hint of the current level, when it overrides the default.
+    pub fn current_hint(&self) -> Option<&str> {
+        self.level_header()
+            .map(|l| l.hint.as_str())
+            .or(self.hint.as_deref())
     }
 
     /// Opts in to a type-to-filter input (case-insensitive on label and value).
@@ -192,6 +228,9 @@ impl Popup {
 
     /// Title of the current level (the opened submenu's label, or the popup title).
     pub fn current_title(&self) -> String {
+        if let Some(l) = self.level_header() {
+            return l.title.clone();
+        }
         let mut items = &self.root;
         let mut title = self.title.clone();
         for &i in &self.path {
