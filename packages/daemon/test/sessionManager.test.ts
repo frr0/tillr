@@ -148,7 +148,8 @@ describe('SessionManager', () => {
       expect(manager.cancelTurn(session.sessionId)).toBe(true);
       manager.sendMessage(session.sessionId, 'second');
       const secondProcess = adapter.lastProcess!;
-      for (let i = 0; i < 50 && secondProcess.sentMessages.length === 0; i++) {
+      // Snapshots spawn several git processes, which can take over a second on Windows.
+      for (let i = 0; i < 1000 && secondProcess.sentMessages.length === 0; i++) {
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
       expect(secondProcess.sentMessages).toEqual(['second']);
@@ -156,7 +157,7 @@ describe('SessionManager', () => {
       await firstFinished;
       await new Promise((resolve) => setTimeout(resolve, 10));
       secondProcess.emit({ type: 'turn_complete' });
-      for (let i = 0; i < 50 && (await store.list(tmpDir, `claude:${session.sessionId}`)).length > 0; i++) {
+      for (let i = 0; i < 1000 && (await store.list(tmpDir, `claude:${session.sessionId}`)).length > 0; i++) {
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
       expect(await store.list(tmpDir, `claude:${session.sessionId}`)).toEqual([]);
@@ -166,7 +167,7 @@ describe('SessionManager', () => {
       await pendingSnapshot?.catch(() => {});
       manager.shutdownAll();
     }
-  });
+  }, 30_000);
 
   it('derives Claude mode from the effective policy and preserves custom bypass rules', async () => {
     const adapter = new FakeAdapter();

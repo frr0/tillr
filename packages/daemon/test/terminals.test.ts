@@ -141,10 +141,20 @@ describe.skipIf(!nativeHelper)('TerminalManager (native tillr-pty helper)', () =
     const info = mgr.create(os.tmpdir(), 80, 24);
     let out = '';
     const a = attachTerminal(info.id, { onData: (c) => (out += c.toString('utf8')), onExit: () => {} });
-    a.write(`${' '.repeat(1.5 * 1024 * 1024)}${win && !isBash ? 'echo ("big-" + "ok")' : 'echo big-ok'}\r`);
-    await waitFor(() => out.includes('big-ok'), 15000);
+    const echo = (l: string, r: string) => (win && !isBash ? `echo ("${l}" + "${r}")` : `echo ${l}""${r}`);
+    if (win) {
+      // ConPTY turns input into key events and the shell edits the line one key at a time, so a single
+      // 1.5 MB line does not finish in time. Short comment lines still span several 64 KiB daemon frames.
+      a.write(`${echo('rea', 'dy')}\r`);
+      await waitFor(() => out.includes('ready'), 15000);
+      a.write(`#${'x'.repeat(1023)}\r`.repeat(80));
+    } else {
+      a.write(' '.repeat(1.5 * 1024 * 1024));
+    }
+    a.write(`${echo('big-', 'ok')}\r`);
+    await waitFor(() => out.includes('big-ok'), win ? 60000 : 15000);
     mgr.kill(info.id);
-  }, 20_000);
+  }, 90_000);
 
   it('kill ends a running shell', async () => {
     const info = mgr.create(os.tmpdir(), 80, 24);

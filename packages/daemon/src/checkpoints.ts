@@ -223,10 +223,20 @@ export class CheckpointStore {
     if (!Number.isSafeInteger(seq) || seq < 0) throw new Error('Invalid checkpoint sequence');
     const root = await this.repoRoot(cwd);
     if (!root) return null;
-    const tree = await this.withIndex((index) => this.stageTree(root, index));
+    // The turn waits for this snapshot, so stage both trees at the same time.
+    const [tree, normalizedTree] = await Promise.all([
+      this.withIndex((index) => this.stageTree(root, index)),
+      this.normalizedTree(root),
+    ]);
     const { commit, ref } = await this.commitSnapshot(root, key, refSuffix ?? seq, tree, label, seq);
     const createdAt = await this.git(root, undefined, ['show', '-s', '--format=%cI', commit]);
-    return { seq, createdAt, ...(label ? { label } : {}), filesChanged: await this.changedFromParent(root, commit, tree), ref, tree, commit, verbatim: true };
+    return { seq, createdAt, ...(label ? { label } : {}), filesChanged: await this.changedFromParent(root, commit, normalizedTree ?? tree), ref, tree, commit, verbatim: true };
+  }
+
+  /** Tree with the user's `core.autocrlf` applied, like the repository's own blobs; undefined when it is off. */
+  private async normalizedTree(root: string): Promise<string | undefined> {
+    const autocrlf = await this.git(root, undefined, ['config', '--get', 'core.autocrlf']).catch(() => 'false');
+    return autocrlf === 'false' ? undefined : this.withIndex((index) => this.stageTree(root, index, false));
   }
 
   private async changedFromParent(cwd: string, commit: string, tree: string): Promise<string[]> {
@@ -236,11 +246,8 @@ export class CheckpointStore {
     } catch {
       parent = '';
     }
-    // Repository blobs are normalized under autocrlf, so compare them with an equally normalized tree.
-    const autocrlf = await this.git(cwd, undefined, ['config', '--get', 'core.autocrlf']).catch(() => 'false');
-    const current = parent && autocrlf !== 'false' ? await this.withIndex((index) => this.stageTree(cwd, index, false)) : tree;
     const args = parent
-      ? ['diff-tree', '--name-only', '-z', '-r', parent, current]
+      ? ['diff-tree', '--name-only', '-z', '-r', parent, tree]
       : ['ls-tree', '-r', '--name-only', '-z', commit];
     const output = await this.git(cwd, undefined, args, undefined, false);
     return splitNullDelimited(output);
