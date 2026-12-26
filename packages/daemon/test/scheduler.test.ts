@@ -689,7 +689,7 @@ describe('SchedulerService', () => {
   it('handles >512KB stdout/stderr with rolling tail truncation and cleans up timed-out grandchildren', async () => {
     const bigRes = await defaultShellRunner(
       tmpDir,
-      `node -e "process.stdout.write('A'.repeat(600000)); process.stderr.write('TAIL-END-MARKER')"`,
+      `node -e "process.stdout.write('A'.repeat(600000), () => { process.stderr.write('TAIL-END-MARKER'); })"`,
       10_000,
     );
     expect(bigRes.exitCode).toBe(0);
