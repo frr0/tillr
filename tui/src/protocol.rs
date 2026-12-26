@@ -349,6 +349,24 @@ pub enum StreamEventPayload {
         #[serde(default)]
         question_total: Option<u32>,
     },
+    /// The agent needs a decision before an action; answer via the daemon API.
+    #[serde(rename = "approval_requested", rename_all = "camelCase")]
+    ApprovalRequested {
+        request_id: String,
+        #[serde(default)]
+        action: String,
+        #[serde(default)]
+        details: Option<String>,
+        #[serde(default)]
+        tool: Option<String>,
+        #[serde(default)]
+        session_grantable: bool,
+        #[serde(default)]
+        preview: Option<String>,
+    },
+    /// Live only: never replayed.
+    #[serde(rename = "browser_status")]
+    BrowserStatus { browser: SessionBrowserStatus },
     /// A pending MCP request was resolved (by any client); dismiss it locally.
     #[serde(rename = "mcp_request_resolved", rename_all = "camelCase")]
     McpRequestResolved {
@@ -1239,6 +1257,34 @@ pub enum NotificationStreamEvent {
     Read {
         ids: Vec<String>,
     },
+}
+
+/// Browser grant of one chat (`/api/sessions/:id/browser` and `browser_status`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SessionBrowserStatus {
+    pub available: bool,
+    pub unavailable_reason: Option<String>,
+    pub enabled: bool,
+    pub connected: bool,
+    pub active: Option<BrowserActive>,
+    pub waiting_for_site: Option<String>,
+    pub approvals_required: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserActive {
+    #[serde(default)]
+    pub site: Option<String>,
+}
+
+/// `decision` of `POST /api/sessions/:id/mcp-requests/:requestId`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalDecision {
+    Approve,
+    ApproveSession,
+    Deny,
 }
 
 #[cfg(test)]

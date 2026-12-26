@@ -1,3 +1,4 @@
+use crate::browser::{ApprovalModal, BrowserState, PendingApproval};
 use crate::client::{DaemonClient, StreamSignal};
 use crate::clipboard::{
     ClipboardContent, copy_to_clipboard, extract_last_code_block, read_clipboard,
@@ -472,6 +473,7 @@ impl QuestionModal {
 #[derive(Debug, Clone)]
 pub enum Modal {
     Question(QuestionModal),
+    Approval(ApprovalModal),
     Popup(PopupState),
     NewChat(NewChatModal),
     ModelPicker(ModelPickerModal),
@@ -568,6 +570,25 @@ pub enum AppAction {
     QuestionAnswered {
         question: PendingQuestion,
         result: Result<(), String>,
+    },
+    /// Result of a permission decision; `Ok(false)` means it was no longer pending.
+    ApprovalDecided {
+        session_id: String,
+        request_id: String,
+        decision: ApprovalDecision,
+        result: Result<bool, String>,
+    },
+    /// `GET .../browser`; `gen_id` drops responses older than the current state.
+    BrowserStatusLoaded {
+        session_id: String,
+        gen_id: u64,
+        result: Result<Option<SessionBrowserStatus>, String>,
+    },
+    /// `PUT .../browser`.
+    BrowserGrantSet {
+        session_id: String,
+        gen_id: u64,
+        result: Result<SessionBrowserStatus, String>,
     },
     /// Result of a queue mutation (enqueue / delete / interrupt-and-send); carries the
     /// daemon's full queue on success.
@@ -706,6 +727,15 @@ pub struct App {
     /// When the question overlay was last opened; answer-producing keys are ignored until
     /// `QUESTION_ARM_MS` has elapsed so stray keystrokes cannot answer it.
     pub question_shown_at: Option<std::time::Instant>,
+    /// The question overlay was put aside: other overlays closing must not reopen it.
+    pub question_hidden: bool,
+    /// Unanswered permission requests, oldest first.
+    pub pending_approvals: Vec<PendingApproval>,
+    /// When the approval overlay was last opened (same arming delay as questions).
+    pub approval_shown_at: Option<std::time::Instant>,
+    /// False when the terminal is too small to show any of the request.
+    pub approval_readable: bool,
+    pub browser: BrowserState,
 
     pub active_session: Option<ActiveSession>,
     models_cache: HashMap<AgentType, Vec<ModelOption>>,
@@ -862,6 +892,11 @@ impl App {
             conversations: Vec::new(),
             pending_questions: VecDeque::new(),
             question_shown_at: None,
+            question_hidden: false,
+            pending_approvals: Vec::new(),
+            approval_shown_at: None,
+            approval_readable: true,
+            browser: BrowserState::default(),
             active_session: None,
             open_req_id: 0,
             lost_reopen: None,
@@ -2009,14 +2044,14 @@ impl App {
         }
         if was_front && matches!(self.modal, Some(Modal::Question(_))) {
             self.modal = None;
-            if self.current_question().is_some() {
-                self.open_question_modal();
-            }
+            self.question_hidden = false;
+            self.open_next_request();
         }
     }
 
     /// Drops pending questions that do not belong to the active session.
     fn sync_question(&mut self) {
+        self.sync_approvals();
         let Some(active_id) = self.active_session.as_ref().map(|s| s.session_id.as_str()) else {
             self.clear_question();
             return;
@@ -2034,7 +2069,9 @@ impl App {
         }
     }
 
+    /// Drops every pending question and permission request.
     fn clear_question(&mut self) {
+        self.clear_approvals();
         self.pending_questions.clear();
         if matches!(self.modal, Some(Modal::Question(_))) {
             self.modal = None;
@@ -2050,6 +2087,7 @@ impl App {
             .is_some_and(|(q, s)| q.session_id == s.session_id);
         if matches_active {
             self.modal = Some(Modal::Question(QuestionModal::default()));
+            self.question_hidden = false;
             self.question_shown_at = Some(std::time::Instant::now());
         }
     }
@@ -2068,9 +2106,8 @@ impl App {
         if matches!(self.modal, Some(Modal::Question(_))) {
             self.modal = None;
         }
-        if self.current_question().is_some() {
-            self.open_question_modal();
-        }
+        self.question_hidden = false;
+        self.open_next_request();
         self.status_banner = "Sending answer...".to_string();
         let client = self.client.clone();
         let tx = self.action_tx.clone();
@@ -2125,6 +2162,7 @@ impl App {
         }
         match key.code {
             KeyCode::Esc => {
+                self.question_hidden = true;
                 self.status_banner = "Question hidden (Alt+Q to answer)".to_string();
                 return;
             }
@@ -3301,6 +3339,7 @@ impl App {
         let agent = session.agent;
         let need_models = !self.models_cache.contains_key(&agent);
         self.status_banner = "Loading options...".to_string();
+        self.fetch_browser_status();
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         tokio::spawn(async move {
@@ -3323,10 +3362,11 @@ impl App {
 
     fn build_options_popup(&self) -> Option<Popup> {
         let session = self.active_session.as_ref()?;
-        Some(options_popup(
+        Some(options_popup_with(
             session,
             &self.current_efforts(),
             &self.session_mcps(),
+            self.browser_option_rows(),
         ))
     }
 
@@ -3378,6 +3418,22 @@ impl App {
     fn run_options_action(&mut self, id: &str, on: bool) {
         if id == "permissions" {
             self.status_banner = "Permission mode is set at chat creation".to_string();
+            return;
+        }
+        // Browser access has its own endpoint and also applies mid-turn.
+        if id == "browser" {
+            self.set_browser(on);
+            self.refresh_options_popup();
+            return;
+        }
+        if id == "browser-info" {
+            if let Some(reason) = self
+                .browser_status()
+                .filter(|b| !b.available)
+                .and_then(|b| b.unavailable_reason.clone())
+            {
+                self.status_banner = reason;
+            }
             return;
         }
         let Some(session) = self.active_session.as_ref() else {
@@ -4277,6 +4333,8 @@ impl App {
         self.ext_shared_seq += 1;
         self.ext_mcp_seq += 1;
         self.pending_questions.clear();
+        self.clear_approvals();
+        self.reset_browser();
         self.unread_notifications.clear();
         self.daemon_online = false;
         self.daemon_version = None;
@@ -4581,6 +4639,7 @@ impl App {
         if let Some(handle) = self.stream_handle.take() {
             handle.abort();
         }
+        self.reset_browser();
         self.stream_handle = Some(self.client.spawn_stream(
             session_id,
             since_seq,
@@ -4904,7 +4963,9 @@ impl App {
                 if self.status_banner == "Loading options..." {
                     self.status_banner.clear();
                 }
-                if let Some(popup) = self.build_options_popup() {
+                let request_open =
+                    matches!(self.modal, Some(Modal::Question(_) | Modal::Approval(_)));
+                if !request_open && let Some(popup) = self.build_options_popup() {
                     self.modal = Some(Modal::Popup(PopupState {
                         kind: PopupKind::Options,
                         popup,
@@ -5014,6 +5075,28 @@ impl App {
                     }
                 }
             },
+            AppAction::ApprovalDecided {
+                session_id,
+                request_id,
+                decision,
+                result,
+            } => self.on_approval_decided(&session_id, &request_id, decision, result),
+            AppAction::BrowserStatusLoaded {
+                session_id,
+                gen_id,
+                result,
+            } => {
+                self.on_browser_loaded(&session_id, gen_id, result);
+                self.refresh_options_popup();
+            }
+            AppAction::BrowserGrantSet {
+                session_id,
+                gen_id,
+                result,
+            } => {
+                self.on_browser_set(&session_id, gen_id, result);
+                self.refresh_options_popup();
+            }
             AppAction::QueueSynced {
                 session_id,
                 op,
@@ -5482,6 +5565,7 @@ impl App {
         crate::side_agent::fail_running_sides(&mut s.side_agents);
         let s = s.clone();
         self.clear_question();
+        self.reset_browser();
         settle_running_tool_calls(&mut self.messages, ToolStatus::Done);
         self.refresh_side_popup();
         let Some(conversation_id) = s.conversation_id else {
@@ -5511,8 +5595,12 @@ impl App {
     fn apply_stream_signal(&mut self, signal: StreamSignal) {
         match signal {
             StreamSignal::Connected { session_id } => {
-                if self.is_active_stream(&session_id) && !self.daemon_online {
-                    self.fetch_health();
+                if self.is_active_stream(&session_id) {
+                    // Sent on every (re)connection.
+                    self.fetch_browser_status();
+                    if !self.daemon_online {
+                        self.fetch_health();
+                    }
                 }
             }
             StreamSignal::Reconnecting { session_id, reason } => {
@@ -5541,6 +5629,12 @@ impl App {
                         return;
                     }
                     s.last_seq = event.seq;
+                }
+                // Not chat activity: leave the view where it is.
+                if let StreamEventPayload::BrowserStatus { browser } = &event.event {
+                    self.on_browser_status(&session_id, browser.clone());
+                    self.refresh_options_popup();
+                    return;
                 }
                 if let StreamEventPayload::TurnComplete {
                     context_window: Some(w),
@@ -5600,7 +5694,31 @@ impl App {
                         *question_index,
                         *question_total,
                     ),
-                    StreamEventPayload::McpRequestResolved { request_id, .. } => {
+                    StreamEventPayload::ApprovalRequested {
+                        request_id,
+                        action,
+                        details,
+                        tool,
+                        session_grantable,
+                        preview,
+                    } => self.on_approval_requested(PendingApproval {
+                        session_id: session_id.clone(),
+                        request_id: request_id.clone(),
+                        action: action.clone(),
+                        details: details.clone(),
+                        tool: tool.clone(),
+                        session_grantable: *session_grantable,
+                        preview: preview.clone(),
+                        hidden: false,
+                        sending: false,
+                        error: None,
+                    }),
+                    StreamEventPayload::McpRequestResolved {
+                        request_id,
+                        outcome,
+                        ..
+                    } => {
+                        self.on_approval_resolved(request_id, outcome.as_deref());
                         self.on_question_resolved(request_id);
                     }
                     _ => {}
@@ -5623,6 +5741,7 @@ impl App {
                 if is_active {
                     self.status_banner = format!("Stream disconnected: {reason}");
                     self.clear_question();
+                    self.reset_browser();
                     if let Some(ref mut s) = self.active_session {
                         s.status = SessionStatus::Idle;
                         crate::side_agent::fail_running_sides(&mut s.side_agents);
@@ -5662,8 +5781,11 @@ impl App {
                     self.scroll_modal(dir);
                 }
             } else if mouse.kind == MouseEventKind::Down(MouseButton::Left) && !inside {
-                if let Some(Modal::Handoff(m)) = self.modal.take() {
-                    self.save_handoff_request(&m);
+                match self.modal.take() {
+                    Some(Modal::Handoff(m)) => self.save_handoff_request(&m),
+                    Some(Modal::Approval(m)) => self.hide_approval(&m.request_id),
+                    Some(Modal::Question(_)) => self.question_hidden = true,
+                    _ => {}
                 }
                 self.modal = None;
             }
@@ -5859,6 +5981,7 @@ impl App {
             Some(
                 Modal::Popup(_)
                 | Modal::Question(_)
+                | Modal::Approval(_)
                 | Modal::NewChat(_)
                 | Modal::ModelPicker(_)
                 | Modal::Handoff(_),
@@ -6303,6 +6426,14 @@ impl App {
             } else {
                 self.status_banner = "No running turn to interrupt".to_string();
             }
+            return true;
+        }
+        if is_alt_upper(key, 'P') {
+            self.open_approval_modal();
+            return true;
+        }
+        if is_alt_lower(key, 'w') || is_alt_upper(key, 'W') {
+            self.stop_browser();
             return true;
         }
         if is_alt_upper(key, 'Q') {
@@ -6895,6 +7026,7 @@ impl App {
                     | Modal::Question(_)
                     | Modal::SideDiff(_)
                     | Modal::SideDiscard(_)
+                    | Modal::Approval(_)
             )
         {
             return;
@@ -7000,6 +7132,7 @@ impl App {
             Modal::Input(m) => self.handle_input_key(m, key),
             Modal::Remote(m) => self.handle_remote_key(m, key),
             Modal::Question(m) => self.handle_question_key(m, key),
+            Modal::Approval(m) => self.handle_approval_key(m, key),
             Modal::Rewind(m) => match key.code {
                 KeyCode::Char('y' | 'Y') | KeyCode::Enter => self.confirm_rewind(m.seq),
                 KeyCode::Char('n' | 'N') | KeyCode::Esc => {}
@@ -7374,8 +7507,19 @@ fn submenu_item(label: &str, value: String, children: Vec<PopupItem>) -> PopupIt
     }
 }
 
-/// Builds the `/options` popup from the session state.
+/// `options_popup_with` without browser rows.
+#[cfg(test)]
 fn options_popup(s: &ActiveSession, efforts: &[EffortLevel], mcps: &[ExtensionItem]) -> Popup {
+    options_popup_with(s, efforts, mcps, Vec::new())
+}
+
+/// Builds the `/options` popup from the session state.
+fn options_popup_with(
+    s: &ActiveSession,
+    efforts: &[EffortLevel],
+    mcps: &[ExtensionItem],
+    browser: Vec<PopupItem>,
+) -> Popup {
     let mut items = Vec::new();
     if !efforts.is_empty() {
         let cur = s.effort.map(|e| e.as_str()).unwrap_or("default");
@@ -7440,6 +7584,7 @@ fn options_popup(s: &ActiveSession, efforts: &[EffortLevel], mcps: &[ExtensionIt
     if s.agent == AgentType::Claude {
         items.push(toggle_item("Chrome · browser access", "chrome", s.chrome));
     }
+    items.extend(browser);
     if s.draft {
         items.push(toggle_item(
             "Worktree · isolated checkout",
@@ -8072,9 +8217,10 @@ pub fn apply_stream_event(
             false
         }
         // Handled by the app (overlay state), not part of the message list.
-        StreamEventPayload::UserQuestion { .. } | StreamEventPayload::McpRequestResolved { .. } => {
-            false
-        }
+        StreamEventPayload::UserQuestion { .. }
+        | StreamEventPayload::ApprovalRequested { .. }
+        | StreamEventPayload::BrowserStatus { .. }
+        | StreamEventPayload::McpRequestResolved { .. } => false,
         StreamEventPayload::QuestionOptions { options } if options.is_empty() => {
             // Empty list retires stale quick replies from an earlier question tool.
             for m in messages.iter_mut().rev().take(8) {

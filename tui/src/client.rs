@@ -294,6 +294,55 @@ impl DaemonClient {
         Err(anyhow!("HTTP {}: {}", status.as_u16(), body))
     }
 
+    /// Sends a permission decision; `false` when the request is no longer pending.
+    pub async fn decide_mcp_request(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        decision: ApprovalDecision,
+    ) -> Result<bool> {
+        let path = format!("/api/sessions/{session_id}/mcp-requests/{request_id}");
+        let resp = self
+            .http
+            .post(self.url(&path))
+            .json(&serde_json::json!({ "decision": decision }))
+            .send()
+            .await?;
+        if resp.status().as_u16() == 404 {
+            return Ok(false);
+        }
+        Self::parse_response::<serde_json::Value>(resp).await?;
+        Ok(true)
+    }
+
+    /// `None` on a daemon without browser support (404).
+    pub async fn get_session_browser(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<SessionBrowserStatus>> {
+        let path = format!("/api/sessions/{session_id}/browser");
+        let resp = self.http.get(self.url(&path)).send().await?;
+        if resp.status().as_u16() == 404 {
+            return Ok(None);
+        }
+        Self::parse_response(resp).await.map(Some)
+    }
+
+    pub async fn set_session_browser(
+        &self,
+        session_id: &str,
+        enabled: bool,
+    ) -> Result<SessionBrowserStatus> {
+        let path = format!("/api/sessions/{session_id}/browser");
+        let resp = self
+            .http
+            .put(self.url(&path))
+            .json(&serde_json::json!({ "enabled": enabled }))
+            .send()
+            .await?;
+        Self::parse_response(resp).await
+    }
+
     pub async fn enqueue_message(
         &self,
         session_id: &str,
