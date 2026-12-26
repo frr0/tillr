@@ -309,6 +309,34 @@ describe('permissions and session manager', () => {
     expect(evaluate(policy, call('mcp__docs__search'), { workspace: '/w', home: '/h' }, new SessionGrants()).effect).toBe('ask');
   });
 
+  it.each(['claude', 'agy', 'codex', 'opencode', 'native'] as const)(
+    'passes no managed server to %s when the chat selection is empty',
+    async (agent) => {
+      let seen: SpawnOptions | undefined;
+      const adapter = {
+        spawn: (opts: SpawnOptions) => {
+          seen = opts;
+          return {
+            sendUserMessage() {}, cancel() {}, kill() {}, onEvent() {}, onExit() {}, getConversationId: () => undefined,
+          } as never;
+        },
+      } as never;
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mm-'));
+      const manager = new SessionManager({ [agent]: adapter } as never, {
+        projectsRoot: dir, generalDir: dir, managedMcp: () => config,
+      });
+      const s = await manager.createSession({ agent, cwd: dir });
+      manager.sendMessage(s.sessionId, 'hi');
+      expect(seen?.managedMcp).toEqual(resolveManagedMcp(config, agent));
+      const none = await manager.createSession({ agent, cwd: dir, enabledMcps: [] });
+      manager.sendMessage(none.sessionId, 'hi');
+      // An empty set, not undefined: undefined would fall back to the user's own MCP config.
+      expect(seen?.managedMcp).toEqual({});
+      const tools = (seen?.permissionPolicy?.rules ?? []).map((r) => r.tool);
+      expect(tools).not.toContain('mcp__playwright__*');
+    },
+  );
+
   it('passes managed servers to claude, agy, opencode, and codex, and native, keeping autoAllow to claude and native', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const seen: Record<string, SpawnOptions> = {};
