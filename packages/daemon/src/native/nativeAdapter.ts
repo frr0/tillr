@@ -6,6 +6,7 @@ import type { HarnessEventLog } from '../harnessLog.js';
 import type { ModelProvider } from './modelProvider.js';
 import { tillrEnv } from '../legacy.js';
 import { historyFromLog } from './historyFromLog.js';
+import { McpClientManager, type McpTimeouts } from './mcpClients.js';
 import { NativeAgentProcess, tillrToolExecutor } from './nativeProcess.js';
 import { compositeToolExecutor, fsShellToolExecutor } from './permissionGate.js';
 import { OpenAICompatProvider } from './openaiCompatProvider.js';
@@ -89,6 +90,7 @@ export class NativeAdapter implements AgentAdapter {
     private readonly getHost: () => TillrMcpHost | undefined,
     private readonly providerFactory: NativeProviderFactory = defaultProviderFactory,
     private readonly getHarnessLog: () => Pick<HarnessEventLog, 'read'> | undefined = () => undefined,
+    private readonly mcpTimeouts: McpTimeouts = {},
   ) {}
 
   buildArgs(_opts: SpawnOptions): string[] {
@@ -121,12 +123,19 @@ export class NativeAdapter implements AgentAdapter {
     const conversationId = opts.conversationId ?? crypto.randomUUID();
     const log = this.getHarnessLog();
     const historyId = opts.historyConversationId ?? opts.conversationId;
+    const provider = this.providerFactory(resolved);
+    const servers = opts.safeMode ? {} : (opts.managedMcp ?? {});
+    const mcp =
+      host && sessionId && Object.keys(servers).length > 0
+        ? new McpClientManager({ servers, cwd: opts.cwd, host, sessionId, ...this.mcpTimeouts })
+        : undefined;
     return new NativeAgentProcess({
       conversationId,
+      ...(mcp ? { mcp } : {}),
       ...(log && historyId
         ? { loadHistory: async () => historyFromLog(await log.read('native', historyId, { hydrateImages: false })) }
         : {}),
-      provider: this.providerFactory(resolved),
+      provider,
       model: resolved.model,
       systemPrompt: NATIVE_SYSTEM_PROMPT,
       ...(host && sessionId
@@ -134,6 +143,7 @@ export class NativeAdapter implements AgentAdapter {
             tools: compositeToolExecutor(
               tillrToolExecutor(host, sessionId),
               fsShellToolExecutor(host, sessionId, opts.cwd),
+              ...(mcp ? [mcp] : []),
             ),
           }
         : {}),

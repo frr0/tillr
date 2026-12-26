@@ -2,6 +2,7 @@ import type { ImageAttachment, StreamEventPayload } from '@tillr/shared';
 import type { AgentProcess } from '../adapters/types.js';
 import type { TillrMcpHost } from '../tillrMcp/host.js';
 import { AgentLoop, type AgentLoopOptions, type ToolExecutor } from './agentLoop.js';
+import type { McpClientManager } from './mcpClients.js';
 import type { ChatMessage, ImagePart } from './modelProvider.js';
 import { validateImages } from './nativeImages.js';
 
@@ -18,6 +19,8 @@ export type NativeProcessOptions = Omit<AgentLoopOptions, 'onEvent'> & {
   conversationId?: string;
   /** Loads prior messages (resume from the event log) before the first turn runs. */
   loadHistory?: () => Promise<ChatMessage[]>;
+  /** Managed MCP servers of this session: awaited before each turn, closed on kill. */
+  mcp?: Pick<McpClientManager, 'beforeTurn' | 'close'>;
 };
 
 /**
@@ -32,12 +35,14 @@ export class NativeAgentProcess implements AgentProcess {
   > = [];
   private readonly queue: Array<{ text: string; images: ImagePart[]; rejection?: string }> = [];
   private readonly ready: Promise<void>;
+  private readonly mcp: NativeProcessOptions['mcp'];
   private current: AbortController | null = null;
   private running = false;
   private dead = false;
 
   constructor(opts: NativeProcessOptions) {
-    const { conversationId, loadHistory, ...loopOpts } = opts;
+    const { conversationId, loadHistory, mcp, ...loopOpts } = opts;
+    this.mcp = mcp;
     const loop = new AgentLoop({ ...loopOpts, onEvent: (ev) => this.emit(ev) });
     this.loop = loop;
     this.ready = (async () => {
@@ -88,6 +93,7 @@ export class NativeAgentProcess implements AgentProcess {
     this.dead = true;
     this.queue.length = 0;
     this.current?.abort();
+    this.mcp?.close();
     for (const cb of this.exitListeners) cb(0, null);
   }
 
@@ -112,6 +118,7 @@ export class NativeAgentProcess implements AgentProcess {
         this.current = ac;
         this.emit({ type: 'status_change', status: 'running' });
         try {
+          for (const ev of (await this.mcp?.beforeTurn(ac.signal)) ?? []) this.emit(ev);
           await this.loop.runTurn(text, ac.signal, images);
         } catch (err) {
           this.emit({ type: 'error', message: (err as Error).message });

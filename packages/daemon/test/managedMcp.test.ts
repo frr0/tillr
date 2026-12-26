@@ -309,7 +309,7 @@ describe('permissions and session manager', () => {
     expect(evaluate(policy, call('mcp__docs__search'), { workspace: '/w', home: '/h' }, new SessionGrants()).effect).toBe('ask');
   });
 
-  it('passes managed servers to claude, agy, opencode, and codex, keeps autoAllow claude-only, and skips native', async () => {
+  it('passes managed servers to claude, agy, opencode, and codex, and native, keeping autoAllow to claude and native', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const seen: Record<string, SpawnOptions> = {};
     const adapterFor = (name: string): AgentAdapter => ({
@@ -338,16 +338,22 @@ describe('permissions and session manager', () => {
     expect(Object.keys(seen.claude?.managedMcp ?? {})).toEqual(['docs']);
     expect(Object.keys(seen.codex?.managedMcp ?? {})).toEqual(['playwright', 'docs']);
     expect(Object.keys(seen.opencode?.managedMcp ?? {})).toEqual(['playwright', 'docs']);
-    expect(seen.native?.managedMcp).toBeUndefined();
-    expect(warn).toHaveBeenCalledOnce();
+    expect(Object.keys(seen.native?.managedMcp ?? {})).toEqual(['playwright', 'docs']);
+    expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
     // Legacy selection naming no managed server means no filter.
     const legacy = await manager.createSession({ agent: 'claude', cwd: dir, enabledMcps: ['user-only'] });
     manager.sendMessage(legacy.sessionId, 'hi');
     expect(Object.keys(seen.claude?.managedMcp ?? {})).toEqual(['playwright', 'docs']);
-    // autoAllow rules: claude only, never for delegated sessions, agy, opencode, or codex.
+    // autoAllow rules: claude and native only, never for delegated sessions, agy, opencode, or codex.
     const rulesOf = (p?: { permissionPolicy?: { rules?: { tool?: string }[] } }) => (p?.permissionPolicy?.rules ?? []).map((r) => r.tool);
     expect(rulesOf(seen.claude)).toContain('mcp__playwright__*');
+    expect(rulesOf(seen.native)).toContain('mcp__playwright__*');
+    expect(rulesOf(manager.getSessionPermissions(legacy.sessionId, 'native') ?? undefined)).not.toContain('mcp__playwright__*');
+    const picked = await manager.createSession({ agent: 'native', cwd: dir, enabledMcps: ['docs'] });
+    manager.sendMessage(picked.sessionId, 'hi');
+    expect(Object.keys(seen.native?.managedMcp ?? {})).toEqual(['docs']);
+    expect(rulesOf(seen.native)).not.toContain('mcp__playwright__*');
     expect(rulesOf(seen.codex)).not.toContain('mcp__playwright__*');
     expect(rulesOf(seen.opencode)).not.toContain('mcp__playwright__*');
     const agy = await manager.createSession({ agent: 'agy', cwd: dir });

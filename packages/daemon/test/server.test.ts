@@ -833,7 +833,7 @@ describe('daemon HTTP/WS server', () => {
     expect(rewind.json().safetyRef).toContain('/safety-');
   });
 
-  it('lists tillr-managed MCP servers as extensions for managed engines only', async () => {
+  it('lists tillr-managed MCP servers as extensions for managed engines', async () => {
     const headers = { authorization: `Bearer ${token}` };
     const before = await app.inject({ method: 'GET', url: '/api/extensions?agent=claude', headers });
     expect(before.json().mcps.some((m: { managed?: boolean }) => m.managed)).toBe(false);
@@ -856,12 +856,10 @@ describe('daemon HTTP/WS server', () => {
       managed: true,
       summary: 'npx -y pw',
     });
-    for (const agent of ['opencode', 'codex'] as const) {
+    for (const agent of ['opencode', 'codex', 'native'] as const) {
       const ext = await app.inject({ method: 'GET', url: `/api/extensions?agent=${agent}`, headers });
       expect(ext.json().mcps.map((m: { id: string }) => m.id).sort()).toEqual(['pw', 'web']);
     }
-    const other = await app.inject({ method: 'GET', url: '/api/extensions?agent=native', headers });
-    expect(other.json().mcps).toEqual([]);
     expect((await app.inject({ method: 'PUT', url: '/api/mcp/servers', headers, payload: {} })).statusCode).toBe(200);
   });
 

@@ -14,7 +14,7 @@ import { countServers, entriesForScope, type McpLocation } from '../mcpServers';
 import { McpServersSettingsCard } from './McpServersSettingsCard';
 import { ToggleSwitch } from './ToggleSwitch';
 
-export const EXTENSION_ENGINES: readonly AgentType[] = ['claude', 'agy', 'opencode', 'codex', 'copilot'];
+export const EXTENSION_ENGINES: readonly AgentType[] = ['claude', 'agy', 'opencode', 'codex', 'copilot', 'native'];
 
 export function catalogCount(c: ExtensionsCatalog): number {
   return c.mcps.length + c.plugins.length + (c.skills?.length ?? 0);

@@ -7386,7 +7386,11 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                             app.claude_extensions.as_ref(),
                                             app.extensions_error_claude.as_deref(),
                                         ),
-                                        AgentType::Opencode | AgentType::Copilot | AgentType::Kimi | AgentType::Native => (None, None),
+                                        AgentType::Opencode | AgentType::Copilot | AgentType::Kimi => (None, None),
+                                        AgentType::Native => (
+                                            app.native_extensions.as_ref(),
+                                            app.extensions_error_native.as_deref(),
+                                        ),
                                         AgentType::Codex => (
                                             app.codex_extensions.as_ref(),
                                             app.extensions_error_codex.as_deref(),
