@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { TicketStore, verifyBearerToken } from '../src/auth.js';
+import { CHROME_EXTENSION_ID } from '@tillr/shared';
+import { isAllowedOrigin, TicketStore, verifyBearerToken } from '../src/auth.js';
 
 describe('verifyBearerToken', () => {
   const token = 'a'.repeat(64);
@@ -50,5 +51,18 @@ describe('TicketStore', () => {
     const { ticket } = store.issue('notifications', undefined, { reusable: true });
     expect(store.consume(ticket, 'notifications')).toBe(true);
     expect(store.consume(ticket, 'notifications')).toBe(false);
+  });
+});
+
+describe('isAllowedOrigin', () => {
+  it('accepts only the tillr Chrome extension', () => {
+    expect(isAllowedOrigin(`chrome-extension://${CHROME_EXTENSION_ID}`)).toBe(true);
+    expect(isAllowedOrigin('chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')).toBe(false);
+    expect(isAllowedOrigin(`chrome-extension://${CHROME_EXTENSION_ID}x`)).toBe(false);
+    expect(isAllowedOrigin(`moz-extension://${CHROME_EXTENSION_ID}`)).toBe(false);
+    expect(isAllowedOrigin(`https://${CHROME_EXTENSION_ID}`)).toBe(false);
+    expect(isAllowedOrigin('null')).toBe(false);
+    expect(isAllowedOrigin(`chrome-extension://${CHROME_EXTENSION_ID}/page`)).toBe(false);
+    expect(isAllowedOrigin(`chrome-extension://${CHROME_EXTENSION_ID}?q=1`)).toBe(false);
   });
 });

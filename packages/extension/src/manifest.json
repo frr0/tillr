@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "tillr",
+  "description": "Side panel client for your own tillr daemon.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAooHf6PN4voxoyyKSM9dt9/5rOfCghMVyYhz+RlVuYv1QCWCIl58mnMQHJnRvhueHc8RogTU3QYOVUI0cAUGv7e/I8D6grgTj5C/9Np4p1w4sg2TUeUnySW+x/Em8KyhRWw47Wk8nIQ3JIdTeOqYHo7ImanPjzVMCxE+pK92wcnSNtiEd4/f3T2mxN/yoAUiiDKf65qrqE2szTBF9bbzJAfjs8jcCcpFtTiO7+ZbcOtiJdLXvoHhVvkbSQRg6hySQycCqcnMHiIPZAiMp60E/DjRxwvTDLpCaqjG3aGCY3rBwe/OthO0Tc2jOIiudgzBnER42rAyER0lCaZbqSCXCJQIDAQAB",
+  "minimum_chrome_version": "116",
+  "permissions": ["sidePanel", "storage"],
+  "optional_host_permissions": ["http://*/*"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "side_panel": { "default_path": "sidepanel.html" },
+  "action": {
+    "default_title": "Open tillr",
+    "default_icon": { "16": "icons/icon-16.png", "32": "icons/icon-32.png" }
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  }
+}

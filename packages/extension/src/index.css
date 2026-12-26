@@ -1,0 +1,61 @@
+@import 'tailwindcss';
+
+body {
+  @apply bg-white text-sm text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100;
+}
+
+@utility field {
+  @apply rounded-lg border border-zinc-300 bg-white px-2 py-1 dark:border-zinc-700 dark:bg-zinc-900;
+}
+
+@utility btn {
+  @apply cursor-pointer rounded-lg border border-zinc-300 px-2 py-1 disabled:cursor-default disabled:opacity-50 dark:border-zinc-700;
+}
+
+@utility btn-primary {
+  @apply cursor-pointer rounded-lg bg-zinc-900 px-3 py-1 font-medium text-white disabled:cursor-default disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900;
+}
+
+@utility card {
+  @apply rounded-lg border border-zinc-300 p-2 dark:border-zinc-700;
+}
+
+@utility code {
+  @apply mt-1 max-h-40 overflow-auto rounded bg-zinc-100 p-1 font-mono text-xs break-all whitespace-pre-wrap dark:bg-zinc-900;
+}
+
+@utility banner {
+  @apply bg-amber-100 px-2 py-1 text-xs text-amber-900 dark:bg-amber-950 dark:text-amber-200;
+}
+
+.markdown {
+  overflow-wrap: anywhere;
+}
+.markdown > * + * {
+  margin-top: 0.5rem;
+}
+.markdown ul {
+  list-style: disc;
+  padding-left: 1.25rem;
+}
+.markdown ol {
+  list-style: decimal;
+  padding-left: 1.25rem;
+}
+.markdown pre {
+  @apply overflow-x-auto rounded bg-zinc-100 p-2 text-xs dark:bg-zinc-900;
+}
+.markdown code {
+  font-family: ui-monospace, monospace;
+}
+.markdown a {
+  text-decoration: underline;
+}
+.markdown table {
+  display: block;
+  overflow-x: auto;
+}
+.markdown th,
+.markdown td {
+  @apply border border-zinc-300 px-1 dark:border-zinc-700;
+}

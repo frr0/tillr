@@ -1,3 +1,4 @@
+import { CHROME_EXTENSION_ID } from '@tillr/shared';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -347,6 +348,31 @@ describe('daemon HTTP/WS server', () => {
       exitCode: 0,
       stdout: expect.stringContaining('projA'),
     });
+  });
+
+  it('allows the Chrome extension origin, still requiring the token', async () => {
+    const origin = `chrome-extension://${CHROME_EXTENSION_ID}`;
+    const ok = await app.inject({ method: 'GET', url: '/api/health', headers: { origin, authorization: `Bearer ${token}` } });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.headers['access-control-allow-origin']).toBe(origin);
+    expect((await app.inject({ method: 'GET', url: '/api/health', headers: { origin } })).statusCode).toBe(401);
+    const other = await app.inject({
+      method: 'GET', url: '/api/health',
+      headers: { origin: 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', authorization: `Bearer ${token}` },
+    });
+    expect(other.statusCode).toBe(403);
+  });
+
+  it('validates requireApprovals on POST /api/sessions', async () => {
+    const headers = { authorization: `Bearer ${token}` };
+    const cwd = path.join(tmpDir, 'projA');
+    const spy = vi.spyOn(sessionManager, 'createSession');
+    const bad = await app.inject({ method: 'POST', url: '/api/sessions', headers, payload: { agent: 'claude', cwd, requireApprovals: 'yes' } });
+    expect(bad.statusCode).toBe(400);
+    expect(spy).not.toHaveBeenCalled();
+    const good = await app.inject({ method: 'POST', url: '/api/sessions', headers, payload: { agent: 'claude', cwd, requireApprovals: true } });
+    expect(good.statusCode).toBe(201);
+    expect(spy).toHaveBeenCalledWith(expect.objectContaining({ requireApprovals: true }));
   });
 
   it('exposes authenticated delegation cancel, log, diff and discard routes', async () => {

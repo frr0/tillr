@@ -38,6 +38,7 @@ export interface HandoffSessionInfo {
   model?: string;
   effort?: EffortLevel;
   billingMode?: NativeBillingMode;
+  requireApprovals?: boolean;
 }
 
 export interface HandoffManagerSessions {
@@ -286,6 +287,7 @@ export class HandoffManager {
         agent,
         cwd: info.projectCwd || info.cwd,
         handoffFromSessionId: sessionId,
+        ...(info.requireApprovals ? { requireApprovals: true } : {}),
         ...(model ? { model } : {}),
         ...(effort ? { effort } : {}),
         ...(billingMode && agent === 'native' ? { billingMode } : {}),
