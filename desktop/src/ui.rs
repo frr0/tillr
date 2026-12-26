@@ -1326,7 +1326,8 @@ fn draw_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                     );
                     icons::paint_agent_logo(conv.agent, p, icon_rect, agent_accent(conv.agent));
                     let running = conv.running || conv.running_subagents > 0;
-                    let has_dot = running || unread;
+                    let waiting = conv.background_tasks > 0;
+                    let has_dot = running || waiting || unread;
                     let text_left = rect.left() + 34.0;
                     let sub_count = conv.running_subagents;
                     let sub_galley = (sub_count > 0).then(|| {
@@ -1393,6 +1394,8 @@ fn draw_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                             4.0,
                             if running {
                                 theme::EMERALD
+                            } else if waiting {
+                                theme::AMBER
                             } else {
                                 theme::ACCENT
                             },
@@ -1412,6 +1415,12 @@ fn draw_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                     tip.push_str(&format!(
                         "\n{}",
                         subagents_label(conv.running_subagents as usize)
+                    ));
+                }
+                if conv.background_tasks > 0 {
+                    tip.push_str(&format!(
+                        "\n{}",
+                        background_tasks_label(conv.background_tasks as usize)
                     ));
                 }
                 let resp = resp.on_hover_text(tip);
@@ -1549,6 +1558,36 @@ fn subagents_label(running: usize) -> String {
         "1 subagent working".to_string()
     } else {
         format!("{running} subagents working")
+    }
+}
+
+/// "Waiting on 1 background task" / "Waiting on N background tasks".
+fn background_tasks_label(count: usize) -> String {
+    if count == 1 {
+        "Waiting on 1 background task".to_string()
+    } else {
+        format!("Waiting on {count} background tasks")
+    }
+}
+
+/// Status bar text: an idle chat still waiting on background tasks does not read as "Ready".
+fn status_bar_text(status_text: &str, idle: bool, subagents: &[SubagentInfo]) -> String {
+    if !idle || status_text != "Ready" {
+        return status_text.to_string();
+    }
+    let running: Vec<&SubagentInfo> = subagents
+        .iter()
+        .filter(|a| {
+            a.status == SubagentStatus::Running && activity_kind(a) == ActivityKind::Background
+        })
+        .collect();
+    match running.as_slice() {
+        [] => status_text.to_string(),
+        [task] => format!(
+            "Waiting on background task: {}",
+            elide_chars(&task.name, 60)
+        ),
+        tasks => background_tasks_label(tasks.len()),
     }
 }
 
@@ -6765,8 +6804,12 @@ fn draw_status_bar(app: &mut TillrApp, ui: &mut Ui) {
             theme::RED
         };
         icons::draw_icon(ui, 8.0, dot_color, icons::paint_dot);
+        let idle = app
+            .active_session
+            .as_ref()
+            .is_some_and(|s| s.status == SessionStatus::Idle);
         ui.label(
-            RichText::new(&app.status_text)
+            RichText::new(status_bar_text(&app.status_text, idle, &app.subagents))
                 .size(11.2)
                 .color(theme::TEXT_MUTED),
         );
@@ -15189,6 +15232,50 @@ mod tests {
     fn subagents_label_singular_and_plural() {
         assert_eq!(super::subagents_label(1), "1 subagent working");
         assert_eq!(super::subagents_label(2), "2 subagents working");
+    }
+
+    #[test]
+    fn status_bar_shows_background_tasks_of_an_idle_chat() {
+        let task = |name: &str, status: &str, kind: &str| -> super::SubagentInfo {
+            serde_json::from_value(serde_json::json!({
+                "id": name,
+                "name": name,
+                "status": status,
+                "kind": kind,
+                "startedAt": "2026-01-01T00:00:00Z",
+            }))
+            .unwrap()
+        };
+        let one = [
+            task("npm test", "running", "background"),
+            task("old", "error", "background"),
+            task("agent", "running", "subagent"),
+        ];
+        assert_eq!(
+            super::status_bar_text("Ready", true, &one),
+            "Waiting on background task: npm test"
+        );
+        assert_eq!(super::status_bar_text("Ready", false, &one), "Ready");
+        assert_eq!(
+            super::status_bar_text("Copied code", true, &one),
+            "Copied code"
+        );
+        assert_eq!(super::status_bar_text("Ready", true, &one[1..]), "Ready");
+
+        let two = [
+            task("a", "running", "background"),
+            task("b", "running", "background"),
+        ];
+        assert_eq!(
+            super::status_bar_text("Ready", true, &two),
+            "Waiting on 2 background tasks"
+        );
+        let long = [task(&"x".repeat(80), "running", "background")];
+        assert!(super::status_bar_text("Ready", true, &long).ends_with("x…"));
+        assert_eq!(
+            super::background_tasks_label(1),
+            "Waiting on 1 background task"
+        );
     }
 
     #[test]

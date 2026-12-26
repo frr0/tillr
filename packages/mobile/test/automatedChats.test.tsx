@@ -39,9 +39,10 @@ describe('splitAutomated', () => {
       conv('c', { automated: true, running: true }),
       conv('d', { automated: true, runningSubagents: 2 }),
       conv('e', { automated: true }),
+      conv('f', { automated: true, backgroundTasks: 1 }),
     ];
     const { normal, automated } = splitAutomated(list, 'e');
-    expect(normal.map((c) => c.id)).toEqual(['a', 'c', 'd', 'e']);
+    expect(normal.map((c) => c.id)).toEqual(['a', 'c', 'd', 'e', 'f']);
     expect(automated.map((c) => c.id)).toEqual(['b']);
   });
 });

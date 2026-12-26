@@ -123,7 +123,7 @@ export function ChatsDrawer({
         <span id={descId} className="sr-only">
           {details}
         </span>
-        {(unreadConversationIds?.has(conv.id) || conv.running || Boolean(conv.runningSubagents)) && (
+        {(unreadConversationIds?.has(conv.id) || conv.running || Boolean(conv.runningSubagents) || Boolean(conv.backgroundTasks)) && (
           <span className="flex items-center gap-1.5 shrink-0">
             {unreadConversationIds?.has(conv.id) && (
               <span
@@ -149,6 +149,13 @@ export function ChatsDrawer({
                   </span>
                 ) : null}
               </span>
+            )}
+            {!conv.running && !conv.runningSubagents && Boolean(conv.backgroundTasks) && (
+              <span
+                role="img"
+                aria-label={`Waiting on ${conv.backgroundTasks} background ${conv.backgroundTasks === 1 ? 'task' : 'tasks'}`}
+                className="w-1.5 h-1.5 rounded-full bg-amber-400"
+              />
             )}
           </span>
         )}

@@ -1,6 +1,6 @@
 import type { ConversationSummary } from '@tillr/shared';
 
-type Splittable = Pick<ConversationSummary, 'id' | 'automated' | 'running' | 'runningSubagents'>;
+type Splittable = Pick<ConversationSummary, 'id' | 'automated' | 'running' | 'runningSubagents' | 'backgroundTasks'>;
 
 /**
  * Separates chats started by automation from the user's own. An automated chat that is running
@@ -13,7 +13,7 @@ export function splitAutomated<T extends Splittable>(
   const normal: T[] = [];
   const automated: T[] = [];
   for (const c of chats) {
-    const inUse = c.running || Boolean(c.runningSubagents) || c.id === activeConversationId;
+    const inUse = c.running || Boolean(c.runningSubagents) || Boolean(c.backgroundTasks) || c.id === activeConversationId;
     (c.automated && !inUse ? automated : normal).push(c);
   }
   return { normal, automated };

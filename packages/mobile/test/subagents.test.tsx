@@ -440,3 +440,29 @@ describe('ChatsDrawer subagent count', () => {
     expect(screen.getByRole('img', { name: 'Running' })).toHaveTextContent('');
   });
 });
+
+describe('chats waiting on a background task', () => {
+  const conv = (id: string, over: Partial<ConversationSummary>): ConversationSummary =>
+    ({ id, agent: 'claude', cwd: '/a/b', title: `T ${id}`, updatedAt: T0, running: false, ...over }) as ConversationSummary;
+
+  it('labels idle rows in the drawer, and not running ones', () => {
+    render(
+      <ChatsDrawer
+        open
+        conversations={[conv('a', { backgroundTasks: 1 }), conv('b', { backgroundTasks: 3 }), conv('c', { backgroundTasks: 2, running: true })]}
+        loading={false}
+        onClose={() => {}}
+        onNewChat={() => {}}
+        onOpenConversation={() => {}}
+        onRefresh={() => {}}
+        onOpenSettings={() => {}}
+      />,
+    );
+    const dot = screen.getByRole('img', { name: 'Waiting on 1 background task' });
+    expect(dot).toHaveClass('bg-amber-400');
+    expect(dot).not.toHaveClass('animate-pulse');
+    expect(screen.getByRole('img', { name: 'Waiting on 3 background tasks' })).toBeInTheDocument();
+    expect(screen.queryByRole('img', { name: 'Waiting on 2 background tasks' })).not.toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Running' })).toBeInTheDocument();
+  });
+});

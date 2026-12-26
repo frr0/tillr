@@ -178,6 +178,24 @@ export class TooManySessionsError extends Error {
   }
 }
 
+const STOPPED_ACTIVITY = 'Stopped: the agent process ended';
+
+function isRunningBackground(a: SubagentInfo): boolean {
+  return a.kind === 'background' && a.status === 'running';
+}
+
+/** A background task that was killed together with its process. */
+function isStoppedBackground(a: SubagentInfo): boolean {
+  return a.kind === 'background' && a.status === 'error' && a.activity === STOPPED_ACTIVITY;
+}
+
+function stopBackground(a: SubagentInfo): SubagentInfo {
+  if (isStoppedBackground(a)) return a;
+  const endedAt = new Date().toISOString();
+  // `error` too: it is the text the activity panels show for a failed entry.
+  return { ...a, status: 'error', endedAt, activity: STOPPED_ACTIVITY, error: STOPPED_ACTIVITY };
+}
+
 function cloneSubagent(a: SubagentInfo): SubagentInfo {
   return {
     ...a,
@@ -569,8 +587,9 @@ export class SessionManager {
   }
 
   /** Kills the session's process without recording an interruption; the next message respawns it with resume. */
-  private retireProcess(session: ManagedSession): void {
+  private retireProcess(session: ManagedSession, reason: string): void {
     if (!session.process) return;
+    this.warnKilledBackground(session, reason);
     this.retired.add(session.process);
     session.process.kill();
     session.process = null;
@@ -581,6 +600,7 @@ export class SessionManager {
   /** Frees a process slot by retiring the least-recently-active idle session's process. */
   private evictIdleProcess(except?: ManagedSession): boolean {
     let victim: ManagedSession | undefined;
+    let victimBusy = false;
     for (const s of this.sessions.values()) {
       if (
         s === except ||
@@ -593,10 +613,15 @@ export class SessionManager {
       ) {
         continue;
       }
-      if (!victim || s.lastActivityAt < victim.lastActivityAt) victim = s;
+      // Sessions waiting on a background task go only when there is no other candidate.
+      const busy = s.subagents.some(isRunningBackground);
+      if (!victim || (busy === victimBusy ? s.lastActivityAt < victim.lastActivityAt : victimBusy)) {
+        victim = s;
+        victimBusy = busy;
+      }
     }
     if (!victim) return false;
-    this.retireProcess(victim);
+    this.retireProcess(victim, 'process limit');
     return true;
   }
 
@@ -607,14 +632,14 @@ export class SessionManager {
   private restrictSession(session: ManagedSession): void {
     if (session.requireApprovals) return;
     session.requireApprovals = true;
-    if (session.status === 'idle') this.retireProcess(session);
+    if (session.status === 'idle') this.retireProcess(session, 'approvals or browser tools');
   }
 
   /** Adds the browser tools to a live session; a process spawned without them is replaced. */
   private enableBrowserTools(session: ManagedSession): void {
     if (session.browserTools) return;
     session.browserTools = true;
-    if (session.status === 'idle') this.retireProcess(session);
+    if (session.status === 'idle') this.retireProcess(session, 'approvals or browser tools');
   }
 
   hasBrowserTools(sessionId: string): boolean {
@@ -633,7 +658,7 @@ export class SessionManager {
       ) return session.process;
       // Spawned before the restriction: never hand it another message.
       if (session.status === 'running') throw new SessionBusyError();
-      this.retireProcess(session);
+      this.retireProcess(session, 'approvals or browser tools');
     }
     let activeCount = this.externalProcessCount;
     for (const s of this.sessions.values()) {
@@ -714,8 +739,16 @@ export class SessionManager {
         // Keep external (delegation) entries: they are owned by the DelegationManager, not the agent.
         const external = session.subagents.filter((a) => this.externalSubagentIds.has(a.id));
         const reported = new Set(ev.subagents.map((a) => a.id));
+        // An exiting process empties its list: its running background tasks were killed, not finished.
+        const lost = session.subagents
+          .filter((a) =>
+            !this.externalSubagentIds.has(a.id) &&
+            !reported.has(a.id) &&
+            (isRunningBackground(a) || isStoppedBackground(a)))
+          .map(stopBackground);
         session.subagents = [
           ...ev.subagents.map(cloneSubagent),
+          ...lost,
           ...external.filter((a) => !reported.has(a.id)),
         ];
       }
@@ -1100,10 +1133,23 @@ export class SessionManager {
     }
   }
 
-  /** No process means no process-owned agent: clears non-external entries and preserves delegations. */
+  private warnKilledBackground(session: ManagedSession, reason: string): void {
+    const count = session.subagents.filter(isRunningBackground).length;
+    if (count > 0) {
+      console.warn(`[sessions] ${session.sessionId}: ${reason}, killed ${count} running background task(s)`);
+    }
+  }
+
+  /**
+   * No process means no process-owned agent: clears non-external entries and preserves delegations.
+   * Killed background tasks stay, marked as stopped, until the next user turn.
+   */
   private clearSubagents(session: ManagedSession): void {
-    const kept = session.subagents.filter((item) => this.externalSubagentIds.has(item.id));
-    if (kept.length === session.subagents.length) return;
+    const kept = session.subagents.flatMap((item) => {
+      if (this.externalSubagentIds.has(item.id)) return [item];
+      return isRunningBackground(item) || isStoppedBackground(item) ? [stopBackground(item)] : [];
+    });
+    if (kept.length === session.subagents.length && kept.every((item, i) => item === session.subagents[i])) return;
     session.subagents = kept;
     this.pushEvent(session, { type: 'subagents_updated', subagents: session.subagents.map(cloneSubagent) });
   }
@@ -1430,6 +1476,7 @@ export class SessionManager {
       if (turnSeq > seq) session.checkpointHarnessSeq.delete(turnSeq);
     }
     this.pushEvent(session, { type: 'rewound', seq, conversationRewound });
+    this.clearSubagents(session);
     return {
       restoredFiles: restored.restoredFiles,
       conversationRewound,
@@ -1550,7 +1597,7 @@ export class SessionManager {
       if (chromeChanged) this.syncChrome(session, true);
       session.lastActivityAt = Date.now();
       // These are launch flags: the next message respawns the agent and resumes the conversation.
-      this.retireProcess(session);
+      this.retireProcess(session, 'settings changed');
     }
     return { model, chrome, effort, disableSkills, safeMode, enabledMcps };
   }
@@ -1603,6 +1650,7 @@ export class SessionManager {
     this.retired.add(targetProc);
     session.process = null;
     targetProc.cancel();
+    this.warnKilledBackground(session, 'turn cancelled');
     this.tillrMcp?.cancelPending(sessionId);
     this.clearSubagents(session);
     session.status = 'idle';
@@ -1677,6 +1725,17 @@ export class SessionManager {
     for (const s of this.sessions.values()) {
       if (!s.conversationId) continue;
       const n = s.subagents.filter((a) => a.status === 'running' && a.kind !== 'background').length;
+      if (n > 0) counts.set(s.conversationId, (counts.get(s.conversationId) ?? 0) + n);
+    }
+    return counts;
+  }
+
+  /** Number of running background shell tasks per conversation id (only non-zero counts). */
+  getBackgroundTaskCounts(): Map<string, number> {
+    const counts = new Map<string, number>();
+    for (const s of this.sessions.values()) {
+      if (!s.conversationId) continue;
+      const n = s.subagents.filter(isRunningBackground).length;
       if (n > 0) counts.set(s.conversationId, (counts.get(s.conversationId) ?? 0) + n);
     }
     return counts;

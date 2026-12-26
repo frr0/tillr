@@ -1035,10 +1035,13 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       },
     });
     const counts = sessionManager.getRunningSubagentCounts();
-    if (counts.size === 0) return list;
+    const background = sessionManager.getBackgroundTaskCounts();
+    if (counts.size === 0 && background.size === 0) return list;
     return list.map((c) => {
       const n = counts.get(c.id);
-      return n ? { ...c, runningSubagents: n } : c;
+      const b = background.get(c.id);
+      if (!n && !b) return c;
+      return { ...c, ...(n ? { runningSubagents: n } : {}), ...(b ? { backgroundTasks: b } : {}) };
     });
   });
 

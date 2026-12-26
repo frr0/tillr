@@ -148,6 +148,31 @@ describe('daemon HTTP/WS server', () => {
     expect(byId.get('rev')).toBe(true);
   });
 
+  it('adds subagent and background task counts to the conversation list', async () => {
+    const dir = path.join(tmpDir, 'claude', 'proj');
+    await fs.mkdir(dir, { recursive: true });
+    for (const id of ['both', 'bg', 'none']) {
+      await fs.writeFile(path.join(dir, `${id}.jsonl`), JSON.stringify({
+        type: 'user',
+        cwd: path.join(tmpDir, 'projA'),
+        timestamp: '2026-12-10T00:00:00Z',
+        message: { role: 'user', content: 'Fix the bug' },
+      }) + '\n');
+    }
+    vi.spyOn(sessionManager, 'getRunningSubagentCounts').mockReturnValue(new Map([['both', 2]]));
+    vi.spyOn(sessionManager, 'getBackgroundTaskCounts').mockReturnValue(new Map([['both', 1], ['bg', 3]]));
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/conversations',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    const byId = new Map((res.json() as Array<{ id: string }>).map((c) => [c.id, c]));
+    expect(byId.get('both')).toMatchObject({ runningSubagents: 2, backgroundTasks: 1 });
+    expect(byId.get('bg')).toMatchObject({ backgroundTasks: 3 });
+    expect(byId.get('bg')).not.toHaveProperty('runningSubagents');
+    expect(byId.get('none')).not.toHaveProperty('backgroundTasks');
+  });
+
   it('adds a reusable APK ticket to the remote access status', async () => {
     const mk = (apkUrl: string | null) => ({
       supported: true, service: 'active', enabled: true, tailscaleIp: apkUrl ? '100.1.2.3' : null,
