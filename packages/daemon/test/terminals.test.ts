@@ -140,21 +140,23 @@ describe.skipIf(!nativeHelper)('TerminalManager (native tillr-pty helper)', () =
   it('survives a write larger than one frame', async () => {
     const info = mgr.create(os.tmpdir(), 80, 24);
     let out = '';
-    const a = attachTerminal(info.id, { onData: (c) => (out += c.toString('utf8')), onExit: () => {} });
+    let exited = false;
+    const a = attachTerminal(info.id, { onData: (c) => (out += c.toString('utf8')), onExit: () => (exited = true) });
     const echo = (l: string, r: string) => (win && !isBash ? `echo ("${l}" + "${r}")` : `echo ${l}""${r}`);
+    a.write(`${echo('rea', 'dy')}\r`);
+    await waitFor(() => out.includes('ready'), 15000);
+    a.write(' '.repeat(1.5 * 1024 * 1024));
     if (win) {
-      // ConPTY turns input into key events and the shell edits the line one key at a time, so a single
-      // 1.5 MB line does not finish in time. Short comment lines still span several 64 KiB daemon frames.
-      a.write(`${echo('rea', 'dy')}\r`);
-      await waitFor(() => out.includes('ready'), 15000);
-      a.write(`#${'x'.repeat(1023)}\r`.repeat(80));
+      // ConPTY turns input into key events, far too slow to wait for the shell to consume it all. The helper
+      // exits as soon as it reads the header of an oversized frame, so staying alive is what matters.
+      await new Promise((r) => setTimeout(r, 3000));
+      expect(exited).toBe(false);
     } else {
-      a.write(' '.repeat(1.5 * 1024 * 1024));
+      a.write(`${echo('big-', 'ok')}\r`);
+      await waitFor(() => out.includes('big-ok'), 15000);
     }
-    a.write(`${echo('big-', 'ok')}\r`);
-    await waitFor(() => out.includes('big-ok'), win ? 60000 : 15000);
     mgr.kill(info.id);
-  }, 90_000);
+  }, 40_000);
 
   it('kill ends a running shell', async () => {
     const info = mgr.create(os.tmpdir(), 80, 24);
