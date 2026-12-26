@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { ImageAttachment } from '@tillr/shared';
-import { ArrowUp, Plus, Square, X } from 'lucide-react';
+import { ArrowUp, Plus, Square, X, Zap } from 'lucide-react';
+import { SendOptionsMenu } from './SendOptionsMenu';
 import { slashQuery, type SlashEntry } from '../slashCommands';
 
 export interface QueuedComposerMessage {
@@ -26,7 +27,14 @@ interface ComposerProps {
   queuedMessages?: QueuedComposerMessage[];
   draftInsert?: { text: string; seq: number } | null;
   onSend: (text: string, images?: ImageAttachment[]) => void;
-  onInterruptSend?: (text?: string, images?: ImageAttachment[]) => void;
+  /** "Stop & send": interrupts the turn. Resolves false to get the draft back. */
+  onInterruptSend?: (text: string, images?: ImageAttachment[]) => Promise<boolean>;
+  /** "Send now": parallel agent. Resolves false to get the draft back. */
+  onSendSide?: (text: string, images?: ImageAttachment[]) => Promise<boolean>;
+  onQueuedSendSide?: (id: string) => void;
+  onQueuedInterruptSend?: (id: string) => void;
+  /** Content to put back into the draft after a failed send. */
+  restoreDraft?: (ComposerDraft & { seq: number }) | null;
   onRemoveQueued?: (id: string) => void;
   onStop: () => void;
   /** Optional controls rendered inside the card, below the input row. */
@@ -93,6 +101,10 @@ export function Composer({
   onDraftChange,
   onSend,
   onInterruptSend,
+  onSendSide,
+  onQueuedSendSide,
+  onQueuedInterruptSend,
+  restoreDraft = null,
   onRemoveQueued,
   onStop,
   footer,
@@ -130,6 +142,17 @@ export function Composer({
     setDismissedText(next);
     setText(next);
   }, [draftInsert]);
+
+  const restore = (lostText: string, lostImages: ImageAttachment[]) => {
+    pendingFocusRef.current = true;
+    // Never overwrite what was typed in the meantime.
+    setText((prev) => [lostText, prev].filter(Boolean).join('\n'));
+    setImages((prev) => [...lostImages, ...prev].slice(0, 4));
+  };
+
+  useEffect(() => {
+    if (restoreDraft) restore(restoreDraft.text, restoreDraft.images);
+  }, [restoreDraft]);
 
   useEffect(() => {
     if (resetSeq === 0) return;
@@ -205,14 +228,14 @@ export function Composer({
     clearDraft();
   };
 
-  const submitImmediate = () => {
-    if (!onInterruptSend) return;
-    if (canSend) {
-      onInterruptSend(text.trim(), images.length > 0 ? images : undefined);
-      clearDraft();
-    } else if (queuedMessages.length > 0) {
-      onInterruptSend();
-    }
+  const submitVia = (send: ComposerProps['onSendSide']) => {
+    if (!send || !canSend) return;
+    const sentText = text.trim();
+    const sentImages = images;
+    clearDraft();
+    void send(sentText, sentImages.length > 0 ? sentImages : undefined).then((ok) => {
+      if (!ok) restore(sentText, sentImages);
+    });
   };
 
   const handleInput = (value: string) => {
@@ -237,32 +260,43 @@ export function Composer({
             <span className="text-[11px] font-semibold text-amber-300">
               Queued ({queuedMessages.length})
             </span>
-            {onInterruptSend && (
-              <button
-                type="button"
-                onClick={() => onInterruptSend()}
-                className="rounded-full bg-zinc-200/15 border border-white/[0.2] px-2.5 py-0.5 text-[11px] font-semibold text-zinc-200 active:scale-95 transition-all"
-              >
-                Send now
-              </button>
-            )}
           </div>
           <div className="space-y-1">
             {queuedMessages.map((q, idx) => (
               <div key={q.id} className="flex items-center justify-between gap-2 text-xs text-zinc-300">
-                <span className="truncate">
+                <span className="min-w-0 truncate">
                   {idx + 1}. {q.text || `[${q.images?.length ?? 0} image(s)]`}
                 </span>
+                <div className="flex items-center gap-1 shrink-0 ml-auto">
+                {onQueuedSendSide && (
+                  <button
+                    type="button"
+                    disabled={q.id.startsWith('pending-')}
+                    onClick={() => onQueuedSendSide(q.id)}
+                    className="h-8 inline-flex items-center gap-1 rounded-full bg-zinc-200/15 border border-white/[0.2] px-2.5 text-[11px] font-semibold text-zinc-200 whitespace-nowrap active:scale-95 disabled:opacity-50 transition-all"
+                  >
+                    <Zap aria-hidden="true" className="w-3 h-3" />
+                    Send now
+                  </button>
+                )}
+                {onQueuedInterruptSend && (
+                  <SendOptionsMenu
+                    compact
+                    disabled={q.id.startsWith('pending-')}
+                    onStopAndSend={() => onQueuedInterruptSend(q.id)}
+                  />
+                )}
                 {onRemoveQueued && (
                   <button
                     type="button"
                     aria-label="Remove queued message"
                     onClick={() => onRemoveQueued(q.id)}
-                    className="w-5 h-5 rounded-full flex items-center justify-center text-zinc-500 hover:text-red-400 hover:bg-white/[0.06] shrink-0"
+                    className="w-8 h-8 rounded-full flex items-center justify-center text-zinc-500 hover:text-red-400 hover:bg-white/[0.06] shrink-0"
                   >
                     <X className="w-3 h-3" />
                   </button>
                 )}
+                </div>
               </div>
             ))}
           </div>
@@ -385,7 +419,9 @@ export function Composer({
               if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
                 e.preventDefault();
                 if (running) {
-                  submitImmediate();
+                  const first = queuedMessages[0];
+                  if (canSend) submitVia(onSendSide);
+                  else if (first && !first.id.startsWith('pending-')) onQueuedSendSide?.(first.id);
                 } else {
                   submit();
                 }
@@ -397,16 +433,6 @@ export function Composer({
 
           {running ? (
             <div className="flex items-center gap-1.5 shrink-0">
-              {canSend && (
-                <button
-                  type="button"
-                  onClick={submit}
-                  aria-label="Queue message"
-                  className="shrink-0 w-10 h-10 rounded-full bg-zinc-100 hover:bg-white active:scale-95 flex items-center justify-center text-[#0a0a0b] transition-all"
-                >
-                  <ArrowUp className="w-5 h-5 stroke-[2.25]" />
-                </button>
-              )}
               <button
                 type="button"
                 onClick={onStop}
@@ -428,6 +454,31 @@ export function Composer({
             </button>
           )}
         </div>
+        {running && canSend && (
+          <div className="flex items-center justify-end gap-1.5 pt-1.5">
+            <button
+              type="button"
+              onClick={submit}
+              aria-label="Queue message"
+              className="h-10 inline-flex items-center gap-1.5 rounded-full border border-white/[0.12] px-4 text-sm font-medium text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all"
+            >
+              <ArrowUp aria-hidden="true" className="w-4 h-4" />
+              Queue
+            </button>
+            {onSendSide && (
+              <button
+                type="button"
+                onClick={() => submitVia(onSendSide)}
+                title="Run in a parallel agent without stopping the current turn"
+                className="h-10 inline-flex items-center gap-1.5 rounded-full bg-zinc-100 hover:bg-white px-4 text-sm font-semibold text-[#0a0a0b] whitespace-nowrap active:scale-95 transition-all"
+              >
+                <Zap aria-hidden="true" className="w-4 h-4" />
+                Send now
+              </button>
+            )}
+            {onInterruptSend && <SendOptionsMenu onStopAndSend={() => submitVia(onInterruptSend)} />}
+          </div>
+        )}
         {footer && <div className="pt-1.5">{footer}</div>}
       </div>
     </div>

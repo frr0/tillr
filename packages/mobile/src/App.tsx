@@ -11,6 +11,7 @@ import type {
   NotificationItem,
   ProjectInfo,
   QueuedMessage,
+  SideAgentInfo,
   SubagentInfo,
   TurnInterruption,
   QuotaResponse,
@@ -45,6 +46,7 @@ interface ActiveChat {
   initialSinceSeq: number;
   initialQueuedMessages?: QueuedMessage[];
   initialSubagents?: SubagentInfo[];
+  initialSideAgents?: SideAgentInfo[];
   initialInterrupted?: TurnInterruption;
   /** Unsent composer draft carried over when the same chat is reopened after a daemon restart. */
   initialDraft?: ComposerDraft;
@@ -269,6 +271,7 @@ export function App() {
             initialSinceSeq: session.resumeFromSeq ?? 0,
             initialQueuedMessages: session.queuedMessages,
             initialSubagents: session.subagents,
+            initialSideAgents: session.sideAgents,
             initialInterrupted: session.interrupted,
             model: session.model,
             chrome: session.chrome,
@@ -544,6 +547,7 @@ export function App() {
       initialSinceSeq: session.resumeFromSeq ?? 0,
       initialQueuedMessages: session.queuedMessages,
       initialSubagents: session.subagents,
+      initialSideAgents: session.sideAgents,
       initialInterrupted: session.interrupted,
       initialDraft: draft && (draft.text || draft.images.length > 0) ? draft : undefined,
       model: session.model,
@@ -582,6 +586,7 @@ export function App() {
         initialSinceSeq: session.resumeFromSeq ?? 0,
         initialQueuedMessages: session.queuedMessages,
         initialSubagents: session.subagents,
+        initialSideAgents: session.sideAgents,
         initialInterrupted: session.interrupted,
         model: session.model,
         chrome: session.chrome,
@@ -645,6 +650,7 @@ export function App() {
           initialSinceSeq={activeChat.initialSinceSeq}
           initialQueuedMessages={activeChat.initialQueuedMessages}
           initialSubagents={activeChat.initialSubagents}
+          initialSideAgents={activeChat.initialSideAgents}
           initialInterrupted={activeChat.initialInterrupted}
           initialDraft={activeChat.initialDraft}
           conversationId={activeChat.conversationId}
