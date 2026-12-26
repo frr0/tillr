@@ -698,6 +698,10 @@ fn is_alt_plain_key_pressed(ev: &egui::Event, frame_mods: egui::Modifiers, targe
 /// Handles the `Alt+` shortcuts while keeping the prompt focus intact for in-place actions. Returns `true` when an event was consumed and the
 /// caller should stop processing keyboard input for this frame.
 fn handle_alt_shortcuts(app: &mut TillrApp, ctx: &egui::Context, composer_focused: bool) -> bool {
+    // On macOS Option+arrow and Option+letter belong to text editing, whatever has the focus.
+    #[cfg(target_os = "macos")]
+    let _ = composer_focused;
+
     #[derive(Clone, Copy)]
     enum AltAction {
         ChordGComplete,

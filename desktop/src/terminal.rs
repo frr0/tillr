@@ -82,6 +82,31 @@ enum DsrState {
     Csi6,
 }
 
+/// Answers `queries` with a single write. ConPTY parses each pipe read on its own, so a reply split
+/// into fragments is not recognized and the terminal stays blank forever.
+fn write_dsr_replies(
+    w: &mut dyn Write,
+    queries: &[DsrQuery],
+    cursor_pos: Option<(u16, u16)>,
+) -> std::io::Result<()> {
+    let mut reply = String::new();
+    for q in queries {
+        match q {
+            DsrQuery::Status => reply.push_str("\x1b[0n"),
+            DsrQuery::CursorPosition => {
+                if let Some((row, col)) = cursor_pos {
+                    reply.push_str(&format!(
+                        "\x1b[{};{}R",
+                        u32::from(row) + 1,
+                        u32::from(col) + 1
+                    ));
+                }
+            }
+        }
+    }
+    w.write_all(reply.as_bytes())
+}
+
 /// Scans PTY output for Device Status Report queries across chunk boundaries.
 #[derive(Default)]
 struct DsrScanner {
@@ -191,23 +216,7 @@ impl PtyShell {
                                 if !queries.is_empty()
                                     && let Ok(mut w) = writer.lock()
                                 {
-                                    for q in queries {
-                                        match q {
-                                            DsrQuery::Status => {
-                                                let _ = w.write_all(b"\x1b[0n");
-                                            }
-                                            DsrQuery::CursorPosition => {
-                                                if let Some((row, col)) = cursor_pos {
-                                                    let _ = write!(
-                                                        w,
-                                                        "\x1b[{};{}R",
-                                                        u32::from(row) + 1,
-                                                        u32::from(col) + 1
-                                                    );
-                                                }
-                                            }
-                                        }
-                                    }
+                                    let _ = write_dsr_replies(&mut *w, &queries, cursor_pos);
                                     let _ = w.flush();
                                 }
                                 ctx.request_repaint();
@@ -1159,6 +1168,17 @@ mod tests {
             (CommandBuilder::new("sh"), b"echo tillr-pty-$((40+2))\r")
         };
         let mut sh = PtyShell::spawn_cmd(cmd, &cwd, 10, 60, ctx).expect("spawn shell");
+        // Type only once the prompt shows: ConPTY prints nothing until its cursor query is
+        // answered properly, and input sent earlier could hide a broken answer.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline
+            && sh
+                .parser
+                .lock()
+                .is_ok_and(|p| p.screen().contents().trim().is_empty())
+        {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         sh.write(input);
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -1181,6 +1201,24 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    #[test]
+    fn dsr_replies_are_sent_in_one_write() {
+        struct Writes(Vec<Vec<u8>>);
+        impl Write for Writes {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.push(buf.to_vec());
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut w = Writes(Vec::new());
+        let queries = [DsrQuery::CursorPosition, DsrQuery::Status];
+        write_dsr_replies(&mut w, &queries, Some((2, 11))).unwrap();
+        assert_eq!(w.0, [b"\x1b[3;12R\x1b[0n".to_vec()]);
     }
 
     #[test]
