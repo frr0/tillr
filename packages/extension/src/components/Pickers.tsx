@@ -6,10 +6,13 @@ import type { NewChatChoice } from '../storage';
 
 export function Pickers({
   client,
+  online,
   choice,
   onChange,
 }: {
   client: TillrClient;
+  /** Everything is loaded again when the daemon comes back. */
+  online: boolean;
   choice: NewChatChoice;
   /** Takes an updater: results that arrive late must build on the choice as it is by then. */
   onChange: (update: (current: NewChatChoice) => NewChatChoice) => void;
@@ -19,6 +22,7 @@ export function Pickers({
   const { agent, billingMode } = choice;
 
   useEffect(() => {
+    if (!online) return;
     let cancelled = false;
     void Promise.all([client.health(), client.listProjects()])
       .then(([health, list]) => {
@@ -32,9 +36,10 @@ export function Pickers({
     return () => {
       cancelled = true;
     };
-  }, [client]);
+  }, [client, online]);
 
   useEffect(() => {
+    if (!online) return;
     let cancelled = false;
     setModels([]);
     if (agent === 'native' && !billingMode) {
@@ -57,7 +62,7 @@ export function Pickers({
     return () => {
       cancelled = true;
     };
-  }, [client, agent, billingMode]);
+  }, [client, online, agent, billingMode]);
 
   return (
     <div className="flex flex-wrap gap-1 border-b border-zinc-200 p-2 dark:border-zinc-800">

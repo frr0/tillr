@@ -62,5 +62,7 @@ describe('isAllowedOrigin', () => {
     expect(isAllowedOrigin(`moz-extension://${CHROME_EXTENSION_ID}`)).toBe(false);
     expect(isAllowedOrigin(`https://${CHROME_EXTENSION_ID}`)).toBe(false);
     expect(isAllowedOrigin('null')).toBe(false);
+    expect(isAllowedOrigin(`chrome-extension://${CHROME_EXTENSION_ID}/page`)).toBe(false);
+    expect(isAllowedOrigin(`chrome-extension://${CHROME_EXTENSION_ID}?q=1`)).toBe(false);
   });
 });

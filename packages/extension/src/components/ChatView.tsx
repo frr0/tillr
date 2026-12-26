@@ -12,12 +12,15 @@ const DEFAULT_CHOICE: NewChatChoice = { agent: 'claude', cwd: '' };
 
 /** The daemon's chats plus the locally remembered ones it does not list, latest first. */
 function mergeChats(listed: ConversationSummary[], local: LocalChat[]): ConversationSummary[] {
-  const known = new Set(listed.map((c) => `${c.agent}:${c.id}`));
+  const known = new Set(listed.map((c) => chatKey(c.agent, c.id)));
   const extra = local
-    .filter((c) => !known.has(`${c.agent}:${c.conversationId}`))
+    .filter((c) => !known.has(chatKey(c.agent, c.conversationId)))
     .map(({ conversationId, ...c }) => ({ ...c, id: conversationId, running: false }));
   return [...listed.filter((c) => !c.automated), ...extra].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
+
+/** Conversation ids are only unique per agent. */
+const chatKey = (agent: string, id: string) => `${agent}:${id}`;
 
 const DOT = { online: 'bg-green-500', offline: 'bg-zinc-400', unauthorized: 'bg-red-500' } as const;
 
@@ -60,6 +63,7 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
   }, []);
 
   const current = choice ?? DEFAULT_CHOICE;
+  const selected = chat?.conversationId ? chatKey(chat.agent, chat.conversationId) : '';
   const agent = chat?.agent ?? current.agent;
   const canSend =
     !sending && !state.running && connection === 'online' && (phase === 'ready' || (phase === 'new' && !!choice?.cwd));
@@ -80,20 +84,20 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
         <select
           className="field min-w-0 flex-1"
           aria-label="Chat"
-          value={chat?.conversationId ?? ''}
+          value={selected}
           onFocus={refreshChats}
           onChange={(e) => {
-            const picked = chats.find((c) => c.id === e.target.value);
+            const picked = chats.find((c) => chatKey(c.agent, c.id) === e.target.value);
             if (!picked) return newChat();
             void open({ agent: picked.agent, cwd: picked.cwd || current.cwd, conversationId: picked.id, title: picked.title });
           }}
         >
           <option value="">{chat ? chat.title : 'New chat'}</option>
-          {chat?.conversationId && !chats.some((c) => c.id === chat.conversationId) && (
-            <option value={chat.conversationId}>{chat.title}</option>
+          {selected && !chats.some((c) => chatKey(c.agent, c.id) === selected) && (
+            <option value={selected}>{chat?.title}</option>
           )}
           {chats.map((c) => (
-            <option key={`${c.agent}:${c.id}`} value={c.id}>
+            <option key={chatKey(c.agent, c.id)} value={chatKey(c.agent, c.id)}>
               {c.title} · {c.agent}
             </option>
           ))}
@@ -111,7 +115,7 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
         </div>
       )}
 
-      {phase === 'new' && choice && <Pickers client={client} choice={choice} onChange={changeChoice} />}
+      {phase === 'new' && choice && <Pickers client={client} online={connection === 'online'} choice={choice} onChange={changeChoice} />}
 
       {isReadOnlyAgent(agent) && (
         <p className="border-b border-zinc-200 px-2 py-1 text-xs dark:border-zinc-800">

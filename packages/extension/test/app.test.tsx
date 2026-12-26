@@ -236,3 +236,102 @@ describe('chats the daemon does not list', () => {
     expect(data).toEqual({});
   });
 });
+
+describe('review fixes', () => {
+  const chats = () => screen.getByLabelText('Chat') as HTMLSelectElement;
+  const sessionRequests = (daemon: ReturnType<typeof fakeDaemon>) =>
+    daemon.requests.filter((r) => r.path === '/api/sessions');
+
+  it('keeps the socket when the conversation id arrives and reopens that conversation when lost', async () => {
+    fakeChrome({ 'tillr.connection': connection });
+    const daemon = fakeDaemon();
+    render(<App clientOptions={daemon.options} />);
+    await screen.findByRole('option', { name: 'General' });
+    type('Message', 'hello');
+    fireEvent.click(screen.getByText('Send'));
+    await waitFor(() => expect(daemon.sockets).toHaveLength(1));
+    act(() => daemon.sockets[0].emit(1, { type: 'session_started', sessionId: 's1', conversationId: 'k1' }));
+    await settleAll();
+    expect(daemon.sockets).toHaveLength(1);
+    act(() => daemon.sockets[0].onclose?.({ code: 1008 }));
+    await waitFor(() => expect(daemon.sockets).toHaveLength(2));
+    expect(sessionRequests(daemon)[1].body).toMatchObject({ conversationId: 'k1' });
+  });
+
+  it('tells apart chats of two agents that share a conversation id', async () => {
+    fakeChrome({ 'tillr.connection': connection });
+    const daemon = fakeDaemon();
+    daemon.state.conversations = [
+      { agent: 'claude', id: 'x', cwd: '/b', title: 'First', updatedAt: '2021-01-02', running: false },
+      { agent: 'codex', id: 'x', cwd: '/b', title: 'Second', updatedAt: '2021-01-01', running: false },
+    ];
+    render(<App clientOptions={daemon.options} />);
+    await screen.findByRole('option', { name: 'First · claude' });
+    fireEvent.change(chats(), { target: { value: 'claude:x' } });
+    await waitFor(() => expect(daemon.sockets).toHaveLength(1));
+    fireEvent.change(chats(), { target: { value: 'codex:x' } });
+    await waitFor(() => expect(daemon.sockets).toHaveLength(2));
+    expect(sessionRequests(daemon)[1].body).toMatchObject({ agent: 'codex', conversationId: 'x' });
+    expect(chats().value).toBe('codex:x');
+    expect(screen.getByText('Read-only')).toBeTruthy();
+    expect(chats().options).toHaveLength(3);
+  });
+
+  it('loads the pickers once the daemon is back, keeping the choice', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const choice = { agent: 'claude', cwd: '/b', model: 'm1' };
+      const { data } = fakeChrome({ 'tillr.connection': connection, 'tillr.newChat': choice });
+      const daemon = fakeDaemon();
+      daemon.state.projects = projects;
+      daemon.state.models = [{ value: 'm1', label: 'Model one', group: 'g' }];
+      daemon.state.down = true;
+      render(<App clientOptions={daemon.options} />);
+      await screen.findByText('Daemon offline. Reconnecting…');
+      daemon.state.down = false;
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      await screen.findByRole('option', { name: 'B' });
+      await screen.findByRole('option', { name: 'Model one' });
+      expect([value('Project'), value('Model')]).toEqual(['/b', 'm1']);
+      expect(data['tillr.newChat']).toEqual(choice);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads the history only after the session has fixed the replay point', async () => {
+    fakeChrome({
+      'tillr.connection': connection,
+      'tillr.openChat': { agent: 'claude', cwd: '/p', sessionId: 'old', conversationId: 'c1', title: 'Saved' },
+    });
+    const daemon = fakeDaemon();
+    daemon.state.historyStatus = 404;
+    render(<App clientOptions={daemon.options} />);
+    expect((await screen.findByText(/This session is gone/)).textContent).toBeTruthy();
+    const order = daemon.requests
+      .map((r) => r.path)
+      .filter((path) => path === '/api/sessions' || path.startsWith('/api/conversations/'));
+    expect(order).toEqual(['/api/sessions', '/api/conversations/claude/c1']);
+  });
+
+  it.each([
+    ['removes the host permission this attempt granted', false, 1],
+    ['keeps a host permission granted before', true, 0],
+  ])('when pairing fails, %s', async (_name, had, removals) => {
+    const { chrome } = fakeChrome();
+    let answer!: (value: boolean) => void;
+    chrome.permissions.contains.mockImplementation(() => new Promise<boolean>((r) => (answer = r)));
+    const daemon = fakeDaemon();
+    daemon.state.health = 401;
+    render(<App clientOptions={daemon.options} />);
+    await screen.findByText('Connect');
+    type('Host', 'localhost');
+    type('Token', 'super-secret');
+    fireEvent.click(screen.getByText('Connect'));
+    // Requested in the click itself, without waiting for `contains`, to keep the user gesture.
+    expect(chrome.permissions.request).toHaveBeenCalled();
+    act(() => answer(had));
+    await screen.findByRole('alert');
+    expect(chrome.permissions.remove).toHaveBeenCalledTimes(removals);
+  });
+});

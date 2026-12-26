@@ -39,6 +39,8 @@ export function useChat(client: TillrClient, options: UseChatOptions = {}) {
   const generation = useRef(0);
   const stream = useRef<{ close: () => void } | null>(null);
   const chatRef = useRef<OpenChat | null>(null);
+  // Set below, once `open` exists. It reads the chat as it is when the session is lost.
+  const onLost = useRef(() => {});
 
   const remember = useCallback((target: OpenChat) => {
     if (target.conversationId) void rememberChat({ ...target, conversationId: target.conversationId });
@@ -67,7 +69,7 @@ export function useChat(client: TillrClient, options: UseChatOptions = {}) {
   }, []);
 
   const connect = useCallback(
-    (sessionId: string, sinceSeq: number, onLost: () => void) => {
+    (sessionId: string, sinceSeq: number) => {
       const mine = generation.current;
       stream.current = client.connectStream(sessionId, sinceSeq, {
         onEvent: (event) => {
@@ -79,7 +81,7 @@ export function useChat(client: TillrClient, options: UseChatOptions = {}) {
           if (status === 'reconnecting') void probe();
         },
         onSessionLost: () => {
-          if (generation.current === mine) onLost();
+          if (generation.current === mine) onLost.current();
         },
       });
     },
@@ -92,7 +94,7 @@ export function useChat(client: TillrClient, options: UseChatOptions = {}) {
       const mine = takeOver();
       const { title, ...choice } = target;
       setPhase('loading');
-      if (chatRef.current?.conversationId !== choice.conversationId) {
+      if (chatRef.current?.agent !== choice.agent || chatRef.current.conversationId !== choice.conversationId) {
         // Switching chats: drop the previous one at once, without persisting until this one loads.
         const pending = { agent: choice.agent, cwd: choice.cwd, sessionId: '', conversationId: choice.conversationId, title };
         chatRef.current = pending;
@@ -101,10 +103,11 @@ export function useChat(client: TillrClient, options: UseChatOptions = {}) {
       }
       for (let attempt = 1; ; attempt++) {
         try {
-          const [history, session] = await Promise.all([
-            loadHistory(client, choice.agent, choice.conversationId),
-            client.createSession(buildSessionRequest(choice)),
-          ]);
+          // In this order: the session fixes the replay point first, so a turn that ends in between
+          // is covered by the history or the replay. The reverse order could lose its last part.
+          const session = await client.createSession(buildSessionRequest(choice));
+          if (generation.current !== mine) return;
+          const history = await loadHistory(client, choice.agent, choice.conversationId);
           if (generation.current !== mine) return;
           dispatch({
             type: 'reset',
@@ -116,7 +119,7 @@ export function useChat(client: TillrClient, options: UseChatOptions = {}) {
           show({ agent: choice.agent, cwd: session.cwd, sessionId: session.sessionId, conversationId: choice.conversationId, title });
           setConnection('online');
           setPhase('ready');
-          connect(session.sessionId, session.resumeFromSeq ?? 0, () => void open(target));
+          connect(session.sessionId, session.resumeFromSeq ?? 0);
           return;
         } catch (err) {
           if (generation.current !== mine) return;
@@ -140,6 +143,12 @@ export function useChat(client: TillrClient, options: UseChatOptions = {}) {
     [client, connect, retryDelayMs, show, takeOver],
   );
 
+  onLost.current = () => {
+    const current = chatRef.current;
+    if (current?.conversationId) void open({ ...current, conversationId: current.conversationId });
+    else setPhase('gone');
+  };
+
   /** Follows a session known only by id: one without a conversation yet, or a handoff target. */
   const follow = useCallback(
     (target: OpenChat) => {
@@ -147,7 +156,7 @@ export function useChat(client: TillrClient, options: UseChatOptions = {}) {
       dispatch({ type: 'reset' });
       show(target);
       setPhase('ready');
-      connect(target.sessionId, 0, () => setPhase('gone'));
+      connect(target.sessionId, 0);
     },
     [connect, show, takeOver],
   );
@@ -163,12 +172,8 @@ export function useChat(client: TillrClient, options: UseChatOptions = {}) {
   useEffect(() => {
     const current = chatRef.current;
     if (!current || !state.conversationId || current.conversationId === state.conversationId) return;
-    const next = { ...current, conversationId: state.conversationId };
-    show(next);
-    // From now on a lost session can be reopened from its conversation.
-    stream.current?.close();
-    connect(next.sessionId, state.lastSeq, () => void open({ ...next, conversationId: state.conversationId! }));
-  }, [state.conversationId]);
+    show({ ...current, conversationId: state.conversationId });
+  }, [state.conversationId, show]);
 
   useEffect(() => {
     let cancelled = false;
@@ -201,7 +206,7 @@ export function useChat(client: TillrClient, options: UseChatOptions = {}) {
           dispatch({ type: 'reset', resumeFromSeq: session.resumeFromSeq ?? 0 });
           show(current);
           setPhase('ready');
-          connect(session.sessionId, session.resumeFromSeq ?? 0, () => setPhase('gone'));
+          connect(session.sessionId, session.resumeFromSeq ?? 0);
         }
         await client.sendMessage(current.sessionId, text);
         remember(chatRef.current ?? current);

@@ -34,8 +34,25 @@ export function originPattern(host: string): string {
 export async function pair(config: ConnectionConfig, options?: ClientOptions): Promise<TillrClient> {
   // Throws for hosts outside Tailscale and localhost, before any permission is requested.
   const client = new TillrClient(config, options);
-  const granted = await chrome.permissions.request({ origins: [originPattern(config.host)] });
+  const origins = [originPattern(config.host)];
+  // Both calls start in this tick: awaiting `contains` first could lose the user gesture that
+  // `request` needs. Chrome handles them in order, so `contains` sees the state before the
+  // request. If it fails, the permission is assumed to be older and is kept.
+  const hadBefore = chrome.permissions.contains({ origins }).catch(() => true);
+  const request = chrome.permissions.request({ origins });
+  const [had, granted] = await Promise.all([hadBefore, request]);
   if (!granted) throw new Error('Chrome did not grant access to the daemon host');
+  try {
+    await verify(client);
+    await saveConnection(config);
+  } catch (err) {
+    if (!had) await chrome.permissions.remove({ origins }).catch(() => false);
+    throw err;
+  }
+  return client;
+}
+
+async function verify(client: TillrClient): Promise<void> {
   try {
     await client.health();
   } catch (err) {
@@ -44,8 +61,6 @@ export async function pair(config: ConnectionConfig, options?: ClientOptions): P
     if (status) throw new Error(`The daemon refused the request (HTTP ${status}). Is it up to date?`);
     throw new Error('Cannot reach the daemon. Check the host, the port and that it is running.');
   }
-  await saveConnection(config);
-  return client;
 }
 
 export async function unpair(config: ConnectionConfig): Promise<void> {

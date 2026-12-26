@@ -8,6 +8,7 @@ declare namespace chrome {
     };
   }
   namespace permissions {
+    function contains(permissions: { origins: string[] }): Promise<boolean>;
     function request(permissions: { origins: string[] }): Promise<boolean>;
     function remove(permissions: { origins: string[] }): Promise<boolean>;
   }

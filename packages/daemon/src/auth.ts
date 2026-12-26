@@ -17,6 +17,8 @@ const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 export function isAllowedOrigin(origin: string | undefined): boolean {
   if (!origin) return true;
+  // Compared as a whole: nothing before or after the extension id is accepted.
+  if (origin === `chrome-extension://${CHROME_EXTENSION_ID}`) return true;
   let parsed: URL;
   try {
     parsed = new URL(origin);
@@ -24,10 +26,6 @@ export function isAllowedOrigin(origin: string | undefined): boolean {
     return false;
   }
   if (parsed.protocol === 'capacitor:' && parsed.hostname === 'localhost') {
-    return true;
-  }
-  // `URL.origin` is "null" for this scheme, so the parts are compared instead.
-  if (parsed.protocol === 'chrome-extension:' && parsed.hostname === CHROME_EXTENSION_ID && !parsed.port) {
     return true;
   }
   if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && LOCAL_HOSTS.has(parsed.hostname)) {

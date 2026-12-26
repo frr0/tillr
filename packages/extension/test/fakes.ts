@@ -14,7 +14,7 @@ export function fakeChrome(initial: Record<string, unknown> = {}) {
       },
       sync: { set: vi.fn(), get: vi.fn() },
     },
-    permissions: { request: vi.fn(async () => true), remove: vi.fn(async () => true) },
+    permissions: { contains: vi.fn(async () => false), request: vi.fn(async () => true), remove: vi.fn(async () => true) },
   };
   vi.stubGlobal('chrome', chrome);
   return { chrome, data };
@@ -38,8 +38,8 @@ export class FakeSocket {
 export function fakeDaemon() {
   const requests: { method: string; path: string; body?: any }[] = [];
   const sockets: FakeSocket[] = [];
-  const state = { sessions: 0, tickets: 0, health: 200, resumeFromSeq: 0, status: 'idle', history: [] as unknown[],
-    projects: [] as { name: string; path: string }[], conversations: [] as unknown[],
+  const state = { sessions: 0, tickets: 0, health: 200, resumeFromSeq: 0, down: false, historyStatus: 200, status: 'idle', history: [] as unknown[],
+    projects: [] as { name: string; path: string }[], conversations: [] as unknown[], models: [] as unknown[],
     /** Responses for these paths wait for the promise. */
     hold: {} as Record<string, Promise<void>> };
   const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -49,6 +49,7 @@ export function fakeDaemon() {
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
     requests.push({ method, path: url.pathname, body });
     await state.hold[url.pathname];
+    if (state.down) throw new TypeError('Failed to fetch');
     if (url.pathname === '/api/health') {
       return reply(state.health === 200 ? { ok: true, generalDir: '/general' } : { error: 'Unauthorized' }, state.health);
     }
@@ -63,8 +64,8 @@ export function fakeDaemon() {
     if (url.pathname === '/api/conversations') return reply(state.conversations);
     if (url.pathname === '/api/native/config') return reply({ billingMode: 'local' });
     if (url.pathname.endsWith('/events')) return reply({ events: [] });
-    if (url.pathname === '/api/models') return reply({ models: [] });
-    if (url.pathname.startsWith('/api/conversations/')) return reply(state.history);
+    if (url.pathname === '/api/models') return reply({ models: state.models });
+    if (url.pathname.startsWith('/api/conversations/')) return reply(state.historyStatus === 200 ? state.history : { error: 'No history' }, state.historyStatus);
     return reply({ ok: true });
   }) as unknown as typeof fetch;
   const wsFactory = (url: string) => {
