@@ -135,6 +135,15 @@ function splitNullDelimited(output: string): string[] {
   return output.split('\0').filter(Boolean);
 }
 
+export interface SnapshotWorktree {
+  /** Root of the new worktree. */
+  worktreePath: string;
+  /** Folder of the new worktree matching the source `cwd`. */
+  cwd: string;
+  /** Commit holding the starting state: HEAD plus uncommitted and untracked (not ignored) changes. */
+  baseSha: string;
+}
+
 export class CheckpointStore {
   private ref(key: string, suffix: string | number): string {
     const { agent, conversationKey } = checkpointNamespace(key);
@@ -217,6 +226,25 @@ export class CheckpointStore {
     const commit = await this.git(cwd, undefined, args);
     await this.git(cwd, undefined, ['update-ref', ref, commit, '0'.repeat(40)]);
     return { commit, ref };
+  }
+
+  /**
+   * A worktree on a new branch starting from the current state of `cwd`, leaving its index and files
+   * alone. Null outside a Git repository or before the first commit.
+   */
+  async createSnapshotWorktree(cwd: string, worktreePath: string, branch: string): Promise<SnapshotWorktree | null> {
+    const root = await this.repoRoot(cwd);
+    if (!root) return null;
+    const head = await this.git(root, undefined, ['rev-parse', '--verify', 'HEAD']).catch(() => null);
+    if (!head) return null;
+    const prefix = await this.git(cwd, undefined, ['rev-parse', '--show-prefix']);
+    const tree = await this.withIndex((index) => this.stageTree(root, index));
+    const baseSha = await this.git(root, undefined, ['commit-tree', tree, '-p', head, '-m', 'tillr side agent snapshot']);
+    await fs.mkdir(path.dirname(worktreePath), { recursive: true });
+    await this.git(root, undefined, [...VERBATIM_CONFIG, 'worktree', 'add', '-b', branch, worktreePath, baseSha]);
+    const childCwd = path.join(worktreePath, prefix);
+    await fs.mkdir(childCwd, { recursive: true });
+    return { worktreePath, cwd: childCwd, baseSha };
   }
 
   async snapshot(cwd: string, key: string, seq: number, label?: string, refSuffix?: string): Promise<Checkpoint | null> {

@@ -1,3 +1,4 @@
+import { stripSideReports } from '../delegation/sideContext.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -269,7 +270,7 @@ function realClaudeUserPrompt(item: Record<string, unknown>): string | null {
           .join('\n')
       : '';
   if (!text.trim() || /^<(?:summary|system-reminder)>/i.test(text.trim())) return null;
-  return text;
+  return stripSideReports(text);
 }
 
 /** Resolves a real user prompt by text and its occurrence order in Claude's own transcript. */

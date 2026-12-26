@@ -28,6 +28,7 @@ import type {
   HealthResponse,
   ImageAttachment,
   InterruptSendResponse,
+  SendSideResponse,
   MarkNotificationsReadRequest,
   ModelsResponse,
   NotificationStreamEvent,
@@ -556,6 +557,34 @@ export class TillrClient {
           ...(images && images.length > 0 ? { images } : {}),
         }),
       },
+    );
+  }
+
+  /** Runs the message in a parallel agent, leaving the current turn alone. */
+  sendSide(sessionId: string, text: string, images?: ImageAttachment[]): Promise<SendSideResponse> {
+    return this.request<SendSideResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/side`, {
+      method: 'POST',
+      body: JSON.stringify({ text, ...(images && images.length > 0 ? { images } : {}) }),
+    });
+  }
+
+  cancelSide(sessionId: string, sideId: string): Promise<{ cancelled: boolean }> {
+    return this.request<{ cancelled: boolean }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/side/${encodeURIComponent(sideId)}/cancel`,
+      { method: 'POST' },
+    );
+  }
+
+  sideDiff(sessionId: string, sideId: string): Promise<{ diff: string }> {
+    return this.request<{ diff: string }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/side/${encodeURIComponent(sideId)}/diff`,
+    );
+  }
+
+  discardSideWorktree(sessionId: string, sideId: string): Promise<{ discarded: boolean }> {
+    return this.request<{ discarded: boolean }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/side/${encodeURIComponent(sideId)}/worktree`,
+      { method: 'DELETE' },
     );
   }
 

@@ -14,6 +14,8 @@ import type {
   ImageAttachment,
   InterruptSendResponse,
   QueuedMessage,
+  HarnessEvent,
+  SideAgentInfo,
   SubagentInfo,
   TurnInterruption,
   RemoveQueuedResponse,
@@ -42,10 +44,13 @@ import type { HarnessEventLog } from '../harnessLog.js';
 import type { DaemonConfig } from '../config.js';
 import { CheckpointStore, createSessionWorktree, defaultWorktreesRoot, MAX_CHECKPOINT_LABEL_LENGTH } from '../checkpoints.js';
 import { validateImages as validateNativeImages } from '../native/nativeImages.js';
+import { loggedInterruptedSides, orphanedSides, withSideReports, type SideReport } from '../delegation/sideContext.js';
+import type { SideAgentManager } from '../delegation/sideAgentManager.js';
 import { findClaudeResumeMessageId } from '../history/claudeHistory.js';
 import { APPROVAL_CAPABLE_AGENTS, DEFAULT_PERMISSION_POLICY, type PermissionPolicy } from '@tillr/shared';
 
 const MAX_PENDING_LOG_EVENTS = 5000;
+const MAX_SIDE_REPORTS = 10;
 
 export interface SessionEventContext {
   sessionId: string;
@@ -138,6 +143,10 @@ interface ManagedSession {
   browserStatus?: string;
   /** The running process was spawned with the browser tools. */
   processBrowserTools?: boolean;
+  /** Side agent results the main agent has not received yet. */
+  sideReports?: SideReport[];
+  /** Side agents cut off by a daemon restart, reported as failed. */
+  interruptedSides?: SideAgentInfo[];
 }
 
 export interface SessionManagerOptions {
@@ -265,6 +274,7 @@ export class SessionManager {
   private readonly idleTtlMs: number;
   private readonly maxRunningProcesses: number;
   private externalProcessCount = 0;
+  private sideAgents?: Pick<SideAgentManager, 'list' | 'hasRunning' | 'knows' | 'cancelForRewind' | 'shutdown'>;
   private readonly externalSubagentIds = new Set<string>();
   private readonly pruneTimer: ReturnType<typeof setInterval>;
   private readonly eventHooks = new Set<SessionEventHook>();
@@ -422,6 +432,7 @@ export class SessionManager {
         s.process === null &&
         s.listeners.size === 0 &&
         s.queue.length === 0 &&
+        !this.sideAgents?.hasRunning(id) &&
         now - s.lastActivityAt >= this.idleTtlMs
       ) {
         this.sessions.delete(id);
@@ -438,7 +449,7 @@ export class SessionManager {
     this.pruneIdleSessions();
     if (this.sessions.size < this.maxSessions) return;
     const evictable = [...this.sessions.values()]
-      .filter((s) => !s.rewinding && s.status === 'idle' && s.process === null && s.listeners.size === 0 && s.queue.length === 0)
+      .filter((s) => !s.rewinding && s.status === 'idle' && s.process === null && s.listeners.size === 0 && s.queue.length === 0 && !this.sideAgents?.hasRunning(s.sessionId))
       .sort((a, b) => a.lastActivityAt - b.lastActivityAt);
     while (this.sessions.size >= this.maxSessions && evictable.length > 0) {
       const oldest = evictable.shift()!;
@@ -516,6 +527,7 @@ export class SessionManager {
             ...(existing.handoffFromSessionId ? { handoffFromSessionId: existing.handoffFromSessionId } : {}),
             queuedMessages: this.cloneQueue(existing),
             subagents: existing.subagents.map(cloneSubagent),
+            sideAgents: this.sideAgentsOf(existing),
             ...this.interruptedFor(existing.agent, existing.conversationId, existing.status),
           };
         }
@@ -530,6 +542,8 @@ export class SessionManager {
     let initialSeq = 1;
     let resolvedHeadId: string | undefined;
     let pinnedChainId: string | undefined;
+    let interruptedSides: SideAgentInfo[] = [];
+    let loggedSides: SideAgentInfo[] = [];
     if (req.conversationId && this.harnessLog?.read) {
       try {
         // A rewound native chat continues in a forked log; resolve it so history and seqs follow the fork.
@@ -541,6 +555,9 @@ export class SessionManager {
         const priorEvents = await this.harnessLog.read(req.agent, resolvedHeadId ?? req.conversationId, { hydrateImages: false });
         // A pinned chain wins even over an empty fork (crash before the `rewound` event flushed).
         if (pinnedChainId) checkpointChainId = pinnedChainId;
+        const known = (id: string) => this.sideAgents?.knows(id) ?? false;
+        interruptedSides = orphanedSides(priorEvents, known);
+        loggedSides = loggedInterruptedSides(priorEvents).filter((side) => !known(side.id));
         if (priorEvents.length > 0) {
           if (!pinnedChainId) checkpointChainId = priorEvents[0].sessionId;
           initialSeq = priorEvents.reduce((max, event) => Math.max(max, event.sessionSeq ?? 0), 0) + 1;
@@ -624,6 +641,10 @@ export class SessionManager {
 
     this.sessions.set(sessionId, session);
     session.browserStatus = JSON.stringify(this.browserStatusOf(session));
+    if (interruptedSides.length > 0 || loggedSides.length > 0) {
+      session.interruptedSides = [...loggedSides, ...interruptedSides];
+      for (const side of interruptedSides) this.pushEvent(session, { type: 'side_finished', side: { ...side } });
+    }
     if (req.chrome !== undefined) this.syncChrome(session, true);
     else if (session.chrome) session.chromePersistedId = session.conversationId;
 
@@ -649,6 +670,7 @@ export class SessionManager {
       ...(session.handoffFromSessionId ? { handoffFromSessionId: session.handoffFromSessionId } : {}),
       queuedMessages: [],
       subagents: [],
+      sideAgents: this.sideAgentsOf(session),
       ...this.interruptedFor(session.agent, session.conversationId, session.status),
     };
   }
@@ -1277,10 +1299,10 @@ export class SessionManager {
     return this.sessions.get(sessionId)?.cwd ?? null;
   }
 
-  reserveExternalProcess(): (() => void) | null {
+  reserveExternalProcess(exceptSessionId?: string): (() => void) | null {
     let activeCount = this.externalProcessCount;
     for (const session of this.sessions.values()) if (session.process) activeCount++;
-    if (activeCount >= this.maxRunningProcesses && this.evictIdleProcess()) activeCount--;
+    if (activeCount >= this.maxRunningProcesses && this.evictIdleProcess(exceptSessionId ? this.sessions.get(exceptSessionId) : undefined)) activeCount--;
     if (activeCount >= this.maxRunningProcesses) return null;
     this.externalProcessCount++;
     let released = false;
@@ -1289,6 +1311,132 @@ export class SessionManager {
       released = true;
       this.externalProcessCount = Math.max(0, this.externalProcessCount - 1);
     };
+  }
+
+  attachSideAgents(sideAgents: NonNullable<SessionManager['sideAgents']>): void {
+    this.sideAgents = sideAgents;
+  }
+
+  private sideAgentsOf(session: ManagedSession): SideAgentInfo[] {
+    return [...(session.interruptedSides ?? []), ...(this.sideAgents?.list(session.sessionId) ?? [])];
+  }
+
+  /** What a side agent inherits from its session. Browser tools are never passed on. */
+  getSideParent(sessionId: string) {
+    const session = this.sessions.get(sessionId);
+    if (!session) return null;
+    const managedMcp = this.managedMcpFor(session);
+    const disabledMcps = disabledManagedMcpIds(this.managedMcpConfig?.(), session.agent);
+    const disabledSkills = this.disabledSharedSkills?.() ?? [];
+    return {
+      agent: session.agent,
+      cwd: session.cwd,
+      running: session.status === 'running',
+      rewinding: session.rewinding,
+      spawn: {
+        ...this.effectivePermissions({ ...session, requireApprovals: isRestricted(session) }),
+        safeMode: session.safeMode,
+        disableSkills: session.disableSkills,
+        model: session.model,
+        effort: session.effort,
+        enabledMcps: session.enabledMcps,
+        billingMode: session.billingMode,
+        ...(managedMcp ? { managedMcp } : {}),
+        ...(disabledMcps.length > 0 ? { disabledMcps } : {}),
+        ...(disabledSkills.length > 0 ? { disabledSkills } : {}),
+      },
+    };
+  }
+
+  /** The chat so far, including the turn in progress: from the event log, else from the live buffer. */
+  async getSideContextEvents(sessionId: string): Promise<HarnessEvent[]> {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new SessionNotFoundError(sessionId);
+    if (session.harnessRehome) await session.harnessRehome.done;
+    const logId = session.harnessConversationId ?? session.conversationId;
+    if (logId && this.harnessLog?.read) {
+      const records = await this.harnessLog.read(session.agent, logId, { hydrateImages: false });
+      if (records.length > 0) return records;
+    }
+    return session.events.map(({ event }) => ({
+      v: 1,
+      id: String(event.seq),
+      seq: event.seq,
+      sessionSeq: event.seq,
+      ts: Date.parse(event.timestamp),
+      agent: session.agent,
+      conversationId: logId ?? session.sessionId,
+      sessionId,
+      event: event.event,
+    }));
+  }
+
+  getQueue(sessionId: string): QueuedMessage[] {
+    const session = this.sessions.get(sessionId);
+    return session ? this.cloneQueue(session) : [];
+  }
+
+  checkMessage(sessionId: string, images?: ImageAttachment[]): void {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new SessionNotFoundError(sessionId);
+    this.precheckMessage(session, images);
+  }
+
+  /** Sends now if the session is idle, else queues. A failed send leaves the message queued. */
+  queueOrSend(
+    sessionId: string,
+    text: string,
+    images?: ImageAttachment[],
+  ): { outcome: 'sent' | 'queued'; queue: QueuedMessage[]; reason?: string } {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new SessionNotFoundError(sessionId);
+    if (session.rewinding) throw new SessionBusyError();
+    let reason: string | undefined;
+    const idle = session.status === 'idle';
+    if (idle && session.queue.length === 0) {
+      const token = session.turnToken;
+      try {
+        this.sendMessage(sessionId, text, images);
+        return { outcome: 'sent', queue: [] };
+      } catch (err) {
+        // Once the turn has started the message is in the chat: queueing it would run it twice.
+        if (session.turnToken !== token || err instanceof InvalidMessageError) throw err;
+        reason = (err as Error).message;
+      }
+    }
+    const item: QueuedMessage = {
+      id: crypto.randomUUID(),
+      text,
+      ...(images && images.length > 0 ? { images } : {}),
+      createdAt: new Date().toISOString(),
+    };
+    session.queue.push(item);
+    this.pushEvent(session, { type: 'queue_updated', queue: this.cloneQueue(session) });
+    if (idle && !reason) this.dispatchNextQueued(session);
+    return {
+      outcome: session.queue.includes(item) ? 'queued' : 'sent',
+      queue: this.cloneQueue(session),
+      ...(reason ? { reason } : {}),
+    };
+  }
+
+  addSideReport(sessionId: string, report: SideReport): void {
+    const session = this.sessions.get(sessionId);
+    if (session) session.sideReports = [...(session.sideReports ?? []), report].slice(-MAX_SIDE_REPORTS);
+  }
+
+  dropSideReportBranch(sessionId: string, sideId: string): void {
+    for (const report of this.sessions.get(sessionId)?.sideReports ?? []) {
+      if (report.id === sideId) delete report.branch;
+    }
+  }
+
+  /** Hands a message to the agent, with pending side reports; they stay pending if this throws. */
+  private deliver(session: ManagedSession, proc: AgentProcess, text: string, images?: ImageAttachment[]): void {
+    // A prefix would turn a slash command into plain text.
+    const reports = text.startsWith('/') ? [] : (session.sideReports ?? []);
+    proc.sendUserMessage(reports.length > 0 ? withSideReports(text, reports) : text, images);
+    if (reports.length > 0) session.sideReports = session.sideReports?.filter((report) => !reports.includes(report));
   }
 
   /** Adds/updates an external (delegation) activity; `null` removes it. Completed entries stay until the next user turn. */
@@ -1318,7 +1466,7 @@ export class SessionManager {
 
   private pushEvent(session: ManagedSession, event: StreamEventPayload): void {
     // Chrome connecting or leaving is not activity of the chat.
-    const live = event.type === 'browser_status';
+    const live = event.type === 'browser_status' || event.type === 'side_progress';
     if (!live) session.lastActivityAt = Date.now();
     if (event.type === 'text_delta') {
       session.lastAssistantText += event.text;
@@ -1362,7 +1510,9 @@ export class SessionManager {
       if (event.type === 'subagents_updated' || live) {
         // Each event carries the full state: only the latest one is worth replaying, and
         // updates must not evict real chat history from the bounded buffer.
-        const idx = session.events.findIndex((e) => e.event.event.type === event.type);
+        const idx = session.events.findIndex((e) =>
+          e.event.event.type === event.type &&
+          (event.type !== 'side_progress' || (e.event.event as typeof event).id === event.id));
         if (idx >= 0) session.events.splice(idx, 1);
       }
       session.events.push({ firstSeq: seqEvent.seq, event: seqEvent });
@@ -1655,6 +1805,9 @@ export class SessionManager {
     const logContext = isManualCheckpoint ? undefined : await this.resolveCheckpointLogContext(session, seq);
     const prompt = logContext?.prompt ?? '';
 
+    // Side agents must not write while, or report on work done before, the files are rewound.
+    await this.sideAgents?.cancelForRewind(session.sessionId);
+    session.sideReports = [];
     const restored = await this.checkpoints.restore(session.cwd, session.checkpointKey, seq);
     if (!restored) return null;
     if (isManualCheckpoint) {
@@ -1772,13 +1925,13 @@ export class SessionManager {
     if (this.checkpointTurnsEnabled) {
       void this.snapshotBeforeTurn(session, userMessageSeq, turnToken, text).then(() => {
         if (session.process === proc && session.status === 'running' && session.turnToken === turnToken) {
-          proc.sendUserMessage(text, images);
+          this.deliver(session, proc, text, images);
         } else {
           this.finishCheckpointTurn(session, turnToken);
         }
       });
     } else {
-      proc.sendUserMessage(text, images);
+      this.deliver(session, proc, text, images);
     }
   }
 
@@ -2003,6 +2156,7 @@ export class SessionManager {
     // Exits caused by the shutdown are not interruptions: turns stay recorded as in flight.
     this.shuttingDown = true;
     clearInterval(this.pruneTimer);
+    this.sideAgents?.shutdown();
     for (const s of this.sessions.values()) {
       s.process?.kill();
       s.process = null;

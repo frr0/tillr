@@ -301,6 +301,24 @@ export interface SubagentInfo {
   endedAt?: string;
 }
 
+/** A "Send now" message running in a parallel agent, next to the session's main turn. */
+export interface SideAgentInfo {
+  id: string;
+  sessionId: string;
+  agent: AgentType;
+  text: string;
+  status: 'running' | 'done' | 'failed' | 'cancelled';
+  startedAt: string;
+  endedAt?: string;
+  /** Cumulative reply text, capped (the oldest part is dropped). */
+  output: string;
+  error?: string;
+  isolated: boolean;
+  branch?: string;
+  worktreePath?: string;
+  filesChanged?: number;
+}
+
 export interface ToolCallBlock {
   id: string;
   name: string;
@@ -427,6 +445,9 @@ export type StreamEventPayload =
   | { type: 'queue_updated'; queue: QueuedMessage[] }
   /** Full list, replacing the previous one. An empty list clears it. */
   | { type: 'subagents_updated'; subagents: SubagentInfo[] }
+  | { type: 'side_started'; side: SideAgentInfo }
+  | { type: 'side_progress'; id: string; output: string }
+  | { type: 'side_finished'; side: SideAgentInfo }
   | { type: 'delegation_started'; delegationId: string; agent: 'claude' | 'codex' | 'agy'; task: string; branch: string; worktreePath: string; startedAt: string }
   | { type: 'delegation_progress'; delegationId: string; activity: string }
   | { type: 'delegation_finished'; delegationId: string; status: 'done' | 'failed' | 'cancelled'; summary?: string; error?: string; changedFiles: string[]; endedAt: string }
@@ -612,6 +633,7 @@ export interface CreateSessionResponse {
   projectCwd?: string;
   queuedMessages?: QueuedMessage[];
   subagents?: SubagentInfo[];
+  sideAgents?: SideAgentInfo[];
   supervisor?: SessionSupervisorSettings;
   handoffFromSessionId?: string;
 }
@@ -673,6 +695,14 @@ export interface RemoveQueuedResponse {
 
 export interface InterruptSendResponse {
   sent: boolean;
+  queue: QueuedMessage[];
+}
+
+export interface SendSideResponse {
+  /** `sent`: the session was idle, so it went out as a normal message. */
+  outcome: 'started' | 'queued' | 'sent';
+  side?: SideAgentInfo;
+  reason?: string;
   queue: QueuedMessage[];
 }
 

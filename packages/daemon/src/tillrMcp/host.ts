@@ -82,6 +82,8 @@ export class TillrMcpHost {
   private readonly noDelegate = new Set<string>();
   /** child session id -> parent session id: requests of a child surface on its parent. */
   private readonly parents = new Map<string, string>();
+  /** Children whose pending requests survive a cancel of their parent's turn. */
+  private readonly detached = new Set<string>();
   private readonly childRequests = new Map<string, Set<string>>();
   private server: http.Server | null = null;
   private port = 0;
@@ -170,12 +172,13 @@ export class TillrMcpHost {
   /** Idempotent: a session keeps its token across respawns. */
   registerSession(
     sessionId: string,
-    options?: { policy?: PermissionPolicy; workspace?: string; allowDelegate?: boolean; parentSessionId?: string; browserTools?: boolean },
+    options?: { policy?: PermissionPolicy; workspace?: string; allowDelegate?: boolean; parentSessionId?: string; browserTools?: boolean; detached?: boolean },
   ): TillrMcpRegistration {
     if (!this.port) throw new Error('TillrMcpHost is not started');
     if (options?.allowDelegate === false) this.noDelegate.add(sessionId);
     if (options?.browserTools) this.browserSessions.add(sessionId);
     else this.browserSessions.delete(sessionId);
+    if (options?.detached) this.detached.add(sessionId);
     if (options?.parentSessionId) this.parents.set(sessionId, options.parentSessionId);
     if (options?.policy) this.policies.set(sessionId, options.policy);
     if (options?.workspace) this.workspaces.set(sessionId, options.workspace);
@@ -190,7 +193,11 @@ export class TillrMcpHost {
 
   /** Cancels pending requests for a session without dropping its token or config. */
   cancelPending(sessionId: string): void {
-    this.registry.cancelSession(sessionId);
+    const kept = new Set<string>();
+    for (const child of this.detached) {
+      if (this.parents.get(child) === sessionId) for (const id of this.childRequests.get(child) ?? []) kept.add(id);
+    }
+    this.registry.cancelSession(sessionId, kept);
     this.browser.cancelSession(sessionId);
   }
 
@@ -215,6 +222,7 @@ export class TillrMcpHost {
     this.browserSessions.delete(sessionId);
     this.browser.endSession(sessionId);
     this.parents.delete(sessionId);
+    this.detached.delete(sessionId);
     try {
       removeTillrMcpConfig(sessionId);
     } catch {

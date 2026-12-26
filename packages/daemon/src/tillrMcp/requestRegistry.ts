@@ -69,10 +69,10 @@ export class PendingRequestRegistry {
     this.bySession.get(sessionId)?.get(requestId)?.settle({ outcome: 'cancelled' });
   }
 
-  cancelSession(sessionId: string): void {
+  cancelSession(sessionId: string, keep?: ReadonlySet<string>): void {
     const map = this.bySession.get(sessionId);
     if (!map) return;
-    for (const entry of [...map.values()]) entry.settle({ outcome: 'cancelled' });
+    for (const [requestId, entry] of [...map]) if (!keep?.has(requestId)) entry.settle({ outcome: 'cancelled' });
   }
 
   cancelAll(): void {

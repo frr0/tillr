@@ -103,9 +103,12 @@ import { createDefaultQuotaFetchers, QuotaService } from './quota.js';
 import { CliLoginService } from './cliLogin.js';
 import { SystemMonitor } from './systemMonitor.js';
 import type { HarnessEventLog } from './harnessLog.js';
+import type { HarnessEvent } from '@tillr/shared';
 import { defaultWorktreesRoot, UnbornGitRepositoryError } from './checkpoints.js';
 import type { TillrMcpHost } from './tillrMcp/host.js';
 import type { DelegationManager } from './delegation/delegationManager.js';
+import type { SideAgentManager } from './delegation/sideAgentManager.js';
+import { orphanedSides, stripSideReports } from './delegation/sideContext.js';
 import type { BrowserBridge } from './browserBridge.js';
 import type { McpResolution } from './tillrMcp/requestRegistry.js';
 
@@ -136,7 +139,7 @@ export interface ServerDeps {
   worktreesRoot?: string;
   terminalManager?: TerminalManager;
   /** Canonical event log served by `/api/conversations/:agent/:id/events`. */
-  harnessLog?: Pick<HarnessEventLog, 'read'> & Partial<Pick<HarnessEventLog, 'resolveHead'>>;
+  harnessLog?: Pick<HarnessEventLog, 'read'> & Partial<Pick<HarnessEventLog, 'resolveHead' | 'append'>>;
   /** Daemon-hosted `helm` MCP server; its pending requests are resolved through the REST API. */
   tillrMcp?: Pick<TillrMcpHost, 'registry'>;
   /** True when this process serves loopback only (`--local-only` or remote access disabled). */
@@ -148,6 +151,7 @@ export interface ServerDeps {
   quotaService?: QuotaService;
   cliLoginService?: Pick<CliLoginService, 'getStatuses' | 'invalidate'>;
   delegationManager?: Pick<DelegationManager, 'cancel' | 'log' | 'diff' | 'discard'>;
+  sideAgentManager?: Pick<SideAgentManager, 'start' | 'cancel' | 'diff' | 'discard' | 'knows'>;
   browserBridge?: BrowserBridge;
   handoffManager?: HandoffManager;
 }
@@ -1224,23 +1228,32 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (!isValidConversationId(params.id)) {
       return reply.code(400).send({ error: 'Invalid conversation ID' });
     }
-    if (params.agent === 'agy') {
-      return readAgyConversation(params.id, brainDir);
-    }
-    if (params.agent === 'claude') {
-      return readClaudeConversation(params.id, claudeProjectsDir);
-    }
-    if (params.agent === 'opencode') {
-      return readOpencodeConversation(params.id, opencodeDbPath);
-    }
-    if (params.agent === 'codex') {
-      return readCodexConversation(params.id, codexSessionsDir);
-    }
-    if (params.agent === 'copilot' || params.agent === 'kimi') {
-      return [];
-    }
-    return reply.code(400).send({ error: 'Invalid agent' });
+    const read =
+      params.agent === 'agy' ? () => readAgyConversation(params.id, brainDir)
+      : params.agent === 'claude' ? () => readClaudeConversation(params.id, claudeProjectsDir)
+      : params.agent === 'opencode' ? () => readOpencodeConversation(params.id, opencodeDbPath)
+      : params.agent === 'codex' ? () => readCodexConversation(params.id, codexSessionsDir)
+      : params.agent === 'copilot' || params.agent === 'kimi' ? async () => []
+      : null;
+    if (!read) return reply.code(400).send({ error: 'Invalid agent' });
+    // Engine transcripts hold the side agent reports tillr prepended; the user never wrote them.
+    return (await read()).map((message) =>
+      message.role === 'user' ? { ...message, text: stripSideReports(message.text) } : message);
   });
+
+  /** Writes the missing finish events, so they get real sequence numbers. */
+  const closingSides = new Set<string>();
+  const closeOrphanedSides = async (agent: AgentType, logId: string, events: HarnessEvent[]): Promise<boolean> => {
+    if (!harnessLog?.append) return false;
+    const orphans = orphanedSides(events, (id) => closingSides.has(id) || (deps.sideAgentManager?.knows(id) ?? false));
+    for (const side of orphans) closingSides.add(side.id);
+    try {
+      for (const side of orphans) await harnessLog.append(agent, logId, side.sessionId, { type: 'side_finished', side });
+    } finally {
+      for (const side of orphans) closingSides.delete(side.id);
+    }
+    return orphans.length > 0;
+  };
 
   app.get('/api/conversations/:agent/:id/events', async (request, reply) => {
     const params = request.params as { agent: string; id: string };
@@ -1263,7 +1276,14 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     const logId = params.agent === 'native' && harnessLog.resolveHead
       ? await harnessLog.resolveHead(params.agent, params.id)
       : params.id;
-    return { events: await harnessLog.read(params.agent, logId, { sinceSeq, limit }) };
+    let events = await harnessLog.read(params.agent, logId, { sinceSeq, limit });
+    // A truncated page may simply not reach the finish event.
+    if (limit === undefined || events.length < limit) {
+      if (await closeOrphanedSides(params.agent, logId, events)) {
+        events = await harnessLog.read(params.agent, logId, { sinceSeq, limit });
+      }
+    }
+    return { events };
   });
 
   const isValidSupervisorSettings = (body: unknown): body is Partial<SessionSupervisorSettings> => {
@@ -1677,6 +1697,28 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     }
   });
 
+  app.post('/api/sessions/:id/side', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const body = request.body as SendMessageRequest | undefined;
+    const hasText = typeof body?.text === 'string' && body.text.trim().length > 0;
+    const hasImages = Array.isArray(body?.images) && body.images.length > 0;
+    if (!body || (!hasText && !hasImages)) {
+      return reply.code(400).send({ error: 'Message text or image is required' });
+    }
+    const imgErr = validateImages(body.images);
+    if (imgErr) return reply.code(400).send({ error: imgErr });
+    if (!deps.sideAgentManager) return reply.code(503).send({ error: 'Parallel agents are unavailable' });
+    try {
+      return reply.code(202).send(await deps.sideAgentManager.start(id, body.text ?? '', body.images));
+    } catch (err) {
+      if (err instanceof SessionNotFoundError) return reply.code(404).send({ error: err.message });
+      if (err instanceof TooManySessionsError) return reply.code(429).send({ error: err.message });
+      if (err instanceof NativeConfigError || err instanceof InvalidMessageError) return reply.code(400).send({ error: err.message });
+      if (err instanceof SessionBusyError) return reply.code(409).send({ error: err.message });
+      throw err;
+    }
+  });
+
   app.get('/api/sessions/:id/checkpoints', async (request, reply) => {
     const { id } = request.params as { id: string };
     try {
@@ -1759,6 +1801,38 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     delegationRoute(request, reply, async (m, id, d) => {
       const discarded = await m.discard(id, d);
       return discarded ? { discarded: true } : reply.code(404).send({ error: 'Finished delegation not found' });
+    }));
+
+  const sideRoute = async (
+    request: { params: unknown },
+    reply: FastifyReply,
+    run: (manager: NonNullable<ServerDeps['sideAgentManager']>, id: string, sideId: string) => Promise<unknown>,
+    failure = 'Side agent worktree unavailable',
+  ) => {
+    const { id, sideId } = request.params as { id: string; sideId: string };
+    if (!validRouteId(id) || !validDelegationId(sideId)) return reply.code(400).send({ error: 'Invalid session or side agent id' });
+    if (!sessionManager.getSessionCwd(id)) return reply.code(404).send({ error: 'Session not found' });
+    if (!deps.sideAgentManager) return reply.code(503).send({ error: 'Parallel agents are unavailable' });
+    try {
+      return await run(deps.sideAgentManager, id, sideId);
+    } catch (error) {
+      return reply.code(409).send({ error: `${failure}: ${(error as Error).message}` });
+    }
+  };
+
+  app.post('/api/sessions/:id/side/:sideId/cancel', (request, reply) =>
+    sideRoute(request, reply, async (m, id, s) => ({ cancelled: await m.cancel(id, s) }), 'Could not cancel the side agent'));
+
+  app.get('/api/sessions/:id/side/:sideId/diff', (request, reply) =>
+    sideRoute(request, reply, async (m, id, s) => {
+      const diff = await m.diff(id, s);
+      return diff !== null ? { diff } : reply.code(404).send({ error: 'Side agent worktree not found' });
+    }));
+
+  app.delete('/api/sessions/:id/side/:sideId/worktree', (request, reply) =>
+    sideRoute(request, reply, async (m, id, s) => {
+      const discarded = await m.discard(id, s);
+      return discarded ? { discarded: true } : reply.code(404).send({ error: 'Finished side agent worktree not found' });
     }));
 
   app.get('/api/sessions/:id/browser', async (request, reply) => {
