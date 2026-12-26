@@ -17,6 +17,7 @@ import type {
   AuthTicketResponse,
   ChatMessage,
   ConversationSummary,
+  CreateScheduleRequest,
   CreateSessionRequest,
   CreateSessionResponse,
   CreateTerminalRequest,
@@ -45,6 +46,11 @@ import type {
   ListCheckpointsResponse,
   RewindSessionRequest,
   RewindSessionResponse,
+  ScheduleJob,
+  ScheduleListResponse,
+  ScheduleRun,
+  ScheduleRunsResponse,
+  ScheduleStreamEvent,
   SequencedEvent,
   NativeBillingMode,
   HandoffConfig,
@@ -56,6 +62,7 @@ import type {
   SetProviderKeyRequest,
   StreamEventPayload,
   UpdateNativeConfigRequest,
+  UpdateScheduleRequest,
   SystemMetricsResponse,
   TerminalClientMessage,
   TerminalInfoResponse,
@@ -96,6 +103,11 @@ export interface StreamHandlers {
   onEvent: (ev: SequencedEvent) => void;
   onStatus?: (status: StreamConnectionStatus) => void;
   onSessionLost?: () => void;
+}
+
+export interface ScheduleStreamHandlers {
+  onEvent: (ev: ScheduleStreamEvent) => void;
+  onStatus?: (status: StreamConnectionStatus) => void;
 }
 
 export interface BrowserLinkHandlers {
@@ -753,6 +765,120 @@ export class TillrClient {
   async getApkDownloadUrl(): Promise<string> {
     const { ticket } = await this.createTicket('apk');
     return `${this.baseUrl}/api/apk?ticket=${encodeURIComponent(ticket)}`;
+  }
+
+  listSchedules(): Promise<ScheduleListResponse> {
+    return this.request<ScheduleListResponse>('/api/schedules');
+  }
+
+  getSchedule(id: string): Promise<ScheduleJob> {
+    return this.request<ScheduleJob>(`/api/schedules/${encodeURIComponent(id)}`);
+  }
+
+  createSchedule(req: CreateScheduleRequest): Promise<ScheduleJob> {
+    return this.request<ScheduleJob>('/api/schedules', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  }
+
+  updateSchedule(id: string, req: UpdateScheduleRequest): Promise<ScheduleJob> {
+    return this.request<ScheduleJob>(`/api/schedules/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(req),
+    });
+  }
+
+  deleteSchedule(id: string): Promise<{ ok: boolean; id: string }> {
+    return this.request<{ ok: boolean; id: string }>(`/api/schedules/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  pauseSchedule(id: string): Promise<ScheduleJob> {
+    return this.request<ScheduleJob>(`/api/schedules/${encodeURIComponent(id)}/pause`, {
+      method: 'POST',
+    });
+  }
+
+  resumeSchedule(id: string): Promise<ScheduleJob> {
+    return this.request<ScheduleJob>(`/api/schedules/${encodeURIComponent(id)}/resume`, {
+      method: 'POST',
+    });
+  }
+
+  runScheduleNow(id: string): Promise<ScheduleRun> {
+    return this.request<ScheduleRun>(`/api/schedules/${encodeURIComponent(id)}/run`, {
+      method: 'POST',
+    });
+  }
+
+  getScheduleRuns(id: string): Promise<ScheduleRunsResponse> {
+    return this.request<ScheduleRunsResponse>(`/api/schedules/${encodeURIComponent(id)}/runs`);
+  }
+
+  connectSchedulesStream(handlers: ScheduleStreamHandlers): { close: () => void } {
+    let closedByUser = false;
+    let activeSocket: WebSocket | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 0;
+
+    const scheduleReconnect = () => {
+      if (closedByUser) return;
+      attempt++;
+      handlers.onStatus?.('reconnecting');
+      const delay = Math.min(this.reconnectDelayMs * Math.pow(1.5, attempt - 1), 10000);
+      retryTimer = setTimeout(() => {
+        void open();
+      }, delay);
+    };
+
+    const open = async () => {
+      if (closedByUser) return;
+      handlers.onStatus?.(attempt === 0 ? 'connecting' : 'reconnecting');
+      let ticket: string;
+      try {
+        const res = await this.createTicket('schedules');
+        ticket = res.ticket;
+      } catch {
+        scheduleReconnect();
+        return;
+      }
+      if (closedByUser) return;
+      const url = `${this.wsBaseUrl}/api/schedules/stream?ticket=${encodeURIComponent(ticket)}`;
+      const ws = this.wsFactory(url);
+      activeSocket = ws;
+
+      ws.onopen = () => {
+        attempt = 0;
+        handlers.onStatus?.('connected');
+      };
+      ws.onmessage = (evt) => {
+        try {
+          const parsed = JSON.parse(String(evt.data)) as ScheduleStreamEvent;
+          if (parsed && typeof parsed.type === 'string') {
+            handlers.onEvent(parsed);
+          }
+        } catch {
+          // Ignore malformed schedule stream frames.
+        }
+      };
+      ws.onclose = () => {
+        scheduleReconnect();
+      };
+      ws.onerror = () => {};
+    };
+
+    void open();
+
+    return {
+      close: () => {
+        closedByUser = true;
+        if (retryTimer) clearTimeout(retryTimer);
+        activeSocket?.close();
+        handlers.onStatus?.('closed');
+      },
+    };
   }
 
   connectStream(

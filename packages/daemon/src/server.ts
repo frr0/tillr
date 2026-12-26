@@ -23,6 +23,7 @@ import websocket from '@fastify/websocket';
 import type {
   AgentType,
   AuthTicketRequest,
+  CreateScheduleRequest,
   CreateSessionRequest,
   CreateTerminalRequest,
   TerminalClientMessage,
@@ -46,6 +47,8 @@ import type {
   NativeConfigInfo,
   NotificationsResponse,
   OpenObsidianRequest,
+  ScheduleListResponse,
+  ScheduleRunsResponse,
   SendMessageRequest,
   SetProviderKeyRequest,
   ToggleExtensionRequest,
@@ -53,6 +56,7 @@ import type {
   SharedExtensionsResponse,
   UpdateEnergySettingsRequest,
   UpdateNativeConfigRequest,
+  UpdateScheduleRequest,
   UpdateSessionRequest,
   SessionSupervisorSettings,
 } from '@tillr/shared';
@@ -111,6 +115,12 @@ import type { SideAgentManager } from './delegation/sideAgentManager.js';
 import { orphanedSides, stripSideReports, withSideClosureLock } from './delegation/sideContext.js';
 import type { BrowserBridge } from './browserBridge.js';
 import type { McpResolution } from './tillrMcp/requestRegistry.js';
+import {
+  ScheduleBusyError,
+  ScheduleNotFoundError,
+  SchedulerService,
+  ScheduleValidationError,
+} from './scheduler/index.js';
 
 export interface ServerDeps {
   config: DaemonConfig;
@@ -154,6 +164,9 @@ export interface ServerDeps {
   sideAgentManager?: Pick<SideAgentManager, 'start' | 'cancel' | 'diff' | 'discard' | 'knows'>;
   browserBridge?: BrowserBridge;
   handoffManager?: HandoffManager;
+  schedulerService?: SchedulerService;
+  /** When true, a default SchedulerService is not started automatically on buildServer(). */
+  disableScheduler?: boolean;
 }
 
 /**
@@ -228,6 +241,17 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     }),
   });
   const handoffManager = deps.handoffManager ?? new HandoffManager({ manager: sessionManager, getConfig: () => config });
+  const ownsScheduler = !deps.schedulerService;
+  const schedulerService = deps.schedulerService ?? new SchedulerService({
+    storePath: path.join(path.dirname(configPath), 'schedules.json'),
+    quotaService,
+    sessionManager,
+    notificationStore,
+    validateCwd,
+  });
+  if (ownsScheduler && !deps.disableScheduler) {
+    schedulerService.start();
+  }
   const ticketStore = new TicketStore();
   /** Browser stream requests authenticated by a ticket. */
   const browserStreams = new WeakSet<object>();
@@ -237,6 +261,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   app.addHook('onClose', async () => {
     supervisor.dispose();
     if (!deps.handoffManager) handoffManager.dispose();
+    if (ownsScheduler) schedulerService.stop();
   });
   const terminalManager = deps.terminalManager ?? new TerminalManager();
 
@@ -350,6 +375,10 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       if (ticketStore.consume(query?.ticket, 'notifications')) {
         return;
       }
+    } else if (pathname === '/api/schedules/stream') {
+      if (ticketStore.consume(query?.ticket, 'schedules')) {
+        return;
+      }
     }
 
     recordAuthFailure(clientIp);
@@ -363,6 +392,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       (body.purpose !== 'stream' &&
         body.purpose !== 'apk' &&
         body.purpose !== 'notifications' &&
+        body.purpose !== 'schedules' &&
         body.purpose !== 'terminal' &&
         body.purpose !== 'browser')
     ) {
@@ -1951,7 +1981,107 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     return { ok: true, ids };
   });
 
+  const handleScheduleError = (err: unknown, reply: FastifyReply) => {
+    if (err instanceof ScheduleValidationError || err instanceof InvalidCwdError) {
+      return reply.code(400).send({ error: err.message });
+    }
+    if (err instanceof ScheduleNotFoundError) {
+      return reply.code(404).send({ error: err.message });
+    }
+    if (err instanceof ScheduleBusyError) {
+      return reply.code(409).send({ error: err.message });
+    }
+    throw err;
+  };
+
+  app.get('/api/schedules', async (): Promise<ScheduleListResponse> => ({
+    jobs: schedulerService.listJobs(),
+  }));
+
+  app.post('/api/schedules', async (request, reply) => {
+    try {
+      const job = await schedulerService.createJob(request.body as CreateScheduleRequest);
+      return reply.code(201).send(job);
+    } catch (err) {
+      return handleScheduleError(err, reply);
+    }
+  });
+
+  app.get('/api/schedules/:id', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const job = schedulerService.getJob(id);
+    if (!job) return reply.code(404).send({ error: `Schedule "${id}" not found` });
+    return job;
+  });
+
+  app.patch('/api/schedules/:id', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    try {
+      return await schedulerService.updateJob(id, request.body as UpdateScheduleRequest);
+    } catch (err) {
+      return handleScheduleError(err, reply);
+    }
+  });
+
+  app.delete('/api/schedules/:id', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    try {
+      schedulerService.deleteJob(id);
+      return { ok: true, id };
+    } catch (err) {
+      return handleScheduleError(err, reply);
+    }
+  });
+
+  app.post('/api/schedules/:id/pause', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    try {
+      return schedulerService.pauseJob(id);
+    } catch (err) {
+      return handleScheduleError(err, reply);
+    }
+  });
+
+  app.post('/api/schedules/:id/resume', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    try {
+      return schedulerService.resumeJob(id);
+    } catch (err) {
+      return handleScheduleError(err, reply);
+    }
+  });
+
+  app.post('/api/schedules/:id/run', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    try {
+      const run = schedulerService.runNow(id);
+      return reply.code(202).send(run);
+    } catch (err) {
+      return handleScheduleError(err, reply);
+    }
+  });
+
+  app.get('/api/schedules/:id/runs', async (request, reply): Promise<ScheduleRunsResponse | void> => {
+    const { id } = request.params as { id: string };
+    try {
+      return { runs: schedulerService.getRuns(id) };
+    } catch (err) {
+      return handleScheduleError(err, reply);
+    }
+  });
+
   app.register(async (wsApp) => {
+    wsApp.get('/api/schedules/stream', { websocket: true }, (socket) => {
+      const unsubscribe = schedulerService.subscribe((ev) => {
+        if (socket.readyState === 1) {
+          socket.send(JSON.stringify(ev));
+        }
+      });
+      socket.on('close', () => {
+        unsubscribe();
+      });
+    });
+
     wsApp.get('/api/notifications/stream', { websocket: true }, (socket) => {
       const unsubscribe = notificationStore.subscribe((ev) => {
         if (socket.readyState === 1) {

@@ -1,0 +1,121 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { ScheduleJob, ScheduleRun } from '@tillr/shared';
+import { tillrConfigDir } from '../legacy.js';
+
+export const MAX_RUNS_PER_JOB = 25;
+export const MAX_SHELL_OUTPUT_BYTES = 64 * 1024;
+const TRUNCATION_PREFIX = '... [output truncated]\n';
+
+export interface QuotaWaitMeta {
+  waitForResetTargetMs?: number;
+  sawDepleted?: boolean;
+}
+
+export interface PersistedScheduleState {
+  version: 1;
+  jobs: ScheduleJob[];
+  runs: Record<string, ScheduleRun[]>;
+  quotaWaitMeta: Record<string, QuotaWaitMeta>;
+}
+
+export function defaultSchedulesPath(): string {
+  return path.join(tillrConfigDir(), 'schedules.json');
+}
+
+export function truncateShellOutput(output: string, maxBytes: number = MAX_SHELL_OUTPUT_BYTES): string {
+  if (!output) return output;
+  const buf = Buffer.from(output, 'utf8');
+  if (buf.length <= maxBytes) return output;
+  const prefixBuf = Buffer.from(TRUNCATION_PREFIX, 'utf8');
+  const keepBytes = Math.max(0, maxBytes - prefixBuf.length);
+  // Keep the tail so the latest command output and error messages remain visible.
+  let start = buf.length - keepBytes;
+  // Advance past any UTF-8 continuation bytes (0b10xxxxxx) so we never split a code point.
+  while (start < buf.length && (buf[start] & 0xc0) === 0x80) {
+    start++;
+  }
+  return TRUNCATION_PREFIX + buf.subarray(start).toString('utf8');
+}
+
+export function emptyScheduleState(): PersistedScheduleState {
+  return { version: 1, jobs: [], runs: {}, quotaWaitMeta: {} };
+}
+
+export class ScheduleStore {
+  constructor(private readonly filePath: string = defaultSchedulesPath()) {}
+
+  getPath(): string {
+    return this.filePath;
+  }
+
+  load(): PersistedScheduleState {
+    try {
+      const raw = fs.readFileSync(this.filePath, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<PersistedScheduleState>;
+      if (!parsed || typeof parsed !== 'object') {
+        return emptyScheduleState();
+      }
+      const jobs = Array.isArray(parsed.jobs) ? parsed.jobs : [];
+      const runs: Record<string, ScheduleRun[]> = {};
+      if (parsed.runs && typeof parsed.runs === 'object' && !Array.isArray(parsed.runs)) {
+        for (const [jobId, list] of Object.entries(parsed.runs)) {
+          if (Array.isArray(list)) {
+            runs[jobId] = list.slice(0, MAX_RUNS_PER_JOB);
+          }
+        }
+      }
+      const quotaWaitMeta: Record<string, QuotaWaitMeta> = {};
+      if (parsed.quotaWaitMeta && typeof parsed.quotaWaitMeta === 'object' && !Array.isArray(parsed.quotaWaitMeta)) {
+        for (const [jobId, meta] of Object.entries(parsed.quotaWaitMeta)) {
+          if (meta && typeof meta === 'object') {
+            const m = meta as QuotaWaitMeta;
+            quotaWaitMeta[jobId] = {
+              ...(typeof m.waitForResetTargetMs === 'number' && Number.isFinite(m.waitForResetTargetMs)
+                ? { waitForResetTargetMs: m.waitForResetTargetMs }
+                : {}),
+              ...(typeof m.sawDepleted === 'boolean' ? { sawDepleted: m.sawDepleted } : {}),
+            };
+          }
+        }
+      }
+      return { version: 1, jobs, runs, quotaWaitMeta };
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT') {
+        console.warn(`[scheduler] Failed to read ${this.filePath}; starting empty:`, (err as Error).message);
+      }
+      return emptyScheduleState();
+    }
+  }
+
+  save(state: PersistedScheduleState): void {
+    const dir = path.dirname(this.filePath);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const tmpPath = path.join(
+      dir,
+      `.${path.basename(this.filePath)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`,
+    );
+    try {
+      const payload: PersistedScheduleState = {
+        version: 1,
+        jobs: state.jobs,
+        runs: state.runs,
+        quotaWaitMeta: state.quotaWaitMeta,
+      };
+      fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2) + '\n', {
+        mode: 0o600,
+        flag: 'wx',
+      });
+      fs.renameSync(tmpPath, this.filePath);
+    } catch (err) {
+      try {
+        fs.rmSync(tmpPath, { force: true });
+      } catch {
+        // Best-effort cleanup.
+      }
+      throw err;
+    }
+  }
+}

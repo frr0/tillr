@@ -11,6 +11,7 @@ import type {
 export interface CreateNotificationInput {
   sessionId: string;
   conversationId?: string;
+  scheduleId?: string;
   agent: AgentType;
   cwd: string;
   preview?: string;
@@ -27,6 +28,9 @@ function cleanPreview(raw: string | undefined, kind: NotificationKind): string {
   if (normalized) return normalized;
   if (kind === 'error') return 'Agent encountered an error.';
   if (kind === 'question') return 'Agent is waiting for your choice.';
+  if (kind === 'schedule_started') return 'Scheduled job started.';
+  if (kind === 'schedule_completed') return 'Scheduled job completed.';
+  if (kind === 'schedule_failed') return 'Scheduled job failed.';
   return 'Response ready.';
 }
 
@@ -42,6 +46,7 @@ export class NotificationStore {
       id: crypto.randomUUID(),
       sessionId: input.sessionId,
       conversationId: input.conversationId,
+      ...(input.scheduleId ? { scheduleId: input.scheduleId } : {}),
       agent: input.agent,
       projectName,
       cwd: input.cwd,
