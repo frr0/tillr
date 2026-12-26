@@ -13,6 +13,7 @@ import { OpencodeAdapter } from './adapters/opencodeAdapter.js';
 import { createDefaultModelFetchers, ModelService } from './models.js';
 import { buildProviderEnv } from './providerKeys.js';
 import { ChromeChatStore } from './chromeChats.js';
+import { BrowserGrantStore } from './browserGrants.js';
 import { TurnStore } from './turnStore.js';
 import { HarnessEventLog } from './harnessLog.js';
 import { CheckpointStore } from './checkpoints.js';
@@ -94,6 +95,7 @@ export async function serve(options: ServeOptions): Promise<void> {
     projectsRoot: config.projectsRoot,
     generalDir: config.generalDir,
     chromeStore: new ChromeChatStore(),
+    browserStore: new BrowserGrantStore(),
     turnStore: new TurnStore(),
     harnessLog,
     checkpoints,

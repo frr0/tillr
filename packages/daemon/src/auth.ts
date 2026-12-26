@@ -81,6 +81,20 @@ export class TicketStore {
     return this.consume(ticket, purpose) && sessionId ? sessionId : null;
   }
 
+  /** A browser ticket names one session (side panel) or none (the browser link). */
+  consumeBrowser(ticket: unknown): { sessionId?: string } | null {
+    if (typeof ticket !== 'string') return null;
+    const sessionId = this.tickets.get(ticket)?.sessionId;
+    return this.consume(ticket, 'browser') ? { sessionId } : null;
+  }
+
+  /** Makes the unused tickets of a session useless. */
+  revoke(purpose: AuthTicketPurpose, sessionId: string): void {
+    for (const [key, entry] of this.tickets) {
+      if (entry.purpose === purpose && entry.sessionId === sessionId) this.tickets.delete(key);
+    }
+  }
+
   consume(
     ticket: unknown,
     expectedPurpose: AuthTicketPurpose,

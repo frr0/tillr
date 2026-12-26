@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import type {
   AgentType,
+  SessionBrowserStatus,
   NativeBillingMode,
   CheckpointListItem,
   ClaudePermissionMode,
@@ -23,6 +24,8 @@ import type {
 } from '@tillr/shared';
 import type { AgentAdapter, AgentProcess } from '../adapters/types.js';
 import type { ChromeChatStore } from '../chromeChats.js';
+import type { BrowserBridge } from '../browserBridge.js';
+import type { BrowserGrantState, BrowserGrantStore } from '../browserGrants.js';
 import type { TillrChatRegistry } from '../tillrChats.js';
 import {
   autoAllowRules,
@@ -121,8 +124,18 @@ interface ManagedSession {
   requireApprovals?: boolean;
   /** The running process was spawned with the approval restriction in place. */
   processRestricted?: boolean;
-  /** Sticky: see `CreateSessionRequest.browserTools`. */
+  /** The Browser grant of this chat. */
   browserTools?: boolean;
+  /** A browser call was made: the approval restriction stays for good. */
+  browserUsed?: boolean;
+  /** The stored grant could not be read: approvals are required. */
+  browserUnknown?: boolean;
+  /** Changes of the grant asked so far, so a slow enable never overrides a later revoke. */
+  browserGeneration?: number;
+  /** State last written to the grant store, per conversation id. */
+  browserPersisted: Map<string, string>;
+  /** Last `browser_status` announced. */
+  browserStatus?: string;
   /** The running process was spawned with the browser tools. */
   processBrowserTools?: boolean;
 }
@@ -140,6 +153,8 @@ export interface SessionManagerOptions {
   maxRunningProcesses?: number;
   /** Optional: remembers which Claude conversations have Chrome on. Nothing is persisted without it. */
   chromeStore?: Pick<ChromeChatStore, 'has' | 'set'>;
+  /** Optional: remembers the Browser grant of each conversation. */
+  browserStore?: Pick<BrowserGrantStore, 'get' | 'set'>;
   /** Optional: remembers turns in flight, so a daemon restart can report them as interrupted. */
   turnStore?: Pick<TurnStore, 'list' | 'update'>;
   /** Optional: canonical append-only event log, one file per conversation. */
@@ -180,6 +195,22 @@ export class SessionBusyError extends Error {
   }
 }
 
+export class BrowserUnavailableError extends Error {
+  constructor() {
+    super(BROWSER_UNAVAILABLE_REASON);
+    this.name = 'BrowserUnavailableError';
+  }
+}
+
+export class BrowserGrantSaveError extends Error {
+  constructor(enabled: boolean) {
+    super(enabled
+      ? 'Browser access could not be saved, so it stays off.'
+      : 'Browser access is off, but this could not be saved: it may come back after a daemon restart.');
+    this.name = 'BrowserGrantSaveError';
+  }
+}
+
 export class TooManySessionsError extends Error {
   constructor(message: string) {
     super(message);
@@ -188,6 +219,12 @@ export class TooManySessionsError extends Error {
 }
 
 const STOPPED_ACTIVITY = 'Stopped: the agent process ended';
+const BROWSER_UNAVAILABLE_REASON = 'This agent cannot ask for approval, so it cannot use the browser.';
+
+/** Approvals are required: asked for explicitly, or because web pages can reach the chat. */
+function isRestricted(session: ManagedSession): boolean {
+  return Boolean(session.requireApprovals || session.browserTools || session.browserUsed || session.browserUnknown);
+}
 
 function isRunningBackground(a: SubagentInfo): boolean {
   return a.kind === 'background' && a.status === 'running';
@@ -233,6 +270,9 @@ export class SessionManager {
   private readonly eventHooks = new Set<SessionEventHook>();
   private readonly sessionRemovedHooks = new Set<(sessionId: string) => void>();
   private readonly chromeStore?: Pick<ChromeChatStore, 'has' | 'set'>;
+  private readonly browserStore?: SessionManagerOptions['browserStore'];
+  private browser?: BrowserBridge;
+  private readonly browserRevokedHooks = new Set<(sessionId: string) => void>();
   private readonly turnStore?: Pick<TurnStore, 'list' | 'update'>;
   private readonly harnessLog?: Pick<HarnessEventLog, 'append' | 'read' | 'fork' | 'flush'> & Partial<Pick<HarnessEventLog, 'setHead' | 'resolveHeadInfo'>>;
   private readonly checkpoints: CheckpointStore;
@@ -266,6 +306,7 @@ export class SessionManager {
     this.idleTtlMs = options.idleTtlMs ?? 6 * 60 * 60 * 1000;
     this.maxRunningProcesses = options.maxRunningProcesses ?? 10;
     this.chromeStore = options.chromeStore;
+    this.browserStore = options.browserStore;
     this.turnStore = options.turnStore;
     this.harnessLog = options.harnessLog;
     this.checkpoints = options.checkpoints ?? new CheckpointStore();
@@ -342,6 +383,7 @@ export class SessionManager {
     this.finishCheckpointTurn(session);
     const wasOpen = session.turnOpen;
     session.turnOpen = false;
+    this.browser?.turnEnded(session.sessionId);
     const id = session.turnRecordedId;
     session.turnRecordedId = undefined;
     if (wasOpen && id) this.saveTurn(session.agent, id, null);
@@ -383,6 +425,7 @@ export class SessionManager {
         now - s.lastActivityAt >= this.idleTtlMs
       ) {
         this.sessions.delete(id);
+        this.removeBrowser(s);
         this.tillrMcp?.unregisterSession(id);
         this.notifySessionRemoved(id);
         removed++;
@@ -400,6 +443,7 @@ export class SessionManager {
     while (this.sessions.size >= this.maxSessions && evictable.length > 0) {
       const oldest = evictable.shift()!;
       this.sessions.delete(oldest.sessionId);
+      this.removeBrowser(oldest);
       this.tillrMcp?.unregisterSession(oldest.sessionId);
       this.notifySessionRemoved(oldest.sessionId);
     }
@@ -443,8 +487,8 @@ export class SessionManager {
     if (req.conversationId) {
       for (const existing of this.sessions.values()) {
         if (existing.agent === req.agent && existing.conversationId === req.conversationId) {
-          if (req.requireApprovals || req.browserTools) this.restrictSession(existing);
-          if (req.browserTools) this.enableBrowserTools(existing);
+          // `browserTools` is ignored here: an existing chat keeps its own grant.
+          if (req.requireApprovals) this.restrictSession(existing);
           const latestSeq = existing.nextSeq - 1;
           const resumeFromSeq =
             existing.status === 'running'
@@ -460,6 +504,7 @@ export class SessionManager {
             resumeFromSeq,
             model: existing.model,
             chrome: existing.chrome,
+            browser: this.browserStatusOf(existing),
             effort: existing.effort,
             disableSkills: existing.disableSkills,
             safeMode: existing.safeMode,
@@ -515,9 +560,23 @@ export class SessionManager {
     const sessionCwd = worktreePath ?? validCwd;
 
     const handoffFrom = req.handoffFromSessionId ? this.sessions.get(req.handoffFromSessionId) : undefined;
-    const browserTools = Boolean(req.browserTools || handoffFrom?.browserTools);
-    // Browser tools never run without the approval restriction.
-    const requireApprovals = Boolean(req.requireApprovals || handoffFrom?.requireApprovals || browserTools);
+    // A handoff inherits the restriction, never the grant.
+    const requireApprovals = Boolean(req.requireApprovals || (handoffFrom && isRestricted(handoffFrom)));
+
+    const capable = APPROVAL_CAPABLE_AGENTS.includes(req.agent);
+    let storedBrowser: BrowserGrantState | undefined;
+    let browserUnknown = false;
+    if (req.conversationId && this.browserStore) {
+      try {
+        storedBrowser = await this.browserStore.get(req.agent, req.conversationId);
+      } catch (err) {
+        browserUnknown = true;
+        console.warn('[browser] could not read stored grant:', (err as Error).message);
+      }
+    }
+    const browserTools = capable && (req.conversationId ? Boolean(storedBrowser?.enabled) : Boolean(req.browserTools));
+    // The handoff note may quote web pages the source chat read.
+    const browserUsed = Boolean(storedBrowser?.used || handoffFrom?.browserUsed);
 
     const session: ManagedSession = {
       sessionId,
@@ -556,9 +615,15 @@ export class SessionManager {
       ...(req.handoffFromSessionId ? { handoffFromSessionId: req.handoffFromSessionId } : {}),
       ...(requireApprovals ? { requireApprovals } : {}),
       ...(browserTools ? { browserTools } : {}),
+      ...(browserUsed ? { browserUsed } : {}),
+      ...(browserUnknown ? { browserUnknown } : {}),
+      browserPersisted: new Map(
+        req.conversationId && storedBrowser ? [[req.conversationId, JSON.stringify(storedBrowser)]] : [],
+      ),
     };
 
     this.sessions.set(sessionId, session);
+    session.browserStatus = JSON.stringify(this.browserStatusOf(session));
     if (req.chrome !== undefined) this.syncChrome(session, true);
     else if (session.chrome) session.chromePersistedId = session.conversationId;
 
@@ -572,6 +637,7 @@ export class SessionManager {
       resumeFromSeq: initialSeq - 1,
       model: session.model,
       chrome: session.chrome,
+      browser: this.browserStatusOf(session),
       effort: session.effort,
       disableSkills: session.disableSkills,
       safeMode: session.safeMode,
@@ -604,8 +670,13 @@ export class SessionManager {
     this.retired.add(session.process);
     session.process.kill();
     session.process = null;
-    this.tillrMcp?.cancelPending(session.sessionId);
+    this.cancelSessionRequests(session.sessionId);
     this.clearSubagents(session);
+  }
+
+  private cancelSessionRequests(sessionId: string): void {
+    this.tillrMcp?.cancelPending(sessionId);
+    this.browser?.cancelSession(sessionId);
   }
 
   /** Frees a process slot by retiring the least-recently-active idle session's process. */
@@ -643,32 +714,181 @@ export class SessionManager {
   private restrictSession(session: ManagedSession): void {
     if (session.requireApprovals) return;
     session.requireApprovals = true;
-    if (session.status === 'idle') this.retireProcess(session, 'approvals or browser tools');
+    this.retireIfStale(session);
+    this.announceBrowser(session);
   }
 
-  /** Adds the browser tools to a live session; a process spawned without them is replaced. */
-  private enableBrowserTools(session: ManagedSession): void {
-    if (session.browserTools) return;
-    session.browserTools = true;
-    if (session.status === 'idle') this.retireProcess(session, 'approvals or browser tools');
+  /** The process was spawned with other restrictions or tools than the chat has now. */
+  private staleProcess(session: ManagedSession): { tightens: boolean } | null {
+    const restricted = isRestricted(session);
+    const tools = Boolean(session.browserTools);
+    const hadRestriction = Boolean(session.processRestricted);
+    const hadTools = Boolean(session.processBrowserTools);
+    if (restricted === hadRestriction && tools === hadTools) return null;
+    return { tightens: (restricted && !hadRestriction) || (tools && !hadTools) };
   }
 
+  private retireIfStale(session: ManagedSession): void {
+    if (session.status === 'idle' && this.staleProcess(session)) this.retireProcess(session, 'approvals or browser tools');
+  }
+
+  /** Whether the Browser grant of the chat is on. */
   hasBrowserTools(sessionId: string): boolean {
     return Boolean(this.sessions.get(sessionId)?.browserTools);
   }
 
   requiresApprovals(sessionId: string): boolean {
-    return Boolean(this.sessions.get(sessionId)?.requireApprovals);
+    const session = this.sessions.get(sessionId);
+    return session !== undefined && isRestricted(session);
+  }
+
+  /** Connects the chats to the browser bridge. */
+  attachBrowser(bridge: BrowserBridge): void {
+    this.browser = bridge;
+    bridge.bind({
+      granted: (id) => this.hasBrowserTools(id),
+      mayCall: (id) => {
+        const s = this.sessions.get(id);
+        return Boolean(s?.browserTools && (!s.process || (s.processRestricted && s.processBrowserTools)));
+      },
+      grantedSessions: () => [...this.sessions.values()].filter((s) => s.browserTools).map((s) => s.sessionId),
+      running: (id) => this.sessions.get(id)?.status === 'running',
+      forwarded: (id) => {
+        const s = this.sessions.get(id);
+        if (!s || s.browserUsed) return;
+        s.browserUsed = true;
+        this.syncBrowser(s);
+        this.announceBrowser(s);
+      },
+      changed: (id) => {
+        const sessions = id === undefined
+          ? [...this.sessions.values()].filter((s) => s.browserTools)
+          : [this.sessions.get(id)];
+        for (const s of sessions) if (s) this.announceBrowser(s);
+      },
+      stop: (id) => {
+        this.setBrowserGrant(id, false).catch((err) => {
+          console.warn('[browser] could not stop:', (err as Error).message);
+        });
+      },
+    });
+  }
+
+  onBrowserRevoked(hook: (sessionId: string) => void): void {
+    this.browserRevokedHooks.add(hook);
+  }
+
+  getBrowserStatus(sessionId: string): SessionBrowserStatus {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new SessionNotFoundError(sessionId);
+    return this.browserStatusOf(session);
+  }
+
+  /**
+   * Turns the Browser grant on or off. Off applies at once, before the first await; on applies only
+   * once it is saved, and from the next message for a running turn.
+   */
+  async setBrowserGrant(sessionId: string, enabled: boolean): Promise<SessionBrowserStatus> {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new SessionNotFoundError(sessionId);
+    if (enabled && !APPROVAL_CAPABLE_AGENTS.includes(session.agent)) throw new BrowserUnavailableError();
+    if (enabled && session.rewinding) throw new SessionBusyError();
+    const generation = (session.browserGeneration ?? 0) + 1;
+    session.browserGeneration = generation;
+    const state = { enabled, used: Boolean(session.browserUsed) };
+    if (!enabled) {
+      session.browserTools = false;
+      this.revokeBrowser(session.sessionId);
+      this.retireIfStale(session);
+      this.announceBrowser(session);
+    }
+    try {
+      await this.persistBrowser(session, state, true);
+    } catch (err) {
+      console.warn('[browser] could not save grant:', (err as Error).message);
+      // Some conversation ids may have been written: put them back to off.
+      if (enabled && session.browserGeneration === generation) this.syncBrowser(session);
+      throw new BrowserGrantSaveError(enabled);
+    }
+    if (enabled && session.browserGeneration === generation && this.sessions.get(sessionId) === session) {
+      session.browserTools = true;
+      this.syncBrowser(session);
+      this.retireIfStale(session);
+      this.announceBrowser(session);
+    }
+    return this.browserStatusOf(session);
+  }
+
+  private revokeBrowser(sessionId: string, closeCode?: number): void {
+    this.browser?.revoke(sessionId, closeCode);
+    for (const hook of this.browserRevokedHooks) hook(sessionId);
+  }
+
+  private removeBrowser(session: ManagedSession): void {
+    if (session.browserTools) this.revokeBrowser(session.sessionId, 1000);
+    else this.browser?.endSession(session.sessionId);
+  }
+
+  private browserStatusOf(session: ManagedSession): SessionBrowserStatus {
+    const available = APPROVAL_CAPABLE_AGENTS.includes(session.agent);
+    const control = this.browser?.control(session.sessionId);
+    return {
+      available,
+      ...(available ? {} : { unavailableReason: BROWSER_UNAVAILABLE_REASON }),
+      enabled: Boolean(session.browserTools),
+      connected: this.browser?.connected(session.sessionId) ?? false,
+      ...(control ? { active: { site: control.site } } : {}),
+      ...(control?.waitingForSite ? { waitingForSite: control.waitingForSite } : {}),
+      approvalsRequired: isRestricted(session),
+    };
+  }
+
+  private announceBrowser(session: ManagedSession): void {
+    const status = this.browserStatusOf(session);
+    const serialized = JSON.stringify(status);
+    if (serialized === session.browserStatus) return;
+    session.browserStatus = serialized;
+    this.pushEvent(session, { type: 'browser_status', browser: status });
+  }
+
+  /** Writes the state under every conversation id this session has used. */
+  private async persistBrowser(session: ManagedSession, state: BrowserGrantState, force: boolean): Promise<void> {
+    const store = this.browserStore;
+    if (!store) return;
+    const ids = new Set(session.browserPersisted.keys());
+    if (session.conversationId) ids.add(session.conversationId);
+    const value = JSON.stringify(state);
+    const writes: Promise<void>[] = [];
+    for (const id of ids) {
+      const known = session.browserPersisted.get(id);
+      if (!force && (known === value || (known === undefined && !state.enabled && !state.used))) continue;
+      // Recorded before the write ends, so a revoke arriving meanwhile covers this id too.
+      session.browserPersisted.set(id, value);
+      writes.push(store.set(session.agent, id, state).catch((err) => {
+        session.browserPersisted.set(id, '');
+        throw err;
+      }));
+    }
+    const failed = (await Promise.allSettled(writes)).find((r) => r.status === 'rejected');
+    if (failed) throw failed.reason;
+  }
+
+  private syncBrowser(session: ManagedSession): void {
+    const state = { enabled: Boolean(session.browserTools), used: Boolean(session.browserUsed) };
+    this.persistBrowser(session, state, false).catch((err) => {
+      console.warn('[browser] could not save grant:', (err as Error).message);
+    });
   }
 
   private ensureProcess(session: ManagedSession): AgentProcess {
     if (session.process) {
-      if (
-        (!session.requireApprovals || session.processRestricted) &&
-        (!session.browserTools || session.processBrowserTools)
-      ) return session.process;
-      // Spawned before the restriction: never hand it another message.
-      if (session.status === 'running') throw new SessionBusyError();
+      const stale = this.staleProcess(session);
+      if (!stale) return session.process;
+      if (session.status === 'running') {
+        // Spawned before the restriction: never hand it another message. A lifted one can wait.
+        if (stale.tightens) throw new SessionBusyError();
+        return session.process;
+      }
       this.retireProcess(session, 'approvals or browser tools');
     }
     let activeCount = this.externalProcessCount;
@@ -682,7 +902,10 @@ export class SessionManager {
       );
     }
     const adapter = this.adapters[session.agent];
-    const { permissionPolicy, permissionMode } = this.effectivePermissions(session);
+    const { permissionPolicy, permissionMode } = this.effectivePermissions({
+      ...session,
+      requireApprovals: isRestricted(session),
+    });
     const managedMcp = this.managedMcpFor(session);
     const disabledMcps = disabledManagedMcpIds(this.managedMcpConfig?.(), session.agent);
     const disabledSkills = this.disabledSharedSkills?.() ?? [];
@@ -734,7 +957,7 @@ export class SessionManager {
           : undefined,
     });
     session.process = proc;
-    session.processRestricted = Boolean(session.requireApprovals);
+    session.processRestricted = isRestricted(session);
     session.processBrowserTools = Boolean(session.browserTools);
     session.resumeConversationId = undefined;
     session.resumeAtMessageId = undefined;
@@ -748,6 +971,7 @@ export class SessionManager {
         if (ev.status === session.status) return;
         session.status = ev.status;
         if (ev.status === 'running') this.beginTurn(session);
+        else this.browser?.turnEnded(session.sessionId);
       }
       if (ev.type === 'error') session.turnErrors++;
       if (ev.type === 'subagents_updated') {
@@ -778,6 +1002,7 @@ export class SessionManager {
         session.conversationId = ev.conversationId;
         this.registerTillrChat(ev.conversationId);
         this.syncChrome(session);
+        this.syncBrowser(session);
         this.recordTurn(session);
       }
       if (ev.type === 'turn_complete') {
@@ -790,6 +1015,7 @@ export class SessionManager {
           session.conversationId = ev.conversationId;
           this.registerTillrChat(ev.conversationId);
           this.syncChrome(session);
+          this.syncBrowser(session);
         }
         session.status = 'idle';
         this.endTurn(session);
@@ -825,7 +1051,7 @@ export class SessionManager {
       }
       if (session.process === proc) {
         session.process = null;
-        this.tillrMcp?.cancelPending(session.sessionId);
+        this.cancelSessionRequests(session.sessionId);
         this.clearSubagents(session);
         // A replaced process may exit late; it must not end the new process's turn.
         if (session.status === 'running') {
@@ -985,7 +1211,7 @@ export class SessionManager {
     if (!session) return null;
     return {
       ...this.effectivePermissions(
-        { agent: forAgent, permissionMode: session.permissionMode, requireApprovals: session.requireApprovals },
+        { agent: forAgent, permissionMode: session.permissionMode, requireApprovals: isRestricted(session) },
         false,
       ),
       safeMode: session.safeMode,
@@ -1091,7 +1317,9 @@ export class SessionManager {
   }
 
   private pushEvent(session: ManagedSession, event: StreamEventPayload): void {
-    session.lastActivityAt = Date.now();
+    // Chrome connecting or leaving is not activity of the chat.
+    const live = event.type === 'browser_status';
+    if (!live) session.lastActivityAt = Date.now();
     if (event.type === 'text_delta') {
       session.lastAssistantText += event.text;
     } else if (event.type === 'user_message') {
@@ -1102,7 +1330,13 @@ export class SessionManager {
       timestamp: new Date().toISOString(),
       event,
     };
-    this.logHarnessEvent(session, event, seqEvent.seq);
+    // Live state is not history. Browser confirmations keep typed text and addresses out of the log.
+    if (event.type === 'approval_requested' && (event.tool === 'browser_click' || event.tool === 'browser_type')) {
+      const { details: _details, ...logged } = event;
+      this.logHarnessEvent(session, logged, seqEvent.seq);
+    } else if (!live) {
+      this.logHarnessEvent(session, event, seqEvent.seq);
+    }
     if (event.type === 'text_delta' || event.type === 'thinking_delta') {
       const prev = session.events[session.events.length - 1];
       if (
@@ -1125,10 +1359,10 @@ export class SessionManager {
         });
       }
     } else {
-      if (event.type === 'subagents_updated') {
-        // Each event carries the full list: only the latest one is worth replaying, and
-        // progress updates must not evict real chat history from the bounded buffer.
-        const idx = session.events.findIndex((e) => e.event.event.type === 'subagents_updated');
+      if (event.type === 'subagents_updated' || live) {
+        // Each event carries the full state: only the latest one is worth replaying, and
+        // updates must not evict real chat history from the bounded buffer.
+        const idx = session.events.findIndex((e) => e.event.event.type === event.type);
         if (idx >= 0) session.events.splice(idx, 1);
       }
       session.events.push({ firstSeq: seqEvent.seq, event: seqEvent });
@@ -1487,6 +1721,7 @@ export class SessionManager {
       this.retired.add(session.process);
       session.process.kill();
       session.process = null;
+      this.cancelSessionRequests(session.sessionId);
     }
     session.status = 'idle';
     session.turnOpen = false;
@@ -1572,7 +1807,7 @@ export class SessionManager {
       model: session.model,
       effort: session.effort,
       billingMode: session.billingMode,
-      ...(session.requireApprovals ? { requireApprovals: true } : {}),
+      ...(isRestricted(session) ? { requireApprovals: true } : {}),
     };
   }
 
@@ -1674,7 +1909,7 @@ export class SessionManager {
     session.process = null;
     targetProc.cancel();
     this.warnKilledBackground(session, 'turn cancelled');
-    this.tillrMcp?.cancelPending(sessionId);
+    this.cancelSessionRequests(sessionId);
     this.clearSubagents(session);
     session.status = 'idle';
     this.endTurn(session);
