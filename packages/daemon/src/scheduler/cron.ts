@@ -216,66 +216,49 @@ export function getNextCronDate(
   // Start at the next whole minute strictly after fromDate.
   const startMs = Math.floor(fromMs / 60_000) * 60_000 + 60_000;
 
-  if (!timezone) {
-    const candidate = new Date(startMs);
-    while (candidate.getTime() <= limitMs) {
-      const parts = getLocalParts(candidate);
-      if (!cron.month.values.has(parts.month)) {
-        candidate.setMonth(candidate.getMonth() + 1, 1);
-        candidate.setHours(0, 0, 0, 0);
-        continue;
-      }
-      if (!matchesDay(cron, parts.day, parts.dayOfWeek)) {
-        candidate.setDate(candidate.getDate() + 1);
-        candidate.setHours(0, 0, 0, 0);
-        continue;
-      }
-      if (!cron.hour.values.has(parts.hour)) {
-        candidate.setHours(candidate.getHours() + 1, 0, 0, 0);
-        continue;
-      }
-      if (!cron.minute.values.has(parts.minute)) {
-        candidate.setMinutes(candidate.getMinutes() + 1, 0, 0);
-        continue;
-      }
-      return candidate;
-    }
-  } else {
-    const formatter = new Intl.DateTimeFormat('en-US', {
-      timeZone: timezone,
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      weekday: 'short',
-      hourCycle: 'h23',
-    });
-    let ms = startMs;
-    while (ms <= limitMs) {
-      const parts = getTzParts(new Date(ms), formatter);
-      if (!cron.month.values.has(parts.month)) {
-        // Conservative jump that never overshoots a month boundary (even across DST or Feb 28).
-        ms += 12 * 60 * 60_000;
-        continue;
-      }
-      if (!matchesDay(cron, parts.day, parts.dayOfWeek)) {
-        // Stay conservative around DST transitions (never jump more than 12h).
+  const getParts = !timezone
+    ? (ms: number): WallParts => getLocalParts(new Date(ms))
+    : (() => {
+        const formatter = new Intl.DateTimeFormat('en-US', {
+          timeZone: timezone,
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          weekday: 'short',
+          hourCycle: 'h23',
+        });
+        return (ms: number): WallParts => getTzParts(new Date(ms), formatter);
+      })();
+
+  // Always advance monotonically by epoch ms so DST fall-back never jumps backwards.
+  let ms = startMs;
+  while (ms <= limitMs) {
+    const parts = getParts(ms);
+    if (!cron.month.values.has(parts.month)) {
+      if (parts.day < 27) {
+        ms += (27 - parts.day) * 24 * 60 * 60_000;
+      } else {
         const minsLeftInDay = (23 - parts.hour) * 60 + (60 - parts.minute);
-        ms += Math.max(30, Math.min(minsLeftInDay, 12 * 60)) * 60_000;
-        continue;
+        ms += Math.max(1, Math.min(minsLeftInDay, 12 * 60)) * 60_000;
       }
-      if (!cron.hour.values.has(parts.hour)) {
-        // Never jump more than 30 min when minute is 0 (handles half-hour DST shifts safely).
-        const minsLeftInHour = 60 - parts.minute;
-        ms += Math.max(1, Math.min(minsLeftInHour, 30)) * 60_000;
-        continue;
-      }
-      if (!cron.minute.values.has(parts.minute)) {
-        ms += 60_000;
-        continue;
-      }
-      return new Date(ms);
+      continue;
     }
+    if (!matchesDay(cron, parts.day, parts.dayOfWeek)) {
+      const minsLeftInDay = (23 - parts.hour) * 60 + (60 - parts.minute);
+      ms += Math.max(1, Math.min(minsLeftInDay, 12 * 60)) * 60_000;
+      continue;
+    }
+    if (!cron.hour.values.has(parts.hour)) {
+      const minsLeftInHour = 60 - parts.minute;
+      ms += Math.max(1, Math.min(minsLeftInHour, 30)) * 60_000;
+      continue;
+    }
+    if (!cron.minute.values.has(parts.minute)) {
+      ms += 60_000;
+      continue;
+    }
+    return new Date(ms);
   }
 
   throw new Error(`Cron expression "${cron.expression}" has no matching date within 4 years`);

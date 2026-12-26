@@ -5,9 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CreateSessionResponse, QuotaResponse, ScheduleStreamEvent } from '@tillr/shared';
 import { NotificationStore } from '../src/notifications.js';
 import {
+  defaultShellRunner,
   MAX_RUNS_PER_JOB,
   MAX_SHELL_OUTPUT_BYTES,
   ScheduleBusyError,
+  ScheduleNotFoundError,
   SchedulerService,
   ScheduleStore,
   truncateShellOutput,
@@ -418,6 +420,404 @@ describe('SchedulerService', () => {
 
     svc.deleteJob(job.id);
     expect(svc.getJob(job.id)).toBeNull();
+    svc.stop();
+  });
+
+  it('does not double-fire cron trigger when timer wakes within 25ms early tolerance', async () => {
+    vi.useFakeTimers();
+    currentTimeMs = Date.parse('2026-12-14T10:00:00.000Z');
+    const svc = createService();
+    svc.start();
+
+    const job = await svc.createJob({
+      name: 'Every minute cron',
+      trigger: { kind: 'cron', expression: '* * * * *', timezone: 'UTC' },
+      action: { kind: 'shell', cwd: tmpDir, command: 'echo tick' },
+    });
+    expect(svc.getJob(job.id)?.nextRunAt).toBe('2026-12-14T10:01:00.000Z');
+
+    // Simulate OS waking the timer 20ms early (within the 25ms tolerance).
+    currentTimeMs = Date.parse('2026-12-14T10:00:59.980Z');
+    await vi.advanceTimersByTimeAsync(60_000);
+    await svc.waitForIdle();
+
+    expect(shellRunner).toHaveBeenCalledTimes(1);
+    expect(svc.getJob(job.id)?.nextRunAt).toBe('2026-12-14T10:02:00.000Z');
+    svc.stop();
+  });
+
+  it('throws ScheduleNotFoundError when job is deleted while updateJob awaits validateCwd', async () => {
+    let releaseCwd!: (value: string) => void;
+    const validateCwd = vi.fn(
+      (cwd: string) =>
+        new Promise<string>((resolve) => {
+          releaseCwd = resolve;
+          void cwd;
+        }),
+    );
+    const svc = new SchedulerService({
+      storePath,
+      now: () => currentTimeMs,
+      shellRunner,
+      validateCwd,
+    });
+    svc.start();
+
+    const createPromise = svc.createJob({
+      name: 'TOCTOU job',
+      trigger: { kind: 'interval', everyMs: 60_000 },
+      action: { kind: 'shell', cwd: tmpDir, command: 'echo hi' },
+    });
+    releaseCwd(tmpDir);
+    const job = await createPromise;
+
+    const updatePromise = svc.updateJob(job.id, {
+      action: { kind: 'shell', cwd: tmpDir, command: 'echo updated' },
+    });
+    // Wait until validateCwd is invoked, then delete concurrently.
+    await Promise.resolve();
+    svc.deleteJob(job.id);
+    releaseCwd(tmpDir);
+
+    await expect(updatePromise).rejects.toThrow(ScheduleNotFoundError);
+    svc.stop();
+  });
+
+  it('rejects resumeJob and trigger updates with ScheduleBusyError while running', async () => {
+    let release!: () => void;
+    shellRunner.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ exitCode: 0, output: 'done' });
+        }),
+    );
+
+    const svc = createService();
+    svc.start();
+    const job = await svc.createJob({
+      name: 'Busy job',
+      trigger: { kind: 'interval', everyMs: 60_000 },
+      action: { kind: 'shell', cwd: tmpDir, command: 'sleep 1' },
+    });
+
+    svc.runNow(job.id);
+    expect(() => svc.resumeJob(job.id)).toThrow(ScheduleBusyError);
+    await expect(
+      svc.updateJob(job.id, { trigger: { kind: 'interval', everyMs: 120_000 } }),
+    ).rejects.toThrow(ScheduleBusyError);
+
+    release();
+    await svc.waitForIdle();
+    svc.stop();
+  });
+
+  it('evaluates missedPolicy on startup for persisted at jobs missing nextRunAt', async () => {
+    const store = new ScheduleStore(storePath);
+    store.save({
+      version: 1,
+      jobs: [
+        {
+          id: 'at-no-next-run',
+          name: 'Past at without nextRunAt',
+          trigger: { kind: 'at', runAt: '2026-12-14T09:00:00Z' },
+          action: { kind: 'shell', cwd: tmpDir, command: 'echo catchup' },
+          missedPolicy: 'run_now',
+          status: 'scheduled',
+          createdAt: '2026-12-14T08:00:00Z',
+          updatedAt: '2026-12-14T08:00:00Z',
+          runCount: 0,
+        },
+        {
+          id: 'at-no-next-skip',
+          name: 'Past at skip without nextRunAt',
+          trigger: { kind: 'at', runAt: '2026-12-14T09:00:00Z' },
+          action: { kind: 'shell', cwd: tmpDir, command: 'echo skip' },
+          missedPolicy: 'skip',
+          status: 'scheduled',
+          createdAt: '2026-12-14T08:00:00Z',
+          updatedAt: '2026-12-14T08:00:00Z',
+          runCount: 0,
+        },
+      ],
+      runs: {},
+      quotaWaitMeta: {},
+    });
+
+    const svc = createService();
+    svc.start();
+    await svc.waitForIdle();
+
+    expect(svc.getRuns('at-no-next-run')).toHaveLength(1);
+    expect(svc.getRuns('at-no-next-run')[0].triggerReason).toBe('missed_run');
+    expect(svc.getJob('at-no-next-skip')?.status).toBe('completed');
+    expect(svc.getRuns('at-no-next-skip')).toHaveLength(0);
+    svc.stop();
+  });
+
+  it('re-validates cwd immediately before shell execution', async () => {
+    let allow = true;
+    const validateCwd = vi.fn(async (cwd: string) => {
+      if (!allow) throw new Error('cwd escaped root');
+      return cwd;
+    });
+    const svc = new SchedulerService({
+      storePath,
+      now: () => currentTimeMs,
+      shellRunner,
+      validateCwd,
+    });
+    svc.start();
+
+    const job = await svc.createJob({
+      name: 'Cwd recheck',
+      trigger: { kind: 'interval', everyMs: 60_000 },
+      action: { kind: 'shell', cwd: tmpDir, command: 'echo secret' },
+    });
+
+    allow = false;
+    svc.runNow(job.id);
+    await svc.waitForIdle();
+
+    expect(shellRunner).not.toHaveBeenCalled();
+    expect(svc.getRuns(job.id)[0]).toMatchObject({
+      status: 'failed',
+      error: 'cwd escaped root',
+    });
+    svc.stop();
+  });
+
+  it('caps concurrent shell executions with semaphore', async () => {
+    let active = 0;
+    let maxActive = 0;
+    const releases: Array<() => void> = [];
+    shellRunner.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          active++;
+          maxActive = Math.max(maxActive, active);
+          releases.push(() => {
+            active--;
+            resolve({ exitCode: 0, output: 'ok' });
+          });
+        }),
+    );
+
+    const svc = new SchedulerService({
+      storePath,
+      now: () => currentTimeMs,
+      shellRunner,
+      maxConcurrentShell: 2,
+    });
+    svc.start();
+
+    const jobs = [];
+    for (let i = 0; i < 5; i++) {
+      jobs.push(
+        await svc.createJob({
+          name: `Job ${i}`,
+          trigger: { kind: 'interval', everyMs: 60_000 },
+          action: { kind: 'shell', cwd: tmpDir, command: `echo ${i}` },
+        }),
+      );
+    }
+
+    for (const j of jobs) svc.runNow(j.id);
+    await Promise.resolve();
+    expect(maxActive).toBe(2);
+
+    while (releases.length > 0 || active > 0) {
+      const next = releases.shift();
+      if (next) next();
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+    await svc.waitForIdle();
+    expect(maxActive).toBe(2);
+    svc.stop();
+  });
+
+  it('handles >512KB stdout/stderr with rolling tail truncation and cleans up timed-out grandchildren', async () => {
+    const bigRes = await defaultShellRunner(
+      tmpDir,
+      `node -e "process.stdout.write('A'.repeat(600000)); process.stderr.write('TAIL-END-MARKER')"`,
+      10_000,
+    );
+    expect(bigRes.exitCode).toBe(0);
+    expect(Buffer.byteLength(bigRes.output, 'utf8')).toBeLessThanOrEqual(MAX_SHELL_OUTPUT_BYTES);
+    expect(bigRes.output).toContain('[output truncated]');
+    expect(bigRes.output).toContain('TAIL-END-MARKER');
+
+    if (process.platform !== 'win32') {
+      const pidFile = path.join(tmpDir, 'grandchild.pid');
+      const timeoutRes = await defaultShellRunner(
+        tmpDir,
+        `node -e 'const fs=require("fs"),cp=require("child_process");const c=cp.spawn("sleep",["30"]);fs.writeFileSync(process.argv[1],String(c.pid));setInterval(()=>{},1000)' ${JSON.stringify(pidFile)}`,
+        400,
+      );
+      expect(timeoutRes.exitCode).toBe(124);
+      expect(timeoutRes.output).toMatch(/timed out after 400ms/i);
+
+      const childPid = Number.parseInt(await fs.readFile(pidFile, 'utf8'), 10);
+      expect(Number.isFinite(childPid)).toBe(true);
+      let alive = true;
+      try {
+        process.kill(childPid, 0);
+      } catch {
+        alive = false;
+      }
+      expect(alive).toBe(false);
+    }
+  });
+
+  it('terminates active spawned shell processes when stop() is called', async () => {
+    const svc = new SchedulerService({
+      storePath,
+      now: () => currentTimeMs,
+    });
+    svc.start();
+    const job = await svc.createJob({
+      name: 'Long shell',
+      trigger: { kind: 'interval', everyMs: 60_000 },
+      action: { kind: 'shell', cwd: tmpDir, command: 'sleep 30', timeoutMs: 25_000 },
+    });
+
+    const startMs = Date.now();
+    svc.runNow(job.id);
+    await new Promise((r) => setTimeout(r, 150));
+    svc.stop();
+    await svc.waitForIdle();
+
+    expect(Date.now() - startMs).toBeLessThan(5_000);
+    const run = svc.getRuns(job.id)[0];
+    expect(run.status).toBe('failed');
+    expect(run.exitCode).not.toBe(124);
+  });
+
+  it('passes forceRefresh=true and repolls immediately when a quota_ready job is created mid-poll', async () => {
+    vi.useFakeTimers();
+    let releaseFirstPoll!: (q: QuotaResponse) => void;
+    getQuota
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releaseFirstPoll = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(
+        makeQuota({ claudeFive: 100, claudeWeek: 100 }),
+      );
+
+    const svc = createService();
+    svc.start();
+
+    const first = await svc.createJob({
+      name: 'First quota job',
+      trigger: { kind: 'quota_ready', bucket: 'claude', minFiveHourPct: 90 },
+      action: { kind: 'shell', cwd: tmpDir, command: 'echo first' },
+    });
+
+    const pollPromise = svc.pollQuotaNow();
+    expect(getQuota).toHaveBeenCalledWith(true);
+
+    // Create a second quota_ready job while the first poll is still in flight.
+    const second = await svc.createJob({
+      name: 'Second quota job',
+      trigger: { kind: 'quota_ready', bucket: 'claude', minFiveHourPct: 50 },
+      action: { kind: 'shell', cwd: tmpDir, command: 'echo second' },
+    });
+
+    // First poll returns depleted quota.
+    releaseFirstPoll(makeQuota({ claudeFive: 10, claudeWeek: 100, claudeFiveResets: '2026-12-14T11:00:00Z' }));
+    await pollPromise;
+
+    // Immediate follow-up poll should fire and run both jobs on fresh quota.
+    await vi.advanceTimersByTimeAsync(10);
+    await svc.waitForIdle();
+
+    expect(getQuota).toHaveBeenCalledTimes(2);
+    expect(getQuota).toHaveBeenNthCalledWith(2, true);
+    expect(svc.getJob(first.id)?.status).toBe('completed');
+    expect(svc.getJob(second.id)?.status).toBe('completed');
+    svc.stop();
+  });
+
+  it('does not latch past resetsAtMs for waitForReset jobs', async () => {
+    const svc = createService();
+    svc.start();
+
+    quotaState = makeQuota({
+      claudeFive: 90,
+      claudeWeek: 90,
+      // 2 minutes in the past (within clock grace window)
+      claudeFiveResets: '2026-12-14T09:58:00Z',
+    });
+
+    const job = await svc.createJob({
+      name: 'Wait reset past',
+      trigger: { kind: 'quota_ready', bucket: 'claude', minFiveHourPct: 50, waitForReset: true },
+      action: { kind: 'shell', cwd: tmpDir, command: 'echo should-wait' },
+    });
+
+    await svc.pollQuotaNow();
+    expect(svc.getJob(job.id)?.status).toBe('waiting_quota');
+    expect(shellRunner).not.toHaveBeenCalled();
+
+    // Still should NOT fire merely because a past reset existed before latching.
+    await svc.pollQuotaNow();
+    expect(svc.getJob(job.id)?.status).toBe('waiting_quota');
+    expect(shellRunner).not.toHaveBeenCalled();
+    svc.stop();
+  });
+
+  it('guards prototype keys and marks corrupted persisted jobs failed instead of crashing startup', async () => {
+    await fs.writeFile(
+      storePath,
+      JSON.stringify({
+        version: 1,
+        jobs: [
+          null,
+          { id: '__proto__', name: 'Evil' },
+          {
+            id: 'corrupt-cron',
+            name: 'Corrupt cron',
+            trigger: { kind: 'cron', expression: 'not valid' },
+            action: { kind: 'shell', cwd: tmpDir, command: 'echo nope' },
+            missedPolicy: 'skip',
+            status: 'scheduled',
+            createdAt: '2026-12-14T08:00:00Z',
+            updatedAt: '2026-12-14T08:00:00Z',
+            runCount: 0,
+          },
+          {
+            id: 'valid-job',
+            name: 'Valid job',
+            trigger: { kind: 'interval', everyMs: 120_000 },
+            action: { kind: 'shell', cwd: tmpDir, command: 'echo ok' },
+            missedPolicy: 'skip',
+            status: 'scheduled',
+            nextRunAt: '2026-12-14T11:00:00Z',
+            createdAt: '2026-12-14T08:00:00Z',
+            updatedAt: '2026-12-14T08:00:00Z',
+            runCount: 0,
+          },
+        ],
+        runs: { __proto__: [], constructor: [] },
+        quotaWaitMeta: { prototype: { sawDepleted: true } },
+      }),
+      'utf8',
+    );
+
+    const store = new ScheduleStore(storePath);
+    const loaded = store.load();
+    expect(Object.getPrototypeOf(loaded.runs)).toBeNull();
+    expect(Object.getPrototypeOf(loaded.quotaWaitMeta)).toBeNull();
+    expect(loaded.jobs.map((j) => j.id)).toEqual(['corrupt-cron', 'valid-job']);
+
+    const svc = createService();
+    svc.start();
+    expect(svc.getJob('corrupt-cron')?.status).toBe('failed');
+    expect(svc.getJob('corrupt-cron')?.lastError).toMatch(/invalid/i);
+    expect(svc.getJob('valid-job')?.status).toBe('scheduled');
     svc.stop();
   });
 });

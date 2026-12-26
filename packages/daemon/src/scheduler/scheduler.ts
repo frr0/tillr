@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import type {
   AgentType,
   CreateScheduleRequest,
@@ -34,12 +34,17 @@ import {
   DEFAULT_SHELL_TIMEOUT_MS,
   MAX_SHELL_TIMEOUT_MS,
   MIN_SHELL_TIMEOUT_MS,
+  validateAction,
   validateCreateScheduleRequest,
+  validateTrigger,
   validateUpdateScheduleRequest,
 } from './validation.js';
 
 /** Node.js setTimeout overflows above 2^31 - 1 ms (~24.8 days). */
 const MAX_TIMEOUT_MS = 2_147_483_647;
+const DEFAULT_MAX_CONCURRENT_SHELL = 4;
+const SHELL_KILL_GRACE_MS = 2_000;
+const TRUNCATION_PREFIX = '... [output truncated]\n';
 
 export class ScheduleNotFoundError extends Error {
   constructor(id: string) {
@@ -82,13 +87,222 @@ export interface SchedulerDeps {
   notificationStore?: Pick<NotificationStore, 'push'>;
   shellRunner?: ShellRunner;
   validateCwd?: (cwd: string) => Promise<string>;
+  maxConcurrentShell?: number;
 }
 
 type ScheduleListener = (ev: ScheduleStreamEvent) => void;
 
+interface ActiveShellHandle {
+  terminate: () => void;
+}
+
+class RollingTailBuffer {
+  private chunks: Buffer[] = [];
+  private totalBytes = 0;
+  private truncated = false;
+
+  constructor(private readonly maxBytes: number) {}
+
+  append(chunk: Buffer | string): void {
+    const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
+    if (buf.length === 0) return;
+    if (buf.length >= this.maxBytes) {
+      this.truncated = true;
+      this.chunks = [Buffer.from(buf.subarray(buf.length - this.maxBytes))];
+      this.totalBytes = this.maxBytes;
+      return;
+    }
+    this.chunks.push(buf);
+    this.totalBytes += buf.length;
+    while (this.totalBytes > this.maxBytes && this.chunks.length > 0) {
+      this.truncated = true;
+      const excess = this.totalBytes - this.maxBytes;
+      const first = this.chunks[0];
+      if (first.length <= excess) {
+        this.chunks.shift();
+        this.totalBytes -= first.length;
+      } else {
+        this.chunks[0] = Buffer.from(first.subarray(excess));
+        this.totalBytes -= excess;
+      }
+    }
+  }
+
+  toString(): string {
+    if (this.chunks.length === 0) return '';
+    const merged =
+      this.chunks.length === 1 ? this.chunks[0] : Buffer.concat(this.chunks, this.totalBytes);
+    if (!this.truncated) {
+      return merged.toString('utf8');
+    }
+    const prefixBuf = Buffer.from(TRUNCATION_PREFIX, 'utf8');
+    const keepBytes = Math.max(0, this.maxBytes - prefixBuf.length);
+    let start = Math.max(0, merged.length - keepBytes);
+    while (start < merged.length && (merged[start] & 0xc0) === 0x80) {
+      start++;
+    }
+    return TRUNCATION_PREFIX + merged.subarray(start).toString('utf8');
+  }
+}
+
+function killProcessTree(child: ChildProcess, signal: NodeJS.Signals): void {
+  const pid = child.pid;
+  if (!pid) return;
+  if (process.platform === 'win32') {
+    try {
+      child.kill(signal);
+    } catch {
+      // Process may already have exited.
+    }
+    return;
+  }
+  try {
+    process.kill(-pid, signal);
+  } catch {
+    try {
+      child.kill(signal);
+    } catch {
+      // Process may already have exited.
+    }
+  }
+}
+
 function clampTimeoutMs(timeoutMs?: number): number {
   const raw = timeoutMs ?? DEFAULT_SHELL_TIMEOUT_MS;
   return Math.max(MIN_SHELL_TIMEOUT_MS, Math.min(MAX_SHELL_TIMEOUT_MS, Math.round(raw)));
+}
+
+function spawnShellWithTracking(
+  cwd: string,
+  command: string,
+  timeoutMs: number,
+  onHandle?: (handle: ActiveShellHandle) => () => void,
+): Promise<ShellRunResult> {
+  const isWin = process.platform === 'win32';
+  const binary = isWin ? 'cmd.exe' : '/bin/sh';
+  const args = isWin ? ['/d', '/s', '/c', command] : ['-c', command];
+  const outputBuffer = new RollingTailBuffer(MAX_SHELL_OUTPUT_BYTES);
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let timedOut = false;
+    let terminatedByStop = false;
+    let terminating = false;
+    let timeoutTimer: NodeJS.Timeout | null = null;
+    let forceKillTimer: NodeJS.Timeout | null = null;
+    let child: ChildProcess;
+
+    const clearTimers = () => {
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = null;
+      }
+      if (forceKillTimer) {
+        clearTimeout(forceKillTimer);
+        forceKillTimer = null;
+      }
+    };
+
+    let unregister: (() => void) | undefined;
+    const settle = (result: ShellRunResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimers();
+      unregister?.();
+      resolve(result);
+    };
+
+    const initiateKill = (reason: 'timeout' | 'stop') => {
+      if (reason === 'timeout') timedOut = true;
+      else terminatedByStop = true;
+      if (terminating) return;
+      terminating = true;
+      killProcessTree(child, 'SIGTERM');
+      forceKillTimer = setTimeout(() => {
+        forceKillTimer = null;
+        killProcessTree(child, 'SIGKILL');
+      }, SHELL_KILL_GRACE_MS);
+      forceKillTimer.unref?.();
+    };
+
+    try {
+      child = spawn(binary, args, {
+        cwd,
+        detached: !isWin,
+        windowsHide: isWin,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: {
+          ...process.env,
+          FORCE_COLOR: '0',
+          NO_COLOR: '1',
+        },
+      });
+    } catch (err) {
+      settle({
+        exitCode: 1,
+        output: truncateShellOutput((err as Error).message || 'Failed to spawn shell command'),
+      });
+      return;
+    }
+
+    unregister = onHandle?.({
+      terminate: () => initiateKill('stop'),
+    });
+
+    child.stdout?.on('data', (chunk: Buffer) => outputBuffer.append(chunk));
+    child.stderr?.on('data', (chunk: Buffer) => outputBuffer.append(chunk));
+
+    timeoutTimer = setTimeout(() => {
+      timeoutTimer = null;
+      initiateKill('timeout');
+    }, timeoutMs);
+    timeoutTimer.unref?.();
+
+    child.once('error', (err) => {
+      const existing = outputBuffer.toString();
+      const msg = err.message || 'Command failed';
+      settle({
+        exitCode: 1,
+        output: truncateShellOutput(existing ? `${existing}\n${msg}` : msg),
+      });
+    });
+
+    child.once('close', (code, signal) => {
+      const collected = outputBuffer.toString();
+      if (timedOut) {
+        const msg = `Command timed out after ${timeoutMs}ms`;
+        settle({
+          exitCode: 124,
+          output: truncateShellOutput(collected ? `${collected}\n${msg}` : msg),
+        });
+        return;
+      }
+      if (terminatedByStop) {
+        const msg = 'Command cancelled by daemon shutdown';
+        settle({
+          exitCode: 1,
+          output: truncateShellOutput(collected ? `${collected}\n${msg}` : msg),
+        });
+        return;
+      }
+      if (code === 0) {
+        settle({ exitCode: 0, output: truncateShellOutput(collected) });
+        return;
+      }
+      if (typeof code === 'number') {
+        settle({
+          exitCode: code,
+          output: truncateShellOutput(collected || `Command exited with code ${code}`),
+        });
+        return;
+      }
+      const msg = signal ? `Command terminated by signal ${signal}` : 'Command failed';
+      settle({
+        exitCode: 1,
+        output: truncateShellOutput(collected ? `${collected}\n${msg}` : msg),
+      });
+    });
+  });
 }
 
 export function defaultShellRunner(
@@ -96,41 +310,7 @@ export function defaultShellRunner(
   command: string,
   timeoutMs: number,
 ): Promise<ShellRunResult> {
-  const isWin = process.platform === 'win32';
-  const binary = isWin ? 'cmd.exe' : '/bin/sh';
-  const args = isWin ? ['/d', '/s', '/c', command] : ['-c', command];
-  return new Promise((resolve) => {
-    execFile(
-      binary,
-      args,
-      {
-        cwd,
-        timeout: timeoutMs,
-        maxBuffer: MAX_SHELL_OUTPUT_BYTES * 8,
-        windowsHide: true,
-      },
-      (err, stdout, stderr) => {
-        const combined = [stdout, stderr].filter(Boolean).join(stdout && stderr ? '\n' : '');
-        if (!err) {
-          resolve({ exitCode: 0, output: truncateShellOutput(combined) });
-          return;
-        }
-        const execErr = err as NodeJS.ErrnoException & {
-          code?: number | string;
-          killed?: boolean;
-          signal?: string | null;
-        };
-        if (execErr.killed) {
-          const suffix = combined ? `${combined}\nCommand timed out after ${timeoutMs}ms` : `Command timed out after ${timeoutMs}ms`;
-          resolve({ exitCode: 124, output: truncateShellOutput(suffix) });
-          return;
-        }
-        const exitCode = typeof execErr.code === 'number' ? execErr.code : 1;
-        const output = combined || execErr.message || 'Command failed';
-        resolve({ exitCode, output: truncateShellOutput(output) });
-      },
-    );
-  });
+  return spawnShellWithTracking(cwd, command, timeoutMs);
 }
 
 function cloneJob(job: ScheduleJob): ScheduleJob {
@@ -158,13 +338,17 @@ export class SchedulerService {
   private readonly notificationStore?: SchedulerDeps['notificationStore'];
   private readonly shellRunner: ShellRunner;
   private readonly validateCwd?: (cwd: string) => Promise<string>;
+  private readonly maxConcurrentShell: number;
 
   private state: PersistedScheduleState = emptyScheduleState();
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private quotaPollTimer: NodeJS.Timeout | null = null;
   private readonly activeJobs = new Set<string>();
   private readonly activePromises = new Set<Promise<void>>();
+  private readonly activeShellHandles = new Set<ActiveShellHandle>();
   private readonly listeners = new Set<ScheduleListener>();
+  private activeShellCount = 0;
+  private readonly shellQueue: Array<() => void> = [];
   private started = false;
   private quotaPollInFlight = false;
   private pendingQuotaRepoll = false;
@@ -177,6 +361,10 @@ export class SchedulerService {
     this.notificationStore = deps.notificationStore;
     this.shellRunner = deps.shellRunner ?? defaultShellRunner;
     this.validateCwd = deps.validateCwd;
+    this.maxConcurrentShell = Math.max(
+      1,
+      Math.floor(deps.maxConcurrentShell ?? DEFAULT_MAX_CONCURRENT_SHELL),
+    );
   }
 
   start(): void {
@@ -203,51 +391,77 @@ export class SchedulerService {
 
     // 2. Recover job states and evaluate missed runs.
     for (const job of this.state.jobs) {
-      if (job.status === 'running') {
-        if (isRecurringTrigger(job.trigger)) {
-          job.status = 'scheduled';
-          job.nextRunAt = this.computeNextRunAt(job.trigger, nowMs);
-          job.lastError = 'Interrupted by daemon restart';
-        } else {
-          job.status = 'failed';
-          job.nextRunAt = undefined;
-          job.lastError = 'Interrupted by daemon restart';
+      try {
+        const triggerCheck = validateTrigger(job.trigger);
+        if (!triggerCheck.ok) {
+          throw new Error(`Invalid persisted trigger: ${triggerCheck.error}`);
         }
-        job.updatedAt = nowIso;
-        changed = true;
-        continue;
-      }
+        const actionCheck = validateAction(job.action);
+        if (!actionCheck.ok) {
+          throw new Error(`Invalid persisted action: ${actionCheck.error}`);
+        }
 
-      if (job.status === 'scheduled' && job.trigger.kind !== 'quota_ready') {
-        if (!job.nextRunAt) {
-          job.nextRunAt = this.computeNextRunAt(job.trigger, nowMs);
+        if (job.status === 'running') {
+          if (isRecurringTrigger(job.trigger)) {
+            job.status = 'scheduled';
+            job.nextRunAt = this.computeNextRunAt(job.trigger, nowMs);
+            job.lastError = 'Interrupted by daemon restart';
+          } else {
+            job.status = 'failed';
+            job.nextRunAt = undefined;
+            job.lastError = 'Interrupted by daemon restart';
+          }
           job.updatedAt = nowIso;
           changed = true;
           continue;
         }
-        const dueMs = Date.parse(job.nextRunAt);
-        if (Number.isFinite(dueMs) && dueMs <= nowMs) {
-          if (job.missedPolicy === 'run_now') {
-            if (isRecurringTrigger(job.trigger)) {
-              job.nextRunAt = this.computeNextRunAt(job.trigger, nowMs);
-              job.updatedAt = nowIso;
-              changed = true;
-            } else {
-              job.nextRunAt = undefined;
-            }
-            toRunNow.push({ jobId: job.id, reason: 'missed_run' });
-          } else {
-            // missedPolicy === 'skip'
-            if (job.trigger.kind === 'at') {
-              job.status = 'completed';
-              job.nextRunAt = undefined;
-            } else {
-              job.nextRunAt = this.computeNextRunAt(job.trigger, nowMs);
-            }
+
+        if (job.status === 'scheduled' && job.trigger.kind !== 'quota_ready') {
+          if (!job.nextRunAt) {
+            job.nextRunAt = this.computeNextRunAt(job.trigger, nowMs);
             job.updatedAt = nowIso;
             changed = true;
+            if (job.trigger.kind !== 'at') {
+              continue;
+            }
+          }
+          const dueMs = job.nextRunAt ? Date.parse(job.nextRunAt) : NaN;
+          if (!Number.isFinite(dueMs)) {
+            job.nextRunAt = this.computeNextRunAt(job.trigger, nowMs);
+            job.updatedAt = nowIso;
+            changed = true;
+            continue;
+          }
+          if (dueMs <= nowMs) {
+            if (job.missedPolicy === 'run_now') {
+              if (isRecurringTrigger(job.trigger)) {
+                job.nextRunAt = this.computeNextRunAt(job.trigger, nowMs);
+                job.updatedAt = nowIso;
+                changed = true;
+              } else {
+                job.nextRunAt = undefined;
+              }
+              toRunNow.push({ jobId: job.id, reason: 'missed_run' });
+            } else {
+              // missedPolicy === 'skip'
+              if (job.trigger.kind === 'at') {
+                job.status = 'completed';
+                job.nextRunAt = undefined;
+              } else {
+                job.nextRunAt = this.computeNextRunAt(job.trigger, nowMs);
+              }
+              job.updatedAt = nowIso;
+              changed = true;
+            }
           }
         }
+      } catch (err) {
+        job.status = 'failed';
+        job.nextRunAt = undefined;
+        job.lastError = (err as Error).message || 'Corrupted schedule entry';
+        job.updatedAt = nowIso;
+        changed = true;
+        console.warn(`[scheduler] Marking corrupted job "${job.id}" as failed:`, job.lastError);
       }
     }
 
@@ -258,7 +472,15 @@ export class SchedulerService {
     // 3. Arm timers for scheduled jobs and quota polling (only if waiting_quota jobs exist).
     for (const job of this.state.jobs) {
       if (job.status === 'scheduled') {
-        this.armJobTimer(job);
+        try {
+          this.armJobTimer(job);
+        } catch (err) {
+          job.status = 'failed';
+          job.nextRunAt = undefined;
+          job.lastError = (err as Error).message || 'Failed to arm schedule timer';
+          job.updatedAt = nowIso;
+          this.persist();
+        }
       }
     }
     this.ensureQuotaPollScheduled(true);
@@ -278,6 +500,9 @@ export class SchedulerService {
     if (this.quotaPollTimer) {
       clearTimeout(this.quotaPollTimer);
       this.quotaPollTimer = null;
+    }
+    for (const handle of this.activeShellHandles) {
+      handle.terminate();
     }
   }
 
@@ -359,8 +584,7 @@ export class SchedulerService {
   }
 
   async updateJob(id: string, rawReq: UpdateScheduleRequest): Promise<ScheduleJob> {
-    const job = this.findJob(id);
-    if (!job) throw new ScheduleNotFoundError(id);
+    if (!this.findJob(id)) throw new ScheduleNotFoundError(id);
 
     const validated = validateUpdateScheduleRequest(rawReq);
     if (!validated.ok) {
@@ -369,12 +593,26 @@ export class SchedulerService {
     const req = validated.value;
     const nowMs = this.now();
 
+    if (req.trigger !== undefined && this.activeJobs.has(id)) {
+      throw new ScheduleBusyError(id);
+    }
+
     if (req.trigger?.kind === 'at' && Date.parse(req.trigger.runAt) <= nowMs) {
       throw new ScheduleValidationError('trigger.runAt must be in the future');
     }
 
-    if (req.action !== undefined) {
-      job.action = await this.normalizeActionCwd(req.action);
+    const normalizedAction =
+      req.action !== undefined ? await this.normalizeActionCwd(req.action) : undefined;
+
+    // Re-lookup after awaiting normalizeActionCwd in case the job was deleted or started concurrently.
+    const job = this.findJob(id);
+    if (!job) throw new ScheduleNotFoundError(id);
+    if (req.trigger !== undefined && this.activeJobs.has(id)) {
+      throw new ScheduleBusyError(id);
+    }
+
+    if (normalizedAction !== undefined) {
+      job.action = normalizedAction;
     }
     if (req.name !== undefined) {
       job.name = req.name;
@@ -458,6 +696,9 @@ export class SchedulerService {
   resumeJob(id: string): ScheduleJob {
     const job = this.findJob(id);
     if (!job) throw new ScheduleNotFoundError(id);
+    if (this.activeJobs.has(id)) {
+      throw new ScheduleBusyError(id);
+    }
 
     const nowMs = this.now();
     if (job.trigger.kind === 'at' && Date.parse(job.trigger.runAt) <= nowMs) {
@@ -528,7 +769,7 @@ export class SchedulerService {
     this.quotaPollInFlight = true;
     this.clearQuotaPollTimer();
     try {
-      const quota = await this.quotaService.getQuota(false);
+      const quota = await this.quotaService.getQuota(true);
       const nowMs = this.now();
       let minDelayMs = Infinity;
       let stateChanged = false;
@@ -642,7 +883,11 @@ export class SchedulerService {
     if (meta.waitForResetTargetMs !== undefined && nowMs >= meta.waitForResetTargetMs) {
       return { shouldFire: true, note: 'Quota reset window elapsed' };
     }
-    if (meta.waitForResetTargetMs === undefined && evaluation.resetsAtMs !== undefined) {
+    if (
+      meta.waitForResetTargetMs === undefined &&
+      evaluation.resetsAtMs !== undefined &&
+      evaluation.resetsAtMs > nowMs
+    ) {
       meta.waitForResetTargetMs = evaluation.resetsAtMs;
       return {
         shouldFire: false,
@@ -707,7 +952,8 @@ export class SchedulerService {
       }
       if (isRecurringTrigger(current.trigger)) {
         // Advance schedule immediately so a long run never blocks future timing calculation.
-        current.nextRunAt = this.computeNextRunAt(current.trigger, this.now());
+        // Anchor to max(now, currentTarget) so firing within the 25ms early tolerance never double-fires.
+        current.nextRunAt = this.computeNextRunAt(current.trigger, Math.max(this.now(), currentTarget));
         this.persist();
       } else {
         current.nextRunAt = undefined;
@@ -746,6 +992,10 @@ export class SchedulerService {
     }
     if (!this.started) return;
     if (immediate) {
+      if (this.quotaPollInFlight) {
+        this.pendingQuotaRepoll = true;
+        return;
+      }
       this.scheduleQuotaPollIn(0);
     } else if (!this.quotaPollTimer && !this.quotaPollInFlight) {
       this.scheduleQuotaPollIn(0);
@@ -844,8 +1094,19 @@ export class SchedulerService {
         this.sessionManager.queueOrSend(action.sessionId, action.prompt, undefined, 'scheduler');
         run.status = 'completed';
       } else if (action.kind === 'shell') {
-        const timeoutMs = clampTimeoutMs(action.timeoutMs);
-        const result = await this.shellRunner(action.cwd, action.command, timeoutMs);
+        if (this.activeShellCount < this.maxConcurrentShell) {
+          this.activeShellCount++;
+        } else {
+          await this.acquireShellSlot();
+        }
+        let result: ShellRunResult;
+        try {
+          const cwd = this.validateCwd ? await this.validateCwd(action.cwd) : action.cwd;
+          const timeoutMs = clampTimeoutMs(action.timeoutMs);
+          result = await this.runShell(cwd, action.command, timeoutMs);
+        } finally {
+          this.releaseShellSlot();
+        }
         run.exitCode = result.exitCode;
         run.output = truncateShellOutput(result.output);
         if (result.exitCode === 0) {
@@ -940,6 +1201,37 @@ export class SchedulerService {
       preview,
       kind,
     });
+  }
+
+  private acquireShellSlot(): Promise<void> {
+    if (this.activeShellCount < this.maxConcurrentShell) {
+      this.activeShellCount++;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      this.shellQueue.push(() => {
+        this.activeShellCount++;
+        resolve();
+      });
+    });
+  }
+
+  private releaseShellSlot(): void {
+    this.activeShellCount = Math.max(0, this.activeShellCount - 1);
+    const next = this.shellQueue.shift();
+    if (next) next();
+  }
+
+  private runShell(cwd: string, command: string, timeoutMs: number): Promise<ShellRunResult> {
+    if (this.shellRunner === defaultShellRunner) {
+      return spawnShellWithTracking(cwd, command, timeoutMs, (handle) => {
+        this.activeShellHandles.add(handle);
+        return () => {
+          this.activeShellHandles.delete(handle);
+        };
+      });
+    }
+    return this.shellRunner(cwd, command, timeoutMs);
   }
 
   private findJob(id: string): ScheduleJob | undefined {

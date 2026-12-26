@@ -26,6 +26,7 @@ export const MIN_QUOTA_POLL_MS = 30_000;
 export const PAST_RESET_POLL_MS = 60_000;
 export const FALLBACK_QUOTA_POLL_MS = 10 * 60_000;
 export const MAX_QUOTA_POLL_MS = 60 * 60_000;
+export const CLOCK_PAST_GRACE_MS = 5 * 60_000;
 
 const MONTH_INDEX: Record<string, number> = {
   jan: 0, january: 0,
@@ -135,17 +136,18 @@ function buildWallTimestamp(
   minute: number,
   timeZone?: string,
   tzAbbrev?: string,
+  second = 0,
 ): number | null {
   if (timeZone) {
-    return zonedWallToEpochMs(year, monthZeroBased, day, hour, minute, 0, timeZone);
+    return zonedWallToEpochMs(year, monthZeroBased, day, hour, minute, second, timeZone);
   }
   if (tzAbbrev) {
     const offsetMin = TZ_OFFSETS_MIN[tzAbbrev.toUpperCase()];
     if (offsetMin !== undefined) {
-      return Date.UTC(year, monthZeroBased, day, hour, minute, 0, 0) - offsetMin * 60_000;
+      return Date.UTC(year, monthZeroBased, day, hour, minute, second, 0) - offsetMin * 60_000;
     }
   }
-  const local = new Date(year, monthZeroBased, day, hour, minute, 0, 0);
+  const local = new Date(year, monthZeroBased, day, hour, minute, second, 0);
   return Number.isFinite(local.getTime()) ? local.getTime() : null;
 }
 
@@ -205,8 +207,12 @@ export function parseResetTime(raw: string | undefined, nowMs: number = Date.now
     const day = Number.parseInt(isoSpaceMatch[3], 10);
     const hour = Number.parseInt(isoSpaceMatch[4], 10);
     const minute = Number.parseInt(isoSpaceMatch[5], 10);
+    const second = isoSpaceMatch[6] ? Number.parseInt(isoSpaceMatch[6], 10) : 0;
     const tzAbbrev = isoSpaceMatch[7];
-    const ts = buildWallTimestamp(year, month, day, hour, minute, ianaTz, tzAbbrev);
+    if (month < 0 || month > 11 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+      return null;
+    }
+    const ts = buildWallTimestamp(year, month, day, hour, minute, ianaTz, tzAbbrev, second);
     if (ts !== null) return ts;
     const fallback = Date.parse(s);
     return Number.isFinite(fallback) ? fallback : null;
@@ -245,7 +251,7 @@ export function parseResetTime(raw: string | undefined, nowMs: number = Date.now
     if (hour24 !== null && minute >= 0 && minute <= 59) {
       const ref = getDatePartsInTz(nowMs, ianaTz);
       let ts = buildWallTimestamp(ref.year, ref.month, ref.day, hour24, minute, ianaTz, tzAbbrev);
-      if (ts !== null && ts <= nowMs) {
+      if (ts !== null && ts < nowMs - CLOCK_PAST_GRACE_MS) {
         ts = buildWallTimestamp(ref.year, ref.month, ref.day + 1, hour24, minute, ianaTz, tzAbbrev);
       }
       if (ts !== null) return ts;
@@ -331,11 +337,19 @@ export function evaluateQuotaReady(
     };
   }
 
+  if (snap.error) {
+    return {
+      ...base,
+      ready: false,
+      note: `Quota unavailable (${snap.error})`,
+    };
+  }
+
   if (snap.fiveHourRemaining === null && snap.weeklyRemaining === null) {
     return {
       ...base,
       ready: false,
-      note: snap.error ? `Quota unavailable (${snap.error})` : 'Quota data unavailable',
+      note: 'Quota data unavailable',
     };
   }
 

@@ -2071,13 +2071,17 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   });
 
   app.register(async (wsApp) => {
+    const MAX_SCHEDULE_WS_BUFFERED_BYTES = 1024 * 1024;
     wsApp.get('/api/schedules/stream', { websocket: true }, (socket) => {
       const unsubscribe = schedulerService.subscribe((ev) => {
-        if (socket.readyState === 1) {
+        if (socket.readyState === 1 && socket.bufferedAmount < MAX_SCHEDULE_WS_BUFFERED_BYTES) {
           socket.send(JSON.stringify(ev));
         }
       });
       socket.on('close', () => {
+        unsubscribe();
+      });
+      socket.on('error', () => {
         unsubscribe();
       });
     });

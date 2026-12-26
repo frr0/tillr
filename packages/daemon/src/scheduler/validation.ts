@@ -9,7 +9,7 @@ import type {
   ScheduleTrigger,
   UpdateScheduleRequest,
 } from '@tillr/shared';
-import { NATIVE_BILLING_MODES } from '@tillr/shared';
+import { KNOWN_QUOTA_BUCKETS, NATIVE_BILLING_MODES } from '@tillr/shared';
 import { isAgentType } from '../agents.js';
 import { validateCronExpression } from './cron.js';
 
@@ -22,6 +22,8 @@ const MAX_NAME_LEN = 120;
 
 const VALID_PERMISSION_MODES = new Set<ClaudePermissionMode>(['auto', 'bypassPermissions', 'plan']);
 const VALID_EFFORTS = new Set<EffortLevel>(['low', 'medium', 'high', 'xhigh', 'max']);
+const VALID_QUOTA_BUCKETS = new Set<string>(KNOWN_QUOTA_BUCKETS);
+const UNSAFE_MODEL_RE = /[\s\x00-\x1f\x7f]/;
 
 export type ValidationResult<T> =
   | { ok: true; value: T }
@@ -85,6 +87,13 @@ export function validateTrigger(raw: unknown): ValidationResult<ScheduleTrigger>
       if (typeof t.bucket !== 'string' || !t.bucket.trim()) {
         return { ok: false, error: 'trigger.bucket must be a non-empty string' };
       }
+      const bucket = t.bucket.trim();
+      if (!VALID_QUOTA_BUCKETS.has(bucket)) {
+        return {
+          ok: false,
+          error: `Invalid trigger.bucket "${bucket}" (expected one of: ${KNOWN_QUOTA_BUCKETS.join(', ')})`,
+        };
+      }
       if (t.minFiveHourPct !== undefined) {
         if (
           typeof t.minFiveHourPct !== 'number' ||
@@ -105,7 +114,7 @@ export function validateTrigger(raw: unknown): ValidationResult<ScheduleTrigger>
         ok: true,
         value: {
           kind: 'quota_ready',
-          bucket: t.bucket.trim(),
+          bucket,
           ...(t.minFiveHourPct !== undefined ? { minFiveHourPct: t.minFiveHourPct } : {}),
           ...(t.requireWeeklyAvailable !== undefined
             ? { requireWeeklyAvailable: t.requireWeeklyAvailable }
@@ -135,8 +144,17 @@ export function validateAction(raw: unknown): ValidationResult<ScheduleAction> {
       if (typeof a.prompt !== 'string' || !a.prompt.trim()) {
         return { ok: false, error: 'action.prompt must be a non-empty string' };
       }
-      if (a.model !== undefined && (typeof a.model !== 'string' || !a.model.trim())) {
-        return { ok: false, error: 'action.model must be a non-empty string' };
+      if (a.model !== undefined) {
+        if (typeof a.model !== 'string' || !a.model.trim()) {
+          return { ok: false, error: 'action.model must be a non-empty string' };
+        }
+        const trimmedModel = a.model.trim();
+        if (trimmedModel.startsWith('-') || UNSAFE_MODEL_RE.test(trimmedModel)) {
+          return {
+            ok: false,
+            error: 'action.model must not start with "-" or contain whitespace or control characters',
+          };
+        }
       }
       if (
         a.effort !== undefined &&
@@ -151,11 +169,13 @@ export function validateAction(raw: unknown): ValidationResult<ScheduleAction> {
       ) {
         return { ok: false, error: `Invalid action.permissionMode "${String(a.permissionMode)}"` };
       }
-      if (
-        a.billingMode !== undefined &&
-        !(NATIVE_BILLING_MODES as readonly unknown[]).includes(a.billingMode)
-      ) {
-        return { ok: false, error: `Invalid action.billingMode "${String(a.billingMode)}"` };
+      if (a.billingMode !== undefined) {
+        if (!(NATIVE_BILLING_MODES as readonly unknown[]).includes(a.billingMode)) {
+          return { ok: false, error: `Invalid action.billingMode "${String(a.billingMode)}"` };
+        }
+        if (a.agent !== 'native') {
+          return { ok: false, error: 'action.billingMode is only supported when action.agent is "native"' };
+        }
       }
       for (const flag of ['safeMode', 'worktree', 'browserTools', 'disableSkills'] as const) {
         if (a[flag] !== undefined && typeof a[flag] !== 'boolean') {

@@ -7,6 +7,7 @@ import WebSocket from 'ws';
 import type { ScheduleJob, ScheduleStreamEvent, StreamEventPayload } from '@tillr/shared';
 import type { AgentAdapter, AgentProcess } from '../src/adapters/types.js';
 import { SchedulerService } from '../src/scheduler/index.js';
+import { validateProjectCwd } from '../src/projects.js';
 import { buildServer } from '../src/server.js';
 import { SessionManager } from '../src/sessions/sessionManager.js';
 
@@ -56,6 +57,7 @@ describe('scheduler HTTP & WS routes', () => {
       storePath: path.join(tmpDir, 'schedules.json'),
       sessionManager,
       shellRunner,
+      validateCwd: (cwd) => validateProjectCwd(cwd, tmpDir, undefined, worktreesRoot),
     });
     scheduler.start();
 
@@ -177,7 +179,8 @@ describe('scheduler HTTP & WS routes', () => {
     expect(missingRes.statusCode).toBe(404);
   });
 
-  it('rejects invalid requests with 400 and unknown ids with 404', async () => {
+  it('rejects invalid requests with 400, busy operations with 409, and unknown ids with 404', async () => {
+    const outsideDir = path.dirname(tmpDir);
     const badCases = [
       { name: '', trigger: { kind: 'interval', everyMs: 60_000 }, action: { kind: 'shell', cwd: projDir, command: 'ls' } },
       { name: 'Too fast', trigger: { kind: 'interval', everyMs: 1_000 }, action: { kind: 'shell', cwd: projDir, command: 'ls' } },
@@ -185,6 +188,11 @@ describe('scheduler HTTP & WS routes', () => {
       { name: 'Bad at', trigger: { kind: 'at', runAt: 'not-a-date' }, action: { kind: 'shell', cwd: projDir, command: 'ls' } },
       { name: 'Past at', trigger: { kind: 'at', runAt: '2020-01-01T00:00:00Z' }, action: { kind: 'shell', cwd: projDir, command: 'ls' } },
       { name: 'Bad timeout', trigger: { kind: 'interval', everyMs: 60_000 }, action: { kind: 'shell', cwd: projDir, command: 'ls', timeoutMs: 100 } },
+      { name: 'Outside cwd', trigger: { kind: 'interval', everyMs: 60_000 }, action: { kind: 'shell', cwd: outsideDir, command: 'ls' } },
+      { name: 'Dash model', trigger: { kind: 'interval', everyMs: 60_000 }, action: { kind: 'new_session', cwd: projDir, agent: 'claude', prompt: 'hi', model: '--danger' } },
+      { name: 'Space model', trigger: { kind: 'interval', everyMs: 60_000 }, action: { kind: 'new_session', cwd: projDir, agent: 'claude', prompt: 'hi', model: 'bad model' } },
+      { name: 'Billing non-native', trigger: { kind: 'interval', everyMs: 60_000 }, action: { kind: 'new_session', cwd: projDir, agent: 'claude', prompt: 'hi', billingMode: 'api_key' } },
+      { name: 'Unknown bucket', trigger: { kind: 'quota_ready', bucket: 'invalid:bucket' }, action: { kind: 'shell', cwd: projDir, command: 'ls' } },
     ];
     for (const payload of badCases) {
       const res = await app.inject({
@@ -193,7 +201,7 @@ describe('scheduler HTTP & WS routes', () => {
         headers: authHeaders,
         payload,
       });
-      expect(res.statusCode).toBe(400);
+      expect(res.statusCode, payload.name).toBe(400);
     }
 
     const notFound = await app.inject({
@@ -202,6 +210,108 @@ describe('scheduler HTTP & WS routes', () => {
       headers: authHeaders,
     });
     expect(notFound.statusCode).toBe(404);
+
+    // Concurrent runNow returns 409
+    let release!: () => void;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    shellRunner.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          markStarted();
+          release = () => resolve({ exitCode: 0, output: 'done' });
+        }),
+    );
+    const createdRes = await app.inject({
+      method: 'POST',
+      url: '/api/schedules',
+      headers: authHeaders,
+      payload: {
+        name: 'Slow job',
+        trigger: { kind: 'interval', everyMs: 60_000 },
+        action: { kind: 'shell', cwd: projDir, command: 'sleep 1' },
+      },
+    });
+    const created = createdRes.json() as ScheduleJob;
+    const run1 = await app.inject({
+      method: 'POST',
+      url: `/api/schedules/${created.id}/run`,
+      headers: authHeaders,
+    });
+    expect(run1.statusCode).toBe(202);
+    const run2 = await app.inject({
+      method: 'POST',
+      url: `/api/schedules/${created.id}/run`,
+      headers: authHeaders,
+    });
+    expect(run2.statusCode).toBe(409);
+    const busyResume = await app.inject({
+      method: 'POST',
+      url: `/api/schedules/${created.id}/resume`,
+      headers: authHeaders,
+    });
+    expect(busyResume.statusCode).toBe(409);
+    await started;
+    release();
+    await scheduler.waitForIdle();
+  });
+
+  it('rejects /api/schedules/stream without valid single-use schedules ticket', async () => {
+    const address = await app.listen({ port: 0, host: '127.0.0.1' });
+    const baseWs = address.replace('http://', 'ws://');
+
+    const expectUpgradeRejected = async (url: string) => {
+      await new Promise<void>((resolve, reject) => {
+        const ws = new WebSocket(url);
+        ws.on('open', () => {
+          ws.close();
+          reject(new Error(`Expected WS upgrade rejection for ${url}`));
+        });
+        ws.on('unexpected-response', (_req, res) => {
+          expect(res.statusCode).toBe(401);
+          resolve();
+        });
+        ws.on('error', () => {
+          resolve();
+        });
+      });
+    };
+
+    // Missing ticket
+    await expectUpgradeRejected(`${baseWs}/api/schedules/stream`);
+
+    // Wrong-purpose ticket
+    const wrongTicketRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/ticket',
+      headers: authHeaders,
+      payload: { purpose: 'notifications' },
+    });
+    const wrongTicket = (wrongTicketRes.json() as { ticket: string }).ticket;
+    await expectUpgradeRejected(
+      `${baseWs}/api/schedules/stream?ticket=${encodeURIComponent(wrongTicket)}`,
+    );
+
+    // Valid ticket works once, then replay is rejected
+    const ticketRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/ticket',
+      headers: authHeaders,
+      payload: { purpose: 'schedules' },
+    });
+    const { ticket } = ticketRes.json() as { ticket: string };
+    const ws = new WebSocket(`${baseWs}/api/schedules/stream?ticket=${encodeURIComponent(ticket)}`);
+    await new Promise<void>((resolve, reject) => {
+      ws.on('open', () => resolve());
+      ws.on('error', reject);
+    });
+    ws.close();
+
+    await expectUpgradeRejected(
+      `${baseWs}/api/schedules/stream?ticket=${encodeURIComponent(ticket)}`,
+    );
   });
 
   it('streams schedule events over authenticated WS with ticket', async () => {

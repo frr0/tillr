@@ -99,4 +99,43 @@ describe('getNextCronDate', () => {
     expect(next.toISOString()).toBe('2028-02-29T00:00:00.000Z');
     expect(() => getNextCronDate('0 0 31 2 *', from, 'UTC')).toThrow(/within 4 years/i);
   });
+
+  it('handles DST spring-forward and fall-back monotonically', () => {
+    // Europe/Rome spring-forward: 2026-03-29 02:00 CET -> 03:00 CEST (01:00Z).
+    const beforeSpring = new Date('2026-03-29T00:59:00Z');
+    const afterSpring = getNextCronDate('0 3 * * *', beforeSpring, 'Europe/Rome');
+    expect(afterSpring.toISOString()).toBe('2026-03-29T01:00:00.000Z');
+    expect(afterSpring.getTime()).toBeGreaterThan(beforeSpring.getTime());
+
+    // Europe/Rome fall-back: 2026-10-25 03:00 CEST -> 02:00 CET (01:00Z).
+    const fallBack = new Date('2026-10-25T01:00:00Z');
+    const nextHourly = getNextCronDate('0 2 * * *', fallBack, 'Europe/Rome');
+    expect(nextHourly.getTime()).toBeGreaterThan(fallBack.getTime());
+    expect(nextHourly.toISOString()).toBe('2026-10-26T01:00:00.000Z');
+
+    const nextAny = getNextCronDate('* * * * *', fallBack, 'Europe/Rome');
+    expect(nextAny.getTime()).toBeGreaterThan(fallBack.getTime());
+    expect(nextAny.toISOString()).toBe('2026-10-25T01:01:00.000Z');
+
+    // Local timezone path also stays strictly after fromDate across DST.
+    const localFallBack = getNextCronDate('0 2 * * *', fallBack);
+    expect(localFallBack.getTime()).toBeGreaterThan(fallBack.getTime());
+  });
+
+  it('does not overshoot month boundaries on days 27-31', () => {
+    const from = new Date('2026-01-31T15:01:00Z');
+    const next = getNextCronDate('0 1 1 2 *', from, 'UTC');
+    expect(next.toISOString()).toBe('2026-02-01T01:00:00.000Z');
+
+    const from27 = new Date('2026-01-27T15:01:00Z');
+    const next27 = getNextCronDate('0 1 1 2 *', from27, 'UTC');
+    expect(next27.toISOString()).toBe('2026-02-01T01:00:00.000Z');
+  });
+
+  it('does not skip midnight across day boundaries', () => {
+    // 2026-06-14 is Sunday; Monday 2026-06-15 00:00Z is only 15 minutes away.
+    const from = new Date('2026-06-14T23:45:00Z');
+    const next = getNextCronDate('0 0 * * 1', from, 'UTC');
+    expect(next.toISOString()).toBe('2026-06-15T00:00:00.000Z');
+  });
 });

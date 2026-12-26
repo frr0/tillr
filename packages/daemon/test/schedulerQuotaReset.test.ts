@@ -20,10 +20,16 @@ describe('parseResetTime', () => {
     expect(parseResetTime('resets in 30s', nowMs)).toBe(nowMs + 30_000);
   });
 
-  it('parses ISO and YYYY-MM-DD HH:mm TZ strings', () => {
+  it('parses ISO and YYYY-MM-DD HH:mm[:ss] TZ strings and validates ranges', () => {
     expect(parseResetTime('2026-12-14T15:30:00Z', nowMs)).toBe(Date.parse('2026-12-14T15:30:00Z'));
     // 13:46 CET (UTC+1) => 12:46Z
     expect(parseResetTime('2026-12-14 13:46 CET', nowMs)).toBe(Date.parse('2026-12-14T12:46:00Z'));
+    // Optional seconds honored
+    expect(parseResetTime('2026-12-14 13:46:35 CET', nowMs)).toBe(Date.parse('2026-12-14T12:46:35Z'));
+    // Out-of-range hour/minute rejected
+    expect(parseResetTime('2026-12-14 25:00 CET', nowMs)).toBeNull();
+    expect(parseResetTime('2026-12-14 12:99 CET', nowMs)).toBeNull();
+    expect(parseResetTime('2026-12-14 12:30:75 CET', nowMs)).toBeNull();
   });
 
   it('parses month/day + time with optional IANA timezone', () => {
@@ -40,10 +46,12 @@ describe('parseResetTime', () => {
     expect(rolled).toBe(Date.parse('2027-03-12T16:00:00Z'));
   });
 
-  it('parses clock times and rolls forward if already passed', () => {
+  it('parses clock times with a 5-minute recent-past grace window before rolling to tomorrow', () => {
     expect(parseResetTime('3:00pm (UTC)', nowMs)).toBe(Date.parse('2026-12-14T15:00:00Z'));
     expect(parseResetTime('14:30 (UTC)', nowMs)).toBe(Date.parse('2026-12-14T14:30:00Z'));
-    // Already past 10:00Z -> next day
+    // Just passed (2 min ago) -> stays today so polling uses PAST_RESET_POLL_MS instead of +24h
+    expect(parseResetTime('9:58am (UTC)', nowMs)).toBe(Date.parse('2026-12-14T09:58:00Z'));
+    // Well past (1h ago) -> next day
     expect(parseResetTime('9:00am (UTC)', nowMs)).toBe(Date.parse('2026-12-15T09:00:00Z'));
   });
 
@@ -135,6 +143,25 @@ describe('evaluateQuotaReady', () => {
     );
     expect(unknown.ready).toBe(false);
     expect(unknown.found).toBe(false);
+  });
+
+  it('treats snap.error as not-ready even when stale lastGood percentages are present', () => {
+    const erroredQuota: QuotaResponse = {
+      ...sampleQuota,
+      claude: {
+        ...sampleQuota.claude,
+        fiveHourRemaining: 100,
+        weeklyRemaining: 100,
+        error: 'CLI timed out',
+      },
+    };
+    const res = evaluateQuotaReady(
+      erroredQuota,
+      { kind: 'quota_ready', bucket: 'claude', minFiveHourPct: 10 },
+      nowMs,
+    );
+    expect(res.ready).toBe(false);
+    expect(res.note).toMatch(/CLI timed out/);
   });
 });
 

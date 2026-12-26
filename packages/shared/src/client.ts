@@ -835,7 +835,7 @@ export class TillrClient {
 
     const open = async () => {
       if (closedByUser) return;
-      handlers.onStatus?.(attempt === 0 ? 'connecting' : 'reconnecting');
+      if (attempt === 0) handlers.onStatus?.('connecting');
       let ticket: string;
       try {
         const res = await this.createTicket('schedules');

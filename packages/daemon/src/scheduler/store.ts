@@ -39,8 +39,23 @@ export function truncateShellOutput(output: string, maxBytes: number = MAX_SHELL
   return TRUNCATION_PREFIX + buf.subarray(start).toString('utf8');
 }
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isSafeRecordKey(key: string): boolean {
+  return !FORBIDDEN_KEYS.has(key);
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
 export function emptyScheduleState(): PersistedScheduleState {
-  return { version: 1, jobs: [], runs: {}, quotaWaitMeta: {} };
+  return {
+    version: 1,
+    jobs: [],
+    runs: Object.create(null) as Record<string, ScheduleRun[]>,
+    quotaWaitMeta: Object.create(null) as Record<string, QuotaWaitMeta>,
+  };
 }
 
 export class ScheduleStore {
@@ -54,22 +69,35 @@ export class ScheduleStore {
     try {
       const raw = fs.readFileSync(this.filePath, 'utf8');
       const parsed = JSON.parse(raw) as Partial<PersistedScheduleState>;
-      if (!parsed || typeof parsed !== 'object') {
+      if (!isPlainRecord(parsed)) {
         return emptyScheduleState();
       }
-      const jobs = Array.isArray(parsed.jobs) ? parsed.jobs : [];
-      const runs: Record<string, ScheduleRun[]> = {};
-      if (parsed.runs && typeof parsed.runs === 'object' && !Array.isArray(parsed.runs)) {
+      const jobs: ScheduleJob[] = [];
+      if (Array.isArray(parsed.jobs)) {
+        for (const entry of parsed.jobs) {
+          if (!isPlainRecord(entry)) continue;
+          if (typeof entry.id !== 'string' || !entry.id.trim() || !isSafeRecordKey(entry.id)) {
+            continue;
+          }
+          jobs.push(entry as unknown as ScheduleJob);
+        }
+      }
+      const runs = Object.create(null) as Record<string, ScheduleRun[]>;
+      if (isPlainRecord(parsed.runs)) {
         for (const [jobId, list] of Object.entries(parsed.runs)) {
+          if (!isSafeRecordKey(jobId)) continue;
           if (Array.isArray(list)) {
-            runs[jobId] = list.slice(0, MAX_RUNS_PER_JOB);
+            runs[jobId] = list
+              .filter((r): r is ScheduleRun => isPlainRecord(r))
+              .slice(0, MAX_RUNS_PER_JOB);
           }
         }
       }
-      const quotaWaitMeta: Record<string, QuotaWaitMeta> = {};
-      if (parsed.quotaWaitMeta && typeof parsed.quotaWaitMeta === 'object' && !Array.isArray(parsed.quotaWaitMeta)) {
+      const quotaWaitMeta = Object.create(null) as Record<string, QuotaWaitMeta>;
+      if (isPlainRecord(parsed.quotaWaitMeta)) {
         for (const [jobId, meta] of Object.entries(parsed.quotaWaitMeta)) {
-          if (meta && typeof meta === 'object') {
+          if (!isSafeRecordKey(jobId)) continue;
+          if (isPlainRecord(meta)) {
             const m = meta as QuotaWaitMeta;
             quotaWaitMeta[jobId] = {
               ...(typeof m.waitForResetTargetMs === 'number' && Number.isFinite(m.waitForResetTargetMs)
