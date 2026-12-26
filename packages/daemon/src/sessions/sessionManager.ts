@@ -927,7 +927,12 @@ export class SessionManager {
   getSessionPermissions(
     sessionId: string,
     forAgent: AgentType,
-  ): { permissionMode?: ClaudePermissionMode; safeMode: boolean; permissionPolicy: PermissionPolicy } | null {
+  ): {
+    permissionMode?: ClaudePermissionMode;
+    safeMode: boolean;
+    disableSkills: boolean;
+    permissionPolicy: PermissionPolicy;
+  } | null {
     const session = this.sessions.get(sessionId);
     if (!session) return null;
     return {
@@ -936,6 +941,7 @@ export class SessionManager {
         false,
       ),
       safeMode: session.safeMode,
+      disableSkills: session.disableSkills,
     };
   }
 

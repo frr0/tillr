@@ -47,6 +47,7 @@ export class KimiAdapter implements AgentAdapter {
       {
         label: 'Kimi',
         toolIdPrefix: 'kimi-acp-tool-',
+        cannotDisableSkills: true,
         applyEffort: true,
         effortConfigId: 'thinking',
         effortValues: { low: 'low', medium: 'high', high: 'high', xhigh: 'max', max: 'max' },

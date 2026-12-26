@@ -41,7 +41,8 @@ export class CopilotAdapter implements AgentAdapter {
     const browser = opts.tillrMcp?.browserTools && !opts.managedMcp?.tillr
       ? BROWSER_TOOL_NAMES.map((name) => `--allow-tool=tillr(${name})`)
       : [];
-    return opts.permissionPolicy ? ['--acp', ...browser] : ['--acp', '--allow-all'];
+    const skills = opts.disableSkills || opts.safeMode ? ['--excluded-tools=skill'] : [];
+    return opts.permissionPolicy ? ['--acp', ...browser, ...skills] : ['--acp', '--allow-all', ...skills];
   }
 
   buildArgs(opts: SpawnOptions): string[] {

@@ -53,6 +53,23 @@ tillr-daemon service uninstall
 
 `npm run build:daemon-bin` bundles the daemon with esbuild and embeds it in a copy of the Node binary (Node SEA, needs Node 25.5+ for `--build-sea`). The result is `packages/daemon/dist-bin/tillr-daemon` (about 60 MiB, no Node install needed on the target; same OS/arch as the build machine). Set `TILLR_VERSION` to override the embedded version. `npm test -w @tillr/daemon -- seaBinary` smoke-tests it.
 
+## Shared skills
+
+Put a skill in `~/.agents/skills/<name>/SKILL.md` and every engine can use it. codex, copilot, kimi, opencode and agy read that folder themselves. claude only reads `~/.claude/skills`, so tillr links each shared skill there (before a claude chat starts and when the claude catalog is opened); it never overwrites or removes anything, and a name clash is reported instead. The native agent gets a `skill` tool.
+
+To limit a skill to some engines, add this to its frontmatter:
+
+```yaml
+---
+name: my-skill
+description: What it does and when to use it.
+metadata:
+  tillr-engines: "claude, native"
+---
+```
+
+This is enforced for claude and native only; the other engines still load the skill by themselves, and the catalog says so. Turning skills off (or safe mode) has no effect on agy over ACP and on kimi, which offer no switch for it; the chat shows a notice.
+
 ## 2. Build & Install the Android APK
 
 If you don't have the Android SDK installed yet (no Android Studio needed):

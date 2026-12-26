@@ -207,6 +207,8 @@ export function spawnOpencodeProcess(
     !opts.safeMode && opts.managedMcp ? toOpencodeMcpConfig(opts.managedMcp) : undefined;
   const hasManagedMcp = Boolean(managedOpencode && Object.keys(managedOpencode.mcp).length > 0);
   const needsDedicatedServer = Boolean(opts.tillrMcp || hasManagedMcp);
+  // Safe mode turns skills off too.
+  const disableSkills = opts.disableSkills || opts.safeMode;
   const servePassword = needsDedicatedServer ? randomBytes(32).toString('hex') : undefined;
 
   const stopServe = () => {
@@ -454,13 +456,13 @@ export function spawnOpencodeProcess(
         server = await ensureDedicatedServer(baseEnv, abort.signal);
         if (server && servePassword) clientEnv = clientEnvForServer(baseEnv, servePassword);
         if (!rulesApplied) {
-          const restricted = wantsRestrictions(opts);
+          const restricted = wantsRestrictions({ ...opts, disableSkills });
           try {
             const created = await prepareOpencodeSession({
               binary,
               cwd: opts.cwd,
               sessionId,
-              disableSkills: opts.disableSkills,
+              disableSkills,
               enabledMcps: opts.enabledMcps,
               permissionPolicy: opts.permissionPolicy,
               permissionMode: opts.permissionMode,

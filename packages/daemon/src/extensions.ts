@@ -22,6 +22,7 @@ import type {
   ToggleExtensionRequest,
 } from '@tillr/shared';
 import { isNodeSea } from './sea.js';
+import { linkClaudeSkills, mergeSharedSkills, readSkillDir, truncateSummary } from './sharedSkills.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -511,33 +512,6 @@ async function toggleOpencodeMcp(id: string, enabled: boolean, homeDir: string):
 // ---- skills ----
 
 const CLAUDE_SKILLS_ORIGIN = '~/.claude/skills';
-const SKILL_SUMMARY_MAX = 100;
-
-function truncateSummary(text: string): string {
-  const flat = text.replace(/\s+/g, ' ').trim();
-  return flat.length > SKILL_SUMMARY_MAX ? `${flat.slice(0, SKILL_SUMMARY_MAX - 1).trimEnd()}…` : flat;
-}
-
-/** Minimal frontmatter reader: `key: value` lines and `>`/`|` folded blocks of the first `---` block. */
-function parseSkillFrontmatter(text: string): { name?: string; description?: string } {
-  const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
-  if (!match) return {};
-  const lines = match[1].split(/\r?\n/);
-  const out: Record<string, string> = {};
-  for (let i = 0; i < lines.length; i++) {
-    const m = /^([A-Za-z_-]+):\s*(.*)$/.exec(lines[i]);
-    if (!m) continue;
-    let value = m[2].trim();
-    if (/^[>|][+-]?$/.test(value)) {
-      const parts: string[] = [];
-      while (i + 1 < lines.length && /^\s+\S/.test(lines[i + 1])) parts.push(lines[++i].trim());
-      value = parts.join(' ');
-    }
-    value = value.replace(/^(["'])(.*)\1$/, '$2');
-    out[m[1]] = value;
-  }
-  return { name: out.name, description: out.description };
-}
 
 function claudeSkillOverrides(settings: Record<string, unknown>): Record<string, unknown> {
   const o = settings.skillOverrides;
@@ -547,35 +521,14 @@ function claudeSkillOverrides(settings: Record<string, unknown>): Record<string,
 export function listClaudeSkillsSync(homeDir: string = os.homedir()): ExtensionItem[] {
   const root = path.join(homeDir, '.claude', 'skills');
   const overrides = claudeSkillOverrides(readJsoncSync(claudeSettingsPath(homeDir)));
-  let entries: fs.Dirent[];
-  try {
-    entries = fs.readdirSync(root, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-  const items: ExtensionItem[] = [];
-  const seen = new Set<string>();
-  for (const entry of entries) {
-    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
-    let text: string;
-    try {
-      text = fs.readFileSync(path.join(root, entry.name, 'SKILL.md'), 'utf8');
-    } catch {
-      continue;
-    }
-    const fm = parseSkillFrontmatter(text);
-    const name = fm.name?.trim() || entry.name;
-    if (seen.has(name)) continue;
-    seen.add(name);
-    items.push({
-      id: name,
-      name,
-      enabled: overrides[name] !== 'off',
-      source: 'native',
-      origin: CLAUDE_SKILLS_ORIGIN,
-      ...(fm.description ? { summary: truncateSummary(fm.description) } : {}),
-    });
-  }
+  const items: ExtensionItem[] = readSkillDir(root).map(({ name, description }) => ({
+    id: name,
+    name,
+    enabled: overrides[name] !== 'off',
+    source: 'native',
+    origin: CLAUDE_SKILLS_ORIGIN,
+    ...(description ? { summary: truncateSummary(description) } : {}),
+  }));
   return items.sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -692,10 +645,10 @@ export async function listExtensions(
   options: ExtensionsOptions = {},
 ): Promise<ExtensionsResponse> {
   if (agent === 'opencode') {
-    return { agent, mcps: listOpencodeMcpsSync(homeDir), plugins: [], skills: [] };
+    return { agent, mcps: listOpencodeMcpsSync(homeDir), plugins: [], skills: mergeSharedSkills(agent, [], homeDir) };
   }
   if (agent === 'codex' || agent === 'copilot' || agent === 'kimi' || agent === 'native') {
-    return { agent, mcps: [], plugins: [], skills: [] };
+    return { agent, mcps: [], plugins: [], skills: mergeSharedSkills(agent, [], homeDir) };
   }
   if (agent === 'agy') {
     const [mcps, plugins, skills] = await Promise.all([
@@ -703,13 +656,15 @@ export async function listExtensions(
       listAgyPlugins(env),
       options.includeSkills ? listAgySkills(homeDir, env, options.runGemini) : Promise.resolve(undefined),
     ]);
-    return { agent, mcps, plugins, ...(skills ? { skills } : {}) };
+    return { agent, mcps, plugins, ...(skills ? { skills: mergeSharedSkills(agent, skills, homeDir) } : {}) };
   }
   const [mcps, plugins] = await Promise.all([
     Promise.resolve(listClaudeMcpsSync(homeDir)),
     listClaudePlugins(env),
   ]);
-  return { agent, mcps, plugins, skills: listClaudeSkillsSync(homeDir) };
+  // The catalog (the only caller asking for skills) also creates the missing links.
+  const failures = options.includeSkills ? linkClaudeSkills(homeDir) : undefined;
+  return { agent, mcps, plugins, skills: mergeSharedSkills(agent, listClaudeSkillsSync(homeDir), homeDir, failures) };
 }
 
 export async function toggleExtension(
