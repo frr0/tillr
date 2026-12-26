@@ -48,7 +48,12 @@ pub struct BrowserState {
     status: Option<(String, SessionBrowserStatus)>,
     /// Bumped by every newer source of truth, so late responses are dropped.
     gen_id: u64,
-    in_flight: bool,
+    /// Latest write still unanswered: its `gen_id` and the requested state.
+    in_flight: Option<(u64, bool)>,
+    /// Writes overlapped, so the status must be read again once the latest one ends.
+    reread: bool,
+    /// Session the user last asked to stop, until they turn it on again.
+    stop_wanted: Option<String>,
 }
 
 impl ApprovalModal {
@@ -275,7 +280,7 @@ impl App {
                 self.hide_approval(&m.request_id);
                 return;
             }
-            KeyCode::Char('w') if key.modifiers.contains(KeyModifiers::ALT) => {
+            KeyCode::Char('w' | 'W') if key.modifiers.contains(KeyModifiers::ALT) => {
                 self.stop_browser();
             }
             KeyCode::Down | KeyCode::Char('j') if plain => {
@@ -400,7 +405,8 @@ impl App {
     pub fn reset_browser(&mut self) {
         self.browser.status = None;
         self.browser.gen_id += 1;
-        self.browser.in_flight = false;
+        self.browser.in_flight = None;
+        self.browser.reread = false;
     }
 
     /// Live `browser_status`: always the newest state.
@@ -451,13 +457,14 @@ impl App {
             return;
         };
         // Stopping is never held back by an earlier change.
-        if enabled && self.browser.in_flight {
+        if enabled && self.browser.in_flight.is_some() {
             self.status_banner = "Updating... wait for the previous change".to_string();
             return;
         }
-        self.browser.in_flight = true;
         self.browser.gen_id += 1;
         let gen_id = self.browser.gen_id;
+        self.browser.in_flight = Some((gen_id, enabled));
+        self.browser.stop_wanted = (!enabled).then(|| session_id.clone());
         self.status_banner = "Updating browser access...".to_string();
         let client = self.client.clone();
         let tx = self.action_tx.clone();
@@ -483,7 +490,16 @@ impl App {
         if self.active_session_id() != Some(session_id) {
             return;
         }
-        self.browser.in_flight = false;
+        if self.browser.in_flight.map(|(latest, _)| latest) != Some(gen_id) {
+            // Superseded. The daemon may have applied it after the newer write.
+            if self.browser.in_flight.is_none() {
+                self.fetch_browser_status();
+            } else {
+                self.browser.reread = true;
+            }
+            return;
+        }
+        self.browser.in_flight = None;
         match result {
             Ok(status) => {
                 self.status_banner = if status.enabled {
@@ -500,13 +516,18 @@ impl App {
                 self.status_banner = format!("Browser update failed: {}", clean_line(&err));
             }
         }
+        if std::mem::take(&mut self.browser.reread) {
+            self.fetch_browser_status();
+        }
     }
 
     /// Alt+w: turns the Browser grant off for this chat.
     pub fn stop_browser(&mut self) {
-        if self
-            .browser_status()
-            .is_some_and(|b| b.enabled || b.active.is_some())
+        let enabling = matches!(self.browser.in_flight, Some((_, true)));
+        if enabling
+            || self
+                .browser_status()
+                .is_some_and(|b| b.enabled || b.active.is_some())
         {
             self.set_browser(false);
         } else {
@@ -583,6 +604,12 @@ impl App {
             };
             // The shortcut comes first so a long site never pushes it off screen.
             lines.push(format!("● Alt+w stop · {what}"));
+        } else if b.enabled
+            && self.browser.in_flight.is_none()
+            && self.browser.stop_wanted.as_deref() == self.active_session_id()
+        {
+            // A Stop that did not stick must be visible even with no page open.
+            lines.push("● Alt+w stop · Browser still on for this chat".to_string());
         }
         lines
     }
@@ -655,7 +682,11 @@ pub fn draw_approval_overlay(frame: &mut Frame, app: &mut App, m: &ApprovalModal
     };
     app.approval_readable = visible > 0;
     let max_scroll = body.len().saturating_sub(visible.max(1));
-    app.modal_scroll = app.modal_scroll.min(max_scroll);
+    app.modal_scroll = if visible == 0 {
+        0
+    } else {
+        app.modal_scroll.min(max_scroll)
+    };
     let offset = app.modal_scroll;
 
     let area = Rect {

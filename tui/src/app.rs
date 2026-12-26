@@ -3420,7 +3420,8 @@ impl App {
             self.status_banner = "Permission mode is set at chat creation".to_string();
             return;
         }
-        // Browser access has its own endpoint and also applies mid-turn.
+        // Browser access has its own endpoint. `/options` does not open while a turn runs:
+        // Alt+w is the mid-turn stop.
         if id == "browser" {
             self.set_browser(on);
             self.refresh_options_popup();

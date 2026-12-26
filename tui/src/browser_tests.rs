@@ -386,3 +386,72 @@ fn browser_option_rows_follow_the_status() {
     );
     assert!(rows[1].label.contains("cannot ask for approval"));
 }
+
+fn browser_off() -> SessionBrowserStatus {
+    SessionBrowserStatus {
+        enabled: false,
+        ..status()
+    }
+}
+
+/// Waits for the status re-read, skipping the results of the PUTs themselves.
+async fn reread(rx: &mut mpsc::UnboundedReceiver<AppAction>) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !matches!(
+            rx.recv().await.unwrap(),
+            AppAction::BrowserStatusLoaded { .. }
+        ) {}
+    })
+    .await
+    .expect("status was not read again");
+}
+
+#[tokio::test]
+async fn stop_overtaking_an_enable_ignores_its_late_result_and_rereads() {
+    let (mut app, mut rx) = app();
+    app.on_browser_status("s1", browser_off());
+    app.set_browser(true);
+    let enable = app.browser.gen_id;
+    app.handle_key(alt('w'));
+    let stop = app.browser.gen_id;
+    assert_ne!(enable, stop, "Stop must act while an enable is in flight");
+
+    app.on_browser_set("s1", stop, Ok(browser_off()));
+    app.on_browser_set("s1", enable, Ok(status()));
+    assert_eq!(app.status_banner, "Browser off for this chat");
+    reread(&mut rx).await;
+
+    // The server applied the enable last: say so, even with no page open.
+    let current = app.browser.gen_id;
+    app.on_browser_loaded("s1", current, Ok(Some(status())));
+    assert!(app.browser_banner()[0].contains("Browser still on"));
+}
+
+#[tokio::test]
+async fn superseded_enable_keeps_stop_pending_until_both_writes_end() {
+    let (mut app, mut rx) = app();
+    app.on_browser_status("s1", browser_off());
+    app.set_browser(true);
+    let enable = app.browser.gen_id;
+    app.stop_browser();
+    let stop = app.browser.gen_id;
+
+    app.on_browser_set("s1", enable, Err("slow".into()));
+    assert_eq!(app.status_banner, "Updating browser access...");
+    // Still waiting for the Stop: another enable is held back.
+    app.set_browser(true);
+    assert_eq!(app.browser.gen_id, stop);
+    app.on_browser_set("s1", stop, Ok(browser_off()));
+    assert_eq!(app.status_banner, "Browser off for this chat");
+    reread(&mut rx).await;
+}
+
+#[tokio::test]
+async fn shift_w_stops_the_browser_from_the_approval_overlay() {
+    let (mut app, _rx) = app();
+    app.on_browser_status("s1", status());
+    app.on_approval_requested(request("r1"));
+    app.handle_key(alt('W'));
+    assert_eq!(app.status_banner, "Updating browser access...");
+    assert_eq!(shown(&app), Some(("r1", 0)));
+}
