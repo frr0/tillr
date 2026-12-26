@@ -11035,7 +11035,11 @@ fn draw_browser_option(ui: &mut Ui, view: &BrowserOptionsView<'_>) -> Option<boo
                 egui::Label::new(
                     RichText::new(if status.enabled { "On" } else { "Off" })
                         .size(11.0)
-                        .color(theme::TEXT_DIM),
+                        .color(if status.enabled {
+                            theme::TEXT_MUTED
+                        } else {
+                            theme::TEXT_DIM
+                        }),
                 )
                 .selectable(false),
             );

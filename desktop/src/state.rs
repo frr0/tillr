@@ -2533,6 +2533,7 @@ impl TillrApp {
         self.queued_messages.clear();
         self.clear_activity_state();
         self.clear_delegations();
+        self.browser.reset("");
         self.approvals.clear();
         self.questions.clear();
         self.last_dispatched_queued = None;
@@ -2707,6 +2708,7 @@ impl TillrApp {
         self.queued_messages.clear();
         self.clear_activity_state();
         self.clear_delegations();
+        self.browser.reset("");
         self.approvals.clear();
         self.questions.clear();
         self.last_dispatched_queued = None;
