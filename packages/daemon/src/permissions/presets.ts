@@ -33,8 +33,11 @@ export const DESTRUCTIVE_COMMANDS: readonly string[] = [
   'mkfs*',
 ];
 
-const readRules = (): PermissionRule[] =>
-  READ_TOOLS.map((tool) => ({ effect: 'allow', tool, reason: 'Read operations are allowed.' }));
+const readRules = (): PermissionRule[] => [
+  ...READ_TOOLS.map((tool) => ({ effect: 'allow' as const, tool, reason: 'Read operations are allowed.' })),
+  // Claude's ToolSearch only loads tool schemas; calling a loaded tool is still evaluated on its own.
+  { effect: 'allow', tool: 'ToolSearch', reason: 'Loading tool definitions is allowed.' },
+];
 
 function standardRules(): PermissionRule[] {
   const workspaceWrites: PermissionRule[] = [];

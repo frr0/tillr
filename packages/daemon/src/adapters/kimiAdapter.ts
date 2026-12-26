@@ -51,6 +51,8 @@ export class KimiAdapter implements AgentAdapter {
         effortConfigId: 'thinking',
         effortValues: { low: 'low', medium: 'high', high: 'high', xhigh: 'max', max: 'max' },
         autoModeValue: 'yolo',
+        // Kimi titles an approval with the registered tool name, `mcp__<server>__<tool>`.
+        browserToolTitlePrefix: 'mcp__tillr__',
       },
     );
   }

@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { tillrEnv } from '../legacy.js';
 import { spawnAcpProcess } from './acpProcess.js';
+import { BROWSER_TOOL_NAMES } from '../tillrMcp/browserTools.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';
 
 /** Env override, then `copilot` on PATH, then the default user install dir. */
@@ -35,7 +36,12 @@ export class CopilotAdapter implements AgentAdapter {
 
   /** With a policy, copilot must keep asking so `session/request_permission` reaches the engine. */
   static acpArgs(opts: SpawnOptions): string[] {
-    return opts.permissionPolicy ? ['--acp'] : ['--acp', '--allow-all'];
+    // The extension asks the user for consent: allow exactly these tools, matched by copilot on the server
+    // name. Skipped when a managed server reuses the name.
+    const browser = opts.tillrMcp?.browserTools && !opts.managedMcp?.tillr
+      ? BROWSER_TOOL_NAMES.map((name) => `--allow-tool=tillr(${name})`)
+      : [];
+    return opts.permissionPolicy ? ['--acp', ...browser] : ['--acp', '--allow-all'];
   }
 
   buildArgs(opts: SpawnOptions): string[] {

@@ -1,3 +1,4 @@
+import type { BrowserClientFrame, BrowserServerFrame } from './browser.js';
 import type {
   AgentType,
   AuthTicketPurpose,
@@ -79,6 +80,18 @@ export interface StreamHandlers {
   onEvent: (ev: SequencedEvent) => void;
   onStatus?: (status: StreamConnectionStatus) => void;
   onSessionLost?: () => void;
+}
+
+export interface BrowserHandlers {
+  onFrame: (frame: BrowserServerFrame) => void;
+  /** The socket dropped: pending requests will never be replayed. */
+  onDisconnect?: () => void;
+}
+
+export interface BrowserConnection {
+  /** Dropped when the socket is not open. */
+  send: (frame: BrowserClientFrame) => void;
+  close: () => void;
 }
 
 export interface ClientOptions {
@@ -720,6 +733,72 @@ export class TillrClient {
         if (retryTimer) clearTimeout(retryTimer);
         activeSocket?.close();
         handlers.onStatus?.('closed');
+      },
+    };
+  }
+
+  /** Serves the browser tools of one session. Reconnects until closed or refused (close code 1008). */
+  connectBrowser(sessionId: string, handlers: BrowserHandlers): BrowserConnection {
+    let closedByUser = false;
+    let activeSocket: WebSocket | null = null;
+    let ready = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 0;
+
+    const scheduleReconnect = () => {
+      if (closedByUser) return;
+      attempt++;
+      const delay = Math.min(this.reconnectDelayMs * Math.pow(1.5, attempt - 1), 10000);
+      retryTimer = setTimeout(() => {
+        void open();
+      }, delay);
+    };
+
+    const open = async () => {
+      if (closedByUser) return;
+      let ticket: string;
+      try {
+        ticket = (await this.createTicket('browser', sessionId)).ticket;
+      } catch {
+        scheduleReconnect();
+        return;
+      }
+      if (closedByUser) return;
+      const ws = this.wsFactory(`${this.wsBaseUrl}/api/browser/stream?ticket=${encodeURIComponent(ticket)}`);
+      activeSocket = ws;
+      ws.onopen = () => {
+        attempt = 0;
+        ready = true;
+      };
+      ws.onmessage = (evt) => {
+        if (closedByUser) return;
+        let frame: BrowserServerFrame;
+        try {
+          frame = JSON.parse(String(evt.data)) as BrowserServerFrame;
+        } catch {
+          return;
+        }
+        if (typeof frame?.requestId !== 'string') return;
+        handlers.onFrame(frame);
+      };
+      ws.onclose = (evt) => {
+        ready = false;
+        handlers.onDisconnect?.();
+        if (evt?.code !== 1008) scheduleReconnect();
+      };
+      ws.onerror = () => {};
+    };
+
+    void open();
+
+    return {
+      send: (frame) => {
+        if (ready && !closedByUser) activeSocket?.send(JSON.stringify(frame));
+      },
+      close: () => {
+        closedByUser = true;
+        if (retryTimer) clearTimeout(retryTimer);
+        activeSocket?.close();
       },
     };
   }

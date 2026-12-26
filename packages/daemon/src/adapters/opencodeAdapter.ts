@@ -468,6 +468,7 @@ export function spawnOpencodeProcess(
               env: clientEnv,
               server,
               tillrEnabled: Boolean(server && opts.tillrMcp),
+              browserTools: Boolean(server && opts.tillrMcp?.browserTools),
             });
             if (created) {
               sessionId = created;

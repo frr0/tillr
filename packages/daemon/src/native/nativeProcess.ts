@@ -8,7 +8,7 @@ import { validateImages } from './nativeImages.js';
 /** Bridges the loop to the helm toolbox of one session (in-process, no MCP transport). */
 export function tillrToolExecutor(host: TillrMcpHost, sessionId: string): ToolExecutor {
   return {
-    specs: () => host.listToolSpecs(),
+    specs: () => host.listToolSpecs(sessionId),
     call: (name, args, signal) => host.callTool(sessionId, name, args, signal),
   };
 }

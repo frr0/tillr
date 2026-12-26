@@ -117,6 +117,8 @@ export class CodexAdapter implements AgentAdapter {
           `mcp_servers.tillr.bearer_token_env_var=${JSON.stringify('TILLR_MCP_TOKEN')}`,
           '-c',
           `mcp_servers.tillr.default_tools_approval_mode=${JSON.stringify('approve')}`,
+          // Browser calls wait for the user's consent.
+          ...(opts.tillrMcp.browserTools ? ['-c', 'mcp_servers.tillr.tool_timeout_sec=600'] : []),
         ]
       : [];
     const mcpConfigArgs = [...managedConfigArgs, ...tillrConfigArgs];

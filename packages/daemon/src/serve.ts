@@ -120,7 +120,7 @@ export async function serve(options: ServeOptions): Promise<void> {
 
   let shutdown: () => Promise<void> = async () => {};
   const localOnly = options.localOnly || config.remoteAccess === false;
-  const server = buildServer({ config, configPath, sessionManager, systemMonitor, modelService, harnessLog, tillrMcp, quotaService, delegationManager, handoffManager, localOnly, onExit: () => void shutdown() });
+  const server = buildServer({ config, configPath, sessionManager, systemMonitor, modelService, harnessLog, tillrMcp, browserBridge: tillrMcp?.browser, quotaService, delegationManager, handoffManager, localOnly, onExit: () => void shutdown() });
   const bind = selectBindHosts(config.host, localOnly);
   await server.listen({ host: bind.primary, port: config.port });
   const extra = bind.extra ? listenExtraWithRetry(server.server, bind.extra, config.port) : undefined;

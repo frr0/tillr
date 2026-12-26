@@ -92,7 +92,7 @@ export class ClaudeAdapter implements AgentAdapter {
 
   spawn(opts: SpawnOptions): AgentProcess {
     if (opts.tillrMcp) {
-      writeTillrMcpConfig(opts.tillrMcp.sessionId, opts.tillrMcp.url, opts.tillrMcp.token, !opts.safeMode ? opts.managedMcp : undefined);
+      writeTillrMcpConfig(opts.tillrMcp.sessionId, opts.tillrMcp.url, opts.tillrMcp.token, !opts.safeMode ? opts.managedMcp : undefined, opts.tillrMcp.browserTools);
     }
     return spawnStreamJsonProcess(
       opts.binary ?? 'claude',
