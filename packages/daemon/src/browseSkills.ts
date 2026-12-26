@@ -2,7 +2,6 @@
  * "Browse" for skills: a public catalog, a preview that downloads one exact commit into memory, and
  * an install that writes those very bytes. Everything read from GitHub is untrusted; nothing runs.
  */
-import { createHash, randomBytes } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import type { BrowseItem, BrowsePreview, BrowsePreviewVariable, BrowseResponse } from '@tillr/shared';
@@ -18,6 +17,7 @@ import {
   resolveCommit,
   type TreeEntry,
 } from './browseGithub.js';
+import { CatalogCache, itemId, literal, parseSection, plain, PreviewStore, searchPage, slugify, UNSAFE_CHARS } from './browseList.js';
 import {
   discoveredSkillName,
   discoverSharedSkills,
@@ -32,10 +32,6 @@ const OWNER = 'ComposioHQ';
 const REPO = 'awesome-claude-skills';
 const BRANCH = 'master';
 const SOURCE = { name: 'Awesome Claude Skills', url: `https://github.com/${OWNER}/${REPO}` };
-const CATALOG_TTL_MS = 6 * 60 * 60_000;
-const RETRY_MS = 5 * 60_000;
-const PREVIEW_TTL_MS = 15 * 60_000;
-const MAX_PREVIEWS = 8;
 const MAX_FILES = 300;
 const MAX_BYTES = 10 * 1024 * 1024;
 const MAX_README_BYTES = 2 * 1024 * 1024;
@@ -66,33 +62,6 @@ interface Catalog {
 interface StoredPreview {
   name: string;
   files: SkillFile[];
-  expires: number;
-}
-
-// Control, zero-width and bidi characters, which could disguise what the user is reading.
-const UNSAFE_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g;
-
-/** For text that must stay as written (paths, tool names): one line, no invisible characters. */
-function literal(text: string, max: number): string {
-  const flat = text.replace(/\s+/g, ' ').replace(UNSAFE_CHARS, '').trim();
-  return flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat;
-}
-
-/** Markdown reduced to plain text. */
-function plain(text: string, max: number): string {
-  const stripped = text
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/<\/?[A-Za-z][^>]*>/g, '')
-    .replace(/(\*\*|`)/g, '')
-    .replace(/(^|[\s(])(__|[*_])([^*_]+)\2(?=$|[\s).,:;])/g, '$1$3');
-  return literal(stripped, max);
-}
-
-const itemId = (key: string) => createHash('sha256').update(key).digest('base64url').slice(0, 22);
-
-export function slugify(text: string): string {
-  return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+/, '').slice(0, 64).replace(/-+$/, '');
 }
 
 /** Folder name the entry would be installed as, unless its frontmatter says otherwise. */
@@ -152,27 +121,12 @@ interface ReadmeEntry {
 
 /** Bullets of the `## Skills` section, with their `###` heading as category. */
 export function parseReadme(markdown: string): ReadmeEntry[] {
-  const out: ReadmeEntry[] = [];
-  let inSkills = false;
-  let fenced = false;
-  let category: string | undefined;
-  for (const line of markdown.split(/\r?\n/)) {
-    if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
-    if (fenced) continue;
-    if (/^##\s/.test(line)) {
-      inSkills = /^##\s+Skills\s*$/i.test(line);
-      category = undefined;
-    } else if (!inSkills) {
-      continue;
-    } else if (/^###\s/.test(line)) {
-      category = plain(line.slice(3), 80) || undefined;
-    } else {
-      const m = /^\s*[-*+]\s+(?:\*\*)?\[([^\]]+)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)(?:\*\*)?\s*(?:[-–—:]\s*)?(.*)$/.exec(line);
-      const name = m && plain(m[1]!, 100);
-      if (name) out.push({ name, link: m[2]!, summary: plain(m[3]!, 300), ...(category ? { category } : {}) });
-    }
-  }
-  return out;
+  return parseSection(markdown, /^##\s+Skills\s*$/i).map(({ name, link, rest, category }) => ({
+    name,
+    link,
+    summary: plain(rest, 300),
+    ...(category ? { category } : {}),
+  }));
 }
 
 const isFile = (e: TreeEntry) => e.type === 'blob' && (e.mode === '100644' || e.mode === '100755');
@@ -499,64 +453,31 @@ export interface SkillBrowserOptions {
 export class SkillBrowser {
   private readonly fetcher: BrowseFetcher;
   private readonly homeDir: string;
-  private readonly now: () => number;
-  private catalog?: Catalog;
-  private failedAt?: number;
-  private refreshing?: Promise<Catalog>;
-  private readonly previews = new Map<string, StoredPreview>();
+  private readonly catalog: CatalogCache<Catalog>;
+  private readonly previews: PreviewStore<StoredPreview>;
   /** Folder and listed name of the entries previewed so far, which may differ from the guess. */
   private readonly knownNames = new Map<string, string[]>();
 
   constructor(options: SkillBrowserOptions = {}) {
     this.fetcher = options.fetcher ?? ((url, init) => fetch(url, init));
     this.homeDir = options.homeDir ?? os.homedir();
-    this.now = options.now ?? Date.now;
-  }
-
-  private async load(): Promise<Catalog & { stale?: boolean }> {
-    const cached = this.catalog;
-    if (cached) {
-      if (this.failedAt !== undefined && this.now() - this.failedAt < RETRY_MS) return { ...cached, stale: true };
-      if (this.failedAt === undefined && this.now() - cached.fetchedAt < CATALOG_TTL_MS) return cached;
-    }
-    this.refreshing ??= loadCatalog(this.fetcher, this.now)
-      .then((next) => {
-        this.failedAt = undefined;
-        return (this.catalog = next);
-      })
-      .catch((err) => {
-        this.failedAt = this.now();
-        throw err;
-      })
-      .finally(() => (this.refreshing = undefined));
-    try {
-      return await this.refreshing;
-    } catch (err) {
-      if (cached) return { ...cached, stale: true };
-      throw err instanceof BrowseError ? err : new BrowseError(502, `Could not load the skill catalog: ${(err as Error).message}`);
-    }
+    const now = options.now ?? Date.now;
+    this.catalog = new CatalogCache(() => loadCatalog(this.fetcher, now), 'skill', now);
+    this.previews = new PreviewStore(now);
   }
 
   async search(q: string, offset: number, limit: number): Promise<BrowseResponse> {
-    const { entries, fetchedAt, stale } = await this.load();
-    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-    const matches: { entry: CatalogEntry; rank: number }[] = [];
-    for (const entry of entries) {
-      const { name, summary, category, repo } = entry.item;
-      const all = [name, summary, category, repo].join('\n').toLowerCase();
-      if (!words.every((w) => all.includes(w))) continue;
-      matches.push({ entry, rank: words.every((w) => name.toLowerCase().includes(w)) ? 0 : 1 });
-    }
-    matches.sort((a, b) => a.rank - b.rank);
+    const { entries, fetchedAt, stale } = await this.catalog.load();
+    const { page, total } = searchPage(entries, q, offset, limit);
     const installed = new Set(discoverSharedSkills(this.homeDir).flatMap((s) => [s.name, s.dirName]));
     return {
-      items: matches.slice(offset, offset + limit).map(({ entry }) => ({
+      items: page.map((entry) => ({
         ...entry.item,
         installed:
           !!entry.source &&
           [targetName(entry.source), ...(this.knownNames.get(entry.item.id) ?? [])].some((n) => installed.has(n)),
       })),
-      total: matches.length,
+      total,
       source: SOURCE,
       fetchedAt,
       ...(stale ? { stale: true } : {}),
@@ -564,7 +485,7 @@ export class SkillBrowser {
   }
 
   async preview(id: string): Promise<BrowsePreview> {
-    const found = (await this.load()).entries.find((e) => e.item.id === id);
+    const found = (await this.catalog.load()).entries.find((e) => e.item.id === id);
     if (!found) throw new BrowseError(404, 'This skill is not in the catalog');
     const { item, source } = found;
     const base: BrowsePreview = {
@@ -629,15 +550,7 @@ export class SkillBrowser {
     const taken = [name, listedName].find((n) => sharedSkillExists(n, this.homeDir));
     if (taken !== undefined) return { ...preview, blocked: `A shared skill named "${literal(taken, 100)}" already exists` };
 
-    this.prunePreviews();
-    const previewId = randomBytes(24).toString('base64url');
-    this.previews.set(previewId, { name, files, expires: this.now() + PREVIEW_TTL_MS });
-    while (this.previews.size > MAX_PREVIEWS) this.previews.delete(this.previews.keys().next().value!);
-    return { previewId, ...preview };
-  }
-
-  private prunePreviews(): void {
-    for (const [id, p] of this.previews) if (p.expires <= this.now()) this.previews.delete(id);
+    return { previewId: this.previews.add({ name, files }), ...preview };
   }
 
   /**
@@ -649,7 +562,6 @@ export class SkillBrowser {
     if (typeof previewId !== 'string' || !previewId || confirm !== true) {
       throw new BrowseError(400, 'previewId and confirm: true are required');
     }
-    this.prunePreviews();
     const preview = this.previews.get(previewId);
     if (!preview) throw new BrowseError(410, 'This preview has expired: open it again');
     const listedName = installSharedSkill(preview.name, preview.files, this.homeDir);
