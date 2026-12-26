@@ -953,10 +953,11 @@ export class SessionManager {
       }
       return undefined;
     }
-    // A selection naming no managed server (legacy chats) is treated as no filter.
     const all = resolveManagedMcp(config, session.agent);
-    const selected = session.enabledMcps?.some((id) => id in all) ? session.enabledMcps : undefined;
-    return resolveManagedMcp(config, session.agent, selected);
+    const selection = session.enabledMcps;
+    // A non-empty selection naming no managed server (legacy chats) is treated as no filter; [] means none.
+    if (selection?.length && !selection.some((id) => id in all)) return all;
+    return resolveManagedMcp(config, session.agent, selection);
   }
 
   /** The single place computing the policy and permission mode a session's agent runs with. */
