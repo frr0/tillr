@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react';
 import { afterEach, describe, it, expect, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ExtensionItem, ManagedMcpConfig } from '@tillr/shared';
 import { ExtensionsSettingsCard } from '../src/components/ExtensionsSettingsCard';
 
@@ -15,13 +15,15 @@ const INITIAL: ManagedMcpConfig = {
 
 function managedItems(cfg: ManagedMcpConfig): ExtensionItem[] {
   const merged = { ...(cfg.common ?? {}), ...(cfg.engines?.claude ?? {}) };
+  // Like the daemon: common servers are shared rows, engine-only ones have no toggle.
   return Object.keys(merged).map((id) => ({
     id,
     name: id,
     enabled: true,
     managed: true,
     source: 'tillr' as const,
-    toggleable: false,
+    origin: 'tillr',
+    ...(cfg.common?.[id] ? { shared: true } : { toggleable: false }),
   }));
 }
 
@@ -69,7 +71,8 @@ describe('managed MCP servers in the unified Extensions list', () => {
     expect(screen.getByRole('button', { name: 'Edit ctx' })).toBeInTheDocument();
     expect(screen.getAllByText('playwright')).toHaveLength(1);
     expect(screen.getAllByText('ctx')).toHaveLength(1);
-    expect(screen.getAllByRole('list')).toHaveLength(1);
+    // One list for the shared server, one for the engine-only one.
+    expect(screen.getAllByRole('list')).toHaveLength(2);
     expect(screen.queryByText('Claude Code only')).not.toBeInTheDocument();
     expect(onCount).toHaveBeenLastCalledWith(2);
   });
@@ -104,7 +107,7 @@ describe('managed MCP servers in the unified Extensions list', () => {
     fireEvent.click(screen.getByRole('button', { name: '+ arg' }));
     fireEvent.change(screen.getByLabelText('Arg 1'), { target: { value: 'srv.js' } });
     expect(screen.getByText(/Antigravity, OpenCode, Codex, and delegated sessions still ask/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('switch'));
+    fireEvent.click(screen.getByRole('switch', { name: 'Auto-allow tools' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(puts).toHaveLength(1));
     expect(puts[0].common).toEqual(INITIAL.common);
@@ -183,6 +186,20 @@ describe('managed MCP servers in the unified Extensions list', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Edit dup' }));
     expect(screen.getByLabelText('Command')).toHaveValue('claude-cmd');
     expect(screen.getByLabelText('Scope')).toHaveValue('claude');
+    expect(screen.getByText(/Editing the Claude Code override/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'All' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Claude Code' }));
+    expect(await screen.findByTestId('ext-mcp-dup')).toBeInTheDocument();
+  });
+
+  it('labels engine-only managed servers once, without repeating tillr', async () => {
+    stubFetch(INITIAL);
+    renderClaude(<ExtensionsSettingsCard config={CONFIG} />);
+    await screen.findByRole('button', { name: 'Edit ctx' });
+    const own = screen.getByTestId('ext-mcp-ctx');
+    await waitFor(() => expect(within(own).getByText('tillr-managed · Claude only')).toBeInTheDocument());
+    expect(within(own).queryByText('tillr')).not.toBeInTheDocument();
+    expect(within(screen.getByTestId('ext-mcp-playwright')).getByText('tillr-managed')).toBeInTheDocument();
   });
 
   it('switches directly from editing one server to another', async () => {

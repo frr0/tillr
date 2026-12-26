@@ -50,8 +50,11 @@ function ItemRow({
   onToggle,
   onEdit,
   nativeLabel,
+  engineOnly,
 }: {
   item: ExtensionItem;
+  /** A tillr server defined for this engine alone, labelled like the other engine-only rows. */
+  engineOnly?: boolean;
   kind: ExtensionKind;
   busy: boolean;
   nativeLabel?: string;
@@ -60,7 +63,10 @@ function ItemRow({
 }) {
   const rawSource =
     item.source === 'native' ? (nativeLabel ?? null) : item.source ? (SOURCE_LABEL[item.source] ?? item.source) : null;
-  const sourceLabel = rawSource && rawSource.toLowerCase() !== TYPE_LABEL[kind].toLowerCase() ? rawSource : null;
+  const distinct = rawSource && rawSource.toLowerCase() !== TYPE_LABEL[kind].toLowerCase() ? rawSource : null;
+  const sourceLabel = [distinct, engineOnly ? nativeLabel : null].filter(Boolean).join(' · ');
+  // "tillr-managed" already says it.
+  const origin = item.source === 'tillr' && item.origin === 'tillr' ? null : item.origin;
   return (
     <li
       data-testid={`ext-${kind}-${item.id}`}
@@ -73,7 +79,7 @@ function ItemRow({
         </div>
         {sourceLabel && <p className="text-[11px] text-zinc-500 truncate">{sourceLabel}</p>}
         {item.summary && <p className="text-[11px] text-zinc-400 truncate">{item.summary}</p>}
-        {item.origin && <p className="text-[11px] text-zinc-500 truncate">{item.origin}</p>}
+        {origin && <p className="text-[11px] text-zinc-500 truncate">{origin}</p>}
         {item.inactive && item.inactiveReason && (
           <p className="text-[11px] text-amber-300/80">{item.inactiveReason}</p>
         )}
@@ -108,8 +114,10 @@ function ExtensionList({
   onEdit,
   canEdit,
   nativeLabel,
+  isEngineOnly,
   label = 'Extensions',
 }: {
+  isEngineOnly?: (item: ExtensionItem) => boolean;
   nativeLabel?: string;
   label?: string;
   rows: Array<{ kind: ExtensionKind; item: ExtensionItem }>;
@@ -130,6 +138,7 @@ function ExtensionList({
           busy={busy}
           onToggle={onToggle}
           nativeLabel={nativeLabel}
+          engineOnly={kind === 'mcp' && item.managed && isEngineOnly?.(item)}
           onEdit={kind === 'mcp' && item.managed && canEdit(item) ? (it) => onEdit(kind, it) : undefined}
         />
       ))}
@@ -340,9 +349,11 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
     }
     setToggling(true);
     setError(null);
+    let saved = false;
     try {
       const client = new TillrClient(config);
       const res = await client.toggleSharedExtension({ kind, id, enabled });
+      saved = true;
       if (kind === 'mcp') await refreshMcpCfg();
       // Another tab may have loaded before the change landed.
       if (genRef.current !== gen) return setReload((n) => n + 1);
@@ -356,9 +367,14 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
       }
     } catch (e) {
       if (genRef.current !== gen) return;
+      const message = e instanceof Error ? e.message : '';
+      if (saved) {
+        setError(`Saved, but the list could not be refreshed: ${message}`);
+        return;
+      }
       setShared(prevShared);
       setCatalog(prevCatalog);
-      setError(e instanceof Error ? e.message : 'Toggle failed');
+      setError(message || 'Toggle failed');
     } finally {
       if (genRef.current === gen) setToggling(false);
     }
@@ -374,16 +390,25 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
     if (!unsupportedRef.current || tabRef.current === 'all') setReload((n) => n + 1); // refresh the combined catalog and count
   }, []);
 
-  // Where a managed row lives: an engine-specific entry overrides the common one.
-  const locate = (id: string, isShared = false): McpLocation | null => {
-    for (const scope of !agent || isShared ? (['common'] as const) : ([agent, 'common'] as const)) {
+  // Where a managed row lives: in an engine tab its override wins over the common entry.
+  const locate = (id: string, commonOnly = false): McpLocation | null => {
+    for (const scope of !agent || commonOnly ? (['common'] as const) : ([agent, 'common'] as const)) {
       if (entriesForScope(mcpCfg, scope).some((e) => e.id === id)) return { scope, id };
     }
     return null;
   };
   const editRow = (_kind: ExtensionKind, item: ExtensionItem) => {
-    const target = locate(item.id, item.shared);
-    if (target) setForm({ target });
+    const target = locate(item.id);
+    if (target) openMcpForm(target);
+  };
+  // Only one form at a time.
+  const openMcpForm = (target: McpLocation | null) => {
+    setSkillForm(false);
+    setForm({ target });
+  };
+  const openSkillForm = () => {
+    setForm(null);
+    setSkillForm(true);
   };
 
   // Old daemons without the catalog endpoint: list the managed servers directly from their config.
@@ -427,6 +452,7 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
       target={form.target}
       onSaved={onMcpSaved}
       onClose={() => setForm(null)}
+      revealSignal={form}
     />
   );
 
@@ -462,13 +488,13 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
       <div role="tabpanel" id="ext-panel" aria-labelledby={`ext-tab-${tab}`} className="space-y-4">
         <div className="flex gap-2">
           {mcpCfg && !form && (
-            <button type="button" aria-label="Add MCP server" onClick={() => setForm({ target: null })} className={addButton}>
+            <button type="button" aria-label="Add MCP server" onClick={() => openMcpForm(null)} className={addButton}>
               <Plus className="w-3.5 h-3.5" />
               MCP
             </button>
           )}
           {connected && !sharedUnsupported && !skillForm && (
-            <button type="button" aria-label="Add skill" onClick={() => setSkillForm(true)} className={addButton}>
+            <button type="button" aria-label="Add skill" onClick={openSkillForm} className={addButton}>
               <Plus className="w-3.5 h-3.5" />
               Skill
             </button>
@@ -503,7 +529,7 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
             canEdit={(item) => locate(item.id) !== null}
             onEdit={(item) => {
               const target = locate(item.id);
-              if (target) setForm({ target });
+              if (target) openMcpForm(target);
             }}
           />
         )}
@@ -526,7 +552,7 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
                     if (kind !== 'plugin') void toggleShared(kind, item.id, !item.enabled);
                   }}
                   onEdit={editRow}
-                  canEdit={(item) => locate(item.id, true) !== null}
+                  canEdit={(item) => locate(item.id) !== null}
                 />
               </section>
             )}
@@ -537,6 +563,7 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
                   rows={ownRows}
                   busy={busy}
                   nativeLabel={`${engineName(agent)} only`}
+                  isEngineOnly={(item) => locate(item.id)?.scope === agent && locate(item.id, true) === null}
                   onToggle={toggle}
                   onEdit={editRow}
                   canEdit={(item) => locate(item.id) !== null}
@@ -554,7 +581,7 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
             canEdit={() => true}
             onEdit={(_k, item) => {
               const target = fallbackLocations.get(item);
-              if (target) setForm({ target });
+              if (target) openMcpForm(target);
             }}
           />
         )}

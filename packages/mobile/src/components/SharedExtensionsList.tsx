@@ -38,7 +38,8 @@ function Availability({ item, engines }: { item: SharedExtensionItem; engines: r
       {open &&
         listed.map((a) => (
           <p key={a} className="text-[11px] text-zinc-400">
-            {a}: {item.engines[a].reason ?? 'no reason given'}
+            {a}
+            {item.engines[a].reason ? `: ${item.engines[a].reason}` : item.engines[a].active ? '' : ': no reason given'}
           </p>
         ))}
     </div>

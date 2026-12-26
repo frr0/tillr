@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { TillrClient, type ConnectionConfig } from '../api/client';
+import { useReveal } from './useReveal';
 
 const INPUT =
   'w-full min-w-0 px-2.5 py-1.5 rounded-md bg-[#0a0a0b] border border-white/[0.1] text-xs font-mono text-[#f4f4f5] placeholder:text-zinc-500 focus:outline-none focus:border-white/[0.25] disabled:opacity-60';
@@ -21,6 +22,8 @@ export function SharedSkillForm({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const aliveRef = useRef(true);
+  const formRef = useRef<HTMLFormElement>(null);
+  useReveal(formRef);
   useEffect(() => {
     aliveRef.current = true;
     return () => {
@@ -47,6 +50,7 @@ export function SharedSkillForm({
 
   return (
     <form
+      ref={formRef}
       aria-label="Add skill"
       onSubmit={(e) => {
         e.preventDefault();

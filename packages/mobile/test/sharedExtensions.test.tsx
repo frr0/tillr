@@ -50,6 +50,8 @@ interface Stub {
   toggle?: () => Response | Promise<Response>;
   create?: () => Response;
   catalog?: ExtensionsCatalog;
+  catalogResponse?: () => Response;
+  mcp?: ManagedMcpConfig;
 }
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -65,8 +67,8 @@ function stub(opts: Stub = {}) {
       if (pathname === '/api/extensions/shared') return opts.shared ? opts.shared() : json(sharedData());
       if (pathname === '/api/extensions/shared/toggle') return opts.toggle ? opts.toggle() : json(sharedData(false));
       if (pathname === '/api/skills') return opts.create ? opts.create() : json(sharedData());
-      if (pathname === '/api/extensions/catalog') return json(opts.catalog ?? CATALOG);
-      if (pathname === '/api/mcp/servers') return json(method === 'PUT' ? JSON.parse(String(init?.body)) : MCP_CFG);
+      if (pathname === '/api/extensions/catalog') return opts.catalogResponse ? opts.catalogResponse() : json(opts.catalog ?? CATALOG);
+      if (pathname === '/api/mcp/servers') return json(method === 'PUT' ? JSON.parse(String(init?.body)) : (opts.mcp ?? MCP_CFG));
       return json({}, 404);
     }),
   );
@@ -199,6 +201,64 @@ describe('All tab', () => {
     resolve!(json(sharedData()));
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.queryByTestId('shared-browser')).not.toBeInTheDocument();
+  });
+});
+
+describe('forms and failures', () => {
+  it('uses the common entry in All, even when an engine overrides it', async () => {
+    stub({
+      mcp: { common: { context7: { type: 'stdio', command: 'common-cmd' } }, engines: { claude: { context7: { type: 'stdio', command: 'claude-cmd' } } } },
+    });
+    render(<ExtensionsSettingsCard config={CONFIG} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit context7' }));
+    expect(screen.getByLabelText('Command')).toHaveValue('common-cmd');
+    expect(screen.getByText(/common server, used by all engines. Overridden on Claude Code/)).toBeInTheDocument();
+  });
+
+  it('reveals and focuses an opened form, without smooth scrolling under reduced motion', async () => {
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    stub();
+    render(<ExtensionsSettingsCard config={CONFIG} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit context7' }));
+    expect(scroll).toHaveBeenLastCalledWith({ block: 'nearest', behavior: 'auto' });
+    expect(screen.getByLabelText('Scope')).toHaveFocus();
+    fireEvent.click(screen.getByRole('button', { name: 'Add skill' }));
+    expect(screen.getByLabelText('Name')).toHaveFocus();
+    delete (Element.prototype as Partial<Element>).scrollIntoView;
+  });
+
+  it('keeps only one of the two add forms open', async () => {
+    stub();
+    render(<ExtensionsSettingsCard config={CONFIG} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Add MCP server' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add skill' }));
+    expect(screen.getAllByRole('form')).toHaveLength(1);
+    expect(screen.getByRole('form', { name: 'Add skill' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Add MCP server' }));
+    expect(screen.getAllByRole('form')).toHaveLength(1);
+    expect(screen.getByRole('form', { name: 'Add server' })).toBeInTheDocument();
+  });
+
+  it('keeps the new state when only the refresh after a toggle fails', async () => {
+    let loads = 0;
+    stub({ catalogResponse: () => (loads++ === 0 ? json(CATALOG) : json({ error: 'busy' }, 500)) });
+    render(<ExtensionsSettingsCard config={CONFIG} />);
+    openTab('Claude Code');
+    fireEvent.click(await screen.findByRole('switch', { name: 'Disable context7' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('could not be refreshed: busy');
+    expect(screen.getByRole('switch', { name: 'Enable context7' })).not.toBeDisabled();
+  });
+
+  it('never says an active engine has no reason', async () => {
+    const data = sharedData(false);
+    data.items[0].engines = engines(Object.fromEntries(ENGINES.filter((a) => a !== 'codex').map((a) => [a, 'Turned off.'])));
+    stub({ shared: () => json(data) });
+    render(<ExtensionsSettingsCard config={CONFIG} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'context7: still on codex' }));
+    expect(screen.getByText('codex')).toBeInTheDocument();
+    expect(screen.queryByText(/no reason given/)).not.toBeInTheDocument();
   });
 });
 
