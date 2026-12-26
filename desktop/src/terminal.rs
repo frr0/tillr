@@ -198,12 +198,15 @@ impl PtyShell {
                                             }
                                             DsrQuery::CursorPosition => {
                                                 if let Some((row, col)) = cursor_pos {
-                                                    let _ = write!(
-                                                        w,
+                                                    // One write: ConPTY parses each pipe read on its own,
+                                                    // so a split reply is taken as key presses and the
+                                                    // shell output stays blocked. `write!` would split it.
+                                                    let reply = format!(
                                                         "\x1b[{};{}R",
                                                         u32::from(row) + 1,
                                                         u32::from(col) + 1
                                                     );
+                                                    let _ = w.write_all(reply.as_bytes());
                                                 }
                                             }
                                         }
@@ -1159,6 +1162,17 @@ mod tests {
             (CommandBuilder::new("sh"), b"echo tillr-pty-$((40+2))\r")
         };
         let mut sh = PtyShell::spawn_cmd(cmd, &cwd, 10, 60, ctx).expect("spawn shell");
+        // Type only once the prompt shows: ConPTY prints nothing until its cursor query is
+        // answered properly, and input sent earlier could hide a broken answer.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline
+            && sh
+                .parser
+                .lock()
+                .is_ok_and(|p| p.screen().contents().trim().is_empty())
+        {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         sh.write(input);
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
