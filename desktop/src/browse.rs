@@ -731,7 +731,10 @@ mod tests {
         assert_eq!(b.var_values.get("REGION").map(String::as_str), Some("eu"));
         assert_eq!(b.var_values.get("OPT").map(String::as_str), Some(""));
         assert!(!b.var_values.contains_key("FIXED"));
-        assert_eq!(missing_required_vars(&mcp_preview, &b.var_values), vec!["API_KEY"]);
+        assert_eq!(
+            missing_required_vars(&mcp_preview, &b.var_values),
+            vec!["API_KEY"]
+        );
 
         // Install is blocked while editable required variable is empty.
         app.confirm_browse_install();
@@ -746,11 +749,16 @@ mod tests {
         let collected =
             collect_install_values(&mcp_preview, &app.ext_settings.browse.var_values).unwrap();
         assert_eq!(collected.len(), 2);
-        assert_eq!(collected.get("API_KEY").map(String::as_str), Some("secret-val"));
+        assert_eq!(
+            collected.get("API_KEY").map(String::as_str),
+            Some("secret-val")
+        );
         assert_eq!(collected.get("REGION").map(String::as_str), Some("eu"));
         assert!(!collected.contains_key("OPT"));
         assert!(!collected.contains_key("FIXED"));
-        assert!(missing_required_vars(&mcp_preview, &app.ext_settings.browse.var_values).is_empty());
+        assert!(
+            missing_required_vars(&mcp_preview, &app.ext_settings.browse.var_values).is_empty()
+        );
 
         app.confirm_browse_install();
         assert_eq!(app.ext_settings.browse.installing.as_deref(), Some("a"));
@@ -1088,6 +1096,9 @@ mod tests {
         );
         let collected =
             collect_install_values(preview, &app.ext_settings.browse.var_values).unwrap();
-        assert_eq!(collected.get(raw_name).map(String::as_str), Some(raw_choice));
+        assert_eq!(
+            collected.get(raw_name).map(String::as_str),
+            Some(raw_choice)
+        );
     }
 }
