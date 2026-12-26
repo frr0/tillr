@@ -119,6 +119,7 @@ export class McpClientManager implements ToolExecutor {
    * returns the events that report failures since the previous turn.
    */
   async beforeTurn(signal: AbortSignal): Promise<StreamEventPayload[]> {
+    if (this.closed) return [];
     const waiting: Promise<void>[] = [];
     for (const c of this.connections) {
       if (c.state === 'down') {
@@ -129,7 +130,8 @@ export class McpClientManager implements ToolExecutor {
         waiting.push(c.pending);
       }
     }
-    this.firstTurn = false;
+    // A turn cancelled up front did not wait, so the next one still should.
+    if (!signal.aborted) this.firstTurn = false;
     if (waiting.length > 0 && !signal.aborted) {
       let timer: NodeJS.Timeout | undefined;
       let onAbort = () => {};
