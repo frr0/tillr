@@ -117,7 +117,80 @@ async fn run_stream_once(
     StreamEnd::Retry("Stream closed".to_string())
 }
 
+/// The first catalog load and a preview can take about a minute.
+const BROWSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// A failed browse call; `status` is absent when the daemon did not answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrowseError {
+    pub status: Option<u16>,
+    pub message: String,
+}
+
+impl BrowseError {
+    async fn send<T: DeserializeOwned>(req: reqwest::RequestBuilder) -> Result<T, Self> {
+        let resp = req.timeout(BROWSE_TIMEOUT).send().await.map_err(|e| Self {
+            status: None,
+            message: e.to_string(),
+        })?;
+        let status = resp.status().as_u16();
+        DaemonClient::parse_response(resp).await.map_err(|e| Self {
+            status: Some(status),
+            message: e.to_string(),
+        })
+    }
+}
+
 impl DaemonClient {
+    pub async fn browse_extensions(
+        &self,
+        kind: BrowseKind,
+        query: &str,
+        offset: usize,
+    ) -> Result<BrowseResponse, BrowseError> {
+        let mut req = self
+            .http
+            .get(self.url(&format!("/api/browse/{}", kind.as_str())));
+        if !query.is_empty() {
+            req = req.query(&[("q", query)]);
+        }
+        if offset > 0 {
+            req = req.query(&[("offset", offset)]);
+        }
+        BrowseError::send(req).await
+    }
+
+    pub async fn preview_extension(
+        &self,
+        kind: BrowseKind,
+        id: &str,
+    ) -> Result<BrowsePreview, BrowseError> {
+        let req = self
+            .http
+            .post(self.url(&format!("/api/browse/{}/preview", kind.as_str())))
+            .json(&serde_json::json!({ "id": id }));
+        BrowseError::send(req).await
+    }
+
+    /// Call only after the user has seen the preview and explicitly agreed.
+    pub async fn install_extension(
+        &self,
+        kind: BrowseKind,
+        preview_id: &str,
+        values: Option<std::collections::BTreeMap<String, String>>,
+    ) -> Result<SharedExtensionsResponse, BrowseError> {
+        let body = BrowseInstallRequest {
+            preview_id: preview_id.to_string(),
+            confirm: true,
+            values: values.filter(|m| !m.is_empty()),
+        };
+        let req = self
+            .http
+            .post(self.url(&format!("/api/browse/{}/install", kind.as_str())))
+            .json(&body);
+        BrowseError::send(req).await
+    }
+
     pub fn new(config: &AppConfig) -> Result<Self> {
         let mut headers = HeaderMap::new();
         let bearer = format!("Bearer {}", config.auth_token);
