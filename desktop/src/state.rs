@@ -791,6 +791,13 @@ pub enum AppAction {
     },
     ExtMcpLoaded(Result<ManagedMcpConfig, String>),
     ExtMcpSaved(Result<ManagedMcpConfig, String>),
+    /// `Ok(None)`: the daemon has no shared extensions API.
+    ExtSharedLoaded {
+        seq: u64,
+        result: Result<Option<SharedExtensionsResponse>, String>,
+    },
+    ExtSharedToggled(Result<SharedExtensionsResponse, String>),
+    ExtSkillSaved(Result<SharedExtensionsResponse, String>),
     HistoryLoaded {
         req_id: u64,
         result: Result<Vec<ChatMessage>, String>,
@@ -1712,7 +1719,9 @@ impl TillrApp {
                 }
             }
             SettingsSection::Extensions => {
-                self.fetch_ext_catalog(self.ext_settings.agent);
+                self.ext_settings.all = true;
+                self.ext_settings.shared_error = None;
+                self.fetch_ext_shared();
                 self.fetch_ext_mcp();
             }
             SettingsSection::System => {
@@ -2884,9 +2893,101 @@ impl TillrApp {
     }
 
     pub fn select_ext_agent(&mut self, agent: AgentType) {
+        self.ext_settings.all = false;
         self.ext_settings.agent = agent;
         self.ext_settings.error = None;
+        self.ext_settings.shared_error = None;
         self.fetch_ext_catalog(agent);
+        self.fetch_ext_shared();
+    }
+
+    pub fn select_ext_all(&mut self) {
+        self.ext_settings.all = true;
+        self.ext_settings.error = None;
+        self.ext_settings.shared_error = None;
+        self.fetch_ext_shared();
+    }
+
+    pub fn fetch_ext_shared(&mut self) {
+        if self.ext_settings.shared_busy() {
+            return;
+        }
+        self.ext_settings.shared_seq += 1;
+        let seq = self.ext_settings.shared_seq;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let result = client
+                .get_shared_extensions()
+                .await
+                .map_err(|e| e.to_string());
+            Self::send_action(&tx, &repaint, AppAction::ExtSharedLoaded { seq, result });
+        });
+    }
+
+    /// Switches a shared item for every engine; the row changes when the daemon answers.
+    pub fn toggle_ext_shared(
+        &mut self,
+        kind: crate::extensions::RowKind,
+        id: String,
+        enabled: bool,
+    ) {
+        if self.ext_settings.shared_busy() || self.ext_settings.saving {
+            return;
+        }
+        self.ext_settings.toggling = Some(format!("{}:{id}", kind.api_kind()));
+        self.ext_settings.shared_seq += 1;
+        self.ext_settings.shared_error = None;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        let payload = ToggleSharedExtensionRequest {
+            kind: kind.api_kind().to_string(),
+            id,
+            enabled,
+        };
+        self.rt.spawn(async move {
+            let result = client
+                .toggle_shared_extension(&payload)
+                .await
+                .map_err(|e| e.to_string());
+            Self::send_action(&tx, &repaint, AppAction::ExtSharedToggled(result));
+        });
+    }
+
+    pub fn submit_ext_skill(&mut self) {
+        if self.ext_settings.shared_busy() {
+            return;
+        }
+        let Some(draft) = self.ext_settings.skill.as_mut() else {
+            return;
+        };
+        draft.error = None;
+        let payload = CreateSharedSkillRequest {
+            name: draft.name.trim().to_string(),
+            description: draft.description.trim().to_string(),
+            instructions: draft.instructions.clone(),
+        };
+        self.ext_settings.skill_saving = true;
+        self.ext_settings.shared_seq += 1;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let result = client
+                .create_shared_skill(&payload)
+                .await
+                .map_err(|e| e.to_string());
+            Self::send_action(&tx, &repaint, AppAction::ExtSkillSaved(result));
+        });
+    }
+
+    /// Reloads the engine tab's catalog after a shared change.
+    fn refresh_ext_engine_tab(&mut self) {
+        if !self.ext_settings.all {
+            self.fetch_ext_catalog(self.ext_settings.agent);
+        }
     }
 
     pub fn toggle_ext_row(&mut self, kind: crate::extensions::RowKind, id: String, enabled: bool) {
@@ -4439,8 +4540,8 @@ impl TillrApp {
                         if was_draft {
                             self.ext_settings.draft = None;
                         }
-                        let agent = self.ext_settings.agent;
-                        self.fetch_ext_catalog(agent);
+                        self.refresh_ext_engine_tab();
+                        self.fetch_ext_shared();
                     }
                     Err(e) => {
                         if let (true, Some(d)) = (was_draft, self.ext_settings.draft.as_mut()) {
@@ -4449,6 +4550,47 @@ impl TillrApp {
                             self.ext_settings.mcp_error = Some(e);
                         }
                     }
+                }
+            }
+            AppAction::ExtSharedLoaded { seq, result } => {
+                if seq != self.ext_settings.shared_seq {
+                    return;
+                }
+                match result {
+                    Ok(Some(resp)) => self.ext_settings.apply_shared(resp),
+                    Ok(None) => {
+                        self.ext_settings.shared = None;
+                        self.ext_settings.shared_unsupported = true;
+                    }
+                    Err(e) => self.ext_settings.shared_error = Some(e),
+                }
+            }
+            AppAction::ExtSharedToggled(result) => {
+                self.ext_settings.toggling = None;
+                match result {
+                    Ok(resp) => {
+                        self.ext_settings.apply_shared(resp);
+                        self.refresh_ext_engine_tab();
+                    }
+                    Err(e) => {
+                        // Re-read the real state, then show why the toggle failed.
+                        self.fetch_ext_shared();
+                        self.ext_settings.shared_error = Some(e);
+                    }
+                }
+            }
+            AppAction::ExtSkillSaved(result) => {
+                self.ext_settings.skill_saving = false;
+                match result {
+                    Ok(resp) => {
+                        self.ext_settings.skill = None;
+                        self.ext_settings.apply_shared(resp);
+                        self.refresh_ext_engine_tab();
+                    }
+                    Err(e) => match self.ext_settings.skill.as_mut() {
+                        Some(d) => d.error = Some(e),
+                        None => self.ext_settings.shared_error = Some(e),
+                    },
                 }
             }
             AppAction::ExtensionToggled { agent, result } => {
@@ -9362,6 +9504,7 @@ mod tests {
         app.handle_action(AppAction::ExtensionsLoaded {
             agent: AgentType::Agy,
             result: Ok(ExtensionsResponse {
+                replaces_native_mcps: false,
                 skills: vec![],
                 agent: AgentType::Agy,
                 mcps: vec![],
@@ -9375,6 +9518,7 @@ mod tests {
         app.handle_action(AppAction::ExtensionToggled {
             agent: AgentType::Claude,
             result: Ok(ExtensionsResponse {
+                replaces_native_mcps: false,
                 skills: vec![],
                 agent: AgentType::Claude,
                 mcps: vec![],
@@ -9387,6 +9531,7 @@ mod tests {
         app.handle_action(AppAction::ExtensionToggled {
             agent: AgentType::Opencode,
             result: Ok(ExtensionsResponse {
+                replaces_native_mcps: false,
                 skills: vec![],
                 agent: AgentType::Opencode,
                 mcps: vec![crate::protocol::ExtensionItem {
@@ -9439,6 +9584,7 @@ mod tests {
         app.handle_action(AppAction::ExtensionsLoaded {
             agent: AgentType::Opencode,
             result: Ok(ExtensionsResponse {
+                replaces_native_mcps: false,
                 skills: vec![],
                 agent: AgentType::Opencode,
                 mcps: vec![],
@@ -9462,6 +9608,7 @@ mod tests {
         app.handle_action(AppAction::ExtensionsLoaded {
             agent: AgentType::Agy,
             result: Ok(ExtensionsResponse {
+                replaces_native_mcps: false,
                 skills: vec![],
                 agent: AgentType::Agy,
                 mcps: vec![],
@@ -9819,6 +9966,7 @@ mod tests {
         let client = DaemonClient::new(&cfg).unwrap();
         let rt = tokio::runtime::Handle::current();
         let mut app = TillrApp::new(rt, client, "/tmp".into(), None, None);
+        app.ext_settings.all = false;
         app.ext_settings.agent = AgentType::Claude;
         app.ext_settings.loading = true;
         app.handle_action(AppAction::ExtCatalogLoaded {
@@ -9868,6 +10016,61 @@ mod tests {
         assert!(app.ext_settings.draft.is_none());
         assert!(!app.ext_settings.saving);
         assert!(app.ext_settings.mcp.is_some());
+    }
+
+    #[tokio::test]
+    async fn ext_shared_answers_update_state() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let mut app = TillrApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/tmp".into(),
+            None,
+            None,
+        );
+        assert!(app.ext_settings.all);
+        app.ext_settings.shared_seq = 2;
+        // Stale answers are ignored.
+        app.handle_action(AppAction::ExtSharedLoaded {
+            seq: 1,
+            result: Ok(Some(Default::default())),
+        });
+        assert!(app.ext_settings.shared.is_none());
+        app.handle_action(AppAction::ExtSharedLoaded {
+            seq: 2,
+            result: Ok(None),
+        });
+        assert!(app.ext_settings.shared_unsupported);
+
+        app.ext_settings.toggling = Some("mcp:a".into());
+        app.handle_action(AppAction::ExtSharedToggled(Err("nope".into())));
+        assert!(app.ext_settings.toggling.is_none());
+        assert_eq!(app.ext_settings.shared_error.as_deref(), Some("nope"));
+        // The reload that reverts the row keeps the error visible.
+        app.handle_action(AppAction::ExtSharedLoaded {
+            seq: app.ext_settings.shared_seq,
+            result: Ok(Some(Default::default())),
+        });
+        assert_eq!(app.ext_settings.shared_error.as_deref(), Some("nope"));
+
+        app.ext_settings.skill = Some(crate::extensions::SkillDraft {
+            name: "x".into(),
+            ..Default::default()
+        });
+        app.ext_settings.skill_saving = true;
+        app.handle_action(AppAction::ExtSkillSaved(Err("bad name".into())));
+        let draft = app.ext_settings.skill.as_ref().unwrap();
+        assert_eq!(
+            (draft.name.as_str(), draft.error.as_deref()),
+            ("x", Some("bad name"))
+        );
+        app.handle_action(AppAction::ExtSkillSaved(Ok(Default::default())));
+        assert!(app.ext_settings.skill.is_none() && app.ext_settings.shared.is_some());
     }
 
     #[test]

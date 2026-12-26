@@ -12496,10 +12496,9 @@ fn ext_small_button(ui: &mut Ui, label: &str, primary: bool) -> egui::Response {
     resp
 }
 
-/// Full-width, left-aligned row button that opens the "Add MCP server" form.
-fn ext_add_button(ui: &mut Ui) -> egui::Response {
-    let label = "+ Add MCP server";
-    let size = vec2(ui.available_width(), 32.0);
+/// Left-aligned button that opens one of the "add" forms.
+fn ext_add_button(ui: &mut Ui, label: &str, width: f32) -> egui::Response {
+    let size = vec2(width, 32.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     resp.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
@@ -12632,8 +12631,13 @@ fn ext_transport_control(ui: &mut Ui, http: &mut bool) {
 }
 
 enum ExtAction {
+    SelectAll,
     Select(AgentType),
     Toggle(crate::extensions::RowKind, String, bool),
+    ToggleShared(crate::extensions::RowKind, String, bool),
+    AddSkill,
+    SubmitSkill,
+    CancelSkill,
     Edit(String, String),
     Delete(String, String),
     Add,
@@ -12757,84 +12761,100 @@ fn draw_ext_draft_form(ui: &mut Ui, app: &mut TillrApp, action: &mut Option<ExtA
         });
 }
 
-fn draw_settings_extensions_section(app: &mut TillrApp, ui: &mut Ui) {
-    use crate::extensions::ExtRow;
-    let mut action: Option<ExtAction> = None;
-    let agent = app.ext_settings.agent;
-
-    // Engine filter.
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-        for a in AGENT_ORDER {
-            if matches!(a, AgentType::Copilot | AgentType::Kimi) && app.ext_settings.mcp.is_none() {
-                continue;
-            }
-            let selected = a == agent;
-            let resp = ui.add(
-                egui::Button::new(RichText::new(a.label()).size(11.0).color(if selected {
-                    theme::TEXT_PRIMARY
-                } else {
-                    theme::TEXT_MUTED
-                }))
-                .fill(if selected {
-                    theme::BG_ELEVATED
-                } else {
-                    Color32::TRANSPARENT
-                })
-                .stroke(Stroke::new(
-                    1.0_f32,
-                    if selected {
-                        theme::BORDER_STRONG
-                    } else {
-                        theme::BORDER
-                    },
-                ))
-                .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+fn draw_ext_skill_form(ui: &mut Ui, app: &mut TillrApp, action: &mut Option<ExtAction>) {
+    let saving = app.ext_settings.skill_saving;
+    let can_save = !app.ext_settings.shared_busy();
+    let Some(d) = app.ext_settings.skill.as_mut() else {
+        return;
+    };
+    egui::Frame::new()
+        .fill(theme::BG_SURFACE)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            apply_flat_settings_radii(ui);
+            let v = ui.visuals_mut();
+            v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, theme::BORDER);
+            v.widgets.inactive.weak_bg_fill = theme::BG_BASE;
+            v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, theme::BORDER_STRONG);
+            v.selection.stroke = Stroke::new(1.0_f32, theme::TEXT_MUTED);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new("Add skill")
+                    .size(12.5)
+                    .strong()
+                    .color(theme::TEXT_PRIMARY),
             );
-            if resp.clicked() && !selected {
-                action = Some(ExtAction::Select(a));
+            ui.add_space(10.0);
+            ext_text_field(ui, "Name", &mut d.name, 1, "my-skill");
+            ext_text_field(
+                ui,
+                "Description",
+                &mut d.description,
+                1,
+                "When to use this skill",
+            );
+            ext_text_field(ui, "Instructions", &mut d.instructions, 6, "Markdown");
+            if let Some(ref e) = d.error {
+                ui.label(RichText::new(e).size(10.5).color(theme::RED));
             }
-        }
-    });
-    ui.add_space(8.0);
+            ui.add_space(12.0);
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), 28.0),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if ui
+                        .add_enabled_ui(can_save, |ui| {
+                            ext_small_button(ui, if saving { "Saving..." } else { "Save" }, true)
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        *action = Some(ExtAction::SubmitSkill);
+                    }
+                    if ext_small_button(ui, "Cancel", false).clicked() {
+                        *action = Some(ExtAction::CancelSkill);
+                    }
+                },
+            );
+        });
+}
 
-    if let Some(ref e) = app.ext_settings.error {
-        ui.label(RichText::new(e).size(10.5).color(theme::RED));
-        ui.add_space(4.0);
-    }
-    if let Some(ref e) = app.ext_settings.mcp_error {
-        ui.label(RichText::new(e).size(10.5).color(theme::RED));
-        ui.add_space(4.0);
-    }
-
-    if app.ext_settings.draft.is_some() {
-        draw_ext_draft_form(ui, app, &mut action);
-        ui.add_space(8.0);
-    } else if ui
-        .add_enabled_ui(app.ext_settings.can_edit_mcp(), ext_add_button)
-        .inner
-        .clicked()
-    {
-        action = Some(ExtAction::Add);
-    }
-    ui.add_space(8.0);
-
-    let rows: Vec<ExtRow> = crate::extensions::build_rows(
-        app.ext_settings.catalog.get(&agent),
-        app.ext_settings.mcp.as_ref(),
-        agent,
-    );
-    if rows.is_empty() {
-        let msg = if app.ext_settings.loading {
-            "Loading..."
+fn ext_tab(ui: &mut Ui, label: &str, selected: bool) -> bool {
+    let resp = ui.add(
+        egui::Button::new(RichText::new(label).size(11.0).color(if selected {
+            theme::TEXT_PRIMARY
         } else {
-            "No extensions found"
-        };
-        ui.label(RichText::new(msg).size(11.0).color(theme::TEXT_DIM));
-        return finish_ext_action(app, action);
-    }
-    let can_edit = app.ext_settings.can_edit_mcp();
-    let any_toggling = app.ext_settings.toggling.is_some();
+            theme::TEXT_MUTED
+        }))
+        .fill(if selected {
+            theme::BG_ELEVATED
+        } else {
+            Color32::TRANSPARENT
+        })
+        .stroke(Stroke::new(
+            1.0_f32,
+            if selected {
+                theme::BORDER_STRONG
+            } else {
+                theme::BORDER
+            },
+        ))
+        .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+    );
+    resp.clicked() && !selected
+}
+
+fn ext_note(ui: &mut Ui, text: &str, color: Color32) {
+    ui.add(egui::Label::new(RichText::new(text).size(10.5).color(color)).wrap());
+    ui.add_space(4.0);
+}
+
+/// Card with separated rows, shared by the sections.
+fn ext_card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .fill(theme::BG_SURFACE)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
@@ -12845,37 +12865,269 @@ fn draw_settings_extensions_section(app: &mut TillrApp, ui: &mut Ui) {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.visuals_mut().widgets.noninteractive.bg_stroke =
                 Stroke::new(1.0_f32, theme::BORDER.gamma_multiply(0.7));
-            for (idx, row) in rows.iter().enumerate() {
-                if idx > 0 {
-                    ui.add(egui::Separator::default().spacing(1.0));
-                }
-                ui.add_space(6.0);
-                ui.push_id(("ext_row", idx), |ui| {
-                    draw_ext_row(ui, row, can_edit, any_toggling, &mut action);
-                });
-                ui.add_space(6.0);
+            add(ui);
+        });
+}
+
+fn ext_separator(ui: &mut Ui) {
+    ui.add(egui::Separator::default().spacing(1.0));
+}
+
+struct ExtRowState {
+    can_edit: bool,
+    can_toggle: bool,
+    can_toggle_shared: bool,
+}
+
+fn draw_ext_section(
+    ui: &mut Ui,
+    title: &str,
+    hint: Option<&str>,
+    rows: &[crate::extensions::ExtRow],
+    browser: Option<bool>,
+    state: &ExtRowState,
+    action: &mut Option<ExtAction>,
+) {
+    if rows.is_empty() && browser.is_none() {
+        return;
+    }
+    ui.label(
+        RichText::new(title.to_uppercase())
+            .size(10.5)
+            .strong()
+            .color(theme::TEXT_MUTED),
+    );
+    ui.add_space(3.0);
+    if let Some(hint) = hint {
+        ext_note(ui, hint, theme::TEXT_DIM);
+    }
+    ext_card(ui, |ui| {
+        for (idx, row) in rows.iter().enumerate() {
+            if idx > 0 {
+                ext_separator(ui);
+            }
+            ui.add_space(6.0);
+            ui.push_id((title, idx), |ui| {
+                draw_ext_row(ui, row, state, action);
+            });
+            ui.add_space(6.0);
+        }
+        if let Some(connected) = browser {
+            if !rows.is_empty() {
+                ext_separator(ui);
+            }
+            ui.add_space(6.0);
+            draw_ext_browser_row(ui, connected);
+            ui.add_space(6.0);
+        }
+    });
+    ui.add_space(10.0);
+}
+
+fn ext_badge(ui: &mut Ui, text: &str) {
+    egui::Frame::new()
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::symmetric(4, 0))
+        .show(ui, |ui| {
+            ui.add(
+                egui::Label::new(RichText::new(text).size(9.5).color(theme::TEXT_MUTED))
+                    .selectable(false),
+            );
+        });
+}
+
+fn draw_ext_browser_row(ui: &mut Ui, connected: bool) {
+    ui.set_width(ui.available_width());
+    ui.spacing_mut().item_spacing.y = 1.0;
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Browser")
+                .size(12.5)
+                .color(theme::TEXT_PRIMARY),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let (text, color) = if connected {
+                ("connected", theme::TEXT_BODY)
+            } else {
+                ("not connected", theme::TEXT_DIM)
+            };
+            ui.label(RichText::new(text).size(10.5).color(color));
+        });
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ext_badge(ui, "tillr");
+        ui.label(
+            RichText::new("Tools are available only in Chrome side panel chats")
+                .size(10.5)
+                .color(theme::TEXT_MUTED),
+        );
+    });
+}
+
+fn draw_settings_extensions_section(app: &mut TillrApp, ui: &mut Ui) {
+    let mut action: Option<ExtAction> = None;
+    let agent = app.ext_settings.agent;
+    let all = app.ext_settings.all;
+
+    // "All", then one tab per engine.
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+        if ext_tab(ui, "All", all) {
+            action = Some(ExtAction::SelectAll);
+        }
+        for a in AGENT_ORDER {
+            if matches!(a, AgentType::Copilot | AgentType::Kimi) && app.ext_settings.mcp.is_none() {
+                continue;
+            }
+            if ext_tab(ui, a.label(), !all && a == agent) {
+                action = Some(ExtAction::Select(a));
+            }
+        }
+    });
+    ui.add_space(8.0);
+
+    let ext = &app.ext_settings;
+    if all && ext.shared_unsupported {
+        ext_note(
+            ui,
+            "Update the tillr daemon to see shared extensions.",
+            theme::TEXT_MUTED,
+        );
+        return finish_ext_action(app, action);
+    }
+    let errors = [
+        ext.error.as_ref().filter(|_| !all),
+        ext.mcp_error.as_ref(),
+        ext.shared_error.as_ref(),
+    ];
+    for e in errors.into_iter().flatten() {
+        ext_note(ui, e, theme::RED);
+    }
+
+    if app.ext_settings.draft.is_some() {
+        draw_ext_draft_form(ui, app, &mut action);
+        ui.add_space(8.0);
+    } else if app.ext_settings.skill.is_some() {
+        draw_ext_skill_form(ui, app, &mut action);
+        ui.add_space(8.0);
+    } else {
+        let can_add_mcp = app.ext_settings.can_edit_mcp();
+        let can_add_skill = app.ext_settings.shared.is_some() && !app.ext_settings.skill_saving;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let width = ((ui.available_width() - 6.0) * 0.5).max(0.0);
+            if ui
+                .add_enabled_ui(can_add_mcp, |ui| ext_add_button(ui, "+ MCP", width))
+                .inner
+                .clicked()
+            {
+                action = Some(ExtAction::Add);
+            }
+            if ui
+                .add_enabled_ui(can_add_skill, |ui| ext_add_button(ui, "+ Skill", width))
+                .inner
+                .clicked()
+            {
+                action = Some(ExtAction::AddSkill);
             }
         });
+    }
+    ui.add_space(8.0);
+
+    let ext = &app.ext_settings;
+    let free = ext.toggling.is_none();
+    let state = ExtRowState {
+        can_edit: ext.can_edit_mcp(),
+        can_toggle: free,
+        can_toggle_shared: !ext.shared_busy() && !ext.saving,
+    };
+    if all {
+        match ext.shared.as_ref() {
+            Some(shared) => {
+                let rows = crate::extensions::build_all_rows(shared, ext.mcp.as_ref());
+                let browser = Some(shared.browser.connected);
+                draw_ext_section(ui, "Shared", None, &rows, browser, &state, &mut action);
+            }
+            None if ext.shared_error.is_none() => ext_note(ui, "Loading...", theme::TEXT_DIM),
+            None => {}
+        }
+        return finish_ext_action(app, action);
+    }
+
+    let catalog = ext.catalog.get(&agent);
+    if agent == AgentType::Claude && catalog.is_some_and(|c| c.replaces_native_mcps) {
+        ext_note(
+            ui,
+            "tillr's MCP servers replace Claude's own ones, including the claude.ai connectors.",
+            theme::TEXT_MUTED,
+        );
+    }
+    let sections =
+        crate::extensions::build_engine_rows(catalog, ext.mcp.as_ref(), ext.shared.as_ref(), agent);
+    if sections.shared.is_empty() && sections.only.is_empty() {
+        let msg = if ext.loading {
+            "Loading..."
+        } else {
+            "No extensions found"
+        };
+        ext_note(ui, msg, theme::TEXT_DIM);
+        return finish_ext_action(app, action);
+    }
+    let hint = ext
+        .shared
+        .is_some()
+        .then_some("Switching these applies to every engine.");
+    draw_ext_section(
+        ui,
+        "Shared",
+        hint,
+        &sections.shared,
+        None,
+        &state,
+        &mut action,
+    );
+    let title = format!("{} only", crate::extensions::engine_title(agent));
+    draw_ext_section(ui, &title, None, &sections.only, None, &state, &mut action);
     finish_ext_action(app, action);
 }
 
 fn draw_ext_row(
     ui: &mut Ui,
     row: &crate::extensions::ExtRow,
-    can_edit: bool,
-    any_toggling: bool,
+    state: &ExtRowState,
     action: &mut Option<ExtAction>,
 ) {
+    use crate::extensions::Switch;
     const HEIGHT: f32 = 31.0;
-    if row.inactive {
-        ui.multiply_opacity(0.45);
-    }
+    let can_edit = state.can_edit;
     // Controls first (right-aligned) so the name can take and truncate the rest.
     ui.allocate_ui_with_layout(
         vec2(ui.available_width(), HEIGHT),
         Layout::right_to_left(Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
+            if row.switch != Switch::Hidden {
+                let (active, tooltip) = match row.switch {
+                    Switch::Shared => (state.can_toggle_shared, "Toggle for every engine"),
+                    Switch::Engine => (state.can_toggle, "Toggle default for new chats"),
+                    _ => (false, "Toggle default for new chats"),
+                };
+                let clicked = ui
+                    .add_enabled_ui(active, |ui| {
+                        draw_toggle_switch(ui, row.enabled, tooltip).clicked()
+                    })
+                    .inner;
+                if clicked {
+                    let (kind, id, en) = (row.kind, row.id.clone(), !row.enabled);
+                    *action = Some(if row.switch == Switch::Shared {
+                        ExtAction::ToggleShared(kind, id, en)
+                    } else {
+                        ExtAction::Toggle(kind, id, en)
+                    });
+                }
+            }
             if row.managed {
                 ui.add_enabled_ui(can_edit, |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
@@ -12902,17 +13154,6 @@ fn draw_ext_row(
                         *action = Some(ExtAction::Edit(row.scope.clone(), row.id.clone()));
                     }
                 });
-            } else if !row.inactive {
-                let active = row.toggleable && !any_toggling;
-                let clicked = ui
-                    .add_enabled_ui(active, |ui| {
-                        draw_toggle_switch(ui, row.enabled, "Toggle default for new chats")
-                            .clicked()
-                    })
-                    .inner;
-                if clicked {
-                    *action = Some(ExtAction::Toggle(row.kind, row.id.clone(), !row.enabled));
-                }
             }
             ui.allocate_ui_with_layout(
                 vec2(ui.available_width(), HEIGHT),
@@ -12920,6 +13161,9 @@ fn draw_ext_row(
                 |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 1.0;
+                    if row.inactive {
+                        ui.multiply_opacity(0.45);
+                    }
                     ui.add(
                         egui::Label::new(
                             RichText::new(&row.name)
@@ -12928,19 +13172,26 @@ fn draw_ext_row(
                         )
                         .truncate(),
                     );
-                    let mut meta = format!("{} · {}", row.kind.label(), row.scope);
-                    if let Some(ref sub) = row.subtitle {
-                        meta.push_str(" · ");
-                        meta.push_str(sub);
-                    }
-                    if row.inactive {
-                        meta.push_str(" · overridden by tillr MCP");
-                    }
-                    // Truncated labels show their full text on hover.
-                    ui.add(
-                        egui::Label::new(RichText::new(meta).size(10.5).color(theme::TEXT_MUTED))
-                            .truncate(),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ext_badge(ui, row.kind.label());
+                        let meta =
+                            |text: &str| RichText::new(text).size(10.5).color(theme::TEXT_MUTED);
+                        if let Some(ref label) = row.label {
+                            let resp = ui.label(meta(&label.text));
+                            if let Some(ref hover) = label.hover {
+                                resp.on_hover_text(hover);
+                            }
+                        }
+                        let rest: Vec<&str> = [&row.note, &row.subtitle]
+                            .into_iter()
+                            .filter_map(|s| s.as_deref())
+                            .collect();
+                        if !rest.is_empty() {
+                            // Truncated labels show their full text on hover.
+                            ui.add(egui::Label::new(meta(&rest.join(" · "))).truncate());
+                        }
+                    });
                 },
             );
         },
@@ -12951,7 +13202,12 @@ fn finish_ext_action(app: &mut TillrApp, action: Option<ExtAction>) {
     use crate::extensions::McpDraft;
     match action {
         None => {}
+        Some(ExtAction::SelectAll) => app.select_ext_all(),
         Some(ExtAction::Select(a)) => app.select_ext_agent(a),
+        Some(ExtAction::ToggleShared(kind, id, en)) => app.toggle_ext_shared(kind, id, en),
+        Some(ExtAction::AddSkill) => app.ext_settings.skill = Some(Default::default()),
+        Some(ExtAction::SubmitSkill) => app.submit_ext_skill(),
+        Some(ExtAction::CancelSkill) => app.ext_settings.skill = None,
         Some(ExtAction::Toggle(kind, id, en)) => app.toggle_ext_row(kind, id, en),
         Some(ExtAction::Add) => {
             app.ext_settings.draft = Some(McpDraft::new(crate::extensions::SCOPE_COMMON));
