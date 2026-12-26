@@ -18,7 +18,7 @@ use crate::state::{
 };
 use crate::theme;
 use egui::{
-    Align, Color32, CornerRadius, Key, Layout, Margin, RichText, ScrollArea, Sense, Stroke,
+    Align, Color32, CornerRadius, FontId, Key, Layout, Margin, RichText, ScrollArea, Sense, Stroke,
     TextEdit, Ui, Vec2, pos2, vec2,
 };
 
@@ -12417,35 +12417,175 @@ fn draw_collapsible_header(ui: &mut Ui, title: &str, open: bool) -> bool {
 }
 
 fn ext_small_button(ui: &mut Ui, label: &str, primary: bool) -> egui::Response {
-    let (fill, color) = if primary {
-        (theme::TERRACOTTA, theme::BG_BASE)
+    let font = FontId::proportional(11.5);
+    let color = if primary {
+        theme::BG_BASE
     } else {
-        (theme::BG_ELEVATED, theme::TEXT_BODY)
+        theme::TEXT_BODY
     };
-    let resp = ui.add(
-        egui::Button::new(RichText::new(label).size(11.0).color(color))
-            .fill(fill)
-            .stroke(Stroke::new(1.0_f32, theme::BORDER))
-            .corner_radius(CornerRadius::same(8)),
-    );
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, color);
+    let size = vec2((galley.size().x + 24.0).max(72.0), 28.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    if ui.is_rect_visible(rect) {
+        let hovered = resp.hovered();
+        let (fill, stroke) = match (primary, hovered) {
+            (true, false) => (theme::TERRACOTTA, theme::TERRACOTTA),
+            (true, true) => (theme::TERRACOTTA_SOFT, theme::TERRACOTTA_SOFT),
+            (false, false) => (Color32::TRANSPARENT, theme::BORDER),
+            (false, true) => (theme::BG_ELEVATED, theme::BORDER_STRONG),
+        };
+        ui.painter().rect(
+            rect,
+            SETTINGS_RADIUS,
+            fill,
+            Stroke::new(1.0_f32, stroke),
+            egui::StrokeKind::Inside,
+        );
+        let pos = rect.center() - galley.size() * 0.5;
+        ui.painter().galley(pos, galley, color);
+    }
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
 }
 
-fn ext_text_field(ui: &mut Ui, label: &str, text: &mut String, lines: usize, hint: &str) {
+/// Full-width, left-aligned row button that opens the "Add MCP server" form.
+fn ext_add_button(ui: &mut Ui) -> egui::Response {
+    let label = "+ Add MCP server";
+    let size = vec2(ui.available_width(), 32.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    if ui.is_rect_visible(rect) {
+        let (fill, stroke) = if resp.hovered() {
+            (theme::BG_ELEVATED, theme::BORDER_STRONG)
+        } else {
+            (theme::BG_SURFACE, theme::BORDER)
+        };
+        ui.painter().rect(
+            rect,
+            SETTINGS_RADIUS,
+            fill,
+            Stroke::new(1.0_f32, stroke),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().text(
+            rect.left_center() + vec2(12.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            label,
+            FontId::proportional(11.5),
+            theme::TEXT_BODY,
+        );
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+fn ext_field_label(ui: &mut Ui, label: &str) {
     ui.label(RichText::new(label).size(10.5).color(theme::TEXT_MUTED));
+    ui.add_space(3.0);
+}
+
+fn ext_text_field(ui: &mut Ui, label: &str, text: &mut String, lines: usize, hint: &str) {
+    ext_field_label(ui, label);
     let edit = if lines <= 1 {
         TextEdit::singleline(text)
     } else {
         TextEdit::multiline(text).desired_rows(lines)
     };
     ui.add(
-        edit.hint_text(RichText::new(hint).color(theme::TEXT_DIM))
-            .desired_width(ui.available_width())
-            .font(egui::TextStyle::Monospace),
+        edit.id_salt(("ext_field", label))
+            .hint_text(RichText::new(hint).size(12.0).color(theme::TEXT_DIM))
+            .margin(Margin::symmetric(8, 6))
+            .desired_width(f32::INFINITY)
+            .font(FontId::monospace(12.0)),
     );
+    ui.add_space(10.0);
+}
+
+fn ext_scope_select(ui: &mut Ui, scope: &mut String) {
+    let mut choices = vec![crate::extensions::SCOPE_COMMON.to_string()];
+    choices.extend(
+        crate::extensions::MCP_ENGINES
+            .iter()
+            .map(|a| a.as_str().to_string()),
+    );
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = vec2(8.0, 6.0);
+        ui.visuals_mut().menu_corner_radius = SETTINGS_RADIUS;
+        egui::ComboBox::from_id_salt("ext_scope_select")
+            .width(ui.available_width())
+            .height(280.0)
+            .selected_text(RichText::new(scope.as_str()).size(12.0).monospace())
+            .show_ui(ui, |ui| {
+                apply_flat_settings_radii(ui);
+                let selection = &mut ui.visuals_mut().selection;
+                selection.bg_fill = theme::BORDER_STRONG;
+                selection.stroke = Stroke::new(1.0_f32, theme::TEXT_PRIMARY);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.spacing_mut().button_padding = vec2(8.0, 5.0);
+                for c in choices {
+                    let text = RichText::new(c.as_str()).size(12.0).monospace();
+                    ui.selectable_value(scope, c.clone(), text);
+                }
+            });
+    });
+}
+
+/// Two equal-width segments in one bordered container.
+fn ext_transport_control(ui: &mut Ui, http: &mut bool) {
+    egui::Frame::new()
+        .fill(theme::BG_BASE)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .corner_radius(SETTINGS_RADIUS)
+        .inner_margin(Margin::same(2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let width = ((ui.available_width() - 2.0) * 0.5).max(0.0);
+                for (label, value) in [("stdio", false), ("http", true)] {
+                    let selected = *http == value;
+                    let (rect, resp) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click());
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::WidgetType::RadioButton,
+                            true,
+                            selected,
+                            label,
+                        )
+                    });
+                    if selected {
+                        ui.painter()
+                            .rect_filled(rect, SETTINGS_RADIUS, theme::BG_ELEVATED);
+                    }
+                    let color = if selected || resp.hovered() {
+                        theme::TEXT_PRIMARY
+                    } else {
+                        theme::TEXT_MUTED
+                    };
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        label,
+                        FontId::proportional(11.5),
+                        color,
+                    );
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if resp.clicked() {
+                        *http = value;
+                    }
+                }
+            });
+        });
 }
 
 enum ExtAction {
@@ -12470,6 +12610,14 @@ fn draw_ext_draft_form(ui: &mut Ui, app: &mut TillrApp, action: &mut Option<ExtA
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
+            apply_flat_settings_radii(ui);
+            let v = ui.visuals_mut();
+            v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, theme::BORDER);
+            v.widgets.inactive.weak_bg_fill = theme::BG_BASE;
+            v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, theme::BORDER_STRONG);
+            // Focused text fields take their border from the selection stroke.
+            v.selection.stroke = Stroke::new(1.0_f32, theme::TEXT_MUTED);
+            ui.spacing_mut().item_spacing.y = 0.0;
             ui.set_width(ui.available_width());
             ui.label(
                 RichText::new(if d.original.is_some() {
@@ -12481,74 +12629,88 @@ fn draw_ext_draft_form(ui: &mut Ui, app: &mut TillrApp, action: &mut Option<ExtA
                 .strong()
                 .color(theme::TEXT_PRIMARY),
             );
-            ui.add_space(6.0);
+            ui.add_space(10.0);
             if d.original.is_some() {
-                ui.label(RichText::new("Name").size(10.5).color(theme::TEXT_MUTED));
+                ext_field_label(ui, "Name");
                 ui.label(
                     RichText::new(&d.id)
                         .size(12.0)
                         .monospace()
                         .color(theme::TEXT_PRIMARY),
                 );
+                ui.add_space(10.0);
             } else {
                 ext_text_field(ui, "Name", &mut d.id, 1, "my-server");
             }
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Scope").size(10.5).color(theme::TEXT_MUTED));
-                let mut choices = vec![crate::extensions::SCOPE_COMMON.to_string()];
-                choices.extend(
-                    crate::extensions::MCP_ENGINES
-                        .iter()
-                        .map(|a| a.as_str().to_string()),
-                );
-                for c in choices {
-                    ui.selectable_value(&mut d.scope, c.clone(), c);
-                }
-            });
+            ext_field_label(ui, "Scope");
+            ext_scope_select(ui, &mut d.scope);
+            ui.add_space(10.0);
+            ext_field_label(ui, "Transport");
             let mut http = d.http;
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut http, false, "stdio");
-                ui.selectable_value(&mut http, true, "http");
-            });
+            ext_transport_control(ui, &mut http);
             d.set_http(http);
+            ui.add_space(10.0);
             if d.http {
                 ext_text_field(ui, "URL", &mut d.url, 1, "https://host/mcp");
-                ui.add_space(4.0);
                 ext_text_field(ui, "Headers (Name=value per line)", &mut d.pairs, 2, "");
             } else {
                 ext_text_field(ui, "Command", &mut d.command, 1, "npx");
-                ui.add_space(4.0);
                 ext_text_field(ui, "Args (one per line)", &mut d.args, 2, "-y");
-                ui.add_space(4.0);
                 ext_text_field(ui, "Env (KEY=VALUE per line)", &mut d.pairs, 2, "");
             }
-            ui.add_space(4.0);
-            ui.checkbox(
-                &mut d.auto_allow,
-                RichText::new("Allow all tools without prompting")
-                    .size(11.0)
-                    .color(theme::TEXT_BODY),
-            );
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let label = "Allow all tools without prompting";
+                    let on = d.auto_allow;
+                    let resp =
+                        draw_toggle_switch(ui, on, "Skip approval for every tool of this server");
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, label)
+                    });
+                    let label_resp = ui
+                        .with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(label).size(11.0).color(theme::TEXT_BODY),
+                                )
+                                .wrap()
+                                .selectable(false)
+                                .sense(Sense::click()),
+                            )
+                        })
+                        .inner;
+                    if label_resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if resp.clicked() || label_resp.clicked() {
+                        d.auto_allow = !on;
+                    }
+                });
+            });
             if let Some(ref e) = d.error {
-                ui.add_space(4.0);
+                ui.add_space(8.0);
                 ui.label(RichText::new(e).size(10.5).color(theme::RED));
             }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled_ui(can_save, |ui| {
-                        ext_small_button(ui, if saving { "Saving..." } else { "Save" }, true)
-                    })
-                    .inner
-                    .clicked()
-                {
-                    *action = Some(ExtAction::Submit);
-                }
-                if ext_small_button(ui, "Cancel", false).clicked() {
-                    *action = Some(ExtAction::Cancel);
-                }
-            });
+            ui.add_space(12.0);
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), 28.0),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if ui
+                        .add_enabled_ui(can_save, |ui| {
+                            ext_small_button(ui, if saving { "Saving..." } else { "Save" }, true)
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        *action = Some(ExtAction::Submit);
+                    }
+                    if ext_small_button(ui, "Cancel", false).clicked() {
+                        *action = Some(ExtAction::Cancel);
+                    }
+                },
+            );
         });
 }
 
@@ -12606,9 +12768,7 @@ fn draw_settings_extensions_section(app: &mut TillrApp, ui: &mut Ui) {
         draw_ext_draft_form(ui, app, &mut action);
         ui.add_space(8.0);
     } else if ui
-        .add_enabled_ui(app.ext_settings.can_edit_mcp(), |ui| {
-            ext_small_button(ui, "+ Add MCP server", false)
-        })
+        .add_enabled_ui(app.ext_settings.can_edit_mcp(), ext_add_button)
         .inner
         .clicked()
     {
@@ -12636,74 +12796,112 @@ fn draw_settings_extensions_section(app: &mut TillrApp, ui: &mut Ui) {
         .fill(theme::BG_SURFACE)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
         .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::symmetric(10, 6))
+        .inner_margin(Margin::symmetric(10, 2))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.visuals_mut().widgets.noninteractive.bg_stroke =
+                Stroke::new(1.0_f32, theme::BORDER.gamma_multiply(0.7));
             for (idx, row) in rows.iter().enumerate() {
                 if idx > 0 {
-                    ui.separator();
+                    ui.add(egui::Separator::default().spacing(1.0));
                 }
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    // Controls first (right-aligned) so the name can take and truncate the rest.
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if row.managed {
-                            ui.add_enabled_ui(can_edit, |ui| {
-                                if ext_small_button(ui, "Remove", false).clicked() {
-                                    action =
-                                        Some(ExtAction::Delete(row.scope.clone(), row.id.clone()));
-                                }
-                                if ext_small_button(ui, "Edit", false).clicked() {
-                                    action =
-                                        Some(ExtAction::Edit(row.scope.clone(), row.id.clone()));
-                                }
-                            });
-                        } else {
-                            let active = row.toggleable && !any_toggling;
-                            let on = row.enabled && !row.inactive;
-                            let clicked = ui
-                                .add_enabled_ui(active, |ui| {
-                                    draw_toggle_switch(ui, on, "Toggle default for new chats")
-                                        .clicked()
-                                })
-                                .inner;
-                            if clicked {
-                                action =
-                                    Some(ExtAction::Toggle(row.kind, row.id.clone(), !row.enabled));
-                            }
-                        }
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 1.0;
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&row.name)
-                                            .size(12.0)
-                                            .color(theme::TEXT_PRIMARY),
-                                    )
-                                    .truncate(),
-                                );
-                                let mut meta = format!("{} · {}", row.kind.label(), row.scope);
-                                if let Some(ref sub) = row.subtitle {
-                                    meta.push_str(" · ");
-                                    meta.push_str(sub);
-                                }
-                                if row.inactive {
-                                    meta.push_str(" · overridden by tillr MCP");
-                                }
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(meta).size(10.0).color(theme::TEXT_DIM),
-                                    )
-                                    .truncate(),
-                                );
-                            });
-                        });
-                    });
+                ui.add_space(6.0);
+                ui.push_id(("ext_row", idx), |ui| {
+                    draw_ext_row(ui, row, can_edit, any_toggling, &mut action);
                 });
+                ui.add_space(6.0);
             }
         });
     finish_ext_action(app, action);
+}
+
+fn draw_ext_row(
+    ui: &mut Ui,
+    row: &crate::extensions::ExtRow,
+    can_edit: bool,
+    any_toggling: bool,
+    action: &mut Option<ExtAction>,
+) {
+    const HEIGHT: f32 = 31.0;
+    if row.inactive {
+        ui.multiply_opacity(0.45);
+    }
+    // Controls first (right-aligned) so the name can take and truncate the rest.
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), HEIGHT),
+        Layout::right_to_left(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if row.managed {
+                ui.add_enabled_ui(can_edit, |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let remove = flat_rect_icon_button(ui, 24.0, "Remove", |p, r, c| {
+                        // The helper passes TEXT_PRIMARY only while hovered.
+                        let c = if c == theme::TEXT_PRIMARY {
+                            theme::RED
+                        } else {
+                            c
+                        };
+                        icons::paint_trash(p, r, c);
+                    });
+                    remove.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, can_edit, "Remove")
+                    });
+                    if remove.clicked() {
+                        *action = Some(ExtAction::Delete(row.scope.clone(), row.id.clone()));
+                    }
+                    let edit = flat_rect_icon_button(ui, 24.0, "Edit", icons::paint_pencil);
+                    edit.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, can_edit, "Edit")
+                    });
+                    if edit.clicked() {
+                        *action = Some(ExtAction::Edit(row.scope.clone(), row.id.clone()));
+                    }
+                });
+            } else if !row.inactive {
+                let active = row.toggleable && !any_toggling;
+                let clicked = ui
+                    .add_enabled_ui(active, |ui| {
+                        draw_toggle_switch(ui, row.enabled, "Toggle default for new chats")
+                            .clicked()
+                    })
+                    .inner;
+                if clicked {
+                    *action = Some(ExtAction::Toggle(row.kind, row.id.clone(), !row.enabled));
+                }
+            }
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), HEIGHT),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&row.name)
+                                .size(12.5)
+                                .color(theme::TEXT_PRIMARY),
+                        )
+                        .truncate(),
+                    );
+                    let mut meta = format!("{} · {}", row.kind.label(), row.scope);
+                    if let Some(ref sub) = row.subtitle {
+                        meta.push_str(" · ");
+                        meta.push_str(sub);
+                    }
+                    if row.inactive {
+                        meta.push_str(" · overridden by tillr MCP");
+                    }
+                    // Truncated labels show their full text on hover.
+                    ui.add(
+                        egui::Label::new(RichText::new(meta).size(10.5).color(theme::TEXT_MUTED))
+                            .truncate(),
+                    );
+                },
+            );
+        },
+    );
 }
 
 fn finish_ext_action(app: &mut TillrApp, action: Option<ExtAction>) {
