@@ -101,6 +101,7 @@ export async function serve(options: ServeOptions): Promise<void> {
     tillrMcp,
     permissions: config.permissions,
     managedMcp: () => config.mcpServers,
+    disabledSharedSkills: () => config.disabledSharedSkills,
   });
   delegationManager = new DelegationManager({
     adapters,

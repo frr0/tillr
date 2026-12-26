@@ -70,6 +70,13 @@ metadata:
 
 This is enforced for claude and native only; the other engines still load the skill by themselves, and the catalog says so. Turning skills off (or safe mode) has no effect on agy over ACP and on kimi, which offer no switch for it; the chat shows a notice.
 
+### Shared items: MCP servers and skills
+
+Common tillr MCP servers and the skills above can be switched off for every engine (`POST /api/extensions/shared/toggle`); the server definition and the skill files are kept. `POST /api/skills` creates a new skill and never overwrites one.
+
+- A disabled server is never injected or auto-allowed. When all servers of an engine are off, the engine's own ones do not come back (claude stays in strict mode). opencode gets a deny rule and codex `enabled=false` for its own server with the same id; agy, copilot and kimi have no such switch and the UI says so.
+- A disabled skill is turned off per session for claude (`skillOverrides`), native, opencode and codex. agy, copilot and kimi still load it by themselves.
+
 ## 2. Build & Install the Android APK
 
 If you don't have the Android SDK installed yet (no Android Studio needed):

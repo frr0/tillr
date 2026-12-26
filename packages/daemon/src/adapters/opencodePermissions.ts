@@ -339,6 +339,22 @@ async function listServerNames(
   }
 }
 
+/** Deny rules for globally disabled items; "foo_*" also matches "foo_bar", which is allowed back. */
+export function buildDisabledRules(
+  input: { disabledMcps?: string[]; disabledSkills?: string[] },
+  serverNames: string[],
+): OpencodeRule[] {
+  const rules: OpencodeRule[] = (input.disabledSkills ?? []).map((name) => ({ action: 'skill', resource: name, effect: 'deny' }));
+  const denied = new Set((input.disabledMcps ?? []).map(mcpNamespace));
+  for (const ns of denied) rules.push({ action: mcpAction(ns), resource: '*', effect: 'deny' });
+  for (const ns of new Set(serverNames.map(mcpNamespace))) {
+    if (!denied.has(ns) && [...denied].some((d) => ns.startsWith(`${d}_`))) {
+      rules.push({ action: mcpAction(ns), resource: '*', effect: 'allow' });
+    }
+  }
+  return rules;
+}
+
 export interface PrepareSessionInput {
   binary: string;
   cwd: string;
@@ -346,6 +362,10 @@ export interface PrepareSessionInput {
   sessionId?: string;
   disableSkills?: boolean;
   enabledMcps?: string[];
+  /** Server ids turned off globally, denied even when opencode's own config defines them. */
+  disabledMcps?: string[];
+  /** Skill names turned off globally. */
+  disabledSkills?: string[];
   permissionPolicy?: PermissionPolicy;
   permissionMode?: string;
   signal?: AbortSignal;
@@ -359,10 +379,14 @@ export interface PrepareSessionInput {
 export const wantsRestrictions = (i: {
   disableSkills?: boolean;
   enabledMcps?: string[];
+  disabledMcps?: string[];
+  disabledSkills?: string[];
   permissionPolicy?: PermissionPolicy;
   tillrEnabled?: boolean;
 }): boolean =>
   Boolean(i.disableSkills) ||
+  Boolean(i.disabledMcps?.length) ||
+  Boolean(i.disabledSkills?.length) ||
   i.enabledMcps !== undefined ||
   i.permissionPolicy !== undefined ||
   Boolean(i.tillrEnabled);
@@ -390,8 +414,14 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
   const browserRules: OpencodeRule[] = input.browserTools
     ? BROWSER_TOOL_NAMES.map((name) => ({ action: `${mcpNamespace('tillr')}_${name}`, resource: '*', effect: 'allow' }))
     : [];
-  const ownedMetadataRules = [...questionRules, ...browserRules, ...policyRules];
-  const metadata = { [TILLR_RULES_KEY]: ownedMetadataRules };
+  const hasDisabled = Boolean(input.disabledMcps?.length || input.disabledSkills?.length);
+  // Stored in the session metadata too, so that turning the item back on removes its rule.
+  const ownedRulesFor = (serverNames: string[]) => [
+    ...questionRules,
+    ...browserRules,
+    ...policyRules,
+    ...buildDisabledRules(input, serverNames),
+  ];
 
   if (!input.sessionId) {
     if (!restricted) {
@@ -399,7 +429,7 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
       return undefined;
     }
     const serverNames =
-      input.server !== undefined || input.enabledMcps !== undefined
+      input.server !== undefined || input.enabledMcps !== undefined || input.disabledMcps?.length
         ? await listServerNames(binary, cwd, signal, env, server, input.tillrEnabled)
         : [];
     const permissions = [
@@ -411,7 +441,9 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
       }),
       ...browserRules,
       ...policyRules,
+      ...buildDisabledRules(input, serverNames),
     ];
+    const metadata = { [TILLR_RULES_KEY]: ownedRulesFor(serverNames) };
     const res = await opencodeApi(
       binary,
       cwd,
@@ -420,7 +452,7 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
       {
         location: { directory: cwd },
         permissions,
-        ...(input.permissionPolicy || input.tillrEnabled ? { metadata } : {}),
+        ...(input.permissionPolicy || input.tillrEnabled || hasDisabled ? { metadata } : {}),
       },
       signal,
       env,
@@ -441,7 +473,8 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
   const ownedPolicyRules: OpencodeRule[] = Array.isArray(stored)
     ? [...(stored as OpencodeRule[]), ...browserRules, ...policyRules]
     : fallbackOwned;
-  const needNames = server !== undefined || input.enabledMcps !== undefined || hasMcpLikeRule(existing);
+  const needNames =
+    server !== undefined || input.enabledMcps !== undefined || Boolean(input.disabledMcps?.length) || hasMcpLikeRule(existing);
   const serverNames = needNames ? await listServerNames(binary, cwd, signal, env, server, input.tillrEnabled) : [];
   if (!restricted && existing.length === 0) return undefined;
   const next = [
@@ -454,7 +487,10 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
     }),
     ...browserRules,
     ...policyRules,
+    ...buildDisabledRules(input, serverNames),
   ];
+  const ownedMetadataRules = ownedRulesFor(serverNames);
+  const metadata = { [TILLR_RULES_KEY]: ownedMetadataRules };
   const metadataSame = Array.isArray(stored)
     ? sameRules(stored, ownedMetadataRules)
     : ownedMetadataRules.length === 0;

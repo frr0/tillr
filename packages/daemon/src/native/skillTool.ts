@@ -52,8 +52,9 @@ export function skillToolExecutor(
   host: PermissionHost,
   sessionId: string,
   homeDir: string = os.homedir(),
+  disabled: readonly string[] = [],
 ): ToolExecutor | undefined {
-  const skills = discoverSharedSkills(homeDir).filter((s) => s.engines.includes('native'));
+  const skills = discoverSharedSkills(homeDir).filter((s) => s.engines.includes('native') && !disabled.includes(s.name));
   if (skills.length === 0) return undefined;
   const spec = {
     name: 'skill',

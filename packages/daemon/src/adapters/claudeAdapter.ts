@@ -4,7 +4,7 @@ import {
   CLAUDE_AI_CONNECTORS_ID,
   writeSessionMcpOverride,
 } from '../extensions.js';
-import { linkClaudeSkills } from '../sharedSkills.js';
+import { claudeSkillKeysOff, linkClaudeSkills } from '../sharedSkills.js';
 import { tillrMcpConfigPath, writeTillrMcpConfig } from '../tillrMcp/config.js';
 import { spawnStreamJsonProcess } from './streamJsonProcess.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';
@@ -34,6 +34,9 @@ export class ClaudeAdapter implements AgentAdapter {
     if (opts.managedMcp && !managed) {
       console.warn('[tillr] tillr-managed MCP servers skipped for claude: no helm MCP session or safe mode is on');
     }
+    const skillsOff = opts.disabledSkills?.length
+      ? claudeSkillKeysOff(this.homeDir, opts.disabledSkills, opts.cwd)
+      : [];
     const args = [
       '--print',
       '--input-format',
@@ -69,8 +72,9 @@ export class ClaudeAdapter implements AgentAdapter {
       if (opts.disableSkills) {
         args.push('--disable-slash-commands');
       }
-      args.push('--settings', buildClaudeSessionSettings(opts.enabledMcps, undefined, opts.tillrMcp?.hookUrl));
-      if (managed) {
+      args.push('--settings', buildClaudeSessionSettings(opts.enabledMcps, this.homeDir, opts.tillrMcp?.hookUrl, skillsOff));
+      // An empty managed set stays strict even without a tillr MCP session.
+      if (managed || (opts.managedMcp && Object.keys(opts.managedMcp).length === 0)) {
         // Replace mode: the user's MCP config is ignored; managed servers live in the helm config file.
         args.push('--strict-mcp-config');
       } else if (opts.enabledMcps && !opts.enabledMcps.includes(CLAUDE_AI_CONNECTORS_ID)) {
@@ -95,7 +99,7 @@ export class ClaudeAdapter implements AgentAdapter {
 
   spawn(opts: SpawnOptions): AgentProcess {
     // claude reads only ~/.claude/skills; link the shared skills there before it scans.
-    if (!opts.disableSkills && !opts.safeMode) linkClaudeSkills(this.homeDir);
+    if (!opts.disableSkills && !opts.safeMode) linkClaudeSkills(this.homeDir, process.platform, opts.disabledSkills);
     if (opts.tillrMcp) {
       writeTillrMcpConfig(opts.tillrMcp.sessionId, opts.tillrMcp.url, opts.tillrMcp.token, !opts.safeMode ? opts.managedMcp : undefined, opts.tillrMcp.browserTools);
     }

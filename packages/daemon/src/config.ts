@@ -29,6 +29,8 @@ export interface DaemonConfig {
   native?: NativeConfig;
   /** tillr-managed MCP servers; when non-empty for an engine they replace the user's MCP config. */
   mcpServers?: ManagedMcpConfig;
+  /** Shared skills (by name) turned off for every engine. */
+  disabledSharedSkills?: string[];
   /** Session handoff (continue in a fresh session with a note). Defaults to `{ mode: 'ask', thresholdPct: 60, thresholdTokens: 150000 }`. */
   handoff?: Partial<HandoffConfig>;
   /**
@@ -287,6 +289,9 @@ export async function loadOrCreateConfigWithStatus(
     ) {
       const providerKeys = readProviderKeys(parsed.providerKeys);
       const native = readNativeConfig(parsed.native);
+      const disabledSharedSkills = Array.isArray(parsed.disabledSharedSkills)
+        ? [...new Set(parsed.disabledSharedSkills.filter((s): s is string => typeof s === 'string' && s.length > 0))]
+        : [];
       const mcpServers = validateManagedMcp(parsed.mcpServers);
       if (parsed.mcpServers !== undefined && !mcpServers.ok) {
         console.warn(`[tillr] Ignoring invalid mcpServers config: ${mcpServers.error}`);
@@ -304,6 +309,7 @@ export async function loadOrCreateConfigWithStatus(
           ...(providerKeys ? { providerKeys } : {}),
           ...(native ? { native } : {}),
           ...(mcpServers.ok && mcpServers.value ? { mcpServers: mcpServers.value } : {}),
+          ...(disabledSharedSkills.length > 0 ? { disabledSharedSkills } : {}),
           ...(parsed.handoff !== undefined ? { handoff: normalizeHandoffConfig(parsed.handoff) } : {}),
           ...(typeof parsed.remoteAccess === 'boolean' ? { remoteAccess: parsed.remoteAccess } : {}),
           permissions: readPermissions(parsed.permissions),

@@ -6,6 +6,7 @@ import path from 'node:path';
 import type { ImageAttachment, StreamEventPayload } from '@tillr/shared';
 import { tillrEnv } from '../legacy.js';
 import { toOpencodeMcpConfig } from '../managedMcp.js';
+import { deniableSkillNames } from '../sharedSkills.js';
 import { NdjsonLineSplitter } from './ndjsonLineSplitter.js';
 import { prepareOpencodeSession, wantsRestrictions } from './opencodePermissions.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';
@@ -464,6 +465,10 @@ export function spawnOpencodeProcess(
               sessionId,
               disableSkills,
               enabledMcps: opts.enabledMcps,
+              disabledMcps: opts.disabledMcps,
+              disabledSkills: opts.disabledSkills?.length
+                ? deniableSkillNames('opencode', opts.disabledSkills, baseEnv.HOME, opts.cwd)
+                : undefined,
               permissionPolicy: opts.permissionPolicy,
               permissionMode: opts.permissionMode,
               signal: abort.signal,
