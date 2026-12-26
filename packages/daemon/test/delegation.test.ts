@@ -39,7 +39,9 @@ class FakeProcess implements AgentProcess {
 }
 
 const waitFor = async <T>(read: () => T | undefined): Promise<T> => {
-  for (let i = 0; i < 100; i++) {
+  // Each delegation creates a git worktree first, which can take seconds on a busy Windows runner.
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
     const value = read();
     if (value !== undefined) return value;
     await new Promise((resolve) => setTimeout(resolve, 5));
