@@ -27,6 +27,7 @@ import type {
 } from '@tillr/shared';
 import type { AgentAdapter, AgentProcess } from '../adapters/types.js';
 import type { ChromeChatStore } from '../chromeChats.js';
+import { MODEL_RESET_AGENTS, type ModelResetStore } from '../modelReset.js';
 import type { BrowserBridge } from '../browserBridge.js';
 import type { BrowserGrantState, BrowserGrantStore } from '../browserGrants.js';
 import type { TillrChatRegistry } from '../tillrChats.js';
@@ -97,6 +98,10 @@ interface ManagedSession {
   resumeConversationId?: string;
   permissionMode?: ClaudePermissionMode;
   model?: string;
+  /** The model was cleared from an explicit value: the CLI must be told to use the default. */
+  modelReset?: boolean;
+  /** Conversation id last written to the model reset store. */
+  modelResetPersistedId?: string;
   chrome: boolean;
   /** Conversation id last written to the chrome store as on. */
   chromePersistedId?: string;
@@ -185,6 +190,8 @@ export interface SessionManagerOptions {
   maxRunningProcesses?: number;
   /** Optional: remembers which Claude conversations have Chrome on. Nothing is persisted without it. */
   chromeStore?: Pick<ChromeChatStore, 'has' | 'set'>;
+  /** Optional: remembers which conversations were reset to the default model. */
+  modelResetStore?: Pick<ModelResetStore, 'has' | 'set'>;
   /** Optional: remembers the Browser grant of each conversation. */
   browserStore?: Pick<BrowserGrantStore, 'get' | 'set'>;
   /** Optional: remembers turns in flight, so a daemon restart can report them as interrupted. */
@@ -308,6 +315,7 @@ export class SessionManager {
   private readonly eventHooks = new Set<SessionEventHook>();
   private readonly sessionRemovedHooks = new Set<(sessionId: string) => void>();
   private readonly chromeStore?: Pick<ChromeChatStore, 'has' | 'set'>;
+  private readonly modelResetStore?: Pick<ModelResetStore, 'has' | 'set'>;
   private readonly browserStore?: SessionManagerOptions['browserStore'];
   private browser?: BrowserBridge;
   private readonly turnStore?: Pick<TurnStore, 'list' | 'update'>;
@@ -344,6 +352,7 @@ export class SessionManager {
     this.idleTtlMs = options.idleTtlMs ?? 6 * 60 * 60 * 1000;
     this.maxRunningProcesses = options.maxRunningProcesses ?? 10;
     this.chromeStore = options.chromeStore;
+    this.modelResetStore = options.modelResetStore;
     this.browserStore = options.browserStore;
     this.turnStore = options.turnStore;
     this.harnessLog = options.harnessLog;
@@ -524,6 +533,15 @@ export class SessionManager {
       }
     }
 
+    let storedModelReset = false;
+    if (req.model === undefined && this.modelResetStore && MODEL_RESET_AGENTS.has(req.agent) && req.conversationId) {
+      try {
+        storedModelReset = await this.modelResetStore.has(req.agent, req.conversationId);
+      } catch (err) {
+        console.warn('[model-reset] could not read stored setting:', (err as Error).message);
+      }
+    }
+
     // Re-attach to an existing active session matching agent + conversationId
     if (req.conversationId) {
       for (const existing of this.sessions.values()) {
@@ -637,6 +655,7 @@ export class SessionManager {
       ...(resolvedHeadId ? { harnessConversationId: resolvedHeadId } : {}),
       permissionMode: req.permissionMode,
       model: req.model,
+      ...(storedModelReset ? { modelReset: true, modelResetPersistedId: req.conversationId } : {}),
       chrome: req.agent === 'claude' && (req.chrome ?? storedChrome),
       effort: req.effort,
       disableSkills: Boolean(req.disableSkills),
@@ -691,6 +710,7 @@ export class SessionManager {
     }
     if (req.chrome !== undefined) this.syncChrome(session, true);
     else if (session.chrome) session.chromePersistedId = session.conversationId;
+    if (req.model !== undefined) this.syncModelReset(session, true);
 
     return {
       sessionId,
@@ -977,6 +997,7 @@ export class SessionManager {
       permissionMode,
       permissionPolicy,
       model: session.model,
+      ...(session.modelReset && !session.model ? { modelReset: true } : {}),
       chrome: session.chrome,
       effort: session.effort,
       disableSkills: session.disableSkills,
@@ -1064,6 +1085,7 @@ export class SessionManager {
         session.conversationId = ev.conversationId;
         this.registerTillrChat(ev.conversationId);
         this.syncChrome(session);
+        this.syncModelReset(session);
         this.syncBrowser(session);
         this.recordTurn(session);
       }
@@ -1077,6 +1099,7 @@ export class SessionManager {
           session.conversationId = ev.conversationId;
           this.registerTillrChat(ev.conversationId);
           this.syncChrome(session);
+          this.syncModelReset(session);
           this.syncBrowser(session);
         }
         session.status = 'idle';
@@ -2054,6 +2077,7 @@ export class SessionManager {
       );
       if (resumePoint?.firstPrompt) {
         session.conversationId = undefined;
+        session.modelReset = false;
         conversationRewound = true;
       } else if (resumePoint?.messageId) {
         session.resumeAtMessageId = resumePoint.messageId;
@@ -2210,7 +2234,13 @@ export class SessionManager {
       mcpsChanged
     ) {
       const announce = model !== session.model || effort !== session.effort;
-      session.model = model;
+      if (model !== session.model) {
+        // Without a conversation there is no previous model to override.
+        session.modelReset =
+          model === undefined && session.conversationId !== undefined && MODEL_RESET_AGENTS.has(session.agent);
+        session.model = model;
+        this.syncModelReset(session, true);
+      }
       const chromeChanged = chrome !== session.chrome;
       session.chrome = chrome;
       session.effort = effort;
@@ -2259,6 +2289,19 @@ export class SessionManager {
     }
     store.set(id, session.chrome).catch((err) => {
       console.warn('[chrome] could not save setting:', (err as Error).message);
+    });
+  }
+
+  /** Persists the model reset flag by conversation id; writes only when something changed. */
+  private syncModelReset(session: ManagedSession, forceWrite = false): void {
+    const store = this.modelResetStore;
+    const id = session.conversationId;
+    if (!store || !MODEL_RESET_AGENTS.has(session.agent) || !id) return;
+    const on = Boolean(session.modelReset);
+    if (!forceWrite && (on ? session.modelResetPersistedId === id : session.modelResetPersistedId !== id)) return;
+    session.modelResetPersistedId = on ? id : undefined;
+    store.set(session.agent, id, on).catch((err) => {
+      console.warn('[model-reset] could not save setting:', (err as Error).message);
     });
   }
 

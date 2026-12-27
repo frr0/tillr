@@ -75,7 +75,7 @@ beforeAll(() => {
 });
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
 
-function start(opts: { model?: string; conversationId?: string } = {}, defaultModel?: () => Promise<string>) {
+function start(opts: { model?: string; conversationId?: string; modelReset?: boolean } = {}, defaultModel?: () => Promise<string>) {
   const proc = new OpencodeAdapter(defaultModel).spawn({ cwd: tmp, binary: fake, ...opts });
   const events: StreamEventPayload[] = [];
   const exits: unknown[] = [];
@@ -140,6 +140,13 @@ describe('OpencodeAdapter', () => {
     expect(argvOf(second)).toContain('ses_fake1');
     expect(second.filter((e) => e.type === 'turn_complete')).toHaveLength(1);
     expect(exits).toEqual([]);
+  });
+
+  it('applies the default model to a resumed session reset to it', async () => {
+    const { turn } = start({ conversationId: 'ses_old', modelReset: true }, async () => 'opencode/free');
+    const argv = argvOf(await turn('hi'));
+    expect(argv[argv.indexOf('-m') + 1]).toBe('opencode/free');
+    expect(argv[argv.indexOf('-s') + 1]).toBe('ses_old');
   });
 
   it('resumes without -m when no model was selected', async () => {
