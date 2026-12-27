@@ -27,6 +27,8 @@ export interface SpawnOptions {
    */
   permissionPolicy?: PermissionPolicy;
   model?: string;
+  /** The conversation was reset from an explicit model to the default one; only set without `model`. */
+  modelReset?: boolean;
   chrome?: boolean;
   effort?: EffortLevel;
   disableSkills?: boolean;
