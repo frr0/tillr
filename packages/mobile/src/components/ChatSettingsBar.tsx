@@ -61,6 +61,8 @@ interface ChatSettingsBarProps {
   openRequest?: { sheet: 'models' | 'options'; seq: number } | null;
   /** When set, the agent icon becomes a button that starts a subscription handoff. */
   onChangeSubscription?: () => void;
+  /** Called whenever the session's live model changes after saving settings. */
+  onModelChange?: (model: string | undefined) => void;
 }
 
 export function ChatSettingsBar({
@@ -83,6 +85,7 @@ export function ChatSettingsBar({
   onError,
   openRequest = null,
   onChangeSubscription,
+  onModelChange,
 }: ChatSettingsBarProps) {
   const [model, setModel] = useState(initialModel);
   const [chrome, setChrome] = useState(initialChrome);
@@ -214,6 +217,7 @@ export function ChatSettingsBar({
       const saved = await client.updateSession(sessionId, changes);
       // The response holds every setting; a missing model or effort means "default".
       setModel(saved.model);
+      onModelChange?.(saved.model);
       setEffort(saved.effort);
       if (typeof saved.chrome === 'boolean') setChrome(saved.chrome);
       if (typeof saved.disableSkills === 'boolean') {

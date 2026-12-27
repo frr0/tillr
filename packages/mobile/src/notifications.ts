@@ -1,7 +1,7 @@
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
-import type { AgentType, NotificationItem } from '@tillr/shared';
+import type { AgentType, NotificationItem, NotificationKind } from '@tillr/shared';
 
 import { AGENT_ORDER } from './agents';
 
@@ -15,9 +15,75 @@ export interface NotificationTapTarget {
   notificationId?: string;
   sessionId?: string;
   conversationId?: string;
+  scheduleId?: string;
+  kind?: NotificationKind;
   agent: AgentType;
   cwd: string;
   projectName?: string;
+}
+
+export function isScheduleNotificationKind(kind?: NotificationKind): boolean {
+  return kind === 'schedule_started' || kind === 'schedule_completed' || kind === 'schedule_failed';
+}
+
+export function notificationKindLabel(kind: NotificationKind): string {
+  switch (kind) {
+    case 'schedule_started':
+      return 'Schedule started';
+    case 'schedule_completed':
+      return 'Schedule completed';
+    case 'schedule_failed':
+      return 'Schedule failed';
+    case 'error':
+      return 'Error';
+    case 'question':
+      return 'Question';
+    case 'turn_complete':
+      return 'Response ready';
+  }
+}
+
+export function notificationKindSuffix(kind: NotificationKind): string {
+  switch (kind) {
+    case 'error':
+      return ' (Error)';
+    case 'question':
+      return ' (Question)';
+    case 'schedule_started':
+      return ' (Schedule started)';
+    case 'schedule_completed':
+      return ' (Schedule completed)';
+    case 'schedule_failed':
+      return ' (Schedule failed)';
+    case 'turn_complete':
+      return '';
+  }
+}
+
+export function formatNotificationTitle(item: NotificationItem): string {
+  const suffix = notificationKindSuffix(item.kind);
+  if (isScheduleNotificationKind(item.kind)) {
+    return `Schedule · ${item.projectName || item.agent.toUpperCase()}${suffix}`;
+  }
+  return `${item.agent.toUpperCase()} · ${item.projectName}${suffix}`;
+}
+
+export function formatNotificationBody(item: NotificationItem): string {
+  if (item.preview) return item.preview;
+  switch (item.kind) {
+    case 'error':
+      return 'Agent encountered an error.';
+    case 'question':
+      return 'Agent is waiting for your choice.';
+    case 'schedule_started':
+      return 'Scheduled job started.';
+    case 'schedule_completed':
+      return 'Scheduled job completed.';
+    case 'schedule_failed':
+      return 'Scheduled job failed.';
+    case 'turn_complete':
+      return 'Response ready.';
+  }
 }
 
 interface TillrNotificationsPlugin {
@@ -96,12 +162,40 @@ export async function syncNotificationAppState(state: {
 export function extractTapTarget(raw: unknown): NotificationTapTarget | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
-  const agent = obj.agent;
-  if (typeof agent !== 'string' || !AGENT_ORDER.includes(agent as AgentType)) return null;
-  const cwd = obj.cwd;
-  if (typeof cwd !== 'string' || cwd.trim().length === 0) return null;
+  const rawAgent = obj.agent;
+  const rawKind = obj.kind;
+  const kind: NotificationKind | undefined =
+    typeof rawKind === 'string' &&
+    (rawKind === 'turn_complete' ||
+      rawKind === 'error' ||
+      rawKind === 'question' ||
+      rawKind === 'schedule_started' ||
+      rawKind === 'schedule_completed' ||
+      rawKind === 'schedule_failed')
+      ? rawKind
+      : undefined;
+  const scheduleId =
+    typeof obj.scheduleId === 'string' && obj.scheduleId.length > 0 ? obj.scheduleId : undefined;
+  const isSchedule = Boolean(scheduleId || isScheduleNotificationKind(kind));
 
-  const target: NotificationTapTarget = { agent: agent as AgentType, cwd };
+  const validAgent =
+    typeof rawAgent === 'string' && AGENT_ORDER.includes(rawAgent as AgentType)
+      ? (rawAgent as AgentType)
+      : isSchedule
+        ? 'native'
+        : null;
+  if (!validAgent) return null;
+
+  const rawCwd = obj.cwd;
+  const cwd =
+    typeof rawCwd === 'string' && rawCwd.trim().length > 0
+      ? rawCwd
+      : isSchedule
+        ? ''
+        : null;
+  if (cwd === null) return null;
+
+  const target: NotificationTapTarget = { agent: validAgent, cwd };
   if (typeof obj.notificationId === 'string' && obj.notificationId.length > 0) {
     target.notificationId = obj.notificationId;
   }
@@ -110,6 +204,12 @@ export function extractTapTarget(raw: unknown): NotificationTapTarget | null {
   }
   if (typeof obj.conversationId === 'string' && obj.conversationId.length > 0) {
     target.conversationId = obj.conversationId;
+  }
+  if (scheduleId) {
+    target.scheduleId = scheduleId;
+  }
+  if (kind) {
+    target.kind = kind;
   }
   if (typeof obj.projectName === 'string' && obj.projectName.length > 0) {
     target.projectName = obj.projectName;
@@ -133,6 +233,8 @@ export function registerNotificationTapListener(
       target.notificationId ?? '',
       target.sessionId ?? '',
       target.conversationId ?? '',
+      target.scheduleId ?? '',
+      target.kind ?? '',
       target.agent,
       target.cwd,
     ].join('|');
@@ -297,16 +399,8 @@ export async function showSyncedNotification(
     if (perm.display !== 'granted') return;
     await ensureChannel();
 
-    const suffix =
-      item.kind === 'error' ? ' (Error)' : item.kind === 'question' ? ' (Question)' : '';
-    const title = `${item.agent.toUpperCase()} · ${item.projectName}${suffix}`;
-    const body =
-      item.preview ||
-      (item.kind === 'error'
-        ? 'Agent encountered an error.'
-        : item.kind === 'question'
-          ? 'Agent is waiting for your choice.'
-          : 'Response ready.');
+    const title = formatNotificationTitle(item);
+    const body = formatNotificationBody(item);
 
     await LocalNotifications.schedule({
       notifications: [
@@ -320,6 +414,8 @@ export async function showSyncedNotification(
             notificationId: item.id,
             sessionId: item.sessionId,
             conversationId: item.conversationId,
+            ...(item.scheduleId ? { scheduleId: item.scheduleId } : {}),
+            ...(isScheduleNotificationKind(item.kind) ? { kind: item.kind } : {}),
             agent: item.agent,
             cwd: item.cwd,
             projectName: item.projectName,

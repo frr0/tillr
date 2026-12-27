@@ -1,0 +1,323 @@
+import {
+  KNOWN_QUOTA_BUCKETS,
+  type AgentQuota,
+  type AgentType,
+  type QuotaBucketId,
+  type QuotaResponse,
+  type ScheduleAction,
+  type ScheduleJob,
+  type ScheduleJobStatus,
+  type ScheduleRunStatus,
+  type ScheduleTrigger,
+} from '@tillr/shared';
+import { agentMeta } from '../agents';
+
+export const ACTIVE_SCHEDULE_STATUSES: ReadonlySet<ScheduleJobStatus> = new Set([
+  'scheduled',
+  'waiting_quota',
+  'running',
+]);
+
+export const HISTORY_SCHEDULE_STATUSES: ReadonlySet<ScheduleJobStatus> = new Set([
+  'completed',
+  'failed',
+  'cancelled',
+]);
+
+export function isActiveScheduleStatus(status: ScheduleJobStatus): boolean {
+  return ACTIVE_SCHEDULE_STATUSES.has(status);
+}
+
+export function isHistoryScheduleStatus(status: ScheduleJobStatus): boolean {
+  return HISTORY_SCHEDULE_STATUSES.has(status);
+}
+
+export function scheduleStatusLabel(status: ScheduleJobStatus | ScheduleRunStatus): string {
+  switch (status) {
+    case 'scheduled':
+      return 'Scheduled';
+    case 'waiting_quota':
+      return 'Waiting quota';
+    case 'running':
+      return 'Running';
+    case 'completed':
+      return 'Completed';
+    case 'failed':
+      return 'Failed';
+    case 'paused':
+      return 'Paused';
+    case 'cancelled':
+      return 'Cancelled';
+  }
+}
+
+export function scheduleStatusDotClass(status: ScheduleJobStatus | ScheduleRunStatus): string {
+  switch (status) {
+    case 'running':
+      return 'bg-emerald-400 animate-pulse';
+    case 'scheduled':
+      return 'bg-sky-400';
+    case 'waiting_quota':
+      return 'bg-amber-400';
+    case 'completed':
+      return 'bg-emerald-500';
+    case 'failed':
+      return 'bg-red-400';
+    case 'paused':
+      return 'bg-zinc-500';
+    case 'cancelled':
+      return 'bg-zinc-600';
+  }
+}
+
+export function scheduleStatusBadgeClass(status: ScheduleJobStatus | ScheduleRunStatus): string {
+  switch (status) {
+    case 'running':
+      return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
+    case 'scheduled':
+      return 'bg-sky-500/15 text-sky-300 border-sky-500/30';
+    case 'waiting_quota':
+      return 'bg-amber-500/15 text-amber-300 border-amber-500/30';
+    case 'completed':
+      return 'bg-emerald-500/12 text-emerald-300 border-emerald-500/25';
+    case 'failed':
+      return 'bg-red-500/15 text-red-300 border-red-500/30';
+    case 'paused':
+      return 'bg-white/[0.06] text-zinc-300 border-white/[0.12]';
+    case 'cancelled':
+      return 'bg-white/[0.04] text-zinc-500 border-white/[0.08]';
+  }
+}
+
+export function formatDurationMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '0m';
+  const totalSeconds = Math.round(ms / 1000);
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const totalMinutes = Math.round(totalSeconds / 60);
+  if (totalMinutes < 60) return `${totalMinutes}m`;
+  const hours = totalMinutes / 60;
+  if (Number.isInteger(hours) && hours < 24) return `${hours}h`;
+  if (hours >= 24 && totalMinutes % 1440 === 0) return `${totalMinutes / 1440}d`;
+  const h = Math.floor(totalMinutes / 60);
+  const m = totalMinutes % 60;
+  return m === 0 ? `${h}h` : `${h}h ${m}m`;
+}
+
+export function formatClockTime(iso: string): string | null {
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return null;
+  const d = new Date(ts);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+export function formatTimestamp(iso?: string): string {
+  if (!iso) return '—';
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return iso;
+  const d = new Date(ts);
+  const day = String(d.getDate()).padStart(2, '0');
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${day}/${month} ${hh}:${mm}`;
+}
+
+export function formatRelativeTimeFromNow(iso: string, now = Date.now()): string {
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return '';
+  const diffMs = ts - now;
+  const absMin = Math.round(Math.abs(diffMs) / 60_000);
+  if (absMin < 1) return diffMs >= 0 ? 'in <1m' : 'just now';
+  if (absMin < 60) return diffMs >= 0 ? `in ${absMin}m` : `${absMin}m ago`;
+  const absHr = Math.floor(absMin / 60);
+  const remMin = absMin % 60;
+  if (absHr < 24) {
+    const label = remMin > 0 ? `${absHr}h ${remMin}m` : `${absHr}h`;
+    return diffMs >= 0 ? `in ${label}` : `${label} ago`;
+  }
+  const absDays = Math.floor(absHr / 24);
+  return diffMs >= 0 ? `in ${absDays}d` : `${absDays}d ago`;
+}
+
+export function formatTriggerSummary(trigger: ScheduleTrigger): string {
+  switch (trigger.kind) {
+    case 'at':
+      return `Once · ${formatTimestamp(trigger.runAt)}`;
+    case 'interval':
+      return `Every ${formatDurationMs(trigger.everyMs)}`;
+    case 'cron':
+      return trigger.timezone
+        ? `Cron ${trigger.expression} (${trigger.timezone})`
+        : `Cron ${trigger.expression}`;
+    case 'quota_ready': {
+      const minPct = trigger.minFiveHourPct ?? 20;
+      return `Quota ${trigger.bucket} >= ${minPct}%`;
+    }
+  }
+}
+
+export function formatScheduleSubtitle(job: ScheduleJob, now = Date.now()): string {
+  if (job.status === 'running') {
+    return 'Running now';
+  }
+  if (job.trigger.kind === 'quota_ready') {
+    const parts: string[] = [job.trigger.bucket];
+    const qs = job.quotaStatus;
+    if (qs?.resetsAt) {
+      const clock = formatClockTime(qs.resetsAt);
+      parts.push(clock ? `resets ~${clock}` : `resets ${qs.resetsAt}`);
+    } else if (typeof qs?.remainingFiveHourPct === 'number') {
+      parts.push(`${Math.round(qs.remainingFiveHourPct)}% 5h left`);
+    } else if (qs?.note) {
+      parts.push(qs.note);
+    } else {
+      const minPct = job.trigger.minFiveHourPct ?? 20;
+      parts.push(`waits for >=${minPct}%`);
+    }
+    return parts.join(' \u00b7 ');
+  }
+  if (job.nextRunAt && (job.status === 'scheduled' || job.status === 'paused')) {
+    const rel = formatRelativeTimeFromNow(job.nextRunAt, now);
+    const clock = formatClockTime(job.nextRunAt);
+    return clock ? `${rel} (${clock})` : rel;
+  }
+  if (job.status === 'paused') return `Paused \u00b7 ${formatTriggerSummary(job.trigger)}`;
+  if (job.lastRunAt) return `${scheduleStatusLabel(job.status)} \u00b7 ${formatRelativeTimeFromNow(job.lastRunAt, now)}`;
+  return formatTriggerSummary(job.trigger);
+}
+
+export function folderBasename(cwd: string): string {
+  const parts = cwd.split('/').filter(Boolean);
+  return parts[parts.length - 1] ?? cwd;
+}
+
+export function formatActionSummary(action: ScheduleAction): string {
+  switch (action.kind) {
+    case 'new_session': {
+      const folder = folderBasename(action.cwd);
+      const label = agentMeta(action.agent).label;
+      return `New ${label} in ${folder}`;
+    }
+    case 'follow_up':
+      return `Follow-up · ${action.sessionId.slice(0, 12)}`;
+    case 'shell':
+      return `Shell · ${action.command.trim().slice(0, 48)}`;
+  }
+}
+
+export function formatDateTimeLocalInput(iso: string): string {
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return '';
+  const d = new Date(ts);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function parseDateTimeLocalToIso(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const ts = Date.parse(trimmed);
+  if (Number.isNaN(ts)) return null;
+  return new Date(ts).toISOString();
+}
+
+export function addMinutesLocalInput(minutes: number, now = new Date()): string {
+  const target = new Date(now.getTime() + minutes * 60_000);
+  return formatDateTimeLocalInput(target.toISOString());
+}
+
+export function tomorrowAtLocalInput(hour: number, minute: number, now = new Date()): string {
+  const target = new Date(now);
+  target.setDate(target.getDate() + 1);
+  target.setHours(hour, minute, 0, 0);
+  return formatDateTimeLocalInput(target.toISOString());
+}
+
+export const INTERVAL_PRESETS: ReadonlyArray<{ label: string; minutes: number }> = [
+  { label: '15m', minutes: 15 },
+  { label: '1h', minutes: 60 },
+  { label: '6h', minutes: 360 },
+  { label: '24h', minutes: 1440 },
+];
+
+export const CRON_PRESETS: ReadonlyArray<{ label: string; expression: string }> = [
+  { label: 'Daily 08:30', expression: '30 8 * * *' },
+  { label: 'Weekdays 09:00', expression: '0 9 * * 1-5' },
+  { label: 'Hourly', expression: '0 * * * *' },
+];
+
+export const QUOTA_BUCKET_OPTIONS: ReadonlyArray<{ value: QuotaBucketId; label: string }> =
+  KNOWN_QUOTA_BUCKETS.map((bucket) => ({
+    value: bucket,
+    label:
+      bucket === 'agy:gemini'
+        ? 'Antigravity · Gemini (agy:gemini)'
+        : bucket === 'agy:claude'
+          ? 'Antigravity · Claude (agy:claude)'
+          : 'Claude Code (claude)',
+  }));
+
+export function quotaBucketForAgent(agent: AgentType, model?: string): QuotaBucketId {
+  if (agent === 'claude') return 'claude';
+  if (agent === 'agy') {
+    return model && /claude/i.test(model) ? 'agy:claude' : 'agy:gemini';
+  }
+  return 'agy:gemini';
+}
+
+export interface DepletedQuotaInfo {
+  bucket: QuotaBucketId;
+  label: string;
+  resetsAt?: string;
+}
+
+export interface QuickScheduleTriggerOptions {
+  quotaReset?: boolean;
+  bucket?: QuotaBucketId;
+  minFiveHourPct?: number;
+  now?: number;
+}
+
+export function buildQuickScheduleTrigger(opts: QuickScheduleTriggerOptions): ScheduleTrigger {
+  if (opts.quotaReset) {
+    return {
+      kind: 'quota_ready',
+      bucket: opts.bucket ?? 'agy:gemini',
+      minFiveHourPct: opts.minFiveHourPct ?? 20,
+      requireWeeklyAvailable: true,
+      waitForReset: true,
+    };
+  }
+  const base = opts.now ?? Date.now();
+  return { kind: 'at', runAt: new Date(base + 30 * 60_000).toISOString() };
+}
+
+export function getDepletedQuota(
+  agent: AgentType,
+  quota: AgentQuota | QuotaResponse | null | undefined,
+  model?: string,
+): DepletedQuotaInfo | null {
+  if (!quota) return null;
+  if (agent !== 'agy' && agent !== 'claude') return null;
+
+  const agentQuota: AgentQuota | null =
+    'agy' in quota || 'claude' in quota
+      ? (quota as QuotaResponse)[agent] ?? null
+      : (quota as AgentQuota);
+  if (!agentQuota) return null;
+
+  const useSecondary = agent === 'agy' && Boolean(model && /claude/i.test(model));
+  const target = useSecondary && agentQuota.secondary ? agentQuota.secondary : agentQuota;
+  const depleted = target.fiveHourRemaining === 0 || target.weeklyRemaining === 0;
+  if (!depleted) return null;
+
+  const bucket = quotaBucketForAgent(agent, model);
+  return {
+    bucket,
+    label: 'Run when quota resets',
+    resetsAt:
+      target.fiveHourRemaining === 0 ? target.fiveHourResets : target.weeklyResets,
+  };
+}

@@ -54,6 +54,12 @@ import {
   withoutNativeModelCache,
 } from '../nativeBilling';
 import { Composer } from '../components/Composer';
+import type { ScheduleFormInitial } from '../components/ScheduleFormSheet';
+import {
+  buildQuickScheduleTrigger,
+  getDepletedQuota,
+  quotaBucketForAgent,
+} from '../schedules/scheduleFormat';
 import { TillrWordmark } from '../components/TillrLogo';
 import {
   ChatQuotaSummary,
@@ -116,6 +122,8 @@ export interface NewChatPageProps {
   onToggleExtension?: (req: ToggleExtensionRequest) => Promise<ExtensionsResponse>;
   /** Project verification config API; the supervisor section is hidden without it. */
   verifyApi?: VerifyApi;
+  /** Opens the schedule form pre-filled from the current composer draft / settings. */
+  onScheduleDraft?: (prefill: ScheduleFormInitial) => void;
 }
 
 export function NewChatPage({
@@ -140,6 +148,7 @@ export function NewChatPage({
   onGetExtensions,
   onToggleExtension,
   verifyApi,
+  onScheduleDraft,
 }: NewChatPageProps) {
   const defaultCwd = generalDir ?? projects[0]?.path ?? '';
   const [agent, setAgent] = useState<AgentType>('agy');
@@ -437,6 +446,28 @@ export function NewChatPage({
       hasChatQuota(entry.agent, entry.data),
     );
 
+  const depletedQuota = getDepletedQuota(agent, quota, selectedModel);
+
+  const buildSchedulePrefill = (draft: string, useQuotaReset: boolean): ScheduleFormInitial => ({
+    trigger: buildQuickScheduleTrigger({
+      quotaReset: useQuotaReset,
+      bucket: depletedQuota?.bucket ?? quotaBucketForAgent(agent, selectedModel),
+    }),
+    action: {
+      kind: 'new_session',
+      cwd: cwd.trim() || defaultCwd,
+      agent,
+      prompt: draft,
+      permissionMode,
+      ...(selectedModel ? { model: selectedModel } : {}),
+      ...(activeEffort ? { effort: activeEffort } : {}),
+      ...(disableSkills ? { disableSkills: true } : {}),
+      ...(agent !== 'opencode' && safeMode ? { safeMode: true } : {}),
+      ...(worktree ? { worktree: true } : {}),
+      ...(agent === 'native' ? { billingMode: nativeBillingMode } : {}),
+    },
+  });
+
   // Only offer commands whose handler exists on this screen.
   const slashAvailable: TillrAction[] = [
     ...(onListModels ? (['model'] as const) : []),
@@ -536,6 +567,17 @@ export function NewChatPage({
         canRunSlash={() => !creating}
         onSend={handleSend}
         onStop={() => {}}
+        onSchedule={
+          onScheduleDraft ? (draft) => onScheduleDraft(buildSchedulePrefill(draft, false)) : undefined
+        }
+        quotaDepletedAction={
+          onScheduleDraft && depletedQuota
+            ? {
+                label: depletedQuota.label,
+                onClick: (draft) => onScheduleDraft(buildSchedulePrefill(draft, true)),
+              }
+            : null
+        }
         footer={(() => {
           const hasOptionsOverride =
             preset !== 'full' ||

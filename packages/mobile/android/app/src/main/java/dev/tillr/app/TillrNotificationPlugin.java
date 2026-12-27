@@ -30,6 +30,8 @@ public class TillrNotificationPlugin extends Plugin {
     public static final String EXTRA_AGENT = "agent";
     public static final String EXTRA_CWD = "cwd";
     public static final String EXTRA_PROJECT_NAME = "projectName";
+    public static final String EXTRA_KIND = "kind";
+    public static final String EXTRA_SCHEDULE_ID = "scheduleId";
 
     private static volatile boolean inForeground = false;
     private static volatile String activeSessionId = null;
@@ -75,6 +77,12 @@ public class TillrNotificationPlugin extends Plugin {
         return matchSession || matchConv;
     }
 
+    static boolean isScheduleKind(String kind) {
+        return "schedule_started".equals(kind)
+                || "schedule_completed".equals(kind)
+                || "schedule_failed".equals(kind);
+    }
+
     public static void handleTapIntent(Intent intent) {
         if (intent == null || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
             return;
@@ -88,21 +96,28 @@ public class TillrNotificationPlugin extends Plugin {
         String agent = intent.getStringExtra(EXTRA_AGENT);
         String cwd = intent.getStringExtra(EXTRA_CWD);
         String projectName = intent.getStringExtra(EXTRA_PROJECT_NAME);
+        String kind = intent.getStringExtra(EXTRA_KIND);
+        String scheduleId = intent.getStringExtra(EXTRA_SCHEDULE_ID);
 
         // Clear flag so configuration changes do not re-trigger the tap
         intent.removeExtra(EXTRA_TAP);
 
-        if ((!"agy".equals(agent) && !"claude".equals(agent)) || cwd == null || cwd.trim().isEmpty()) {
+        boolean isSchedule = isScheduleKind(kind) || (scheduleId != null && !scheduleId.isEmpty());
+        boolean validAgent = "agy".equals(agent) || "claude".equals(agent);
+        boolean validCwd = cwd != null && !cwd.trim().isEmpty();
+        if (!isSchedule && (!validAgent || !validCwd)) {
             return;
         }
 
         JSObject payload = new JSObject();
         payload.put(EXTRA_NOTIFICATION_ID, notificationId != null ? notificationId : JSONObject.NULL);
-        payload.put(EXTRA_SESSION_ID, sessionId != null ? sessionId : JSONObject.NULL);
+        payload.put(EXTRA_SESSION_ID, (sessionId != null && !sessionId.isEmpty()) ? sessionId : JSONObject.NULL);
         payload.put(EXTRA_CONVERSATION_ID, (conversationId != null && !conversationId.isEmpty()) ? conversationId : JSONObject.NULL);
-        payload.put(EXTRA_AGENT, agent);
-        payload.put(EXTRA_CWD, cwd);
+        payload.put(EXTRA_AGENT, (agent != null && !agent.isEmpty()) ? agent : JSONObject.NULL);
+        payload.put(EXTRA_CWD, cwd != null ? cwd : "");
         payload.put(EXTRA_PROJECT_NAME, projectName != null ? projectName : JSONObject.NULL);
+        payload.put(EXTRA_KIND, (kind != null && !kind.isEmpty()) ? kind : JSONObject.NULL);
+        payload.put(EXTRA_SCHEDULE_ID, (scheduleId != null && !scheduleId.isEmpty()) ? scheduleId : JSONObject.NULL);
 
         TillrNotificationPlugin instance = activeInstance.get();
         if (instance != null && instance.hasListeners("notificationTapped")) {

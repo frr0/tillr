@@ -778,4 +778,163 @@ describe('App notification tap routing', () => {
       sessionId: 'sess-second',
     });
   });
+
+  it('extracts schedule notification tap targets and formats schedule_* notifications', async () => {
+    const {
+      extractTapTarget,
+      formatNotificationBody,
+      formatNotificationTitle,
+      showSyncedNotification,
+    } = await import('../src/notifications');
+
+    mocks.isNativePlatform.mockReturnValue(false);
+    mocks.appGetState.mockResolvedValue({ isActive: false });
+    mocks.localCheckPermissions.mockResolvedValue({ display: 'granted' });
+    mocks.localCreateChannel.mockResolvedValue(undefined);
+    mocks.localSchedule.mockResolvedValue(undefined);
+
+    expect(
+      extractTapTarget({
+        notificationId: 'n-sched',
+        scheduleId: 'job-42',
+        kind: 'schedule_completed',
+        sessionId: 'sess-42',
+        agent: 'claude',
+        cwd: '/home/user/proj',
+      }),
+    ).toEqual({
+      notificationId: 'n-sched',
+      scheduleId: 'job-42',
+      kind: 'schedule_completed',
+      sessionId: 'sess-42',
+      agent: 'claude',
+      cwd: '/home/user/proj',
+    });
+
+    // Schedule tap targets without cwd/agent remain valid so UI can open Schedules view
+    expect(
+      extractTapTarget({
+        scheduleId: 'job-shell',
+        kind: 'schedule_failed',
+      }),
+    ).toEqual({
+      scheduleId: 'job-shell',
+      kind: 'schedule_failed',
+      agent: 'native',
+      cwd: '',
+    });
+
+    const started: NotificationItem = {
+      id: 'ns-1',
+      sessionId: '',
+      scheduleId: 'job-1',
+      agent: 'native',
+      projectName: 'shellgui',
+      cwd: '/home/u/shellgui',
+      preview: '',
+      kind: 'schedule_started',
+      createdAt: '2026-12-27T10:00:00Z',
+      read: false,
+    };
+    const completed: NotificationItem = { ...started, id: 'ns-2', kind: 'schedule_completed' };
+    const failed: NotificationItem = { ...started, id: 'ns-3', kind: 'schedule_failed' };
+
+    expect(formatNotificationTitle(started)).toBe('Schedule · shellgui (Schedule started)');
+    expect(formatNotificationBody(started)).toBe('Scheduled job started.');
+    expect(formatNotificationTitle(completed)).toBe('Schedule · shellgui (Schedule completed)');
+    expect(formatNotificationBody(completed)).toBe('Scheduled job completed.');
+    expect(formatNotificationTitle(failed)).toBe('Schedule · shellgui (Schedule failed)');
+    expect(formatNotificationBody(failed)).toBe('Scheduled job failed.');
+
+    await showSyncedNotification(completed, false);
+    expect(mocks.localSchedule).toHaveBeenCalledWith({
+      notifications: [
+        expect.objectContaining({
+          title: 'Schedule · shellgui (Schedule completed)',
+          body: 'Scheduled job completed.',
+          extra: expect.objectContaining({
+            scheduleId: 'job-1',
+            kind: 'schedule_completed',
+          }),
+        }),
+      ],
+    });
+  });
+
+  it('closes SchedulesScreen when tapping a conversationId notification', async () => {
+    const { App } = await import('../src/App');
+    let onTap: ((target: unknown) => void) | null = null;
+
+    mocks.isNativePlatform.mockReturnValue(true);
+    mocks.isPluginAvailable.mockReturnValue(true);
+    mocks.nativeAddListener.mockImplementation(async (_name: string, fn: (t: unknown) => void) => {
+      onTap = fn;
+      return { remove: vi.fn(async () => {}) };
+    });
+    mocks.nativeConsumePendingTap.mockResolvedValue({ target: null });
+    mocks.nativeStartService.mockResolvedValue({ running: true });
+    mocks.nativeSetAppState.mockResolvedValue(undefined);
+    mocks.localAddListener.mockResolvedValue({ remove: vi.fn(async () => {}) });
+    mocks.localCheckPermissions.mockResolvedValue({ display: 'granted' });
+    mocks.localCreateChannel.mockResolvedValue(undefined);
+    mocks.appAddListener.mockResolvedValue({ remove: vi.fn(async () => {}) });
+    mocks.loadConnectionConfig.mockResolvedValue({
+      host: '100.64.0.1',
+      port: 3000,
+      token: 'tok',
+    });
+    mocks.clientMethods.listConversations.mockResolvedValue([
+      {
+        id: 'conv-42',
+        agent: 'claude',
+        title: 'Target Chat',
+        cwd: '/home/u/proj',
+        updatedAt: '2026-12-27T10:00:00Z',
+        running: false,
+      },
+    ]);
+    mocks.clientMethods.listProjects.mockResolvedValue([{ name: 'proj', path: '/home/u/proj' }]);
+    mocks.clientMethods.health.mockResolvedValue({ ok: true, generalDir: '/home/u/proj' });
+    mocks.clientMethods.getQuota.mockResolvedValue({});
+    mocks.clientMethods.connectNotifications.mockReturnValue({ close: vi.fn() });
+    mocks.clientMethods.getConversation.mockResolvedValue([]);
+    mocks.clientMethods.createSession.mockResolvedValue({
+      sessionId: 'sess-42',
+      agent: 'claude',
+      cwd: '/home/u/proj',
+      resumeFromSeq: 0,
+    });
+    mocks.clientMethods.markNotificationsRead.mockResolvedValue({ ok: true, ids: [] });
+
+    render(React.createElement(App));
+    await waitFor(() => expect(onTap).not.toBeNull());
+
+    // First open SchedulesScreen via a schedule notification without sessionId/conversationId
+    await act(async () => {
+      onTap?.({
+        notificationId: 'n-open-sched',
+        scheduleId: 'job-99',
+        kind: 'schedule_failed',
+        agent: 'native',
+        cwd: '',
+      });
+    });
+    expect(await screen.findByRole('heading', { name: 'Schedules' })).toBeInTheDocument();
+
+    // Now tap a conversationId notification — SchedulesScreen must close and ChatScreen must open
+    await act(async () => {
+      onTap?.({
+        notificationId: 'n-conv-42',
+        conversationId: 'conv-42',
+        agent: 'claude',
+        cwd: '/home/u/proj',
+        projectName: 'proj',
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByRole('heading', { name: 'Schedules' })).not.toBeInTheDocument();
+      expect(screen.getByTestId('chat-screen')).toHaveTextContent('Target Chat');
+    });
+  });
 });

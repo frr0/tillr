@@ -87,4 +87,20 @@ public class NotificationHelpersTest {
         assertFalse(TillrNotificationPlugin.shouldSuppress("", ""));
         assertFalse(TillrNotificationPlugin.shouldSuppress("sess-1", "conv-1"));
     }
+
+    @Test
+    public void scheduleKindHelpersRecognizeAllScheduleKinds() {
+        assertTrue(TillrNotificationPlugin.isScheduleKind("schedule_started"));
+        assertTrue(TillrNotificationPlugin.isScheduleKind("schedule_completed"));
+        assertTrue(TillrNotificationPlugin.isScheduleKind("schedule_failed"));
+        assertFalse(TillrNotificationPlugin.isScheduleKind("turn_complete"));
+        assertFalse(TillrNotificationPlugin.isScheduleKind(null));
+
+        assertEquals(" (Schedule started)", TillrNotificationService.notificationKindSuffix("schedule_started"));
+        assertEquals(" (Schedule completed)", TillrNotificationService.notificationKindSuffix("schedule_completed"));
+        assertEquals(" (Schedule failed)", TillrNotificationService.notificationKindSuffix("schedule_failed"));
+        assertEquals(" (Error)", TillrNotificationService.notificationKindSuffix("error"));
+        assertEquals(" (Question)", TillrNotificationService.notificationKindSuffix("question"));
+        assertEquals("", TillrNotificationService.notificationKindSuffix("turn_complete"));
+    }
 }

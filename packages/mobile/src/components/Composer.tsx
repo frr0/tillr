@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { ImageAttachment } from '@tillr/shared';
-import { ArrowUp, Plus, Square, X, Zap } from 'lucide-react';
+import { ArrowUp, Clock, Plus, Square, X, Zap } from 'lucide-react';
 import { SendOptionsMenu } from './SendOptionsMenu';
 import { slashQuery, type SlashEntry } from '../slashCommands';
 
@@ -39,6 +39,10 @@ interface ComposerProps {
   onStop: () => void;
   /** Optional controls rendered inside the card, below the input row. */
   footer?: ReactNode;
+  /** Opens the schedule form pre-populated with the current draft text. */
+  onSchedule?: (draft: string) => void;
+  /** Inline action chip shown when the active agent's quota is depleted. */
+  quotaDepletedAction?: { label: string; onClick: (draft: string) => void } | null;
   /** Increment to clear the composer input and focus it (e.g. on /new in NewChatPage). */
   resetSeq?: number;
   /** Returns slash-command suggestions for the text after the leading `/`. */
@@ -108,6 +112,8 @@ export function Composer({
   onRemoveQueued,
   onStop,
   footer,
+  onSchedule,
+  quotaDepletedAction,
   resetSeq = 0,
   getSlashEntries,
   onSlashSelect,
@@ -431,6 +437,19 @@ export function Composer({
             className="flex-1 min-w-0 bg-transparent resize-none text-[15px] leading-snug text-[#f4f4f5] placeholder:text-zinc-500 focus:outline-none max-h-40 py-2"
           />
 
+          {onSchedule && (
+            <button
+              type="button"
+              onClick={() => onSchedule(text.trim())}
+              disabled={disabled || !text.trim()}
+              aria-label="Schedule message"
+              title="Schedule message"
+              className="shrink-0 w-10 h-10 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] disabled:opacity-40 flex items-center justify-center transition-colors"
+            >
+              <Clock className="w-4 h-4" />
+            </button>
+          )}
+
           {running ? (
             <div className="flex items-center gap-1.5 shrink-0">
               <button
@@ -477,6 +496,18 @@ export function Composer({
               </button>
             )}
             {onInterruptSend && <SendOptionsMenu onStopAndSend={() => submitVia(onInterruptSend)} />}
+          </div>
+        )}
+        {quotaDepletedAction && (
+          <div className="flex items-center px-1 pt-1.5">
+            <button
+              type="button"
+              onClick={() => quotaDepletedAction.onClick(text.trim())}
+              className="min-h-8 inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 px-3 py-1 text-[11px] font-medium text-amber-200 transition-colors"
+            >
+              <Clock className="w-3 h-3 shrink-0" />
+              <span>{quotaDepletedAction.label}</span>
+            </button>
           </div>
         )}
         {footer && <div className="pt-1.5">{footer}</div>}
