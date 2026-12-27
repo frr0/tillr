@@ -323,7 +323,7 @@ impl Popup {
                 return;
             }
         }
-        self.selected = selected.min(self.items().len().saturating_sub(1));
+        self.selected = selected.min(self.visible_indices().len().saturating_sub(1));
         self.leave_separator();
     }
 
