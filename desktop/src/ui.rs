@@ -14255,7 +14255,6 @@ fn draw_ext_content(app: &mut TillrApp, ui: &mut Ui) {
         );
         return finish_ext_action(app, action);
     }
-    let ext = &app.ext_settings;
     let errors = [
         ext.error.as_ref().filter(|_| !all),
         ext.mcp_error.as_ref(),
@@ -14265,7 +14264,6 @@ fn draw_ext_content(app: &mut TillrApp, ui: &mut Ui) {
         ext_note(ui, e, theme::RED);
     }
 
-    let ext = &app.ext_settings;
     let free = ext.toggling.is_none();
     let state = ExtRowState {
         can_edit: ext.can_edit_mcp(),
@@ -15277,7 +15275,8 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
         });
 
     if go_back {
-        if app.ext_settings.browse.open {
+        if app.settings_section == Some(SettingsSection::Extensions) && app.ext_settings.browse.open
+        {
             app.close_ext_browse();
         } else if app.settings_subscription.is_some() {
             app.close_settings_subscription();

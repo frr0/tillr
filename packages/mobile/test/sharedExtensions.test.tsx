@@ -173,7 +173,7 @@ describe('All tab', () => {
     expect(screen.getByLabelText('Instructions')).toHaveValue('Do it.');
     fail = false;
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(screen.queryByRole('form', { name: '+ Custom skill' })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole('form', { name: 'Add skill' })).not.toBeInTheDocument());
     expect(calls.filter((c) => c.path === '/api/skills').at(-1)?.body).toEqual({
       name: 'notes',
       description: 'Writes notes',

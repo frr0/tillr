@@ -163,6 +163,8 @@ export function ExtensionsSettingsCard({
   const agent = tab === 'all' ? null : tab;
   // The catalog is a sub-view on top of the current tab, which it returns to.
   const [browsing, setBrowsing] = useState(false);
+  // Without a config the catalog cannot render, so nothing may treat it as open.
+  const catalogOpen = browsing && Boolean(config);
   const previewBackRef = useRef<(() => boolean) | null>(null);
   const installButtonRef = useRef<HTMLButtonElement>(null);
   const backButtonRef = useRef<HTMLButtonElement>(null);
@@ -327,28 +329,28 @@ export function ExtensionsSettingsCard({
   }, []);
 
   useEffect(() => {
-    if (browsing) backButtonRef.current?.focus();
+    if (catalogOpen) backButtonRef.current?.focus();
     else if (wasBrowsingRef.current) installButtonRef.current?.focus();
-    wasBrowsingRef.current = browsing;
-  }, [browsing]);
+    wasBrowsingRef.current = catalogOpen;
+  }, [catalogOpen]);
 
   const onCatalogOpenRef = useRef(onCatalogOpenChange);
   onCatalogOpenRef.current = onCatalogOpenChange;
   useEffect(() => {
-    if (!browsing) return;
+    if (!catalogOpen) return;
     onCatalogOpenRef.current?.(true);
     return () => onCatalogOpenRef.current?.(false);
-  }, [browsing]);
+  }, [catalogOpen]);
 
   useEffect(() => {
-    if (!browsing || !onBackHandlerChange) return;
+    if (!catalogOpen || !onBackHandlerChange) return;
     onBackHandlerChange(() => {
       // An open preview closes before the catalog does.
       if (!previewBackRef.current?.()) closeCatalog();
       return true;
     });
     return () => onBackHandlerChange(null);
-  }, [browsing, onBackHandlerChange, closeCatalog]);
+  }, [catalogOpen, onBackHandlerChange, closeCatalog]);
 
   // Keeps the config used by the edit form in step with the daemon's enabled states.
   const refreshMcpCfg = useCallback(async () => {
@@ -524,7 +526,7 @@ export function ExtensionsSettingsCard({
     />
   );
 
-  if (browsing && config) {
+  if (catalogOpen && config) {
     return (
       <div className="space-y-3">
         <button
