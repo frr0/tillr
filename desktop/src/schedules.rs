@@ -311,7 +311,7 @@ pub enum ScheduleAction {
         #[serde(skip_serializing_if = "Option::is_none")]
         billing_mode: Option<NativeBillingMode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        issue_worker: Option<ScheduleIssueWorkerConfig>,
+        issue_worker: Option<Box<ScheduleIssueWorkerConfig>>,
     },
     #[serde(rename_all = "camelCase")]
     FollowUp { session_id: String, prompt: String },
@@ -342,7 +342,7 @@ pub struct ScheduleQuotaStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub decision: Option<QuotaPacedDecision>,
+    pub decision: Option<Box<QuotaPacedDecision>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -370,7 +370,7 @@ pub struct ScheduleRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision_summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub decision: Option<QuotaPacedDecision>,
+    pub decision: Option<Box<QuotaPacedDecision>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue_number: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -447,7 +447,7 @@ pub enum ScheduleStreamEvent {
     Snapshot { jobs: Vec<ScheduleJob> },
     JobUpdated { job: Box<ScheduleJob> },
     JobDeleted { id: String },
-    RunUpdated { run: ScheduleRun },
+    RunUpdated { run: Box<ScheduleRun> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1988,14 +1988,14 @@ impl ScheduleForm {
         }
     }
 
-    fn build_issue_worker(&self) -> Result<Option<ScheduleIssueWorkerConfig>, String> {
+    fn build_issue_worker(&self) -> Result<Option<Box<ScheduleIssueWorkerConfig>>, String> {
         if self.trigger_kind != TriggerKind::QuotaPaced {
             return Ok(None);
         }
         if !self.issue_worker_enabled {
             if self.issue_worker_was_present_disabled {
                 let repo = self.issue_worker_repo.trim();
-                return Ok(Some(ScheduleIssueWorkerConfig {
+                return Ok(Some(Box::new(ScheduleIssueWorkerConfig {
                     enabled: Some(false),
                     repo: (!repo.is_empty()).then(|| repo.to_string()),
                     include_labels: parse_csv_strings(&self.issue_worker_include_labels),
@@ -2012,7 +2012,7 @@ impl ScheduleForm {
                     skip_with_open_pr: Some(self.issue_worker_skip_with_open_pr),
                     prompt_template: self.issue_worker_prompt_template.clone(),
                     no_issue_retry_ms: self.issue_worker_no_issue_retry_ms,
-                }));
+                })));
             }
             return Ok(None);
         }
@@ -2022,7 +2022,7 @@ impl ScheduleForm {
         } else {
             "oldest"
         };
-        Ok(Some(ScheduleIssueWorkerConfig {
+        Ok(Some(Box::new(ScheduleIssueWorkerConfig {
             enabled: Some(true),
             repo: (!repo.is_empty()).then(|| repo.to_string()),
             include_labels: parse_csv_strings(&self.issue_worker_include_labels),
@@ -2035,7 +2035,7 @@ impl ScheduleForm {
             skip_with_open_pr: Some(self.issue_worker_skip_with_open_pr),
             prompt_template: self.issue_worker_prompt_template.clone(),
             no_issue_retry_ms: self.issue_worker_no_issue_retry_ms,
-        }))
+        })))
     }
 
     fn build_action(&self) -> Result<ScheduleAction, String> {
@@ -2715,7 +2715,7 @@ impl TillrApp {
                     self.schedules.close_detail_if_missing();
                 }
                 ScheduleStreamEvent::RunUpdated { run } => {
-                    self.schedules.upsert_run(run);
+                    self.schedules.upsert_run(*run);
                 }
             },
             ScheduleAppAction::ListLoaded(res) => match res {
@@ -3474,7 +3474,7 @@ mod tests {
         // RunUpdated stream event inserts run cleanly.
         app.handle_schedule_action(ScheduleAppAction::StreamEvent(
             ScheduleStreamEvent::RunUpdated {
-                run: ScheduleRun {
+                run: Box::new(ScheduleRun {
                     id: "r1".into(),
                     job_id: "b".into(),
                     status: ScheduleRunStatus::Running,
@@ -3493,7 +3493,7 @@ mod tests {
                     issue_title: None,
                     wrap_up_sent_at: None,
                     timed_out: None,
-                },
+                }),
             },
         ));
         assert_eq!(app.schedules.runs_by_job["b"].len(), 1);
@@ -3963,10 +3963,10 @@ mod tests {
             browser_tools: None,
             disable_skills: None,
             billing_mode: None,
-            issue_worker: Some(ScheduleIssueWorkerConfig {
+            issue_worker: Some(Box::new(ScheduleIssueWorkerConfig {
                 enabled: Some(true),
                 ..Default::default()
-            }),
+            })),
         };
         assert_eq!(format_action_summary(&action), "Issue worker in myrepo");
 
@@ -3974,7 +3974,7 @@ mod tests {
         job.status = ScheduleJobStatus::WaitingQuota;
         job.quota_status = Some(ScheduleQuotaStatus {
             reason: Some("below floor".into()),
-            decision: Some(QuotaPacedDecision {
+            decision: Some(Box::new(QuotaPacedDecision {
                 should_run: false,
                 selected_bucket: None,
                 selected_model: None,
@@ -3986,7 +3986,7 @@ mod tests {
                 next_wakeup_at: Some("2026-12-27T10:25:00Z".into()),
                 next_wakeup_reason: Some("quota_reset".into()),
                 candidates: vec![],
-            }),
+            })),
             ..Default::default()
         });
         let now = DateTime::parse_from_rfc3339("2026-12-27T10:00:00Z")
