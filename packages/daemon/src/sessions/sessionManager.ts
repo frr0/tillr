@@ -2387,6 +2387,16 @@ export class SessionManager {
     return ids;
   }
 
+  /** Returns true if any managed session for the given agent is currently running a turn. */
+  hasRunningAgent(agent: AgentType): boolean {
+    for (const s of this.sessions.values()) {
+      if (s.agent === agent && s.status === 'running') {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** Number of running background subagents per conversation id (only non-zero counts). */
   getRunningSubagentCounts(): Map<string, number> {
     const counts = new Map<string, number>();

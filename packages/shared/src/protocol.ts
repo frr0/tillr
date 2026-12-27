@@ -1115,6 +1115,8 @@ export interface ScheduleQuotaStatus {
   remainingWeeklyPct?: number;
   resetsAt?: string;
   nextCheckAt?: string;
+  checkedAt?: string;
+  reason?: string;
   note?: string;
   decision?: QuotaPacedDecision;
 }

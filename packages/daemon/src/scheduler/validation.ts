@@ -4,6 +4,8 @@ import type {
   CreateScheduleRequest,
   EffortLevel,
   NativeBillingMode,
+  QuotaPacedBucketConfig,
+  QuotaPacedTimeWindow,
   ScheduleAction,
   ScheduleMissedPolicy,
   ScheduleTrigger,
@@ -11,13 +13,29 @@ import type {
 } from '@tillr/shared';
 import { KNOWN_QUOTA_BUCKETS, NATIVE_BILLING_MODES } from '@tillr/shared';
 import { isAgentType } from '../agents.js';
-import { validateCronExpression } from './cron.js';
+import { isValidTimezone, validateCronExpression } from './cron.js';
+import {
+  DEFAULT_MAX_DURATION_MS,
+  DEFAULT_MIN_DURATION_MS,
+  isAgyBucket,
+  parseTimeOfDayMinutes,
+} from './quotaPacing.js';
 
 export const MIN_INTERVAL_MS = 60_000;
 export const MAX_INTERVAL_MS = 365 * 24 * 60 * 60_000;
 export const DEFAULT_SHELL_TIMEOUT_MS = 5 * 60_000;
 export const MIN_SHELL_TIMEOUT_MS = 1_000;
 export const MAX_SHELL_TIMEOUT_MS = 30 * 60_000;
+export const MIN_PACED_DURATION_MS = 60_000;
+export const MAX_PACED_DURATION_MS = 12 * 60 * 60_000;
+export const MIN_EXPIRING_THRESHOLD_MS = 60_000;
+export const MAX_EXPIRING_THRESHOLD_MS = 5 * 60 * 60_000;
+export const MIN_GRACE_PERIOD_MS = 10_000;
+export const MAX_GRACE_PERIOD_MS = 30 * 60_000;
+export const MAX_PACED_BUCKETS = 10;
+export const MAX_PACED_WINDOWS = 24;
+export const MAX_CONCURRENT_LIMIT = 10;
+const MAX_WINDOW_NAME_LEN = 80;
 const MAX_NAME_LEN = 120;
 
 const VALID_PERMISSION_MODES = new Set<ClaudePermissionMode>(['auto', 'bypassPermissions', 'plan']);
@@ -123,8 +141,303 @@ export function validateTrigger(raw: unknown): ValidationResult<ScheduleTrigger>
         },
       };
     }
+    case 'quota_paced': {
+      if (!Array.isArray(t.buckets) || t.buckets.length === 0 || t.buckets.length > MAX_PACED_BUCKETS) {
+        return {
+          ok: false,
+          error: `trigger.buckets must be a non-empty array of 1 to ${MAX_PACED_BUCKETS} entries`,
+        };
+      }
+      const seenBuckets = new Set<string>();
+      const buckets: QuotaPacedBucketConfig[] = [];
+      for (let i = 0; i < t.buckets.length; i++) {
+        const entry = t.buckets[i];
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+          return { ok: false, error: `trigger.buckets[${i}] must be an object` };
+        }
+        const b = entry as Record<string, unknown>;
+        if (typeof b.bucket !== 'string' || !b.bucket.trim()) {
+          return { ok: false, error: `trigger.buckets[${i}].bucket must be a non-empty string` };
+        }
+        const bucket = b.bucket.trim();
+        if (!VALID_QUOTA_BUCKETS.has(bucket)) {
+          return {
+            ok: false,
+            error: `Invalid trigger.buckets[${i}].bucket "${bucket}" (expected one of: ${KNOWN_QUOTA_BUCKETS.join(', ')})`,
+          };
+        }
+        if (seenBuckets.has(bucket)) {
+          return { ok: false, error: `Duplicate bucket "${bucket}" in trigger.buckets` };
+        }
+        seenBuckets.add(bucket);
+
+        if (b.enabled !== undefined && typeof b.enabled !== 'boolean') {
+          return { ok: false, error: `trigger.buckets[${i}].enabled must be a boolean` };
+        }
+        if (b.priority !== undefined) {
+          if (typeof b.priority !== 'number' || !Number.isFinite(b.priority) || b.priority <= 0 || b.priority > 100) {
+            return {
+              ok: false,
+              error: `trigger.buckets[${i}].priority must be a finite number in (0, 100]`,
+            };
+          }
+        }
+        if (b.maxConcurrent !== undefined) {
+          if (
+            typeof b.maxConcurrent !== 'number' ||
+            !Number.isInteger(b.maxConcurrent) ||
+            b.maxConcurrent < 1 ||
+            b.maxConcurrent > MAX_CONCURRENT_LIMIT
+          ) {
+            return {
+              ok: false,
+              error: `trigger.buckets[${i}].maxConcurrent must be an integer between 1 and ${MAX_CONCURRENT_LIMIT}`,
+            };
+          }
+          if (isAgyBucket(bucket) && b.maxConcurrent > 1) {
+            return {
+              ok: false,
+              error: `trigger.buckets[${i}].maxConcurrent must be 1 for agy bucket "${bucket}"`,
+            };
+          }
+        }
+        let model: string | undefined;
+        if (b.model !== undefined) {
+          if (typeof b.model !== 'string' || !b.model.trim()) {
+            return { ok: false, error: `trigger.buckets[${i}].model must be a non-empty string` };
+          }
+          model = b.model.trim();
+          if (model.startsWith('-') || UNSAFE_MODEL_RE.test(model)) {
+            return {
+              ok: false,
+              error: `trigger.buckets[${i}].model must not start with "-" or contain whitespace or control characters`,
+            };
+          }
+        }
+        let effort: EffortLevel | undefined;
+        if (b.effort !== undefined) {
+          if (typeof b.effort !== 'string' || !VALID_EFFORTS.has(b.effort.trim() as EffortLevel)) {
+            return {
+              ok: false,
+              error: `Invalid trigger.buckets[${i}].effort "${String(b.effort)}"`,
+            };
+          }
+          effort = b.effort.trim() as EffortLevel;
+        }
+        buckets.push({
+          bucket,
+          ...(b.enabled !== undefined ? { enabled: b.enabled } : {}),
+          ...(b.priority !== undefined ? { priority: b.priority } : {}),
+          ...(b.maxConcurrent !== undefined ? { maxConcurrent: b.maxConcurrent } : {}),
+          ...(model !== undefined ? { model } : {}),
+          ...(effort !== undefined ? { effort } : {}),
+        });
+      }
+
+      let timezone: string | undefined;
+      if (t.timezone !== undefined) {
+        if (typeof t.timezone !== 'string' || !t.timezone.trim() || !isValidTimezone(t.timezone.trim())) {
+          return { ok: false, error: 'trigger.timezone must be a valid IANA timezone string' };
+        }
+        timezone = t.timezone.trim();
+      }
+
+      let windows: QuotaPacedTimeWindow[] | undefined;
+      if (t.windows !== undefined) {
+        if (!Array.isArray(t.windows) || t.windows.length > MAX_PACED_WINDOWS) {
+          return {
+            ok: false,
+            error: `trigger.windows must be an array of at most ${MAX_PACED_WINDOWS} entries`,
+          };
+        }
+        windows = [];
+        for (let i = 0; i < t.windows.length; i++) {
+          const entry = t.windows[i];
+          if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+            return { ok: false, error: `trigger.windows[${i}] must be an object` };
+          }
+          const w = entry as Record<string, unknown>;
+          if (typeof w.startTime !== 'string' || parseTimeOfDayMinutes(w.startTime) === null) {
+            return { ok: false, error: `trigger.windows[${i}].startTime must be a valid HH:MM time` };
+          }
+          if (typeof w.endTime !== 'string' || parseTimeOfDayMinutes(w.endTime) === null) {
+            return { ok: false, error: `trigger.windows[${i}].endTime must be a valid HH:MM time` };
+          }
+          if (
+            typeof w.minFiveHourPct !== 'number' ||
+            !Number.isFinite(w.minFiveHourPct) ||
+            w.minFiveHourPct < 0 ||
+            w.minFiveHourPct > 100
+          ) {
+            return {
+              ok: false,
+              error: `trigger.windows[${i}].minFiveHourPct must be a number between 0 and 100`,
+            };
+          }
+          if (w.minWeeklyPct !== undefined) {
+            if (
+              typeof w.minWeeklyPct !== 'number' ||
+              !Number.isFinite(w.minWeeklyPct) ||
+              w.minWeeklyPct < 0 ||
+              w.minWeeklyPct > 100
+            ) {
+              return {
+                ok: false,
+                error: `trigger.windows[${i}].minWeeklyPct must be a number between 0 and 100`,
+              };
+            }
+          }
+          let days: number[] | undefined;
+          if (w.days !== undefined) {
+            if (!Array.isArray(w.days)) {
+              return { ok: false, error: `trigger.windows[${i}].days must be an array of integers 0..6` };
+            }
+            const seenDays = new Set<number>();
+            for (const d of w.days) {
+              if (typeof d !== 'number' || !Number.isInteger(d) || d < 0 || d > 6) {
+                return { ok: false, error: `trigger.windows[${i}].days entries must be integers between 0 and 6` };
+              }
+              if (seenDays.has(d)) {
+                return { ok: false, error: `trigger.windows[${i}].days must not contain duplicate values` };
+              }
+              seenDays.add(d);
+            }
+            days = [...seenDays];
+          }
+          if (w.allowRun !== undefined && typeof w.allowRun !== 'boolean') {
+            return { ok: false, error: `trigger.windows[${i}].allowRun must be a boolean` };
+          }
+          if (w.allowExpiringSurplus !== undefined && typeof w.allowExpiringSurplus !== 'boolean') {
+            return { ok: false, error: `trigger.windows[${i}].allowExpiringSurplus must be a boolean` };
+          }
+          if (w.expiringThresholdMs !== undefined) {
+            if (
+              typeof w.expiringThresholdMs !== 'number' ||
+              !Number.isFinite(w.expiringThresholdMs) ||
+              w.expiringThresholdMs < MIN_EXPIRING_THRESHOLD_MS ||
+              w.expiringThresholdMs > MAX_EXPIRING_THRESHOLD_MS
+            ) {
+              return {
+                ok: false,
+                error: `trigger.windows[${i}].expiringThresholdMs must be between ${MIN_EXPIRING_THRESHOLD_MS} and ${MAX_EXPIRING_THRESHOLD_MS} ms`,
+              };
+            }
+          }
+          if (w.maxDurationMs !== undefined) {
+            if (
+              typeof w.maxDurationMs !== 'number' ||
+              !Number.isFinite(w.maxDurationMs) ||
+              w.maxDurationMs < MIN_PACED_DURATION_MS ||
+              w.maxDurationMs > MAX_PACED_DURATION_MS
+            ) {
+              return {
+                ok: false,
+                error: `trigger.windows[${i}].maxDurationMs must be between ${MIN_PACED_DURATION_MS} and ${MAX_PACED_DURATION_MS} ms`,
+              };
+            }
+          }
+          let name: string | undefined;
+          if (w.name !== undefined) {
+            if (typeof w.name !== 'string' || w.name.length > MAX_WINDOW_NAME_LEN) {
+              return {
+                ok: false,
+                error: `trigger.windows[${i}].name must be a string of at most ${MAX_WINDOW_NAME_LEN} characters`,
+              };
+            }
+            name = w.name;
+          }
+          windows.push({
+            startTime: w.startTime.trim(),
+            endTime: w.endTime.trim(),
+            minFiveHourPct: w.minFiveHourPct,
+            ...(name !== undefined ? { name } : {}),
+            ...(days !== undefined ? { days } : {}),
+            ...(w.minWeeklyPct !== undefined ? { minWeeklyPct: w.minWeeklyPct } : {}),
+            ...(w.allowRun !== undefined ? { allowRun: w.allowRun } : {}),
+            ...(w.allowExpiringSurplus !== undefined ? { allowExpiringSurplus: w.allowExpiringSurplus } : {}),
+            ...(w.expiringThresholdMs !== undefined
+              ? { expiringThresholdMs: Math.round(w.expiringThresholdMs) }
+              : {}),
+            ...(w.maxDurationMs !== undefined ? { maxDurationMs: Math.round(w.maxDurationMs) } : {}),
+          });
+        }
+      }
+
+      if (t.minDurationMs !== undefined) {
+        if (
+          typeof t.minDurationMs !== 'number' ||
+          !Number.isFinite(t.minDurationMs) ||
+          t.minDurationMs < MIN_PACED_DURATION_MS ||
+          t.minDurationMs > MAX_PACED_DURATION_MS
+        ) {
+          return {
+            ok: false,
+            error: `trigger.minDurationMs must be between ${MIN_PACED_DURATION_MS} and ${MAX_PACED_DURATION_MS} ms`,
+          };
+        }
+      }
+      if (t.maxDurationMs !== undefined) {
+        if (
+          typeof t.maxDurationMs !== 'number' ||
+          !Number.isFinite(t.maxDurationMs) ||
+          t.maxDurationMs < MIN_PACED_DURATION_MS ||
+          t.maxDurationMs > MAX_PACED_DURATION_MS
+        ) {
+          return {
+            ok: false,
+            error: `trigger.maxDurationMs must be between ${MIN_PACED_DURATION_MS} and ${MAX_PACED_DURATION_MS} ms`,
+          };
+        }
+      }
+      const effMin = t.minDurationMs !== undefined ? Math.round(t.minDurationMs) : DEFAULT_MIN_DURATION_MS;
+      const effMax = t.maxDurationMs !== undefined ? Math.round(t.maxDurationMs) : DEFAULT_MAX_DURATION_MS;
+      if (effMin > effMax) {
+        return { ok: false, error: 'trigger.minDurationMs must not exceed trigger.maxDurationMs' };
+      }
+
+      if (t.gracePeriodMs !== undefined) {
+        if (
+          typeof t.gracePeriodMs !== 'number' ||
+          !Number.isFinite(t.gracePeriodMs) ||
+          t.gracePeriodMs < MIN_GRACE_PERIOD_MS ||
+          t.gracePeriodMs > MAX_GRACE_PERIOD_MS
+        ) {
+          return {
+            ok: false,
+            error: `trigger.gracePeriodMs must be between ${MIN_GRACE_PERIOD_MS} and ${MAX_GRACE_PERIOD_MS} ms`,
+          };
+        }
+      }
+      if (t.maxConcurrentGlobal !== undefined) {
+        if (
+          typeof t.maxConcurrentGlobal !== 'number' ||
+          !Number.isInteger(t.maxConcurrentGlobal) ||
+          t.maxConcurrentGlobal < 1 ||
+          t.maxConcurrentGlobal > MAX_CONCURRENT_LIMIT
+        ) {
+          return {
+            ok: false,
+            error: `trigger.maxConcurrentGlobal must be an integer between 1 and ${MAX_CONCURRENT_LIMIT}`,
+          };
+        }
+      }
+
+      return {
+        ok: true,
+        value: {
+          kind: 'quota_paced',
+          buckets,
+          ...(timezone !== undefined ? { timezone } : {}),
+          ...(windows !== undefined ? { windows } : {}),
+          ...(t.minDurationMs !== undefined ? { minDurationMs: Math.round(t.minDurationMs) } : {}),
+          ...(t.maxDurationMs !== undefined ? { maxDurationMs: Math.round(t.maxDurationMs) } : {}),
+          ...(t.gracePeriodMs !== undefined ? { gracePeriodMs: Math.round(t.gracePeriodMs) } : {}),
+          ...(t.maxConcurrentGlobal !== undefined ? { maxConcurrentGlobal: t.maxConcurrentGlobal } : {}),
+        },
+      };
+    }
     default:
-      return { ok: false, error: 'trigger.kind must be one of: at, interval, cron, quota_ready' };
+      return { ok: false, error: 'trigger.kind must be one of: at, interval, cron, quota_ready, quota_paced' };
   }
 }
 
@@ -258,6 +571,19 @@ export function validateMissedPolicy(raw: unknown): ValidationResult<ScheduleMis
   return { ok: false, error: 'missedPolicy must be "skip" or "run_now"' };
 }
 
+export function validateQuotaPacedAction(
+  trigger: ScheduleTrigger,
+  action: ScheduleAction,
+): ValidationResult<void> {
+  if (trigger.kind === 'quota_paced' && action.kind !== 'new_session') {
+    return {
+      ok: false,
+      error: 'action.kind must be "new_session" when trigger.kind is "quota_paced"',
+    };
+  }
+  return { ok: true, value: undefined };
+}
+
 export function validateCreateScheduleRequest(raw: unknown): ValidationResult<CreateScheduleRequest> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ok: false, error: 'Request body must be an object' };
@@ -273,6 +599,8 @@ export function validateCreateScheduleRequest(raw: unknown): ValidationResult<Cr
   if (!trigger.ok) return trigger;
   const action = validateAction(r.action);
   if (!action.ok) return action;
+  const compat = validateQuotaPacedAction(trigger.value, action.value);
+  if (!compat.ok) return compat;
   let missedPolicy: ScheduleMissedPolicy = 'skip';
   if (r.missedPolicy !== undefined) {
     const mp = validateMissedPolicy(r.missedPolicy);
@@ -322,6 +650,10 @@ export function validateUpdateScheduleRequest(raw: unknown): ValidationResult<Up
   }
   if (Object.keys(out).length === 0) {
     return { ok: false, error: 'Update request must include at least one field' };
+  }
+  if (out.trigger && out.action) {
+    const compat = validateQuotaPacedAction(out.trigger, out.action);
+    if (!compat.ok) return compat;
   }
   return { ok: true, value: out };
 }
