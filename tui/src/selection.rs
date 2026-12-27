@@ -118,6 +118,14 @@ impl ChatText {
         })
     }
 
+    /// First visual row of logical line `line`.
+    pub fn row_of(&self, line: usize) -> usize {
+        self.starts()
+            .get(line)
+            .copied()
+            .unwrap_or_else(|| self.rows())
+    }
+
     pub fn rows(&self) -> usize {
         self.starts().last().copied().unwrap_or(0)
     }

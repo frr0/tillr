@@ -289,60 +289,92 @@ struct ChatView<'a> {
     subagents: &'a [SubagentInfo],
     /// Parallel "Send now" side agents, interleaved into the chat timeline.
     side_entries: &'a [crate::side_agent::SideEntry],
+    side_collapse: &'a crate::side_agent::SideCollapse,
 }
 
 /// Renders one inline parallel side-agent card into `lines`.
 fn render_side_card(
     lines: &mut Vec<Line<'static>>,
+    selected_line: &mut Option<usize>,
+    headers: &mut Vec<(usize, String)>,
     entry: &crate::side_agent::SideEntry,
-    width: usize,
+    v: &ChatView,
     now: chrono::DateTime<chrono::Utc>,
 ) {
     use crate::protocol::SideAgentStatus;
     let info = &entry.info;
+    let width = v.width;
+    let expanded = v.side_collapse.is_expanded(&info.id, info.status);
+    let selected = v.cursor == Some(&ItemKey::side(&info.id));
     let elapsed =
         crate::side_agent::format_elapsed(&info.started_at, info.ended_at.as_deref(), now);
-    let (status_text, status_color, border_color) = match info.status {
-        SideAgentStatus::Running => (
-            format!("● running {elapsed}"),
-            theme::TEXT_MUTED,
-            theme::BORDER_STRONG,
-        ),
-        SideAgentStatus::Done => (
-            format!("✓ done {elapsed}"),
-            theme::EMERALD_SOFT,
-            theme::EMERALD,
-        ),
-        SideAgentStatus::Failed => (format!("✕ failed {elapsed}"), theme::RED, theme::RED),
-        SideAgentStatus::Cancelled => (format!("✕ cancelled {elapsed}"), theme::RED, theme::RED),
+    let (icon, icon_color) = match info.status {
+        SideAgentStatus::Running => ("●", theme::ACCENT),
+        SideAgentStatus::Done => ("✓", theme::EMERALD),
+        SideAgentStatus::Failed | SideAgentStatus::Cancelled => ("✕", theme::RED),
     };
-    let bar = Span::styled(" │ ", Style::default().fg(border_color));
-    let bar_w = 3usize;
-    let inner_w = width.saturating_sub(bar_w + 1).max(10);
+    let failure = matches!(
+        info.status,
+        SideAgentStatus::Failed | SideAgentStatus::Cancelled
+    )
+    .then(|| {
+        info.error
+            .as_deref()
+            .filter(|e| !e.trim().is_empty())
+            .unwrap_or(if info.status == SideAgentStatus::Cancelled {
+                "Cancelled"
+            } else {
+                "Parallel agent failed"
+            })
+    });
+    let files = info.files_changed.unwrap_or(0);
+    let bar = Span::styled(" │ ", Style::default().fg(theme::BORDER_STRONG));
+    let inner_w = width.saturating_sub(4).max(10);
 
     push_block_gap(lines);
-    let title = "⚡ Your message";
-    let status_w = unicode_width::UnicodeWidthStr::width(status_text.as_str());
-    let title_w = unicode_width::UnicodeWidthStr::width(title);
-    let gap = inner_w.saturating_sub(title_w + status_w).max(2);
-    lines.push(Line::from(vec![
-        bar.clone(),
-        Span::styled(
-            title,
-            Style::default()
-                .fg(theme::TEXT_PRIMARY)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::raw(" ".repeat(gap)),
-        Span::styled(status_text, Style::default().fg(status_color)),
-    ]));
+    let dim = Style::default().fg(theme::TEXT_DIM);
+    let mut right = vec![Span::styled(elapsed, dim)];
+    if !expanded {
+        if let Some(reason) = failure {
+            let first = reason.lines().next().unwrap_or_default();
+            right.push(Span::styled(" · ", dim));
+            right.push(Span::styled(
+                cut_end(first, (width / 3).max(8)),
+                Style::default().fg(theme::RED),
+            ));
+        } else if info.status == SideAgentStatus::Done && files > 0 {
+            let word = if files == 1 { "file" } else { "files" };
+            right.push(Span::styled(format!(" · {files} {word}"), dim));
+        }
+    }
+    let right_w = text_width(&right);
+    // " ▸ ✓ " before the preview, two spaces before the right side, one trailing.
+    let budget = width.saturating_sub(5 + right_w + 3);
+    let mut max_chars = budget;
+    let mut preview = crate::side_agent::prompt_snippet(&info.text, max_chars);
+    while max_chars > 1 && unicode_width::UnicodeWidthStr::width(preview.as_str()) > budget {
+        max_chars -= 1;
+        preview = crate::side_agent::prompt_snippet(&info.text, max_chars);
+    }
+    let chevron = if expanded { "▾" } else { "▸" };
+    let mut spans = vec![
+        Span::styled(format!(" {chevron} "), dim),
+        Span::styled(format!("{icon} "), Style::default().fg(icon_color)),
+        Span::styled(preview, Style::default().fg(theme::TEXT_PRIMARY)),
+    ];
+    let gap = width
+        .saturating_sub(text_width(&spans) + right_w + 1)
+        .max(2);
+    spans.push(Span::raw(" ".repeat(gap)));
+    spans.extend(right);
+    headers.push((lines.len(), info.id.clone()));
+    push_item_line(lines, selected_line, spans, selected, width);
+    if !expanded {
+        push_block_gap(lines);
+        return;
+    }
 
-    let prompt = if info.text.trim().is_empty() {
-        "[image]".to_string()
-    } else {
-        format!("“{}”", info.text.trim())
-    };
-    for p_line in prompt.lines() {
+    for p_line in info.text.trim().lines() {
         for row in wrap_line(p_line, inner_w) {
             lines.push(Line::from(vec![
                 bar.clone(),
@@ -353,32 +385,13 @@ fn render_side_card(
 
     if !info.output.is_empty() {
         lines.push(Line::from(vec![bar.clone()]));
-        for o_line in info.output.lines() {
-            if o_line.trim().is_empty() {
-                lines.push(Line::from(vec![bar.clone()]));
-                continue;
-            }
-            for row in wrap_line(o_line, inner_w) {
-                lines.push(Line::from(vec![
-                    bar.clone(),
-                    Span::styled(row, Style::default().fg(theme::TEXT_BODY)),
-                ]));
-            }
+        for mut line in render_markdown(&info.output, "", inner_w) {
+            line.spans.insert(0, bar.clone());
+            lines.push(line);
         }
     }
 
-    if !matches!(
-        info.status,
-        SideAgentStatus::Running | SideAgentStatus::Done
-    ) {
-        let err_msg =
-            info.error
-                .as_deref()
-                .unwrap_or(if info.status == SideAgentStatus::Cancelled {
-                    "Cancelled"
-                } else {
-                    "Parallel agent failed"
-                });
+    if let Some(err_msg) = failure {
         for row in wrap_line(err_msg, inner_w) {
             lines.push(Line::from(vec![
                 bar.clone(),
@@ -387,7 +400,6 @@ fn render_side_card(
         }
     }
 
-    let files = info.files_changed.unwrap_or(0);
     if info.status != SideAgentStatus::Running && files > 0 {
         let word = if files == 1 { "file" } else { "files" };
         let badge = if entry.discarded || info.branch.is_none() {
@@ -697,11 +709,21 @@ fn is_blank_line(line: &Line<'_>) -> bool {
     line.spans.iter().all(|s| s.content.trim().is_empty())
 }
 
+/// Chat lines, line index of the selected item, and `(line, side id)` of card headers.
+type ChatLines = (Vec<Line<'static>>, Option<usize>, Vec<(usize, String)>);
+
 /// Builds the chat lines plus the line index of the selected item, if visible.
+#[cfg(test)]
 fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
+    let (lines, selected_line, _) = build_chat(v);
+    (lines, selected_line)
+}
+
+fn build_chat(v: &ChatView) -> ChatLines {
     let width = v.width;
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut selected_line: Option<usize> = None;
+    let mut headers: Vec<(usize, String)> = Vec::new();
     let child_tools_by_parent = collect_child_tools(v.messages);
     let user_style = Style::default().fg(theme::TEXT_MUTED);
     let marker = || Span::styled(" › ", Style::default().fg(theme::TEXT_DIM));
@@ -709,7 +731,7 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
 
     let now = chrono::Utc::now();
     for entry in v.side_entries.iter().filter(|e| e.after_message_count == 0) {
-        render_side_card(&mut lines, entry, width, now);
+        render_side_card(&mut lines, &mut selected_line, &mut headers, entry, v, now);
     }
 
     for (msg_idx, msg) in v.messages.iter().enumerate() {
@@ -929,7 +951,7 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
             .iter()
             .filter(|e| e.after_message_count == after)
         {
-            render_side_card(&mut lines, entry, width, now);
+            render_side_card(&mut lines, &mut selected_line, &mut headers, entry, v, now);
         }
     }
 
@@ -938,7 +960,7 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
         .iter()
         .filter(|e| e.after_message_count > v.messages.len())
     {
-        render_side_card(&mut lines, entry, width, now);
+        render_side_card(&mut lines, &mut selected_line, &mut headers, entry, v, now);
     }
 
     if v.running {
@@ -969,7 +991,7 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
         }
     }
 
-    (lines, selected_line)
+    (lines, selected_line, headers)
 }
 
 /// 7-row Unicode block-art `"tillr"` wordmark with a terracotta `T` crossbar.
@@ -1045,6 +1067,7 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
         app.chat_max_scroll = 0;
         app.chat_scroll = 0;
         app.chat_text = ChatText::default();
+        app.side_header_rows.clear();
         app.selection = None;
         draw_empty_wordmark(frame, area);
         return;
@@ -1078,8 +1101,9 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
             .as_ref()
             .map(|s| s.side_agents.entries.as_slice())
             .unwrap_or(empty_sides),
+        side_collapse: &app.side_collapse,
     };
-    let (lines, selected_line) = build_chat_lines(&view);
+    let (lines, selected_line, headers) = build_chat(&view);
     let reveal = std::mem::take(&mut app.reveal_item_cursor);
     let prefix = match selected_line {
         Some(line) if reveal => Some(lines[..line].to_vec()),
@@ -1091,6 +1115,10 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
         .style(Style::default().bg(theme::BG_BASE));
 
     app.chat_text = ChatText::new(lines.clone(), inner_width);
+    app.side_header_rows = headers
+        .into_iter()
+        .map(|(line, id)| (app.chat_text.row_of(line), id))
+        .collect();
     let paragraph = Paragraph::new(lines)
         .block(block)
         .wrap(Wrap { trim: false });
@@ -3796,6 +3824,7 @@ mod tests {
             checkpoints: &std::collections::HashMap::new(),
             subagents: &[],
             side_entries: &[],
+            side_collapse: &Default::default(),
         };
         let rows = render_chat(&view, 78, 6);
         assert!(rows.iter().any(|r| r == " ⠹ Thinking…"), "{rows:#?}");
@@ -4316,6 +4345,7 @@ mod tests {
             checkpoints: &std::collections::HashMap::new(),
             subagents: &[],
             side_entries: &[],
+            side_collapse: &Default::default(),
         };
         let (lines, _) = build_chat_lines(&view);
         let row_text: Vec<String> = lines
@@ -4347,6 +4377,7 @@ mod tests {
             checkpoints: &std::collections::HashMap::new(),
             subagents: &[],
             side_entries: &[],
+            side_collapse: &Default::default(),
         };
         let rows = render_chat(&view, 78, 12);
         // Thinking is collapsed to two dim lines with a trailing hint.
@@ -4383,6 +4414,7 @@ mod tests {
             checkpoints: &std::collections::HashMap::new(),
             subagents: &[],
             side_entries: &[],
+            side_collapse: &Default::default(),
         };
         let (lines, selected) = build_chat_lines(&view);
         assert_eq!(selected, Some(4));
@@ -4413,6 +4445,7 @@ mod tests {
             checkpoints: &std::collections::HashMap::new(),
             subagents: &[],
             side_entries: &[],
+            side_collapse: &Default::default(),
         };
         render_chat(&view, 78, 20)
     }
@@ -4506,6 +4539,7 @@ mod tests {
             checkpoints: &std::collections::HashMap::new(),
             subagents: &[],
             side_entries: &[],
+            side_collapse: &Default::default(),
         };
         let rows = render_chat(&view, 78, 12);
         assert!(
@@ -4537,6 +4571,7 @@ mod tests {
             checkpoints: &std::collections::HashMap::new(),
             subagents: &[],
             side_entries: &[],
+            side_collapse: &Default::default(),
         };
         let rows = render_chat(&view, 78, 6);
         assert_eq!(rows[0], " Error: rate limited");
@@ -4561,6 +4596,7 @@ mod tests {
             checkpoints: &std::collections::HashMap::new(),
             subagents: &[],
             side_entries: &[],
+            side_collapse: &Default::default(),
         };
         let (lines, _) = build_chat_lines(&view);
         assert!(
@@ -4600,6 +4636,7 @@ mod tests {
             checkpoints: &cps,
             subagents: &[],
             side_entries: &[],
+            side_collapse: &Default::default(),
         };
         let (lines, _) = build_chat_lines(&view);
         let text: Vec<String> = lines
@@ -4781,6 +4818,7 @@ mod tests {
             checkpoints: &std::collections::HashMap::new(),
             subagents: &[],
             side_entries: &[],
+            side_collapse: &Default::default(),
         };
         let rows = render_chat(&view, 78, 3);
         assert_eq!(rows[0], " › hello there");
@@ -4969,6 +5007,7 @@ mod tests {
             checkpoints: &std::collections::HashMap::new(),
             subagents: &subs,
             side_entries: &[],
+            side_collapse: &Default::default(),
         };
         let rows = render_chat(&view, 80, 10);
         let joined = rows.join("\n");
@@ -5064,6 +5103,9 @@ mod tests {
             },
         ];
         let toggled = HashSet::new();
+        let mut side_collapse = crate::side_agent::SideCollapse::default();
+        side_collapse.toggle("s1", SideAgentStatus::Done);
+        side_collapse.toggle("s2", SideAgentStatus::Failed);
         let view = ChatView {
             messages: &msgs,
             width: 80,
@@ -5076,6 +5118,7 @@ mod tests {
             checkpoints: &std::collections::HashMap::new(),
             subagents: &[],
             side_entries: &side_entries,
+            side_collapse: &side_collapse,
         };
         let (lines, _) = build_chat_lines(&view);
         let text: String = lines
@@ -5096,13 +5139,101 @@ mod tests {
             idx_m1 < idx_s1 && idx_s1 < idx_m2 && idx_m2 < idx_s2,
             "{text}"
         );
-        assert!(text.contains("⚡ Your message"), "{text}");
-        assert!(text.contains("✓ done 12s"), "{text}");
+        assert!(text.contains("▾ ✓ side done"), "{text}");
+        assert!(text.contains("12s"), "{text}");
         assert!(text.contains("2 files changed · tillr/side-1"), "{text}");
         assert!(text.contains("/side to stop, diff, discard"), "{text}");
-        assert!(text.contains("✕ failed 5s"), "{text}");
+        assert!(text.contains("▾ ✕ side fail"), "{text}");
+        assert!(text.contains("5s"), "{text}");
         assert!(text.contains("Daemon restarted"), "{text}");
         assert!(text.contains("1 file changed · discarded"), "{text}");
+    }
+
+    fn side_entry(
+        status: crate::protocol::SideAgentStatus,
+        error: Option<&str>,
+    ) -> crate::side_agent::SideEntry {
+        crate::side_agent::SideEntry {
+            info: crate::protocol::SideAgentInfo {
+                id: "s1".into(),
+                session_id: "sess".into(),
+                agent: AgentType::Claude,
+                text: "look at\nthe logs".into(),
+                status,
+                started_at: "2026-12-26T10:00:00Z".into(),
+                ended_at: Some("2026-12-26T10:00:42Z".into()),
+                output: "**bold** answer".into(),
+                error: error.map(Into::into),
+                isolated: true,
+                branch: Some("tillr/side-1".into()),
+                worktree_path: None,
+                files_changed: Some(3),
+            },
+            discarded: false,
+            after_message_count: 0,
+        }
+    }
+
+    fn side_card_rows(
+        entry: crate::side_agent::SideEntry,
+        collapse: &crate::side_agent::SideCollapse,
+    ) -> Vec<String> {
+        let entries = [entry];
+        let toggled = HashSet::new();
+        let view = ChatView {
+            messages: &[],
+            width: 80,
+            show_all: false,
+            toggled: &toggled,
+            cursor: None,
+            running: false,
+            quick_replies: false,
+            spinner: 0,
+            checkpoints: &std::collections::HashMap::new(),
+            subagents: &[],
+            side_entries: &entries,
+            side_collapse: collapse,
+        };
+        build_chat_lines(&view)
+            .0
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .filter(|row: &String| !row.is_empty())
+            .collect()
+    }
+
+    #[test]
+    fn settled_side_card_is_one_collapsed_row() {
+        use crate::protocol::SideAgentStatus;
+        let rows = side_card_rows(side_entry(SideAgentStatus::Done, None), &Default::default());
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(rows[0].starts_with(" ▸ ✓ look at the logs"), "{rows:?}");
+        assert!(rows[0].ends_with("42s · 3 files"), "{rows:?}");
+
+        let rows = side_card_rows(
+            side_entry(SideAgentStatus::Failed, Some("npm ci failed")),
+            &Default::default(),
+        );
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(rows[0].starts_with(" ▸ ✕ "), "{rows:?}");
+        assert!(rows[0].ends_with("42s · npm ci failed"), "{rows:?}");
+    }
+
+    #[test]
+    fn running_side_card_is_expanded_with_markdown_and_can_be_collapsed() {
+        use crate::protocol::SideAgentStatus;
+        let mut collapse = crate::side_agent::SideCollapse::default();
+        let rows = side_card_rows(side_entry(SideAgentStatus::Running, None), &collapse);
+        assert!(rows[0].starts_with(" ▾ ● "), "{rows:?}");
+        let text = rows.join("\n");
+        assert!(text.contains("bold answer"), "{text}");
+        assert!(!text.contains("**bold**"), "{text}");
+        assert!(text.contains("/side to stop"), "{text}");
+
+        collapse.toggle("s1", SideAgentStatus::Running);
+        let rows = side_card_rows(side_entry(SideAgentStatus::Running, None), &collapse);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(rows[0].starts_with(" ▸ ● "), "{rows:?}");
     }
 
     #[test]

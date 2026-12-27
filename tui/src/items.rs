@@ -20,6 +20,18 @@ impl ItemKey {
         }
     }
 
+    /// Parallel side-agent card; shares the cursor with tool rows.
+    pub fn side(id: &str) -> Self {
+        Self {
+            msg_id: id.to_string(),
+            slot: usize::MAX,
+        }
+    }
+
+    pub fn is_side(&self) -> bool {
+        self.slot == usize::MAX
+    }
+
     pub fn tool(msg_id: &str, idx: usize) -> Self {
         Self {
             msg_id: msg_id.to_string(),

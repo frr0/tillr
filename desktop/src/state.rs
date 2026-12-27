@@ -1083,6 +1083,8 @@ pub struct TillrApp {
     pub delegations: Vec<crate::delegation::DelegationEntry>,
     /// Parallel "Send now" side agents of the active chat.
     pub sides: crate::side_agent::SideState,
+    /// Manual collapse toggles of side cards; deliberately not reset with `sides`.
+    pub side_collapse: crate::side_agent::SideCollapse,
     /// Notice displayed above the composer (e.g. side agent fell back to queue).
     pub side_notice: Option<String>,
     /// Side agent ids with a cancel request currently in flight.
@@ -1255,6 +1257,7 @@ impl TillrApp {
             expanded_activity_ids: HashSet::new(),
             delegations: Vec::new(),
             sides: crate::side_agent::SideState::default(),
+            side_collapse: Default::default(),
             side_notice: None,
             side_cancel_pending: HashSet::new(),
             side_discard_pending: HashSet::new(),
