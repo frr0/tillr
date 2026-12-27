@@ -13,11 +13,18 @@ export interface QuotaWaitMeta {
   sawDepleted?: boolean;
 }
 
+export interface QuotaPacedBackoffState {
+  cooldownUntilMs?: number;
+  shortRunStreak?: number;
+  failStreak?: number;
+}
+
 export interface PersistedScheduleState {
   version: 1;
   jobs: ScheduleJob[];
   runs: Record<string, ScheduleRun[]>;
   quotaWaitMeta: Record<string, QuotaWaitMeta>;
+  quotaPacedBackoff?: Record<string, QuotaPacedBackoffState>;
 }
 
 export function defaultSchedulesPath(): string {
@@ -55,6 +62,7 @@ export function emptyScheduleState(): PersistedScheduleState {
     jobs: [],
     runs: Object.create(null) as Record<string, ScheduleRun[]>,
     quotaWaitMeta: Object.create(null) as Record<string, QuotaWaitMeta>,
+    quotaPacedBackoff: Object.create(null) as Record<string, QuotaPacedBackoffState>,
   };
 }
 
@@ -108,7 +116,39 @@ export class ScheduleStore {
           }
         }
       }
-      return { version: 1, jobs, runs, quotaWaitMeta };
+      const quotaPacedBackoff = Object.create(null) as Record<string, QuotaPacedBackoffState>;
+      if (isPlainRecord(parsed.quotaPacedBackoff)) {
+        for (const [jobId, entry] of Object.entries(parsed.quotaPacedBackoff)) {
+          if (!isSafeRecordKey(jobId)) continue;
+          if (!isPlainRecord(entry)) continue;
+          const b = entry as QuotaPacedBackoffState;
+          const normalized: QuotaPacedBackoffState = {
+            ...(typeof b.cooldownUntilMs === 'number' &&
+            Number.isFinite(b.cooldownUntilMs) &&
+            b.cooldownUntilMs > 0
+              ? { cooldownUntilMs: b.cooldownUntilMs }
+              : {}),
+            ...(typeof b.shortRunStreak === 'number' &&
+            Number.isInteger(b.shortRunStreak) &&
+            b.shortRunStreak > 0
+              ? { shortRunStreak: b.shortRunStreak }
+              : {}),
+            ...(typeof b.failStreak === 'number' &&
+            Number.isInteger(b.failStreak) &&
+            b.failStreak > 0
+              ? { failStreak: b.failStreak }
+              : {}),
+          };
+          if (
+            normalized.cooldownUntilMs !== undefined ||
+            normalized.shortRunStreak !== undefined ||
+            normalized.failStreak !== undefined
+          ) {
+            quotaPacedBackoff[jobId] = normalized;
+          }
+        }
+      }
+      return { version: 1, jobs, runs, quotaWaitMeta, quotaPacedBackoff };
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code !== 'ENOENT') {
@@ -126,11 +166,14 @@ export class ScheduleStore {
       `.${path.basename(this.filePath)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`,
     );
     try {
+      const hasBackoff =
+        state.quotaPacedBackoff && Object.keys(state.quotaPacedBackoff).length > 0;
       const payload: PersistedScheduleState = {
         version: 1,
         jobs: state.jobs,
         runs: state.runs,
         quotaWaitMeta: state.quotaWaitMeta,
+        ...(hasBackoff ? { quotaPacedBackoff: state.quotaPacedBackoff } : {}),
       };
       fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2) + '\n', {
         mode: 0o600,

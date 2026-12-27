@@ -466,17 +466,21 @@ export class SessionManager {
     }
   }
 
+  private canRetireProcess(s: ManagedSession): boolean {
+    return (
+      s.process !== null &&
+      s.status === 'idle' &&
+      !s.turnOpen &&
+      !s.rewinding &&
+      s.queue.length === 0 &&
+      !s.openRequests?.size &&
+      !s.subagents.some((a) => a.status === 'running')
+    );
+  }
+
   retireSessionProcess(sessionId: string, reason = 'idle'): boolean {
     const session = this.sessions.get(sessionId);
-    if (
-      !session ||
-      !session.process ||
-      session.status !== 'idle' ||
-      session.turnOpen ||
-      session.rewinding ||
-      session.queue.length > 0 ||
-      session.subagents.some((a) => a.status === 'running')
-    ) {
+    if (!session || !this.canRetireProcess(session)) {
       return false;
     }
     this.retireProcess(session, reason);
@@ -486,15 +490,7 @@ export class SessionManager {
   retireIdleProcesses(now: number = Date.now()): number {
     let retired = 0;
     for (const s of this.sessions.values()) {
-      if (
-        s.process !== null &&
-        s.status === 'idle' &&
-        !s.turnOpen &&
-        !s.rewinding &&
-        s.queue.length === 0 &&
-        !s.subagents.some((a) => a.status === 'running') &&
-        now - s.lastActivityAt >= this.idleProcessTtlMs
-      ) {
+      if (this.canRetireProcess(s) && now - s.lastActivityAt >= this.idleProcessTtlMs) {
         this.retireProcess(s, 'idle process timeout');
         retired++;
       }
@@ -819,6 +815,7 @@ export class SessionManager {
         s.turnOpen ||
         s.rewinding ||
         s.queue.length > 0 ||
+        s.openRequests?.size ||
         s.subagents.some((a) => a.status === 'running' && a.kind !== 'background')
       ) {
         continue;

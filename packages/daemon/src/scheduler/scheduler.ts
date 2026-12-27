@@ -41,6 +41,7 @@ import {
   emptyScheduleState,
   MAX_RUNS_PER_JOB,
   MAX_SHELL_OUTPUT_BYTES,
+  type QuotaPacedBackoffState,
   ScheduleStore,
   truncateShellOutput,
   type PersistedScheduleState,
@@ -540,7 +541,7 @@ export class SchedulerService {
     this.state = this.store.load();
     const nowMs = this.now();
     const nowIso = new Date(nowMs).toISOString();
-    let changed = false;
+    let changed = this.restoreQuotaPacedBackoff(nowMs);
 
     // 1. Mark any stale running runs as failed (daemon restart interruption).
     for (const runs of Object.values(this.state.runs)) {
@@ -809,6 +810,15 @@ export class SchedulerService {
 
     if (normalizedAction !== undefined) {
       job.action = normalizedAction;
+      this.quotaPacedCooldownUntilMs.delete(job.id);
+      this.quotaPacedShortRunStreak.delete(job.id);
+      this.quotaPacedFailStreak.delete(job.id);
+      if (job.trigger.kind === 'quota_paced' && job.status === 'waiting_quota') {
+        job.nextRunAt = undefined;
+        if (job.quotaStatus) {
+          job.quotaStatus = { ...job.quotaStatus, nextCheckAt: undefined };
+        }
+      }
     }
     if (req.name !== undefined) {
       job.name = req.name;
@@ -843,12 +853,20 @@ export class SchedulerService {
     this.persist();
     this.broadcast({ type: 'job_updated', job: cloneJob(job) });
 
-    if (this.started && triggerChanged) {
-      this.clearJobTimer(job.id);
-      if (job.status === 'scheduled') {
-        this.armJobTimer(job);
+    if (this.started) {
+      if (triggerChanged) {
+        this.clearJobTimer(job.id);
+        if (job.status === 'scheduled') {
+          this.armJobTimer(job);
+        }
+        this.ensureQuotaPollScheduled(job.status === 'waiting_quota');
+      } else if (
+        normalizedAction !== undefined &&
+        job.trigger.kind === 'quota_paced' &&
+        job.status === 'waiting_quota'
+      ) {
+        this.ensureQuotaPollScheduled(true);
       }
-      this.ensureQuotaPollScheduled(job.status === 'waiting_quota');
     }
 
     return cloneJob(job);
@@ -1025,13 +1043,15 @@ export class SchedulerService {
         decision = this.resolveManualQuotaPacedDecision(postJob, postJob.trigger);
         preflightOk = preflightResult;
       }
+      // Clear backoff before launchRun so a synchronous failure inside executeQuotaPacedRun
+      // keeps its newly recorded cooldown/streak.
+      this.quotaPacedCooldownUntilMs.delete(id);
+      this.quotaPacedShortRunStreak.delete(id);
+      this.quotaPacedFailStreak.delete(id);
       const run = this.launchRun(id, 'manual', false, decision, preflightOk);
       if (!run) {
         throw new ScheduleBusyError(id);
       }
-      this.quotaPacedCooldownUntilMs.delete(id);
-      this.quotaPacedShortRunStreak.delete(id);
-      this.quotaPacedFailStreak.delete(id);
       return cloneRun(run);
     }
     const run = this.launchRun(id, 'manual', false);
@@ -1135,6 +1155,7 @@ export class SchedulerService {
               continue;
             }
             this.quotaPacedCooldownUntilMs.delete(liveJob.id);
+            stateChanged = true;
           }
 
           const cwdKey =
@@ -2070,7 +2091,9 @@ export class SchedulerService {
     let cooldownMs: number | undefined;
     let cooldownReason: string | undefined;
 
-    if (status === 'failed') {
+    if (!willWaitAgain) {
+      this.quotaPacedCooldownUntilMs.delete(active.jobId);
+    } else if (status === 'failed') {
       const streak = (this.quotaPacedFailStreak.get(active.jobId) ?? 0) + 1;
       this.quotaPacedFailStreak.set(active.jobId, streak);
       cooldownMs = Math.min(
@@ -2082,7 +2105,15 @@ export class SchedulerService {
     } else if (status === 'completed') {
       this.quotaPacedFailStreak.delete(active.jobId);
       const elapsedMs = Math.max(0, doneMs - active.startedAtMs);
-      if (elapsedMs < QUOTA_PACED_SHORT_RUN_THRESHOLD_MS) {
+      const reachedComputedCap =
+        active.computedMaxDurationMs !== undefined &&
+        active.computedMaxDurationMs < QUOTA_PACED_SHORT_RUN_THRESHOLD_MS &&
+        elapsedMs >= active.computedMaxDurationMs;
+      if (
+        !active.wrapUpSent &&
+        !reachedComputedCap &&
+        elapsedMs < QUOTA_PACED_SHORT_RUN_THRESHOLD_MS
+      ) {
         const streak = (this.quotaPacedShortRunStreak.get(active.jobId) ?? 0) + 1;
         this.quotaPacedShortRunStreak.set(active.jobId, streak);
         cooldownMs = Math.min(
@@ -2095,11 +2126,7 @@ export class SchedulerService {
         cooldownMs = QUOTA_PACED_COMPLETED_COOLDOWN_MS;
         cooldownReason = `Run completed; cooling down ${formatDurationCompact(cooldownMs)} before next run`;
       }
-      if (willWaitAgain) {
-        this.quotaPacedCooldownUntilMs.set(active.jobId, doneMs + cooldownMs);
-      } else {
-        this.quotaPacedCooldownUntilMs.delete(active.jobId);
-      }
+      this.quotaPacedCooldownUntilMs.set(active.jobId, doneMs + cooldownMs);
     } else {
       this.quotaPacedCooldownUntilMs.delete(active.jobId);
     }
@@ -2343,7 +2370,65 @@ export class SchedulerService {
     return this.state.jobs.find((j) => j.id === id);
   }
 
+  private restoreQuotaPacedBackoff(nowMs: number): boolean {
+    this.quotaPacedCooldownUntilMs.clear();
+    this.quotaPacedShortRunStreak.clear();
+    this.quotaPacedFailStreak.clear();
+    const persisted = this.state.quotaPacedBackoff;
+    if (!persisted) return false;
+    const validJobIds = new Set(this.state.jobs.map((j) => j.id));
+    let changed = false;
+    for (const [jobId, entry] of Object.entries(persisted)) {
+      if (!validJobIds.has(jobId)) {
+        changed = true;
+        continue;
+      }
+      if (entry.cooldownUntilMs !== undefined) {
+        if (entry.cooldownUntilMs > nowMs) {
+          this.quotaPacedCooldownUntilMs.set(jobId, entry.cooldownUntilMs);
+        } else {
+          changed = true;
+        }
+      }
+      if (entry.shortRunStreak !== undefined && entry.shortRunStreak > 0) {
+        this.quotaPacedShortRunStreak.set(jobId, entry.shortRunStreak);
+      }
+      if (entry.failStreak !== undefined && entry.failStreak > 0) {
+        this.quotaPacedFailStreak.set(jobId, entry.failStreak);
+      }
+    }
+    return changed;
+  }
+
+  private syncQuotaPacedBackoffToState(): void {
+    const backoff = Object.create(null) as Record<string, QuotaPacedBackoffState>;
+    const jobIds = new Set<string>([
+      ...this.quotaPacedCooldownUntilMs.keys(),
+      ...this.quotaPacedShortRunStreak.keys(),
+      ...this.quotaPacedFailStreak.keys(),
+    ]);
+    for (const jobId of jobIds) {
+      const cooldownUntilMs = this.quotaPacedCooldownUntilMs.get(jobId);
+      const shortRunStreak = this.quotaPacedShortRunStreak.get(jobId);
+      const failStreak = this.quotaPacedFailStreak.get(jobId);
+      const entry: QuotaPacedBackoffState = {
+        ...(cooldownUntilMs !== undefined ? { cooldownUntilMs } : {}),
+        ...(shortRunStreak !== undefined && shortRunStreak > 0 ? { shortRunStreak } : {}),
+        ...(failStreak !== undefined && failStreak > 0 ? { failStreak } : {}),
+      };
+      if (
+        entry.cooldownUntilMs !== undefined ||
+        entry.shortRunStreak !== undefined ||
+        entry.failStreak !== undefined
+      ) {
+        backoff[jobId] = entry;
+      }
+    }
+    this.state.quotaPacedBackoff = backoff;
+  }
+
   private persist(): void {
+    this.syncQuotaPacedBackoffToState();
     this.store.save(this.state);
   }
 
