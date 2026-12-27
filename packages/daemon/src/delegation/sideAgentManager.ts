@@ -7,7 +7,7 @@ import {
 } from '../checkpoints.js';
 import { SessionBusyError, SessionNotFoundError, type SessionManager } from '../sessions/sessionManager.js';
 import { FinalText, spawnChildAgent, type ChildMcpHost } from './childAgent.js';
-import { buildSidePrompt, buildSideTranscript } from './sideContext.js';
+import { buildSidePrompt, buildSideTranscript, MAX_REPORT_SUMMARY_CHARS } from './sideContext.js';
 
 export const MAX_RUNNING_SIDE_AGENTS = 3;
 
@@ -195,13 +195,16 @@ export class SideAgentManager {
         info.output = output;
         info.endedAt = new Date().toISOString();
         if (error) info.error = error;
+        const report = summary.value || error || '';
+        // Recorded in the log, so an undelivered report survives a restart.
+        if (!record.silent) info.reportSummary = report.slice(0, MAX_REPORT_SUMMARY_CHARS);
         const written = emitFinished({ ...info });
         if (!record.silent) {
           this.options.sessions.addSideReport(sessionId, {
             id,
             message: text,
             status,
-            summary: summary.value || error || '',
+            summary: report,
             ...(info.branch ? { branch: info.branch } : {}),
           });
         }

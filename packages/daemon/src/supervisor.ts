@@ -26,6 +26,8 @@ export interface SupervisorManager {
   enqueueMessage(sessionId: string, text: string, images?: undefined, source?: 'user' | 'supervisor'): unknown;
   getSupervisorContext(sessionId: string): { cwd: string; projectCwd: string; agent: AgentType; rewinding: boolean; lastActivityAt: number; running?: boolean };
   getCompletedTurnChanges(sessionId: string): Promise<string[] | undefined>;
+  addAutoTurnGate?(gate: (sessionId: string) => boolean): () => void;
+  recheckAutoTurn?(sessionId: string): void;
 }
 
 interface CycleState {
@@ -36,6 +38,8 @@ interface CycleState {
   controller?: AbortController;
   watchdog?: ReturnType<typeof setTimeout>;
   generation: number;
+  /** Verification work in flight, including the gaps before checks start and before the follow-up is sent. */
+  busy: number;
 }
 
 function normalizeSettings(settings: Partial<SessionSupervisorSettings>): SessionSupervisorSettings {
@@ -131,18 +135,24 @@ export class Supervisor {
   private readonly watchdogMs: number;
   private readonly removeHook: () => void;
   private readonly removeSessionHook?: () => void;
+  private readonly removeGate?: () => void;
 
   constructor(private readonly options: SupervisorOptions) {
     this.runCheck = options.runCheck ?? runVerificationCommand;
     this.watchdogMs = options.watchdogMs ?? WATCHDOG_MS;
     this.removeHook = options.manager.addEventHook((ctx, event) => this.onEvent(ctx, event));
     this.removeSessionHook = options.manager.addSessionRemovedHook?.((sessionId) => this.forget(sessionId));
+    // An automatic side report turn would abort the cycle: hold it until the cycle ends.
+    this.removeGate = options.manager.addAutoTurnGate?.((sessionId) => {
+      const state = this.states.get(sessionId);
+      return Boolean(state && (state.busy > 0 || state.awaitingFix));
+    });
   }
 
   private state(sessionId: string): CycleState {
     let state = this.states.get(sessionId);
     if (!state) {
-      state = { attempts: 0, awaitingFix: false, generation: 0 };
+      state = { attempts: 0, awaitingFix: false, generation: 0, busy: 0 };
       this.states.set(sessionId, state);
     }
     return state;
@@ -168,6 +178,7 @@ export class Supervisor {
   dispose(): void {
     this.removeHook();
     this.removeSessionHook?.();
+    this.removeGate?.();
     for (const id of [...this.states.keys()]) this.forget(id);
   }
 
@@ -183,6 +194,16 @@ export class Supervisor {
   private contextFor(sessionId: string): SessionEventContext {
     const info = this.options.manager.getSupervisorContext(sessionId);
     return { sessionId, agent: info.agent, cwd: info.cwd, lastAssistantText: '', rewinding: info.rewinding };
+  }
+
+  private async track(sessionId: string, state: CycleState, task: () => Promise<void>): Promise<void> {
+    state.busy++;
+    try {
+      await task();
+    } finally {
+      state.busy--;
+      this.options.manager.recheckAutoTurn?.(sessionId);
+    }
   }
 
   /** Starts a fresh cycle (attempt 0) now. Throws SupervisorConflictError when it cannot run. */
@@ -205,7 +226,7 @@ export class Supervisor {
     if (fresh.rewinding || fresh.running) throw new SupervisorConflictError('A turn is in progress');
     this.reset(sessionId);
     const generation = state.generation;
-    void this.runChecks(this.contextFor(sessionId), state, settings, checks, generation);
+    void this.track(sessionId, state, () => this.runChecks(this.contextFor(sessionId), state, settings, checks, generation));
   }
 
   /** Cancels pending/running checks only (the CLI turn is untouched). Returns false when there was nothing to cancel. */
@@ -227,6 +248,7 @@ export class Supervisor {
     state.attempts = 0;
     state.awaitingFix = false;
     state.lastFailure = undefined;
+    this.options.manager.recheckAutoTurn?.(sessionId);
   }
 
   private onEvent(ctx: SessionEventContext, event: StreamEventPayload): void {
@@ -257,7 +279,7 @@ export class Supervisor {
       state.awaitingFix = false;
       if (state.watchdog) clearTimeout(state.watchdog);
       state.watchdog = undefined;
-      void this.handleTurn(ctx, state, fixTurn);
+      void this.track(ctx.sessionId, state, () => this.handleTurn(ctx, state, fixTurn));
       return;
     }
     if (state.awaitingFix && event.type !== 'verification') this.armWatchdog(ctx, state);

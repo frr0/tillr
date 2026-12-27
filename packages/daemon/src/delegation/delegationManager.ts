@@ -67,6 +67,8 @@ export interface DelegationManagerOptions {
   reserveProcess: () => (() => void) | null;
   emit: (sessionId: string, event: StreamEventPayload) => void;
   updateSubagent: (sessionId: string, id: string, subagent: SubagentInfo | null) => void;
+  /** What parallel side agents resolved in the parent chat, prepended to the task. */
+  getSideContext?: (sessionId: string) => Promise<string>;
   /** A parallel "Send now" agy process is running or starting. */
   isAgySideBusy?: () => boolean;
   timeoutMs?: number;
@@ -178,6 +180,9 @@ export class DelegationManager {
         startedAt: info.startedAt,
         ...overrides,
       });
+
+      // Running siblings get nothing live: no adapter can inject input mid-turn.
+      const sideContext = (await this.options.getSideContext?.(parentSessionId).catch(() => '')) ?? '';
 
       this.options.emit(parentSessionId, {
         type: 'delegation_started', delegationId, agent, task, branch, worktreePath: createdPath, startedAt: info.startedAt,
@@ -332,7 +337,7 @@ export class DelegationManager {
         if (signal.aborted) onAbort();
         else signal.addEventListener('abort', onAbort, { once: true });
         try {
-          if (!record.settled) process.sendUserMessage(task);
+          if (!record.settled) process.sendUserMessage(sideContext ? `${sideContext}\n\n${task}` : task);
         } catch (error) {
           void finish('failed', (error as Error).message);
         }

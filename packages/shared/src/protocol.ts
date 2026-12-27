@@ -324,6 +324,8 @@ export interface SideAgentInfo {
   branch?: string;
   worktreePath?: string;
   filesChanged?: number;
+  /** Final reply reported to the main agent; absent when there is nothing to report. */
+  reportSummary?: string;
 }
 
 export interface ToolCallBlock {
@@ -346,7 +348,7 @@ export interface ImageAttachment {
   dataBase64: string;
 }
 
-export type MessageSource = 'user' | 'supervisor' | 'handoff' | 'scheduler';
+export type MessageSource = 'user' | 'supervisor' | 'handoff' | 'scheduler' | 'side_report';
 
 export interface QueuedMessage {
   id: string;
@@ -406,7 +408,7 @@ export interface ChatMessage {
   contextTokens?: number;
   /** Context window size of the model, when the agent reports it. */
   contextWindow?: number;
-  /** Who sent a user message. 'supervisor' = automatic verification follow-up; 'scheduler' = scheduled job. */
+  /** Who sent a user message. 'supervisor' = automatic verification follow-up; 'scheduler' = scheduled job; 'side_report' = parallel agent results. */
   source?: MessageSource;
   createdAt: string;
 }
@@ -457,6 +459,8 @@ export type StreamEventPayload =
   | { type: 'side_started'; side: SideAgentInfo }
   | { type: 'side_progress'; id: string; output: string }
   | { type: 'side_finished'; side: SideAgentInfo }
+  /** Side reports the main agent received (or that a rewind dropped). Log bookkeeping: nothing to render. */
+  | { type: 'side_reports_delivered'; ids: string[] }
   | { type: 'delegation_started'; delegationId: string; agent: 'claude' | 'codex' | 'agy'; task: string; branch: string; worktreePath: string; startedAt: string }
   | { type: 'delegation_progress'; delegationId: string; activity: string }
   | { type: 'delegation_finished'; delegationId: string; status: 'done' | 'failed' | 'cancelled'; summary?: string; error?: string; changedFiles: string[]; endedAt: string }

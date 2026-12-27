@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import type {
+  MessageSource,
   AgentType,
   SessionBrowserStatus,
   NativeBillingMode,
@@ -44,13 +45,22 @@ import type { HarnessEventLog } from '../harnessLog.js';
 import type { DaemonConfig } from '../config.js';
 import { CheckpointStore, createSessionWorktree, defaultWorktreesRoot, MAX_CHECKPOINT_LABEL_LENGTH } from '../checkpoints.js';
 import { validateImages as validateNativeImages } from '../native/nativeImages.js';
-import { loggedInterruptedSides, orphanedSides, withSideClosureLock, withSideReports, type SideReport } from '../delegation/sideContext.js';
+import {
+  AUTO_REPORT_TEXT,
+  capSideReports,
+  loggedInterruptedSides,
+  orphanedSides,
+  resolvedSideContext,
+  restoreSideReports,
+  withSideClosureLock,
+  withSideReports,
+  type SideReport,
+} from '../delegation/sideContext.js';
 import type { SideAgentManager } from '../delegation/sideAgentManager.js';
 import { findClaudeResumeMessageId } from '../history/claudeHistory.js';
 import { APPROVAL_CAPABLE_AGENTS, DEFAULT_PERMISSION_POLICY, type PermissionPolicy } from '@tillr/shared';
 
 const MAX_PENDING_LOG_EVENTS = 5000;
-const MAX_SIDE_REPORTS = 10;
 
 export interface SessionEventContext {
   sessionId: string;
@@ -143,8 +153,15 @@ interface ManagedSession {
   browserStatus?: string;
   /** The running process was spawned with the browser tools. */
   processBrowserTools?: boolean;
-  /** Side agent results the main agent has not received yet. */
+  /** Side agent results; those without `deliveredSeq` have not reached the main agent. */
   sideReports?: SideReport[];
+  /** The user stopped the turn, it failed, or the agent asked something: no automatic turn until a new message. */
+  autoHeld?: boolean;
+  /** Approvals and questions still waiting for an answer. */
+  openRequests?: Set<string>;
+  autoTurnTimer?: ReturnType<typeof setTimeout>;
+  /** A handoff note turn ran and the handoff has not been given up: no automatic turn. */
+  handoffHeld?: boolean;
   /** Side agents cut off by a daemon restart, reported as failed. */
   interruptedSides?: SideAgentInfo[];
 }
@@ -155,6 +172,8 @@ export interface SessionManagerOptions {
   /** Hard cap on buffered entries, even when they all belong to the running turn. */
   maxTurnBufferSize?: number;
   cancelGraceMs?: number;
+  /** How long to wait for more side reports before starting the automatic turn. */
+  sideReportDebounceMs?: number;
   projectsRoot?: string;
   generalDir?: string;
   maxSessions?: number;
@@ -268,6 +287,8 @@ export class SessionManager {
   private readonly maxBufferSize: number;
   private readonly maxTurnBufferSize: number;
   private readonly cancelGraceMs: number;
+  private readonly sideReportDebounceMs: number;
+  private readonly autoTurnGates: Array<(sessionId: string) => boolean> = [];
   private readonly projectsRoot?: string;
   private readonly generalDir?: string;
   private readonly maxSessions: number;
@@ -309,6 +330,7 @@ export class SessionManager {
     this.maxBufferSize = options.maxBufferSize ?? 2000;
     this.maxTurnBufferSize = Math.max(this.maxBufferSize, options.maxTurnBufferSize ?? 50_000);
     this.cancelGraceMs = options.cancelGraceMs ?? 3000;
+    this.sideReportDebounceMs = options.sideReportDebounceMs ?? 500;
     this.projectsRoot = options.projectsRoot;
     this.generalDir = options.generalDir;
     this.maxSessions = options.maxSessions ?? 50;
@@ -434,6 +456,7 @@ export class SessionManager {
         !this.sideAgents?.hasRunning(id) &&
         now - s.lastActivityAt >= this.idleTtlMs
       ) {
+        clearTimeout(s.autoTurnTimer);
         this.sessions.delete(id);
         this.removeBrowser(s);
         this.tillrMcp?.unregisterSession(id);
@@ -452,6 +475,7 @@ export class SessionManager {
       .sort((a, b) => a.lastActivityAt - b.lastActivityAt);
     while (this.sessions.size >= this.maxSessions && evictable.length > 0) {
       const oldest = evictable.shift()!;
+      clearTimeout(oldest.autoTurnTimer);
       this.sessions.delete(oldest.sessionId);
       this.removeBrowser(oldest);
       this.tillrMcp?.unregisterSession(oldest.sessionId);
@@ -543,6 +567,7 @@ export class SessionManager {
     let pinnedChainId: string | undefined;
     let interruptedSides: SideAgentInfo[] = [];
     let loggedSides: SideAgentInfo[] = [];
+    let restoredReports: SideReport[] = [];
     if (req.conversationId && this.harnessLog?.read) {
       try {
         // A rewound native chat continues in a forked log; resolve it so history and seqs follow the fork.
@@ -557,6 +582,7 @@ export class SessionManager {
         const known = (id: string) => this.sideAgents?.knows(id) ?? false;
         interruptedSides = orphanedSides(priorEvents, known);
         loggedSides = loggedInterruptedSides(priorEvents).filter((side) => !known(side.id));
+        restoredReports = restoreSideReports(priorEvents);
         if (priorEvents.length > 0) {
           if (!pinnedChainId) checkpointChainId = priorEvents[0].sessionId;
           initialSeq = priorEvents.reduce((max, event) => Math.max(max, event.sessionSeq ?? 0), 0) + 1;
@@ -633,6 +659,7 @@ export class SessionManager {
       ...(browserTools ? { browserTools } : {}),
       ...(browserUsed ? { browserUsed } : {}),
       ...(browserUnknown ? { browserUnknown } : {}),
+      ...(restoredReports.length > 0 ? { sideReports: restoredReports } : {}),
       browserPersisted: new Map(
         req.conversationId && storedBrowser ? [[req.conversationId, JSON.stringify(storedBrowser)]] : [],
       ),
@@ -993,8 +1020,12 @@ export class SessionManager {
         if (ev.status === session.status) return;
         session.status = ev.status;
         if (ev.status === 'running') this.beginTurn(session);
-        else this.browser?.turnEnded(session.sessionId);
+        else {
+          this.browser?.turnEnded(session.sessionId);
+          this.scheduleAutoTurn(session);
+        }
       }
+      if (ev.type === 'question_options' && ev.options.length > 0) session.autoHeld = true;
       if (ev.type === 'error') session.turnErrors++;
       if (ev.type === 'subagents_updated') {
         // Keep external (delegation) entries: they are owned by the DelegationManager, not the agent.
@@ -1062,6 +1093,7 @@ export class SessionManager {
       );
       if (ev.type === 'turn_complete') {
         this.dispatchNextQueued(session);
+        this.scheduleAutoTurn(session);
       }
     });
 
@@ -1077,6 +1109,7 @@ export class SessionManager {
         this.clearSubagents(session);
         // A replaced process may exit late; it must not end the new process's turn.
         if (session.status === 'running') {
+          session.autoHeld = true;
           session.status = 'idle';
           this.pushEvent(session, { type: 'status_change', status: 'idle' });
           const agentErrors = session.turnErrors - (syntheticError ? 1 : 0);
@@ -1448,7 +1481,69 @@ export class SessionManager {
 
   addSideReport(sessionId: string, report: SideReport): void {
     const session = this.sessions.get(sessionId);
-    if (session) session.sideReports = [...(session.sideReports ?? []), report].slice(-MAX_SIDE_REPORTS);
+    if (!session) return;
+    session.sideReports = capSideReports([
+      ...(session.sideReports ?? []),
+      { ...report, finishedSeq: session.nextSeq - 1, wakes: report.status !== 'cancelled' },
+    ]);
+    this.scheduleAutoTurn(session);
+  }
+
+  /** While a gate returns true, side reports do not start a turn on their own. */
+  addAutoTurnGate(gate: (sessionId: string) => boolean): () => void {
+    this.autoTurnGates.push(gate);
+    return () => {
+      const index = this.autoTurnGates.indexOf(gate);
+      if (index >= 0) this.autoTurnGates.splice(index, 1);
+    };
+  }
+
+  /** A gate reopened: pending side reports may now start their turn. */
+  recheckAutoTurn(sessionId: string, options: { handoffAbandoned?: boolean } = {}): void {
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    if (options.handoffAbandoned) session.handoffHeld = false;
+    this.scheduleAutoTurn(session);
+  }
+
+  /** What side agents resolved in this chat, for agents launched on its behalf. */
+  async getResolvedSideContext(sessionId: string): Promise<string> {
+    return resolvedSideContext(await this.getSideContextEvents(sessionId));
+  }
+
+  private scheduleAutoTurn(session: ManagedSession): void {
+    if (session.autoTurnTimer || !session.sideReports?.some((r) => r.wakes && r.deliveredSeq === undefined)) return;
+    session.autoTurnTimer = setTimeout(() => {
+      session.autoTurnTimer = undefined;
+      this.startAutoTurn(session);
+    }, this.sideReportDebounceMs);
+    session.autoTurnTimer.unref?.();
+  }
+
+  private startAutoTurn(session: ManagedSession): void {
+    const id = session.sessionId;
+    if (
+      this.shuttingDown || this.sessions.get(id) !== session || session.rewinding || session.autoHeld || session.handoffHeld ||
+      session.status !== 'idle' || session.turnOpen || session.queue.length > 0 || session.openRequests?.size ||
+      !session.sideReports?.some((r) => r.wakes && r.deliveredSeq === undefined) ||
+      this.autoTurnGates.some((gate) => gate(id))
+    ) return;
+    const token = session.turnToken;
+    try {
+      this.sendMessage(id, AUTO_REPORT_TEXT, undefined, 'side_report', true);
+    } catch (err) {
+      this.failAutoTurn(session, session.turnToken !== token, err);
+    }
+  }
+
+  /** The automatic turn was not accepted: close it; the reports stay pending and nothing retries by itself. */
+  private failAutoTurn(session: ManagedSession, started: boolean, err: unknown): void {
+    this.pushEvent(session, { type: 'error', message: err instanceof Error ? err.message : String(err) });
+    if (!started) return;
+    this.retireProcess(session, 'automatic turn failed');
+    session.status = 'idle';
+    this.endTurn(session);
+    this.pushEvent(session, { type: 'status_change', status: 'idle' });
   }
 
   dropSideReportBranch(sessionId: string, sideId: string): void {
@@ -1458,11 +1553,22 @@ export class SessionManager {
   }
 
   /** Hands a message to the agent, with pending side reports; they stay pending if this throws. */
-  private deliver(session: ManagedSession, proc: AgentProcess, text: string, images?: ImageAttachment[]): void {
-    // A prefix would turn a slash command into plain text.
-    const reports = text.startsWith('/') ? [] : (session.sideReports ?? []);
+  private deliver(
+    session: ManagedSession,
+    proc: AgentProcess,
+    text: string,
+    images: ImageAttachment[] | undefined,
+    source: MessageSource,
+    automatic: boolean,
+  ): void {
+    // A prefix would turn a slash command into plain text; a handoff note is not the place either.
+    const reports = text.startsWith('/') || source === 'handoff'
+      ? []
+      : (session.sideReports ?? []).filter((r) => r.deliveredSeq === undefined && !(automatic && r.status === 'cancelled'));
     proc.sendUserMessage(reports.length > 0 ? withSideReports(text, reports) : text, images);
-    if (reports.length > 0) session.sideReports = session.sideReports?.filter((report) => !reports.includes(report));
+    if (reports.length === 0) return;
+    for (const report of reports) report.deliveredSeq = session.currentTurnStartSeq;
+    this.pushEvent(session, { type: 'side_reports_delivered', ids: reports.map((r) => r.id) });
   }
 
   /** Adds/updates an external (delegation) activity; `null` removes it. Completed entries stay until the next user turn. */
@@ -1542,6 +1648,11 @@ export class SessionManager {
         if (idx >= 0) session.events.splice(idx, 1);
       }
       session.events.push({ firstSeq: seqEvent.seq, event: seqEvent });
+    }
+    if (event.type === 'approval_requested' || event.type === 'user_question') {
+      (session.openRequests ??= new Set()).add(event.requestId);
+    } else if (event.type === 'mcp_request_resolved' && session.openRequests?.delete(event.requestId)) {
+      this.scheduleAutoTurn(session);
     }
     this.trimBuffer(session);
     for (const listener of session.listeners) {
@@ -1833,9 +1944,20 @@ export class SessionManager {
 
     // Side agents must not write while, or report on work done before, the files are rewound.
     await this.sideAgents?.cancelForRewind(session.sessionId);
-    session.sideReports = [];
     const restored = await this.checkpoints.restore(session.cwd, session.checkpointKey, seq);
     if (!restored) return null;
+    // A turn checkpoint precedes its user message; a manual one includes the event it was taken at.
+    const cut = isManualCheckpoint ? seq + 1 : seq;
+    const after = (session.sideReports ?? []).filter((r) => (r.finishedSeq ?? 0) >= cut);
+    session.sideReports = session.sideReports?.filter((r) => !after.includes(r));
+    for (const report of session.sideReports ?? []) {
+      report.wakes = false;
+      if (!isManualCheckpoint && (report.deliveredSeq ?? -1) >= cut) report.deliveredSeq = undefined;
+    }
+    // A manual rewind leaves the log as is: record the dropped reports so a restart skips them.
+    if (isManualCheckpoint && after.length > 0) {
+      this.pushEvent(session, { type: 'side_reports_delivered', ids: after.map((r) => r.id) });
+    }
     if (isManualCheckpoint) {
       return {
         restoredFiles: restored.restoredFiles,
@@ -1922,7 +2044,13 @@ export class SessionManager {
     };
   }
 
-  sendMessage(sessionId: string, text: string, images?: ImageAttachment[], source: 'user' | 'supervisor' | 'handoff' | 'scheduler' = 'user'): void {
+  sendMessage(
+    sessionId: string,
+    text: string,
+    images?: ImageAttachment[],
+    source: MessageSource = 'user',
+    automatic = false,
+  ): void {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
     if (session.rewinding) throw new SessionBusyError();
@@ -1937,6 +2065,9 @@ export class SessionManager {
     session.currentTurnStartSeq = session.nextSeq;
     session.status = 'running';
     const turnToken = ++session.turnToken;
+    // A handoff note turn keeps an earlier user stop in place.
+    if (!automatic && source !== 'handoff') session.autoHeld = false;
+    session.handoffHeld = source === 'handoff';
     this.beginTurn(session);
     session.warnedIdleEventTypes.clear();
     this.pushEvent(session, {
@@ -1951,13 +2082,18 @@ export class SessionManager {
     if (this.checkpointTurnsEnabled) {
       void this.snapshotBeforeTurn(session, userMessageSeq, turnToken, text).then(() => {
         if (session.process === proc && session.status === 'running' && session.turnToken === turnToken) {
-          this.deliver(session, proc, text, images);
+          try {
+            this.deliver(session, proc, text, images, source, automatic);
+          } catch (err) {
+            if (!automatic) throw err;
+            this.failAutoTurn(session, true, err);
+          }
         } else {
           this.finishCheckpointTurn(session, turnToken);
         }
       });
     } else {
-      this.deliver(session, proc, text, images);
+      this.deliver(session, proc, text, images, source, automatic);
     }
   }
 
@@ -2090,6 +2226,7 @@ export class SessionManager {
     this.warnKilledBackground(session, 'turn cancelled');
     this.cancelSessionRequests(sessionId);
     this.clearSubagents(session);
+    if (session.status === 'running') session.autoHeld = true;
     session.status = 'idle';
     this.endTurn(session);
     this.pushEvent(session, { type: 'status_change', status: 'idle' });
@@ -2184,6 +2321,7 @@ export class SessionManager {
     clearInterval(this.pruneTimer);
     this.sideAgents?.shutdown();
     for (const s of this.sessions.values()) {
+      clearTimeout(s.autoTurnTimer);
       s.process?.kill();
       s.process = null;
     }
