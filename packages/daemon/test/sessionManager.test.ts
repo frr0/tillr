@@ -1285,4 +1285,200 @@ describe('SessionManager', () => {
       sm.shutdownAll();
     });
   });
+
+  describe('idle process retirement', () => {
+    it('retires an idle process via retireSessionProcess without deleting the session or recording an interruption, and respawns with resume', async () => {
+      const adapter = new FakeAdapter();
+      const sm = new SessionManager(
+        { claude: adapter, agy: adapter, opencode: adapter, codex: adapter },
+        { maxRunningProcesses: 5 },
+      );
+
+      const { sessionId } = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+      expect(sm.retireSessionProcess(sessionId)).toBe(false);
+
+      sm.sendMessage(sessionId, 'first');
+      const proc = adapter.lastProcess!;
+      // Running session must not be retired.
+      expect(sm.retireSessionProcess(sessionId)).toBe(false);
+      expect(proc.killed).toBe(false);
+
+      proc.emit({ type: 'session_started', sessionId: 'conv-retire', conversationId: 'conv-retire' });
+      proc.emit({ type: 'turn_complete', conversationId: 'conv-retire' });
+
+      // Session with a running subagent or background task must not be retired.
+      proc.emit({
+        type: 'subagents_updated',
+        subagents: [{ id: 'bg-1', role: 'task', status: 'running', kind: 'background' }],
+      });
+      expect(sm.retireSessionProcess(sessionId)).toBe(false);
+      expect(proc.killed).toBe(false);
+
+      proc.emit({ type: 'subagents_updated', subagents: [] });
+      // Open MCP approval/question blocks retirement until resolved.
+      proc.emit({
+        type: 'approval_requested',
+        requestId: 'req-1',
+        tool: 'Bash',
+        input: { command: 'echo hi' },
+      });
+      expect(sm.retireSessionProcess(sessionId)).toBe(false);
+      expect(proc.killed).toBe(false);
+      proc.emit({ type: 'mcp_request_resolved', requestId: 'req-1' });
+
+      // Queued message blocks retirement even at the turn_complete hook when status is already idle.
+      sm.sendMessage(sessionId, 'turn-with-queue');
+      expect(sm.retireSessionProcess(sessionId)).toBe(false);
+      const queued = sm.queueOrSend(sessionId, 'queued follow-up');
+      expect(queued.outcome).toBe('queued');
+      let hookRan = false;
+      let retireDuringHook: boolean | undefined;
+      const unsubHook = sm.addEventHook((ctx, ev) => {
+        if (ctx.sessionId === sessionId && ev.type === 'turn_complete' && !hookRan) {
+          hookRan = true;
+          retireDuringHook = sm.retireSessionProcess(sessionId);
+        }
+      });
+      proc.emit({ type: 'turn_complete', conversationId: 'conv-retire' });
+      unsubHook();
+      expect(hookRan).toBe(true);
+      expect(retireDuringHook).toBe(false);
+      expect(proc.killed).toBe(false);
+      expect(proc.sentMessages).toEqual(['first', 'turn-with-queue', 'queued follow-up']);
+      proc.emit({ type: 'turn_complete', conversationId: 'conv-retire' });
+
+      expect(sm.retireSessionProcess(sessionId, 'scheduled run finished')).toBe(true);
+      expect(proc.killed).toBe(true);
+      proc.triggerExit(0);
+      expect(sm.getSessionCount()).toBe(1);
+      const events: StreamEventPayload[] = [];
+      sm.subscribe(sessionId, 0, (ev) => events.push(ev.event));
+      expect(events.some((e) => e.type === 'turn_interrupted')).toBe(false);
+
+      // Next message respawns the process with resume.
+      sm.sendMessage(sessionId, 'second');
+      expect(adapter.spawnCalls.at(-1)?.conversationId).toBe('conv-retire');
+      sm.shutdownAll();
+    });
+
+    it('blocks retireSessionProcess while rewinding is in progress', async () => {
+      let markStarted!: () => void;
+      let unlock!: () => void;
+      const started = new Promise<void>((resolve) => { markStarted = resolve; });
+      const gate = new Promise<void>((resolve) => { unlock = resolve; });
+      class PausedCheckpointStore extends CheckpointStore {
+        override async list(_cwd: string, _key: string) {
+          markStarted();
+          await gate;
+          return [];
+        }
+      }
+      const adapter = new FakeAdapter();
+      const sm = new SessionManager(
+        { claude: adapter, agy: adapter, opencode: adapter, codex: adapter },
+        { checkpoints: new PausedCheckpointStore(), maxRunningProcesses: 5 },
+      );
+
+      const { sessionId } = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+      sm.sendMessage(sessionId, 'first');
+      const proc = adapter.lastProcess!;
+      proc.emit({ type: 'turn_complete' });
+
+      const rewindPromise = sm.rewindSession(sessionId, 1, 'conversation_only');
+      await started;
+      expect(sm.retireSessionProcess(sessionId)).toBe(false);
+      expect(proc.killed).toBe(false);
+
+      unlock();
+      await expect(rewindPromise).resolves.toBeNull();
+      expect(sm.retireSessionProcess(sessionId)).toBe(true);
+      expect(proc.killed).toBe(true);
+      sm.shutdownAll();
+    });
+
+    it('retireIdleProcesses retires only idle processes past idleProcessTtlMs and lets pruneIdleSessions remove them later', async () => {
+      vi.useFakeTimers();
+      try {
+        const baseNow = Date.parse('2026-12-20T12:00:00Z');
+        vi.setSystemTime(baseNow);
+
+        const adapter = new FakeAdapter();
+        const sm = new SessionManager(
+          { claude: adapter, agy: adapter, opencode: adapter, codex: adapter },
+          { idleProcessTtlMs: 1_000, idleTtlMs: 5_000, maxRunningProcesses: 10 },
+        );
+
+        const oldIdle = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+        const recentIdle = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+        const active = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+        const withBg = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+
+        sm.sendMessage(oldIdle.sessionId, 'old');
+        const oldProc = adapter.lastProcess!;
+        oldProc.emit({ type: 'turn_complete' });
+
+        sm.sendMessage(withBg.sessionId, 'bg');
+        const bgProc = adapter.lastProcess!;
+        bgProc.emit({
+          type: 'subagents_updated',
+          subagents: [{ id: 'bg-1', role: 'watch', status: 'running', kind: 'background' }],
+        });
+        bgProc.emit({ type: 'turn_complete' });
+
+        sm.sendMessage(active.sessionId, 'active');
+        const activeProc = adapter.lastProcess!;
+
+        // Retire check before idleProcessTtlMs passes does nothing.
+        expect(sm.retireIdleProcesses(baseNow + 500)).toBe(0);
+
+        // Start recentIdle right before the check at baseNow + 1_500.
+        vi.setSystemTime(baseNow + 1_200);
+        sm.sendMessage(recentIdle.sessionId, 'recent');
+        const recentProc = adapter.lastProcess!;
+        recentProc.emit({ type: 'turn_complete' });
+
+        expect(sm.retireIdleProcesses(baseNow + 1_500)).toBe(1);
+        expect(oldProc.killed).toBe(true);
+        expect(recentProc.killed).toBe(false);
+        expect(activeProc.killed).toBe(false);
+        expect(bgProc.killed).toBe(false);
+
+        // Once idleTtlMs passes, the retired session can be pruned while live-process sessions stay.
+        expect(sm.pruneIdleSessions(baseNow + 6_000)).toBe(1);
+        expect(sm.getSessionCount()).toBe(3);
+        sm.shutdownAll();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('invokes retireIdleProcesses automatically on the 2-minute pruneTimer interval', async () => {
+      vi.useFakeTimers();
+      try {
+        const baseNow = Date.parse('2026-12-20T12:00:00Z');
+        vi.setSystemTime(baseNow);
+
+        const adapter = new FakeAdapter();
+        const sm = new SessionManager(
+          { claude: adapter, agy: adapter, opencode: adapter, codex: adapter },
+          { idleProcessTtlMs: 5_000, idleTtlMs: 10 * 60_000, maxRunningProcesses: 10 },
+        );
+
+        const { sessionId } = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+        sm.sendMessage(sessionId, 'idle soon');
+        const proc = adapter.lastProcess!;
+        proc.emit({ type: 'turn_complete' });
+
+        await vi.advanceTimersByTimeAsync(2 * 60_000 - 1);
+        expect(proc.killed).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(proc.killed).toBe(true);
+        expect(sm.getSessionCount()).toBe(1);
+        sm.shutdownAll();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
 });

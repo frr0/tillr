@@ -11,6 +11,12 @@ import type {
 import { NotificationStore } from '../src/notifications.js';
 import type { SessionEventHook } from '../src/sessions/sessionManager.js';
 import {
+  QUOTA_PACED_COMPLETED_COOLDOWN_MS,
+  QUOTA_PACED_MAX_BACKOFF_MS,
+  QUOTA_PACED_SHORT_RUN_BASE_COOLDOWN_MS,
+  QUOTA_PACED_SHORT_RUN_THRESHOLD_MS,
+} from '../src/scheduler/scheduler.js';
+import {
   QUOTA_PACED_CONCURRENCY_WAIT_MS,
   QUOTA_PACED_WRAP_UP_PROMPT,
   ScheduleBusyError,
@@ -285,6 +291,7 @@ describe('SchedulerService quota_paced integration', () => {
     addSessionRemovedHook: ReturnType<typeof vi.fn>;
     cancelTurn: ReturnType<typeof vi.fn>;
     hasRunningAgent: ReturnType<typeof vi.fn>;
+    retireSessionProcess: ReturnType<typeof vi.fn>;
   };
   let quotaState: QuotaResponse;
   let getQuota: ReturnType<typeof vi.fn>;
@@ -328,6 +335,7 @@ describe('SchedulerService quota_paced integration', () => {
         return true;
       }),
       hasRunningAgent: vi.fn((agent: AgentType) => runningAgents.has(agent)),
+      retireSessionProcess: vi.fn(() => true),
     };
 
     quotaState = makeQuota();
@@ -975,6 +983,444 @@ describe('SchedulerService quota_paced integration', () => {
         trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }] },
       }),
     ).rejects.toThrow(ScheduleValidationError);
+
+    svc.stop();
+  });
+
+  it('retires spawned session process immediately when a quota_paced run completes', async () => {
+    const svc = createService();
+    svc.start();
+
+    const job = await svc.createJob({
+      name: 'Retire job',
+      trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }] },
+      action: { kind: 'new_session', cwd: repoA, agent: 'claude', prompt: 'run' },
+    });
+
+    await svc.pollQuotaNow();
+    await svc.waitForIdle();
+    expect(sessionManager.retireSessionProcess).not.toHaveBeenCalled();
+
+    emitSessionEvent('sess-1', 'claude', { type: 'turn_complete' });
+    expect(svc.getRuns(job.id)[0].status).toBe('completed');
+    expect(sessionManager.retireSessionProcess).toHaveBeenCalledWith(
+      'sess-1',
+      'scheduled run finished',
+    );
+
+    svc.stop();
+  });
+
+  it('applies normal 60s cooldown after >=2m completion without polling quota early', async () => {
+    const svc = createService();
+    svc.start();
+
+    const job = await svc.createJob({
+      name: 'Normal run job',
+      trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }] },
+      action: { kind: 'new_session', cwd: repoA, agent: 'claude', prompt: 'run' },
+    });
+
+    await svc.pollQuotaNow();
+    await svc.waitForIdle();
+    expect(getQuota).toHaveBeenCalledTimes(1);
+    expect(sessionManager.createSession).toHaveBeenCalledTimes(1);
+
+    currentTimeMs += QUOTA_PACED_SHORT_RUN_THRESHOLD_MS;
+    vi.setSystemTime(currentTimeMs);
+    emitSessionEvent('sess-1', 'claude', { type: 'turn_complete' });
+
+    const after = svc.getJob(job.id)!;
+    const expectedNextIso = new Date(currentTimeMs + QUOTA_PACED_COMPLETED_COOLDOWN_MS).toISOString();
+    expect(after.status).toBe('waiting_quota');
+    expect(after.nextRunAt).toBe(expectedNextIso);
+    expect(after.quotaStatus?.nextCheckAt).toBe(expectedNextIso);
+
+    await svc.pollQuotaNow();
+    await vi.advanceTimersByTimeAsync(0);
+    await svc.waitForIdle();
+    expect(getQuota).toHaveBeenCalledTimes(1);
+    expect(sessionManager.createSession).toHaveBeenCalledTimes(1);
+
+    currentTimeMs += QUOTA_PACED_COMPLETED_COOLDOWN_MS;
+    vi.setSystemTime(currentTimeMs);
+    await vi.advanceTimersByTimeAsync(QUOTA_PACED_COMPLETED_COOLDOWN_MS);
+    await svc.waitForIdle();
+    expect(getQuota).toHaveBeenCalledTimes(2);
+    expect(sessionManager.createSession).toHaveBeenCalledTimes(2);
+
+    svc.stop();
+  });
+
+  it('applies exponential backoff for consecutive short runs (<2m), caps at 60m, and resets on >=2m run, resumeJob, or runNow', async () => {
+    const svc = createService();
+    svc.start();
+
+    const job = await svc.createJob({
+      name: 'Short run job',
+      trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }] },
+      action: { kind: 'new_session', cwd: repoA, agent: 'claude', prompt: 'run' },
+    });
+
+    const expectedDelays = [2, 4, 8, 16, 32, 60, 60].map((m) =>
+      Math.min(QUOTA_PACED_MAX_BACKOFF_MS, m * 60_000),
+    );
+    let sessIdx = 0;
+
+    await svc.pollQuotaNow();
+    await svc.waitForIdle();
+    for (const delay of expectedDelays) {
+      sessIdx += 1;
+      const quotaCallsBefore = getQuota.mock.calls.length;
+
+      currentTimeMs += 30_000;
+      vi.setSystemTime(currentTimeMs);
+      emitSessionEvent(`sess-${sessIdx}`, 'claude', { type: 'turn_complete' });
+
+      expect(svc.getJob(job.id)!.nextRunAt).toBe(new Date(currentTimeMs + delay).toISOString());
+
+      // Polling during cooldown must NOT call getQuota or re-launch.
+      await svc.pollQuotaNow();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getQuota).toHaveBeenCalledTimes(quotaCallsBefore);
+      expect(sessionManager.createSession).toHaveBeenCalledTimes(sessIdx);
+
+      // Advance past cooldown -> timer automatically launches next run.
+      currentTimeMs += delay;
+      vi.setSystemTime(currentTimeMs);
+      await vi.advanceTimersByTimeAsync(delay);
+      await svc.waitForIdle();
+      expect(sessionManager.createSession).toHaveBeenCalledTimes(sessIdx + 1);
+    }
+
+    // Normal (>= 2m) run resets the short-run streak.
+    sessIdx += 1;
+    currentTimeMs += QUOTA_PACED_SHORT_RUN_THRESHOLD_MS;
+    vi.setSystemTime(currentTimeMs);
+    emitSessionEvent(`sess-${sessIdx}`, 'claude', { type: 'turn_complete' });
+    expect(svc.getJob(job.id)!.nextRunAt).toBe(
+      new Date(currentTimeMs + QUOTA_PACED_COMPLETED_COOLDOWN_MS).toISOString(),
+    );
+
+    // Advance cooldown, run two short runs (2m -> 4m), then reset with resumeJob.
+    currentTimeMs += QUOTA_PACED_COMPLETED_COOLDOWN_MS;
+    vi.setSystemTime(currentTimeMs);
+    await vi.advanceTimersByTimeAsync(QUOTA_PACED_COMPLETED_COOLDOWN_MS);
+    await svc.waitForIdle();
+    sessIdx += 1;
+    currentTimeMs += 20_000;
+    vi.setSystemTime(currentTimeMs);
+    emitSessionEvent(`sess-${sessIdx}`, 'claude', { type: 'turn_complete' });
+    expect(svc.getJob(job.id)!.nextRunAt).toBe(
+      new Date(currentTimeMs + QUOTA_PACED_SHORT_RUN_BASE_COOLDOWN_MS).toISOString(),
+    );
+
+    svc.pauseJob(job.id);
+    svc.resumeJob(job.id);
+    await vi.advanceTimersByTimeAsync(0);
+    await svc.waitForIdle();
+    sessIdx += 1;
+    currentTimeMs += 20_000;
+    vi.setSystemTime(currentTimeMs);
+    emitSessionEvent(`sess-${sessIdx}`, 'claude', { type: 'turn_complete' });
+    expect(svc.getJob(job.id)!.nextRunAt).toBe(
+      new Date(currentTimeMs + QUOTA_PACED_SHORT_RUN_BASE_COOLDOWN_MS).toISOString(),
+    );
+
+    // Manual runNow also resets the short-run streak.
+    await svc.runNow(job.id);
+    await svc.waitForIdle();
+    sessIdx += 1;
+    currentTimeMs += 20_000;
+    vi.setSystemTime(currentTimeMs);
+    emitSessionEvent(`sess-${sessIdx}`, 'claude', { type: 'turn_complete' });
+    expect(svc.getJob(job.id)!.nextRunAt).toBe(
+      new Date(currentTimeMs + QUOTA_PACED_SHORT_RUN_BASE_COOLDOWN_MS).toISOString(),
+    );
+
+    svc.stop();
+  });
+
+  it('applies exponential backoff for consecutive failed runs (1m -> 2m -> 4m)', async () => {
+    const svc = createService();
+    svc.start();
+
+    const job = await svc.createJob({
+      name: 'Failing job',
+      trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }] },
+      action: { kind: 'new_session', cwd: repoA, agent: 'claude', prompt: 'run' },
+    });
+
+    const expected = [
+      QUOTA_PACED_CONCURRENCY_WAIT_MS,
+      QUOTA_PACED_CONCURRENCY_WAIT_MS * 2,
+      QUOTA_PACED_CONCURRENCY_WAIT_MS * 4,
+    ];
+    for (let i = 0; i < expected.length; i += 1) {
+      if (i === 0) {
+        await svc.pollQuotaNow();
+        await svc.waitForIdle();
+      }
+      expect(sessionManager.createSession).toHaveBeenCalledTimes(i + 1);
+      emitSessionEvent(`sess-${i + 1}`, 'claude', { type: 'status_change', status: 'idle' });
+      emitSessionEvent(`sess-${i + 1}`, 'claude', {
+        type: 'turn_interrupted',
+        reason: 'process_exit',
+        at: new Date(currentTimeMs).toISOString(),
+      });
+      expect(svc.getJob(job.id)!.nextRunAt).toBe(new Date(currentTimeMs + expected[i]).toISOString());
+
+      currentTimeMs += expected[i];
+      vi.setSystemTime(currentTimeMs);
+      await vi.advanceTimersByTimeAsync(expected[i]);
+      await svc.waitForIdle();
+    }
+
+    svc.stop();
+  });
+
+  it('wakes waiting Job B immediately at 0ms when Job A finishes and enters cooldown', async () => {
+    const svc = createService();
+    svc.start();
+
+    // createJob unshifts: create B first so A evaluates first.
+    const jobB = await svc.createJob({
+      name: 'Job B',
+      trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }], maxConcurrentGlobal: 2 },
+      action: { kind: 'new_session', cwd: repoA, agent: 'claude', prompt: 'b' },
+    });
+    const jobA = await svc.createJob({
+      name: 'Job A',
+      trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }], maxConcurrentGlobal: 2 },
+      action: { kind: 'new_session', cwd: repoA, agent: 'claude', prompt: 'a' },
+    });
+
+    await svc.pollQuotaNow();
+    await svc.waitForIdle();
+    expect(svc.getJob(jobA.id)!.status).toBe('running');
+    expect(svc.getJob(jobB.id)!.status).toBe('waiting_quota');
+
+    // Job A finishes quickly (enters 2m cooldown). Job B is NOT in cooldown and must start at 0ms.
+    currentTimeMs += 25_000;
+    vi.setSystemTime(currentTimeMs);
+    emitSessionEvent('sess-1', 'claude', { type: 'turn_complete' });
+    expect(svc.getJob(jobA.id)!.nextRunAt).toBe(
+      new Date(currentTimeMs + QUOTA_PACED_SHORT_RUN_BASE_COOLDOWN_MS).toISOString(),
+    );
+
+    await vi.advanceTimersByTimeAsync(0);
+    await svc.waitForIdle();
+    expect(svc.getJob(jobB.id)!.status).toBe('running');
+    expect(svc.getJob(jobA.id)!.status).toBe('waiting_quota');
+    expect(sessionManager.createSession).toHaveBeenCalledTimes(2);
+
+    svc.stop();
+  });
+
+  it('persists quota_paced cooldown and streaks across restart without polling early, and discards expired cooldowns', async () => {
+    const svc1 = createService();
+    svc1.start();
+
+    const job = await svc1.createJob({
+      name: 'Persisted backoff job',
+      trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }] },
+      action: { kind: 'new_session', cwd: repoA, agent: 'claude', prompt: 'run' },
+    });
+
+    await svc1.pollQuotaNow();
+    await svc1.waitForIdle();
+    expect(getQuota).toHaveBeenCalledTimes(1);
+    expect(sessionManager.createSession).toHaveBeenCalledTimes(1);
+
+    // First short run -> 2m cooldown, shortRunStreak = 1.
+    currentTimeMs += 20_000;
+    vi.setSystemTime(currentTimeMs);
+    emitSessionEvent('sess-1', 'claude', { type: 'turn_complete' });
+    const firstCooldownUntil = currentTimeMs + QUOTA_PACED_SHORT_RUN_BASE_COOLDOWN_MS;
+    expect(svc1.getJob(job.id)!.nextRunAt).toBe(new Date(firstCooldownUntil).toISOString());
+    svc1.stop();
+
+    // Reload during active backoff: must NOT call getQuota or relaunch immediately.
+    getQuota.mockClear();
+    sessionManager.createSession.mockClear();
+    const svc2 = createService();
+    svc2.start();
+    await vi.advanceTimersByTimeAsync(0);
+    await svc2.waitForIdle();
+    expect(getQuota).toHaveBeenCalledTimes(0);
+    expect(sessionManager.createSession).toHaveBeenCalledTimes(0);
+    expect(svc2.getJob(job.id)!.nextRunAt).toBe(new Date(firstCooldownUntil).toISOString());
+
+    // Advance past cooldown -> polls, runs, and a second short run escalates to 4m (streak preserved).
+    currentTimeMs = firstCooldownUntil;
+    vi.setSystemTime(currentTimeMs);
+    await vi.advanceTimersByTimeAsync(QUOTA_PACED_SHORT_RUN_BASE_COOLDOWN_MS);
+    await svc2.waitForIdle();
+    expect(getQuota).toHaveBeenCalledTimes(1);
+    expect(sessionManager.createSession).toHaveBeenCalledTimes(1);
+
+    currentTimeMs += 15_000;
+    vi.setSystemTime(currentTimeMs);
+    emitSessionEvent('sess-2', 'claude', { type: 'turn_complete' });
+    const secondCooldownMs = QUOTA_PACED_SHORT_RUN_BASE_COOLDOWN_MS * 2;
+    expect(svc2.getJob(job.id)!.nextRunAt).toBe(new Date(currentTimeMs + secondCooldownMs).toISOString());
+    svc2.stop();
+
+    // Reload AFTER cooldown expired: discards expired cooldown and polls immediately while keeping streak=2.
+    currentTimeMs += secondCooldownMs + 1_000;
+    vi.setSystemTime(currentTimeMs);
+    getQuota.mockClear();
+    sessionManager.createSession.mockClear();
+    const svc3 = createService();
+    svc3.start();
+    await vi.advanceTimersByTimeAsync(0);
+    await svc3.waitForIdle();
+    expect(getQuota).toHaveBeenCalledTimes(1);
+    expect(sessionManager.createSession).toHaveBeenCalledTimes(1);
+
+    currentTimeMs += 10_000;
+    vi.setSystemTime(currentTimeMs);
+    emitSessionEvent('sess-3', 'claude', { type: 'turn_complete' });
+    expect(svc3.getJob(job.id)!.nextRunAt).toBe(
+      new Date(currentTimeMs + QUOTA_PACED_SHORT_RUN_BASE_COOLDOWN_MS * 4).toISOString(),
+    );
+    svc3.stop();
+  });
+
+  it('does not mutate backoff streaks or set cooldown when a paused quota_paced run finishes', async () => {
+    const svc = createService();
+    svc.start();
+
+    const job = await svc.createJob({
+      name: 'Paused manual job',
+      trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }] },
+      action: { kind: 'new_session', cwd: repoA, agent: 'claude', prompt: 'run' },
+    });
+
+    // Establish shortRunStreak = 1 via scheduled run.
+    await svc.pollQuotaNow();
+    await svc.waitForIdle();
+    currentTimeMs += 20_000;
+    vi.setSystemTime(currentTimeMs);
+    emitSessionEvent('sess-1', 'claude', { type: 'turn_complete' });
+
+    // Pause clears backoff.
+    svc.pauseJob(job.id);
+    // Run manually while paused; failure must NOT set cooldown or mutate failStreak.
+    await svc.runNow(job.id);
+    await svc.waitForIdle();
+    emitSessionEvent('sess-2', 'claude', {
+      type: 'turn_interrupted',
+      reason: 'process_exit',
+      at: new Date(currentTimeMs).toISOString(),
+    });
+    expect(svc.getJob(job.id)!.status).toBe('paused');
+    expect(svc.getJob(job.id)!.nextRunAt).toBeUndefined();
+
+    // Resume and verify the next failure starts at base 1m (streak was NOT incremented while paused).
+    svc.resumeJob(job.id);
+    await svc.pollQuotaNow();
+    await svc.waitForIdle();
+    emitSessionEvent('sess-3', 'claude', {
+      type: 'turn_interrupted',
+      reason: 'process_exit',
+      at: new Date(currentTimeMs).toISOString(),
+    });
+    expect(svc.getJob(job.id)!.nextRunAt).toBe(
+      new Date(currentTimeMs + QUOTA_PACED_CONCURRENCY_WAIT_MS).toISOString(),
+    );
+
+    svc.stop();
+  });
+
+  it('keeps the cooldown set by a synchronous failure during runNow', async () => {
+    const svcWithoutSm = new SchedulerService({
+      storePath,
+      now: () => currentTimeMs,
+      quotaService: { getQuota } as unknown as QuotaService,
+      notificationStore: notifications,
+      preflight: false,
+    });
+    svcWithoutSm.start();
+
+    const job = await svcWithoutSm.createJob({
+      name: 'No SM job',
+      trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }] },
+      action: { kind: 'new_session', cwd: repoA, agent: 'claude', prompt: 'run' },
+    });
+
+    await svcWithoutSm.runNow(job.id);
+    await svcWithoutSm.waitForIdle();
+
+    const after = svcWithoutSm.getJob(job.id)!;
+    expect(after.status).toBe('waiting_quota');
+    expect(after.nextRunAt).toBe(
+      new Date(currentTimeMs + QUOTA_PACED_CONCURRENCY_WAIT_MS).toISOString(),
+    );
+    const persisted = JSON.parse(await fs.readFile(storePath, 'utf8'));
+    expect(persisted.quotaPacedBackoff?.[job.id]).toEqual({
+      cooldownUntilMs: currentTimeMs + QUOTA_PACED_CONCURRENCY_WAIT_MS,
+      failStreak: 1,
+    });
+
+    svcWithoutSm.stop();
+  });
+
+  it('does not count wrap-up or capped short runs as short-run backoff, and clears backoff when action changes', async () => {
+    const svc = createService();
+    svc.start();
+
+    const job = await svc.createJob({
+      name: 'Wrap-up job',
+      trigger: {
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude' }],
+        minDurationMs: 60_000,
+        maxDurationMs: 60_000,
+        gracePeriodMs: 10_000,
+      },
+      action: { kind: 'new_session', cwd: repoA, agent: 'claude', prompt: 'run' },
+    });
+
+    // Run 1 hits maxDurationMs (<2m) and wrap-up completes -> normal 60s cooldown, NOT 2m backoff.
+    await svc.pollQuotaNow();
+    await svc.waitForIdle();
+    currentTimeMs += 60_000;
+    vi.setSystemTime(currentTimeMs);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sessionManager.queueOrSend).toHaveBeenCalledWith(
+      'sess-1',
+      QUOTA_PACED_WRAP_UP_PROMPT,
+      undefined,
+      'scheduler',
+    );
+    emitSessionEvent('sess-1', 'claude', { type: 'turn_complete' });
+    expect(svc.getJob(job.id)!.nextRunAt).toBe(
+      new Date(currentTimeMs + QUOTA_PACED_COMPLETED_COOLDOWN_MS).toISOString(),
+    );
+
+    // Run 2 completes in 10s (short run) -> 2m backoff; updating action clears backoff and wakes polling.
+    currentTimeMs += QUOTA_PACED_COMPLETED_COOLDOWN_MS;
+    await vi.advanceTimersByTimeAsync(0);
+    await svc.waitForIdle();
+    expect(sessionManager.queueOrSend).toHaveBeenCalledTimes(1);
+    currentTimeMs += 10_000;
+    vi.setSystemTime(currentTimeMs);
+    emitSessionEvent('sess-2', 'claude', { type: 'turn_complete' });
+    expect(svc.getJob(job.id)!.nextRunAt).toBe(
+      new Date(currentTimeMs + QUOTA_PACED_SHORT_RUN_BASE_COOLDOWN_MS).toISOString(),
+    );
+
+    getQuota.mockClear();
+    sessionManager.createSession.mockClear();
+    const updated = await svc.updateJob(job.id, {
+      action: { kind: 'new_session', cwd: repoA, agent: 'claude', prompt: 'updated prompt' },
+    });
+    expect(updated.nextRunAt).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(0);
+    await svc.waitForIdle();
+    expect(getQuota).toHaveBeenCalledTimes(1);
+    expect(sessionManager.createSession).toHaveBeenCalledTimes(1);
 
     svc.stop();
   });

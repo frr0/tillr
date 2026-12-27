@@ -187,6 +187,7 @@ export interface SessionManagerOptions {
   generalDir?: string;
   maxSessions?: number;
   idleTtlMs?: number;
+  idleProcessTtlMs?: number;
   maxRunningProcesses?: number;
   /** Optional: remembers which Claude conversations have Chrome on. Nothing is persisted without it. */
   chromeStore?: Pick<ChromeChatStore, 'has' | 'set'>;
@@ -307,6 +308,7 @@ export class SessionManager {
   private readonly generalDir?: string;
   private readonly maxSessions: number;
   private readonly idleTtlMs: number;
+  private readonly idleProcessTtlMs: number;
   private readonly maxRunningProcesses: number;
   private externalProcessCount = 0;
   private sideAgents?: Pick<SideAgentManager, 'list' | 'hasRunning' | 'knows' | 'cancelForRewind' | 'shutdown'>;
@@ -350,6 +352,7 @@ export class SessionManager {
     this.generalDir = options.generalDir;
     this.maxSessions = options.maxSessions ?? 50;
     this.idleTtlMs = options.idleTtlMs ?? 6 * 60 * 60 * 1000;
+    this.idleProcessTtlMs = options.idleProcessTtlMs ?? 15 * 60 * 1000;
     this.maxRunningProcesses = options.maxRunningProcesses ?? 10;
     this.chromeStore = options.chromeStore;
     this.modelResetStore = options.modelResetStore;
@@ -366,7 +369,10 @@ export class SessionManager {
     this.permissions = options.permissions ?? DEFAULT_PERMISSION_POLICY;
     this.storeReady = this.loadTurnStore();
     this.tillrChats = options.tillrChats;
-    this.pruneTimer = setInterval(() => this.pruneIdleSessions(), 10 * 60 * 1000);
+    this.pruneTimer = setInterval(() => {
+      this.retireIdleProcesses();
+      this.pruneIdleSessions();
+    }, 2 * 60 * 1000);
     this.pruneTimer.unref?.();
   }
 
@@ -458,6 +464,38 @@ export class SessionManager {
         // Cleanup hooks must not break pruning.
       }
     }
+  }
+
+  private canRetireProcess(s: ManagedSession): boolean {
+    return (
+      s.process !== null &&
+      s.status === 'idle' &&
+      !s.turnOpen &&
+      !s.rewinding &&
+      s.queue.length === 0 &&
+      !s.openRequests?.size &&
+      !s.subagents.some((a) => a.status === 'running')
+    );
+  }
+
+  retireSessionProcess(sessionId: string, reason = 'idle'): boolean {
+    const session = this.sessions.get(sessionId);
+    if (!session || !this.canRetireProcess(session)) {
+      return false;
+    }
+    this.retireProcess(session, reason);
+    return true;
+  }
+
+  retireIdleProcesses(now: number = Date.now()): number {
+    let retired = 0;
+    for (const s of this.sessions.values()) {
+      if (this.canRetireProcess(s) && now - s.lastActivityAt >= this.idleProcessTtlMs) {
+        this.retireProcess(s, 'idle process timeout');
+        retired++;
+      }
+    }
+    return retired;
   }
 
   pruneIdleSessions(now: number = Date.now()): number {
@@ -777,6 +815,7 @@ export class SessionManager {
         s.turnOpen ||
         s.rewinding ||
         s.queue.length > 0 ||
+        s.openRequests?.size ||
         s.subagents.some((a) => a.status === 'running' && a.kind !== 'background')
       ) {
         continue;
