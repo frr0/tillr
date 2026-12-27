@@ -972,6 +972,55 @@ pub enum HandoffReason {
     Other,
 }
 
+/// Local speech models offered for dictation: `base` is faster, `small` is more accurate.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TranscriptionModel {
+    Base,
+    Small,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TranscriptionState {
+    Unsupported,
+    NotInstalled,
+    Downloading,
+    Ready,
+    Failed,
+    #[serde(other)]
+    Unknown,
+}
+
+/// `GET /api/transcription`.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptionInfo {
+    pub model: TranscriptionModel,
+    /// `auto` or a two-letter Whisper language code.
+    pub language: String,
+    pub state: TranscriptionState,
+    pub download_bytes: u64,
+    pub downloaded_bytes: u64,
+    #[serde(default)]
+    pub error: Option<String>,
+    /// Longest clip accepted by `POST /api/transcribe`.
+    pub max_duration_sec: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct UpdateTranscriptionConfigRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<TranscriptionModel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TranscribeResponse {
+    pub text: String,
+}
+
 /// Auto-handoff mode (`GET/PUT /api/handoff/config`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

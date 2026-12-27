@@ -5240,13 +5240,13 @@ fn draw_tool_call_card(
 }
 
 /// Char-index cursor of the composer `TextEdit` (end of text when unknown).
-fn composer_cursor(ctx: &egui::Context, id: egui::Id, text: &str) -> usize {
+pub(crate) fn composer_cursor(ctx: &egui::Context, id: egui::Id, text: &str) -> usize {
     egui::text_edit::TextEditState::load(ctx, id)
         .and_then(|s| s.cursor.char_range())
         .map_or_else(|| text.chars().count(), |r| r.primary.index)
 }
 
-fn set_composer_cursor(ctx: &egui::Context, id: egui::Id, idx: usize) {
+pub(crate) fn set_composer_cursor(ctx: &egui::Context, id: egui::Id, idx: usize) {
     let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
     state
         .cursor
@@ -5319,7 +5319,7 @@ fn composer_column_metrics(available_width: f32) -> (f32, f32) {
     (row_w, side_pad)
 }
 
-fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
+pub(crate) fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
     let is_running = app
         .active_session
         .as_ref()
@@ -5711,6 +5711,8 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
 
             const MAX_COMPOSER_H: f32 = 160.0;
             let composer_id = ui.make_persistent_id("tillr_composer_input");
+            crate::dictation_ui::tick(app, ui.ctx(), composer_id);
+            crate::dictation_ui::draw_notice(app, ui);
             let composer_row_h_id = ui.make_persistent_id("tillr_composer_row_h");
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("tillr_composer_id"), composer_id));
             let has_focus = ui.memory(|m| m.has_focus(composer_id));
@@ -5761,6 +5763,9 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                                     Layout::left_to_right(row_align),
                                     |ui| {
                                         ui.spacing_mut().item_spacing.x = 8.0;
+                                        if crate::dictation_ui::draw_active_row(app, ui) {
+                                            return;
+                                        }
 
                                         // Attach button, left of the input (Ctrl+V and drag & drop also work).
                                         if icons::icon_button(
@@ -5814,8 +5819,13 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                                             || !app.pending_images.is_empty();
                                         let desired_rows =
                                             app.composer.lines().count().clamp(1, 6);
-                                        let right_controls_w =
-                                            if is_running && has_draft { 286.0 } else { 84.0 };
+                                        let mic_w = if crate::dictation::SUPPORTED {
+                                            42.0
+                                        } else {
+                                            0.0
+                                        };
+                                        let right_controls_w = mic_w
+                                            + if is_running && has_draft { 286.0 } else { 84.0 };
                                         let input_w =
                                             (ui.available_width() - right_controls_w).max(80.0);
 
@@ -6040,6 +6050,7 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                                             }
                                         }
 
+                                        crate::dictation_ui::draw_mic_button(app, ui);
                                         crate::schedules_ui::draw_composer_clock_button(app, ui);
 
                                         // Rounded-square vector Send / Stop button
@@ -12831,6 +12842,7 @@ fn settings_section_icon(
         SettingsSection::Models => (icons::paint_layers, theme::TEXT_BODY),
         SettingsSection::Extensions => (icons::paint_plus, theme::TEXT_BODY),
         SettingsSection::Handoff => (icons::paint_swap, theme::TEXT_BODY),
+        SettingsSection::Dictation => (icons::paint_mic, theme::TEXT_BODY),
         SettingsSection::System => (icons::paint_terminal, theme::TEXT_BODY),
         SettingsSection::RemoteAccess => (icons::paint_phone, theme::TEXT_BODY),
         SettingsSection::Notifications => (icons::paint_bell, theme::TEXT_BODY),
@@ -15270,6 +15282,9 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                 }
                 Some(SettingsSection::Handoff) => {
                     draw_handoff_settings_card(app, ui);
+                }
+                Some(SettingsSection::Dictation) => {
+                    crate::dictation_ui::draw_settings_card(app, ui);
                 }
             }
         });

@@ -606,16 +606,18 @@ pub enum SettingsSection {
     Models,
     Extensions,
     Handoff,
+    Dictation,
     System,
     RemoteAccess,
     Notifications,
 }
 
 impl SettingsSection {
-    pub const ALL: [SettingsSection; 6] = [
+    pub const ALL: [SettingsSection; 7] = [
         SettingsSection::Models,
         SettingsSection::Extensions,
         SettingsSection::Handoff,
+        SettingsSection::Dictation,
         SettingsSection::System,
         SettingsSection::RemoteAccess,
         SettingsSection::Notifications,
@@ -626,6 +628,7 @@ impl SettingsSection {
             SettingsSection::Models => "Models",
             SettingsSection::Extensions => "Extensions",
             SettingsSection::Handoff => "Handoff",
+            SettingsSection::Dictation => "Voice dictation",
             SettingsSection::System => "System",
             SettingsSection::RemoteAccess => "Remote access",
             SettingsSection::Notifications => "Notifications",
@@ -854,6 +857,7 @@ pub enum AppAction {
     ),
     HandoffConfigLoaded(u64, Result<HandoffConfigInfo, String>),
     HandoffConfigSaved(u64, Result<HandoffConfigInfo, String>),
+    Dictation(crate::dictation::DictationEvent),
     MessageSent(Result<(), String>),
     SessionUpdated(String, Result<SessionSettingsResponse, String>),
     EffortUpdated {
@@ -1144,6 +1148,7 @@ pub struct TillrApp {
     pub handoff_config_req_id: u64,
     /// Snapshot kept for rollback if an optimistic save fails.
     pub handoff_config_prev: Option<HandoffConfigInfo>,
+    pub dictation: crate::dictation::Dictation,
     /// Threshold text field being edited (saved with the Save button).
     pub handoff_threshold_text: String,
     /// Last native config load error; cleared by the next attempt.
@@ -1306,6 +1311,7 @@ impl TillrApp {
             handoff_config_error: None,
             handoff_config_req_id: 0,
             handoff_config_prev: None,
+            dictation: Default::default(),
             handoff_threshold_text: "75".to_string(),
             native_config_error: None,
             native_config_req_id: 0,
@@ -1866,6 +1872,10 @@ impl TillrApp {
             }
             SettingsSection::Handoff => {
                 self.fetch_handoff_config();
+            }
+            SettingsSection::Dictation => {
+                self.dictation.settings.error = None;
+                self.fetch_transcription();
             }
             SettingsSection::RemoteAccess => {
                 self.fetch_remote_access();
@@ -2791,6 +2801,7 @@ impl TillrApp {
         self.handoff_config_error = None;
         self.handoff_config_req_id = self.handoff_config_req_id.wrapping_add(1);
         self.handoff_config_prev = None;
+        self.dictation.reset_for_connection();
         self.extensions_loading_agy = false;
         self.extensions_loading_claude = false;
         self.extensions_loading_opencode = false;
@@ -4983,6 +4994,7 @@ impl TillrApp {
     pub fn handle_action(&mut self, action: AppAction) {
         match action {
             AppAction::Schedule(a) => self.handle_schedule_action(a),
+            AppAction::Dictation(e) => self.handle_dictation_event(e),
             AppAction::HealthLoaded(Ok(h)) => {
                 self.daemon_online = h.ok;
                 let ver = h.version.clone();
@@ -10971,11 +10983,12 @@ mod tests {
 
     #[test]
     fn settings_sections_order_and_labels() {
-        assert_eq!(SettingsSection::ALL.len(), 6);
+        assert_eq!(SettingsSection::ALL.len(), 7);
         let expected = [
             "Models",
             "Extensions",
             "Handoff",
+            "Voice dictation",
             "System",
             "Remote access",
             "Notifications",
