@@ -94,6 +94,7 @@ import { NativeConfigError, resolveNativeConfig } from './native/nativeAdapter.j
 import { createDefaultModelFetchers, ModelService, ModelsUnavailableError, NATIVE_MODEL_ID_RE } from './models.js';
 import { CompletionNotifier } from './completionNotifier.js';
 import { NotificationStore } from './notifications.js';
+import { RequestNotifier } from './requestNotifier.js';
 import {
   ObsidianFileNotFoundError,
   ObsidianValidationError,
@@ -280,7 +281,11 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   });
   const terminalManager = deps.terminalManager ?? new TerminalManager();
 
-  const removeCompletionHook = sessionManager.addSessionRemovedHook((id) => completionNotifier.discard(id));
+  const requestNotifier = new RequestNotifier(notificationStore);
+  const removeCompletionHook = sessionManager.addSessionRemovedHook((id) => {
+    completionNotifier.discard(id);
+    requestNotifier.discard(id);
+  });
   const removeSessionHook = sessionManager.addEventHook((ctx, ev) => {
     completionNotifier.onEvent(ctx, ev);
     if (ev.type === 'user_message') {
@@ -297,16 +302,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
         preview: ev.message,
         kind: 'error',
       });
-    } else if (ev.type === 'question_options' && ev.options.length > 0) {
-      notificationStore.push({
-        sessionId: ctx.sessionId,
-        conversationId: ctx.conversationId,
-        agent: ctx.agent,
-        cwd: ctx.cwd,
-        preview: ev.options.map((o) => o.label).join(' · '),
-        kind: 'question',
-      });
     }
+    requestNotifier.onEvent(ctx, ev);
   });
   const authFailures = new Map<string, number[]>();
   let activeExecCount = 0;
