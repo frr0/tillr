@@ -707,13 +707,8 @@ describe('SchedulerService', () => {
 
       const childPid = Number.parseInt(await fs.readFile(pidFile, 'utf8'), 10);
       expect(Number.isFinite(childPid)).toBe(true);
-      let alive = true;
-      try {
-        process.kill(childPid, 0);
-      } catch {
-        alive = false;
-      }
-      expect(alive).toBe(false);
+      // A killed orphan stays visible as a zombie until init reaps it; `sleep 30` far outlives this wait.
+      await vi.waitFor(() => expect(() => process.kill(childPid, 0)).toThrow(), { timeout: 2_000 });
     }
   });
 

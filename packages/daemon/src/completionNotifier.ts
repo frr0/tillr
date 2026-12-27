@@ -83,6 +83,7 @@ export class CompletionNotifier {
 
   dispose(): void {
     for (const id of [...this.pending.keys()]) this.discard(id);
+    this.noteTurns.clear();
   }
 
   private check(entry: PendingCompletion): void {
