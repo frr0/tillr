@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import type { BrowsePreview, BrowseResponse, SharedExtensionsResponse } from '@tillr/shared';
+import type { BrowsePreview, BrowseResponse, ExtensionsCatalog, SharedExtensionsResponse } from '@tillr/shared';
 import { type BrowseFetcher, gitBlobSha, githubFetch } from '../src/browseGithub.js';
 import { parseReadme, SkillBrowser } from '../src/browseSkills.js';
 import type { DaemonConfig } from '../src/config.js';
@@ -414,5 +414,9 @@ describe('/api/browse', () => {
     expect(res.json<SharedExtensionsResponse>().items.map((i) => i.id)).toContain('local-tool');
     expect(config.disabledSharedSkills).toBeUndefined();
     expect(fs.existsSync(path.join(home, '.claude', 'skills', 'local-tool', 'SKILL.md'))).toBe(true);
+    for (const agent of ['opencode', 'codex', 'copilot', 'kimi', 'native']) {
+      const { skills } = (await get(`/api/extensions/catalog?agent=${agent}`)).json<ExtensionsCatalog>();
+      expect(skills.filter((s) => s.name === 'local-tool'), agent).toEqual([expect.objectContaining({ shared: true, enabled: true })]);
+    }
   });
 });

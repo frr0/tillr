@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import type { BrowsePreview, BrowseResponse, SharedExtensionsResponse } from '@tillr/shared';
+import type { BrowsePreview, BrowseResponse, ExtensionsCatalog, SharedExtensionsResponse } from '@tillr/shared';
 import type { BrowseFetcher } from '../src/browseGithub.js';
 import { McpBrowser, parseServerList } from '../src/browseMcp.js';
 import type { DaemonConfig } from '../src/config.js';
@@ -548,6 +548,13 @@ describe('/api/browse/mcp', () => {
     expect(daemon.mcpServers!.common).toEqual(stored);
     const listed = await app.inject({ method: 'GET', url: '/api/mcp/servers', headers });
     expect(listed.payload).not.toContain(SECRET);
+    // Settings tabs and chat Options of the engines whose lists need no external CLI.
+    for (const agent of ['opencode', 'codex', 'copilot', 'kimi', 'native']) {
+      for (const url of ['/api/extensions/catalog', '/api/extensions']) {
+        const { mcps } = (await app.inject({ method: 'GET', url: `${url}?agent=${agent}`, headers })).json<ExtensionsCatalog>();
+        expect(mcps.filter((m) => m.id === 'npm-mcp'), `${agent} ${url}`).toEqual([expect.objectContaining({ enabled: true })]);
+      }
+    }
     expect((await post('/api/browse/mcp/install', { previewId: p.previewId, confirm: true })).statusCode).toBe(410);
   });
 });

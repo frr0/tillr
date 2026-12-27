@@ -4186,7 +4186,7 @@ impl App {
                     self.mcp_config = None;
                 }
                 self.fetch_extensions_data();
-                self.status_banner = format!("Installed {name}");
+                self.status_banner = format!("Installed {name}. Available in new chats.");
                 None
             }
             Err(err) => {
@@ -12061,7 +12061,7 @@ mod tests {
             result: Ok(shared_resp("x", true)),
         });
         assert_eq!(app.ext_shared.as_ref().unwrap().items[0].id, "x");
-        assert_eq!(app.status_banner, "Installed x");
+        assert_eq!(app.status_banner, "Installed x. Available in new chats.");
         let Some(Modal::Browse(state)) = &app.modal else {
             panic!("still browsing")
         };

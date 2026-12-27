@@ -416,7 +416,10 @@ impl BrowseState {
         };
         match error {
             None => {
-                self.notice = Some(format!("Installed {}", clean(&name)));
+                self.notice = Some(format!(
+                    "Installed {}. Available in new chats.",
+                    clean(&name)
+                ));
                 self.screen = Screen::List;
             }
             // HTTP 400 validation errors and transient transport errors leave `previewId` alive;

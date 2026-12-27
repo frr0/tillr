@@ -1151,12 +1151,16 @@ pub struct TillrApp {
     pub extensions_loading_claude: bool,
     pub extensions_loading_opencode: bool,
     pub extensions_loading_codex: bool,
+    pub extensions_loading_copilot: bool,
+    pub extensions_loading_kimi: bool,
     pub extensions_loading_native: bool,
     pub extensions_toggling_id: Option<String>,
     pub extensions_error_agy: Option<String>,
     pub extensions_error_claude: Option<String>,
     pub extensions_error_opencode: Option<String>,
     pub extensions_error_codex: Option<String>,
+    pub extensions_error_copilot: Option<String>,
+    pub extensions_error_kimi: Option<String>,
     pub extensions_error_native: Option<String>,
     pub saw_v_press: bool,
     pub pasted_image_on_press: bool,
@@ -1167,6 +1171,8 @@ pub struct TillrApp {
     pub claude_extensions: Option<ExtensionsResponse>,
     pub opencode_extensions: Option<ExtensionsResponse>,
     pub codex_extensions: Option<ExtensionsResponse>,
+    pub copilot_extensions: Option<ExtensionsResponse>,
+    pub kimi_extensions: Option<ExtensionsResponse>,
     pub native_extensions: Option<ExtensionsResponse>,
     pub quota: Option<QuotaResponse>,
     pub system: Option<SystemMetricsResponse>,
@@ -1302,6 +1308,8 @@ impl TillrApp {
             extensions_loading_claude: false,
             extensions_loading_opencode: false,
             extensions_loading_codex: false,
+            extensions_loading_copilot: false,
+            extensions_loading_kimi: false,
             extensions_loading_native: false,
             extensions_toggling_id: None,
             ext_settings: Default::default(),
@@ -1309,6 +1317,8 @@ impl TillrApp {
             extensions_error_claude: None,
             extensions_error_opencode: None,
             extensions_error_codex: None,
+            extensions_error_copilot: None,
+            extensions_error_kimi: None,
             extensions_error_native: None,
             saw_v_press: false,
             pasted_image_on_press: false,
@@ -1318,6 +1328,8 @@ impl TillrApp {
             claude_extensions: None,
             opencode_extensions: None,
             codex_extensions: None,
+            copilot_extensions: None,
+            kimi_extensions: None,
             native_extensions: None,
             quota: None,
             system: None,
@@ -2764,17 +2776,23 @@ impl TillrApp {
         self.extensions_loading_claude = false;
         self.extensions_loading_opencode = false;
         self.extensions_loading_codex = false;
+        self.extensions_loading_copilot = false;
+        self.extensions_loading_kimi = false;
         self.extensions_loading_native = false;
         self.extensions_toggling_id = None;
         self.extensions_error_agy = None;
         self.extensions_error_claude = None;
         self.extensions_error_opencode = None;
         self.extensions_error_codex = None;
+        self.extensions_error_copilot = None;
+        self.extensions_error_kimi = None;
         self.extensions_error_native = None;
         self.agy_extensions = None;
         self.claude_extensions = None;
         self.opencode_extensions = None;
         self.codex_extensions = None;
+        self.copilot_extensions = None;
+        self.kimi_extensions = None;
         self.native_extensions = None;
         self.daemon_online = false;
         self.daemon_version = None;
@@ -2923,8 +2941,8 @@ impl TillrApp {
             AgentType::Claude => self.claude_extensions.as_ref(),
             AgentType::Opencode => self.opencode_extensions.as_ref(),
             AgentType::Codex => self.codex_extensions.as_ref(),
-            // Copilot exposes no extensions listing.
-            AgentType::Copilot | AgentType::Kimi => None,
+            AgentType::Copilot => self.copilot_extensions.as_ref(),
+            AgentType::Kimi => self.kimi_extensions.as_ref(),
             AgentType::Native => self.native_extensions.as_ref(),
         }
     }
@@ -2935,7 +2953,8 @@ impl TillrApp {
             AgentType::Claude => self.extensions_loading_claude,
             AgentType::Opencode => self.extensions_loading_opencode,
             AgentType::Codex => self.extensions_loading_codex,
-            AgentType::Copilot | AgentType::Kimi => false,
+            AgentType::Copilot => self.extensions_loading_copilot,
+            AgentType::Kimi => self.extensions_loading_kimi,
             AgentType::Native => self.extensions_loading_native,
         }
     }
@@ -2946,7 +2965,8 @@ impl TillrApp {
             AgentType::Claude => self.extensions_loading_claude = loading,
             AgentType::Opencode => self.extensions_loading_opencode = loading,
             AgentType::Codex => self.extensions_loading_codex = loading,
-            AgentType::Copilot | AgentType::Kimi => {}
+            AgentType::Copilot => self.extensions_loading_copilot = loading,
+            AgentType::Kimi => self.extensions_loading_kimi = loading,
             AgentType::Native => self.extensions_loading_native = loading,
         }
     }
@@ -2957,7 +2977,8 @@ impl TillrApp {
             AgentType::Claude => self.extensions_error_claude.as_deref(),
             AgentType::Opencode => self.extensions_error_opencode.as_deref(),
             AgentType::Codex => self.extensions_error_codex.as_deref(),
-            AgentType::Copilot | AgentType::Kimi => None,
+            AgentType::Copilot => self.extensions_error_copilot.as_deref(),
+            AgentType::Kimi => self.extensions_error_kimi.as_deref(),
             AgentType::Native => self.extensions_error_native.as_deref(),
         }
     }
@@ -2968,7 +2989,8 @@ impl TillrApp {
             AgentType::Claude => self.extensions_error_claude = err,
             AgentType::Opencode => self.extensions_error_opencode = err,
             AgentType::Codex => self.extensions_error_codex = err,
-            AgentType::Copilot | AgentType::Kimi => {}
+            AgentType::Copilot => self.extensions_error_copilot = err,
+            AgentType::Kimi => self.extensions_error_kimi = err,
             AgentType::Native => self.extensions_error_native = err,
         }
     }
@@ -2977,6 +2999,20 @@ impl TillrApp {
         self.extensions_for(agent).is_none()
             && !self.extensions_loading(agent)
             && self.extensions_error(agent).is_none()
+    }
+
+    /// Forgets the lists shown in chat Options after a change made in Settings; they reload on use.
+    pub fn invalidate_extensions(&mut self) {
+        for agent in crate::extensions::MCP_ENGINES {
+            self.set_extensions_error(agent, None);
+        }
+        self.agy_extensions = None;
+        self.claude_extensions = None;
+        self.opencode_extensions = None;
+        self.codex_extensions = None;
+        self.copilot_extensions = None;
+        self.kimi_extensions = None;
+        self.native_extensions = None;
     }
 
     pub fn ensure_extensions_loaded(&mut self, agent: AgentType) {
@@ -3115,7 +3151,7 @@ impl TillrApp {
     }
 
     /// Reloads the engine tab's catalog after a shared change.
-    fn refresh_ext_engine_tab(&mut self) {
+    pub fn refresh_ext_engine_tab(&mut self) {
         if !self.ext_settings.all {
             self.fetch_ext_catalog(self.ext_settings.agent);
         }
@@ -3272,7 +3308,8 @@ impl TillrApp {
             for_launch: actual_for_launch,
             global_defaults_open: false,
         }));
-        self.ensure_extensions_loaded(agent);
+        // Another client may have changed the list; the old one stays visible while this loads.
+        self.fetch_extensions(agent);
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -5037,7 +5074,8 @@ impl TillrApp {
                             AgentType::Claude => self.claude_extensions = Some(ext),
                             AgentType::Opencode => self.opencode_extensions = Some(ext),
                             AgentType::Codex => self.codex_extensions = Some(ext),
-                            AgentType::Copilot | AgentType::Kimi => {}
+                            AgentType::Copilot => self.copilot_extensions = Some(ext),
+                            AgentType::Kimi => self.kimi_extensions = Some(ext),
                             AgentType::Native => self.native_extensions = Some(ext),
                         }
                     }
@@ -5063,7 +5101,10 @@ impl TillrApp {
             AppAction::ExtToggled { agent, result } => {
                 self.ext_settings.toggling = None;
                 match result {
-                    Ok(()) => self.fetch_ext_catalog(agent),
+                    Ok(()) => {
+                        self.invalidate_extensions();
+                        self.fetch_ext_catalog(agent);
+                    }
                     Err(e) if agent == self.ext_settings.agent => self.ext_settings.error = Some(e),
                     Err(_) => {}
                 }
@@ -5084,6 +5125,7 @@ impl TillrApp {
                         if was_draft {
                             self.ext_settings.draft = None;
                         }
+                        self.invalidate_extensions();
                         self.refresh_ext_engine_tab();
                         self.fetch_ext_shared();
                     }
@@ -5115,6 +5157,7 @@ impl TillrApp {
                 match result {
                     Ok(resp) => {
                         self.ext_settings.apply_shared(resp);
+                        self.invalidate_extensions();
                         self.refresh_ext_engine_tab();
                     }
                     Err(e) => {
@@ -5130,6 +5173,7 @@ impl TillrApp {
                     Ok(resp) => {
                         self.ext_settings.skill = None;
                         self.ext_settings.apply_shared(resp);
+                        self.invalidate_extensions();
                         self.refresh_ext_engine_tab();
                     }
                     Err(e) => match self.ext_settings.skill.as_mut() {
@@ -5148,7 +5192,8 @@ impl TillrApp {
                             AgentType::Claude => self.claude_extensions = Some(ext),
                             AgentType::Opencode => self.opencode_extensions = Some(ext),
                             AgentType::Codex => self.codex_extensions = Some(ext),
-                            AgentType::Copilot | AgentType::Kimi => {}
+                            AgentType::Copilot => self.copilot_extensions = Some(ext),
+                            AgentType::Kimi => self.kimi_extensions = Some(ext),
                             AgentType::Native => self.native_extensions = Some(ext),
                         }
                         self.status_text = "Extension updated".to_string();

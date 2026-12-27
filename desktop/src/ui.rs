@@ -8010,25 +8010,9 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                     app.launch_opts.set_permission_mode(
                                         ClaudePermissionMode::ALL[m.permission_idx],
                                     );
-                                    let (ext_data, ext_error) = match m.agent {
-                                        AgentType::Agy => (
-                                            app.agy_extensions.as_ref(),
-                                            app.extensions_error_agy.as_deref(),
-                                        ),
-                                        AgentType::Claude => (
-                                            app.claude_extensions.as_ref(),
-                                            app.extensions_error_claude.as_deref(),
-                                        ),
-                                        AgentType::Opencode | AgentType::Copilot | AgentType::Kimi => (None, None),
-                                        AgentType::Native => (
-                                            app.native_extensions.as_ref(),
-                                            app.extensions_error_native.as_deref(),
-                                        ),
-                                        AgentType::Codex => (
-                                            app.codex_extensions.as_ref(),
-                                            app.extensions_error_codex.as_deref(),
-                                        ),
-                                    };
+                                    let ext_data = app.extensions_for(m.agent).cloned();
+                                    let ext_error =
+                                        app.extensions_error(m.agent).map(str::to_owned);
                                     let global_open_id = ui.id().with("new_chat_global_defaults_open");
                                     let mut global_defaults_open = ui
                                         .ctx()
@@ -8039,9 +8023,9 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                         m.agent,
                                         &mut app.launch_opts,
                                         &mut global_defaults_open,
-                                        ext_data,
+                                        ext_data.as_ref(),
                                         app.extensions_toggling_id.as_deref(),
-                                        ext_error,
+                                        ext_error.as_deref(),
                                     );
                                     ui.ctx()
                                         .data_mut(|d| d.insert_temp(global_open_id, global_defaults_open));
@@ -9027,14 +9011,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
             let billing_mode = app.native_billing_mode();
             let mut switch_billing = None;
             let ext_data = app.extensions_for(agent).cloned();
-            let ext_error = match agent {
-                AgentType::Agy => app.extensions_error_agy.as_deref(),
-                AgentType::Claude => app.extensions_error_claude.as_deref(),
-                AgentType::Opencode => app.extensions_error_opencode.as_deref(),
-                AgentType::Codex => app.extensions_error_codex.as_deref(),
-                AgentType::Copilot | AgentType::Kimi => None,
-                AgentType::Native => app.extensions_error_native.as_deref(),
-            };
+            let ext_error = app.extensions_error(agent).map(str::to_owned);
 
             let mut pending_session_action: Option<SessionOptionsAction> = None;
             let mut pending_toggle: Option<(AgentType, &'static str, String, bool)> = None;
@@ -9159,7 +9136,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                             &mut opts.global_defaults_open,
                                             ext_data.as_ref(),
                                             app.extensions_toggling_id.as_deref(),
-                                            ext_error,
+                                            ext_error.as_deref(),
                                         );
                                         pending_session_action = card_out.action;
                                         pending_toggle = card_out.pending_toggle;
@@ -9175,7 +9152,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                             &mut opts.global_defaults_open,
                                             ext_data.as_ref(),
                                             app.extensions_toggling_id.as_deref(),
-                                            ext_error,
+                                            ext_error.as_deref(),
                                         );
                                         if let Some(action) = card_out.action {
                                             apply_launch_options_action(
