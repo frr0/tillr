@@ -497,9 +497,9 @@ export function ScheduleDetailSheet({
 
                   {run.orchItems && run.orchItems.length > 0 && (
                     <ul aria-label="Orch issues" className="space-y-1">
-                      {run.orchItems.map((item) => (
+                      {run.orchItems.map((item, idx) => (
                         <li
-                          key={item.issueNumber}
+                          key={`${item.issueNumber}-${idx}`}
                           className="flex flex-wrap items-center gap-x-1.5 text-[11px] text-zinc-300"
                         >
                           <OrchLink url={item.issueUrl} label={`#${item.issueNumber}`} />

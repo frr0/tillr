@@ -2352,9 +2352,16 @@ fn draw_runs_tab(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
                                 .color(theme::TEXT_MUTED),
                         );
                         if let Some(code) = run.exit_code {
+                            // orch exits non-zero when there is simply nothing to do.
+                            let benign = matches!(
+                                run.orch_outcome.as_deref(),
+                                Some("deferred_locked" | "no_ready_issues")
+                            );
                             ui.label(RichText::new(format!("· exit {code}")).size(11.0).color(
                                 if code == 0 {
                                     theme::EMERALD_SOFT
+                                } else if benign {
+                                    theme::TEXT_MUTED
                                 } else {
                                     theme::RED
                                 },
