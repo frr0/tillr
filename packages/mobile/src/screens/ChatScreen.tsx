@@ -39,7 +39,7 @@ import {
 import { Composer, type ComposerDraft, type QueuedComposerMessage } from '../components/Composer';
 import { filterSlashCommands, type TillrAction, type SlashEntry } from '../slashCommands';
 import type { SettingsSection } from './SetupScreen';
-import { ChatSettingsBar } from '../components/ChatSettingsBar';
+import { ChatSettingsBar, type LiveSessionSettings } from '../components/ChatSettingsBar';
 import { ChatQuotaSummary, QuotaDetailsSheet, hasChatQuota } from '../components/QuotaStrip';
 import { getDepletedQuota, quotaBucketForAgent } from '../schedules/scheduleFormat';
 import { BottomSheet } from '../components/BottomSheet';
@@ -115,6 +115,7 @@ interface ChatScreenProps {
   initialModel?: string;
   initialChrome?: boolean;
   initialEffort?: EffortLevel;
+  initialEffortPending?: boolean;
   initialDisableSkills?: boolean;
   initialSafeMode?: boolean;
   initialEnabledMcps?: string[];
@@ -288,6 +289,7 @@ export function ChatScreen({
   initialModel,
   initialChrome = false,
   initialEffort,
+  initialEffortPending,
   initialDisableSkills = false,
   initialSafeMode = false,
   initialEnabledMcps,
@@ -313,6 +315,7 @@ export function ChatScreen({
 }: ChatScreenProps) {
   const [currentModel, setCurrentModel] = useState(initialModel);
   const browser = useSessionBrowser(client, sessionId);
+  const [liveSettings, setLiveSettings] = useState<LiveSessionSettings | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
   const messagesRef = useRef(messages);
   const checkpointsRef = useRef<CheckpointListItem[]>([]);
@@ -593,6 +596,15 @@ export function ChatScreen({
         const ev = seqEv.event;
         if (ev.type === 'browser_status') {
           browser.applyLive(ev.browser);
+          return;
+        }
+        if (ev.type === 'session_settings') {
+          setLiveSettings({
+            seq: seqEv.seq,
+            model: ev.model,
+            effort: ev.effort,
+            effortPending: ev.effortPending,
+          });
           return;
         }
         if (ev.type === 'approval_requested') {
@@ -1798,6 +1810,8 @@ export function ChatScreen({
             onModelChange={setCurrentModel}
             initialChrome={initialChrome}
             initialEffort={initialEffort}
+            initialEffortPending={initialEffortPending}
+            liveSettings={liveSettings}
             initialDisableSkills={initialDisableSkills}
             initialSafeMode={initialSafeMode}
             initialEnabledMcps={initialEnabledMcps}

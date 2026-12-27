@@ -730,6 +730,8 @@ fn handle_alt_shortcuts(app: &mut TillrApp, ctx: &egui::Context, composer_focuse
         CancelTurn,
         QuotaDetail,
         QuickReply(usize),
+        /// Number of Alt+i presses seen in this frame.
+        CycleEffort(usize),
         #[cfg(not(target_os = "macos"))]
         SwallowUnmappedLetter,
     }
@@ -844,6 +846,25 @@ fn handle_alt_shortcuts(app: &mut TillrApp, ctx: &egui::Context, composer_focuse
                     (Key::B, false) => Some(AltAction::ToggleSidebar),
                     (Key::Slash, _) => Some(AltAction::Search),
                     (Key::Questionmark, _) => Some(AltAction::Help),
+                    (Key::I, false) => {
+                        let presses = i
+                            .events
+                            .iter()
+                            .filter(|ev| {
+                                matches!(
+                                    ev,
+                                    egui::Event::Key {
+                                        key: Key::I,
+                                        pressed: true,
+                                        modifiers: m,
+                                        ..
+                                    } if m.alt && !m.ctrl && !m.command && !m.shift
+                                )
+                            })
+                            .count();
+                        // At least this one, should only the frame carry the Alt modifier.
+                        Some(AltAction::CycleEffort(presses.max(1)))
+                    }
                     (Key::M, false) => Some(AltAction::ModelPicker),
                     (Key::N, false) => Some(AltAction::GoHome),
                     (Key::N, true) => Some(AltAction::NewChatHere),
@@ -987,6 +1008,11 @@ fn handle_alt_shortcuts(app: &mut TillrApp, ctx: &egui::Context, composer_focuse
         }
         AltAction::Help => {
             app.modal = Some(Modal::Help);
+        }
+        AltAction::CycleEffort(presses) => {
+            for _ in 0..presses {
+                app.cycle_effort();
+            }
         }
         AltAction::ModelPicker => {
             app.open_model_picker();
@@ -6457,17 +6483,22 @@ fn home_chip_w_id(ui: &Ui, chat: bool, idx: usize) -> egui::Id {
     ui.make_persistent_id(("home_chip_w", chat, idx))
 }
 
-/// Chip indices of the composer controls row (the TUI set: folder, subscription, model).
+/// Chip indices of the composer controls row (folder, subscription, model, effort).
 const CHIP_FOLDER: usize = 0;
 const CHIP_AGENT: usize = 1;
 const CHIP_MODEL: usize = 2;
-const CHIP_COUNT: usize = 3;
+const CHIP_EFFORT: usize = 3;
+const CHIP_COUNT: usize = 4;
 
 /// Behaviour of chip `idx` in the composer controls. On the home screen every
 /// chip is a menu; in an open chat the project folder is plain information,
 /// the agent is a menu that opens the subscription handoff, and the model is
 /// locked while a turn runs.
 fn composer_chip_kind(chat: bool, running: bool, idx: usize) -> ChipKind {
+    if idx == CHIP_EFFORT {
+        // Cycles on click, also while a turn runs.
+        return ChipKind::Action;
+    }
     if !chat {
         return ChipKind::Menu;
     }
@@ -6478,7 +6509,7 @@ fn composer_chip_kind(chat: bool, running: bool, idx: usize) -> ChipKind {
     }
 }
 
-/// Folder / agent / model controls shown inside the
+/// Folder / agent / model / effort controls shown inside the
 /// composer card, on the home screen (`chat == false`, launch controls) and in
 /// an open chat (`chat == true`, controls of the active session). Chips are
 /// packed into as many rows as the card width requires.
@@ -6507,14 +6538,25 @@ fn draw_composer_controls(app: &mut TillrApp, ui: &mut Ui, chat: bool) {
         *w = ui
             .ctx()
             .data(|d| d.get_temp::<f32>(id))
-            .unwrap_or([110.0, 110.0, 110.0][i]);
+            .unwrap_or([110.0, 110.0, 110.0, 70.0][i]);
     }
     let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
     let mut used = 0.0_f32;
     if !chat && app.home_agent == AgentType::Native {
         app.ensure_native_billing_data();
     }
+    if chat {
+        app.ensure_session_efforts();
+    }
+    let show_effort = if chat {
+        app.session_efforts().is_none_or(|e| !e.is_empty())
+    } else {
+        !app.launch_opts.efforts_for(app.home_agent).is_empty()
+    };
     for (i, w) in widths.iter().enumerate() {
+        if i == CHIP_EFFORT && !show_effort {
+            continue;
+        }
         let cur = rows.last_mut().expect("rows is never empty");
         if !cur.is_empty() && used + GAP + w > avail_w {
             rows.push(vec![i]);
@@ -6611,6 +6653,7 @@ fn draw_composer_controls(app: &mut TillrApp, ui: &mut Ui, chat: bool) {
                         &mut open_model_picker,
                         &mut clear_launch_model,
                     ),
+                    (CHIP_EFFORT, _) => draw_effort_chip(app, ui, chat, max_label_w),
                     _ => egui::Rect::NOTHING,
                 };
                 let id = home_chip_w_id(ui, chat, i);
@@ -6667,6 +6710,53 @@ fn draw_composer_controls(app: &mut TillrApp, ui: &mut Ui, chat: bool) {
     }
 }
 
+/// Label, colour and tooltip of the effort chip.
+fn effort_chip_content(
+    effort: Option<EffortLevel>,
+    pending: bool,
+) -> (String, Color32, &'static str) {
+    let mut label = effort.map_or("Auto", |e| e.label()).to_string();
+    let color = if effort.is_some() {
+        theme::TEXT_BODY
+    } else {
+        theme::TEXT_MUTED
+    };
+    let mut tooltip = "Cycle reasoning effort (Alt+i)";
+    if pending {
+        label.push_str(" •");
+        tooltip = crate::effort::NEXT_TURN;
+    }
+    (label, color, tooltip)
+}
+
+fn draw_effort_chip(app: &mut TillrApp, ui: &mut Ui, chat: bool, max_label_w: f32) -> egui::Rect {
+    let effort = if chat {
+        app.active_session.as_ref().and_then(|s| s.effort)
+    } else {
+        app.launch_opts.effort_for(app.home_agent)
+    };
+    let (label, color, tooltip) = effort_chip_content(effort, chat && app.effort_pending());
+    let (resp, _) = home_chip_colored(
+        ui,
+        ui.make_persistent_id(("effort_chip", chat)),
+        Some(&icons::paint_gauge),
+        None,
+        &label,
+        Some(color),
+        max_label_w,
+        false,
+        false,
+        None,
+        false,
+        ChipKind::Action,
+        tooltip,
+    );
+    if resp.clicked() {
+        app.cycle_effort();
+    }
+    resp.rect
+}
+
 /// Label of a session's billing mode (the daemon default is API key).
 fn native_billing_label(mode: Option<NativeBillingMode>) -> &'static str {
     mode.unwrap_or(NativeBillingMode::ApiKey).label()
@@ -6694,7 +6784,6 @@ enum ChipKind {
     Locked,
     Info,
     /// Clickable like `Menu` but triggers an action directly, so no dropdown chevron.
-    #[allow(dead_code)]
     Action,
 }
 
@@ -6714,6 +6803,40 @@ fn home_chip(
     paint_icon: Option<&ChipIconFn>,
     icon_tint: Option<Color32>,
     label: &str,
+    max_label_w: f32,
+    active: bool,
+    open: bool,
+    badge: Option<usize>,
+    clearable: bool,
+    kind: ChipKind,
+    tooltip: &str,
+) -> (egui::Response, bool) {
+    home_chip_colored(
+        ui,
+        id,
+        paint_icon,
+        icon_tint,
+        label,
+        None,
+        max_label_w,
+        active,
+        open,
+        badge,
+        clearable,
+        kind,
+        tooltip,
+    )
+}
+
+/// `home_chip` with an explicit label colour.
+#[allow(clippy::too_many_arguments)]
+fn home_chip_colored(
+    ui: &mut Ui,
+    id: egui::Id,
+    paint_icon: Option<&ChipIconFn>,
+    icon_tint: Option<Color32>,
+    label: &str,
+    label_color: Option<Color32>,
     max_label_w: f32,
     active: bool,
     open: bool,
@@ -6787,9 +6910,13 @@ fn home_chip(
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         ui.add(
-                            egui::Label::new(RichText::new(label).size(12.0).color(fg))
-                                .truncate()
-                                .selectable(false),
+                            egui::Label::new(
+                                RichText::new(label)
+                                    .size(12.0)
+                                    .color(label_color.unwrap_or(fg)),
+                            )
+                            .truncate()
+                            .selectable(false),
                         );
                     },
                 );
@@ -10269,6 +10396,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                             ("Ctrl+K / Ctrl+P", "Quick command palette"),
                             ("Ctrl+B / Alt+E / Alt+b", "Toggle sidebar"),
                             ("Ctrl+M / Alt+m", "Switch model"),
+                            ("Alt+i", "Cycle reasoning effort"),
                             ("Ctrl+O", "Options (also /options)"),
                             ("/ in composer", "Open slash commands"),
                             ("Alt+c", "Toggle Claude Chrome"),
@@ -16047,6 +16175,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn alt_i_cycles_effort_from_composer_without_inserting_text() {
+        use egui::Key;
+        let mut app = make_alt_test_app();
+        let (ctx, composer_id) = setup_composer_insert_ctx(&mut app);
+
+        let rem = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::I, false, Some("i")),
+        );
+        assert!(rem.is_empty(), "got {rem:?}");
+        assert!(app.composer.is_empty());
+        let effort = |app: &super::TillrApp| app.active_session.as_ref().unwrap().effort;
+        assert_eq!(effort(&app), Some(EffortLevel::Low));
+
+        // Two presses in one frame are two steps.
+        let mut twice = alt_key_events(Key::I, false, None);
+        twice.extend(alt_key_events(Key::I, false, None));
+        run_keys_composer(&mut app, &ctx, composer_id, twice);
+        assert_eq!(effort(&app), Some(EffortLevel::High));
+
+        // Alt+Shift+I and Ctrl+Alt+i are not the shortcut.
+        run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::I, true, Some("I")),
+        );
+        let mut ctrl_alt = alt_key_events(Key::I, false, None);
+        for ev in &mut ctrl_alt {
+            if let egui::Event::Key { modifiers, .. } = ev {
+                modifiers.ctrl = true;
+            }
+        }
+        run_keys_composer(&mut app, &ctx, composer_id, ctrl_alt);
+        assert_eq!(effort(&app), Some(EffortLevel::High));
+
+        // Other `i` presses of the same frame do not add steps.
+        let mut mixed = alt_key_events(Key::I, false, None);
+        let mut plain = alt_key_events(Key::I, false, None);
+        for ev in &mut plain {
+            if let egui::Event::Key { modifiers, .. } = ev {
+                *modifiers = egui::Modifiers::NONE;
+            }
+        }
+        mixed.extend(plain);
+        mixed.extend(alt_key_events(Key::I, true, None));
+        app.active_session.as_mut().unwrap().effort = None;
+        run_keys_composer(&mut app, &ctx, composer_id, mixed);
+        assert_eq!(effort(&app), Some(EffortLevel::Low));
+
+        // Home screen: launch options.
+        app.active_session = None;
+        app.home_agent = crate::protocol::AgentType::Claude;
+        run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::I, false, Some("i")),
+        );
+        assert_eq!(app.launch_opts.effort, Some(EffortLevel::Low));
+        assert!(app.composer.is_empty());
+    }
+
+    #[tokio::test]
     async fn alt_action_shortcuts_from_composer_insert() {
         use egui::Key;
         let mut app = make_alt_test_app();
@@ -17226,7 +17420,7 @@ mod tests {
 
     #[test]
     fn composer_chip_kind_home_is_all_menus() {
-        for idx in 0..CHIP_COUNT {
+        for idx in [CHIP_FOLDER, CHIP_AGENT, CHIP_MODEL] {
             assert_eq!(composer_chip_kind(false, false, idx), ChipKind::Menu);
             assert_eq!(composer_chip_kind(false, true, idx), ChipKind::Menu);
         }
@@ -17247,13 +17441,31 @@ mod tests {
     }
 
     #[test]
-    fn composer_chip_set_is_folder_agent_model_only() {
-        assert_eq!(CHIP_COUNT, 3);
+    fn composer_chip_set_is_folder_agent_model_effort() {
+        assert_eq!(CHIP_COUNT, 4);
         assert_eq!(
-            [CHIP_FOLDER, CHIP_AGENT, CHIP_MODEL],
-            [0, 1, 2],
-            "chips are folder, subscription, model"
+            [CHIP_FOLDER, CHIP_AGENT, CHIP_MODEL, CHIP_EFFORT],
+            [0, 1, 2, 3]
         );
+    }
+
+    #[test]
+    fn effort_chip_is_clickable_also_while_running() {
+        for (chat, running) in [(false, false), (true, false), (true, true)] {
+            assert_eq!(
+                composer_chip_kind(chat, running, CHIP_EFFORT),
+                ChipKind::Action
+            );
+        }
+    }
+
+    #[test]
+    fn effort_chip_content_marks_auto_and_pending() {
+        let (label, color, _) = effort_chip_content(None, false);
+        assert_eq!((label.as_str(), color), ("Auto", theme::TEXT_MUTED));
+        let (label, color, tooltip) = effort_chip_content(Some(EffortLevel::High), true);
+        assert_eq!((label.as_str(), color), ("High •", theme::TEXT_BODY));
+        assert_eq!(tooltip, "Applies from the next turn");
     }
 
     #[test]

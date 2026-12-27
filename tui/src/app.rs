@@ -219,6 +219,8 @@ pub struct ActiveSession {
     pub model: Option<String>,
     pub chrome: bool,
     pub effort: Option<EffortLevel>,
+    /// The running turn still uses another effort.
+    pub effort_pending: bool,
     pub disable_skills: bool,
     pub safe_mode: bool,
     /// `None` = global default, `Some([])` = no MCP servers.
@@ -267,6 +269,7 @@ impl ActiveSession {
             model: None,
             chrome: false,
             effort: None,
+            effort_pending: false,
             disable_skills: false,
             safe_mode: false,
             enabled_mcps: None,
@@ -342,6 +345,40 @@ pub struct NewChatModal {
 const DAEMON_HANDOFF_PREVIEW: &str = "The agent writes a short handoff note, tillr saves it to your Obsidian vault and opens a fresh chat that starts from it.\n\nThe chat opens on the engine and model you pick below.";
 
 const LOCKED_MSG: &str = "Locked while turn is running";
+const NO_EFFORT_MSG: &str = "This agent has no effort levels";
+const EFFORT_PENDING_MSG: &str = "Applies from the next turn";
+
+/// Quick effort changes of one daemon session: one request at a time, the last choice wins.
+#[derive(Debug, Default)]
+struct EffortSync {
+    /// Last value and pending flag the daemon reported, restored on failure.
+    confirmed: Option<EffortLevel>,
+    confirmed_pending: bool,
+    /// Latest local choice.
+    desired: Option<EffortLevel>,
+    in_flight: Option<Option<EffortLevel>>,
+    /// Pending flag from the echo of the request in flight; newer than its response.
+    echo_pending: Option<bool>,
+    /// Another client changed the effort after that echo: the response is outdated.
+    superseded: bool,
+    /// Sent values whose `session_settings` echo has not arrived yet, oldest first.
+    unechoed: Vec<Option<EffortLevel>>,
+}
+
+impl EffortSync {
+    fn busy(&self) -> bool {
+        self.in_flight.is_some() || self.desired != self.confirmed
+    }
+}
+
+/// `Alt+i` presses held until the model list is loaded.
+#[derive(Debug)]
+struct EffortWait {
+    session_id: String,
+    open_req_id: u64,
+    agent: AgentType,
+    steps: usize,
+}
 
 /// Value of the picker entry that goes back to the agent's default model.
 const DEFAULT_MODEL_VALUE: &str = "";
@@ -572,6 +609,16 @@ pub enum AppAction {
         session_id: String,
         result: Result<SessionSettingsResponse, String>,
     },
+    /// Response to a quick effort change; `sent` is the requested value.
+    EffortUpdated {
+        session_id: String,
+        sent: Option<EffortLevel>,
+        result: Result<SessionSettingsResponse, String>,
+    },
+    EffortModelsLoaded {
+        agent: AgentType,
+        result: Result<ModelsResponse, String>,
+    },
     TurnCancelled(Result<bool, String>),
     /// Result of answering an agent question; the question is kept to restore on failure.
     QuestionAnswered {
@@ -774,6 +821,8 @@ pub struct App {
     extensions_cache: Option<ExtensionsResponse>,
     /// A session PATCH from `/options` is awaiting its response.
     options_in_flight: bool,
+    effort_sync: HashMap<String, EffortSync>,
+    effort_wait: Option<EffortWait>,
     pub open_req_id: u64,
     /// Conversation being reopened after the daemon lost its session, with the attempt number.
     lost_reopen: Option<(ConversationSummary, u32)>,
@@ -961,6 +1010,8 @@ impl App {
             models_cache: HashMap::new(),
             extensions_cache: None,
             options_in_flight: false,
+            effort_sync: HashMap::new(),
+            effort_wait: None,
             slash_selected: 0,
             slash_dismissed_for: None,
             pending_images: Vec::new(),
@@ -3465,11 +3516,277 @@ impl App {
         }
     }
 
+    fn effort_busy(&self) -> bool {
+        self.active_session
+            .as_ref()
+            .and_then(|s| self.effort_sync.get(&s.session_id))
+            .is_some_and(EffortSync::busy)
+    }
+
+    /// `Alt+i`: Auto, then every level of the current model, then Auto again.
+    fn cycle_effort(&mut self) {
+        let Some(session) = self.active_session.as_ref() else {
+            self.status_banner = "Open or create a session first".to_string();
+            return;
+        };
+        if !schedules::agent_supports_effort(session.agent) {
+            self.status_banner = NO_EFFORT_MSG.to_string();
+            return;
+        }
+        if session.model.is_some() && !self.models_cache.contains_key(&session.agent) {
+            self.wait_for_models();
+        } else {
+            self.step_effort(1);
+        }
+    }
+
+    fn wait_for_models(&mut self) {
+        let Some(session) = self.active_session.as_ref() else {
+            return;
+        };
+        let agent = session.agent;
+        if let Some(wait) = &mut self.effort_wait
+            && wait.session_id == session.session_id
+            && wait.open_req_id == self.open_req_id
+            && wait.agent == agent
+        {
+            wait.steps += 1;
+            return;
+        }
+        self.effort_wait = Some(EffortWait {
+            session_id: session.session_id.clone(),
+            open_req_id: self.open_req_id,
+            agent,
+            steps: 1,
+        });
+        self.status_banner = "Loading models...".to_string();
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let result = client.get_models(agent).await.map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::EffortModelsLoaded { agent, result });
+        });
+    }
+
+    fn on_effort_models(&mut self, agent: AgentType, result: Result<ModelsResponse, String>) {
+        let wait = self.effort_wait.take_if(|w| w.agent == agent);
+        let current = wait.as_ref().is_some_and(|w| {
+            w.open_req_id == self.open_req_id
+                && self
+                    .active_session
+                    .as_ref()
+                    .is_some_and(|s| s.session_id == w.session_id && s.agent == agent)
+        });
+        match result {
+            Ok(data) => {
+                self.models_cache.insert(agent, data.models);
+                if current && let Some(wait) = wait {
+                    self.step_effort(wait.steps);
+                }
+            }
+            Err(err) if current => self.status_banner = format!("Models error: {err}"),
+            Err(_) => {}
+        }
+    }
+
+    fn step_effort(&mut self, steps: usize) {
+        let levels = self.current_efforts();
+        if levels.is_empty() {
+            self.status_banner = NO_EFFORT_MSG.to_string();
+            return;
+        }
+        let mut effort = self.active_session.as_ref().and_then(|s| s.effort);
+        for _ in 0..steps {
+            effort = match effort.and_then(|e| levels.iter().position(|l| *l == e)) {
+                Some(i) => levels.get(i + 1).copied(),
+                None => levels.first().copied(),
+            };
+        }
+        self.set_effort(effort);
+    }
+
+    /// Shows the new effort at once and sends it to the daemon (drafts stay local).
+    fn set_effort(&mut self, effort: Option<EffortLevel>) {
+        let Some(session) = self.active_session.as_mut() else {
+            return;
+        };
+        let (previous, pending) = (session.effort, session.effort_pending);
+        session.effort = effort;
+        self.status_banner = format!("Effort: {}", effort.map_or("auto", |e| e.as_str()));
+        if !session.draft {
+            let session_id = session.session_id.clone();
+            let sync = self.effort_sync.entry(session_id.clone()).or_default();
+            if !sync.busy() {
+                sync.confirmed = previous;
+                sync.confirmed_pending = pending;
+            }
+            sync.desired = effort;
+            self.flush_effort(&session_id);
+        }
+        self.refresh_options_popup();
+    }
+
+    /// Sends the latest choice unless a settings request of the chat is still in flight.
+    fn flush_effort(&mut self, session_id: &str) {
+        let active = self
+            .active_session
+            .as_ref()
+            .is_some_and(|s| s.session_id == session_id);
+        if active && self.options_in_flight {
+            return;
+        }
+        let Some(sync) = self.effort_sync.get_mut(session_id) else {
+            return;
+        };
+        if sync.in_flight.is_some() || sync.desired == sync.confirmed {
+            return;
+        }
+        self.send_effort(session_id);
+    }
+
+    fn send_effort(&mut self, session_id: &str) {
+        let Some(sync) = self.effort_sync.get_mut(session_id) else {
+            return;
+        };
+        let sent = sync.desired;
+        sync.in_flight = Some(sent);
+        sync.echo_pending = None;
+        sync.superseded = false;
+        sync.unechoed.push(sent);
+        let session_id = session_id.to_string();
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let req = UpdateSessionRequest {
+                effort: Some(sent),
+                ..Default::default()
+            };
+            let result = client
+                .update_session(&session_id, &req)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::EffortUpdated {
+                session_id,
+                sent,
+                result,
+            });
+        });
+    }
+
+    fn on_effort_updated(
+        &mut self,
+        session_id: &str,
+        sent: Option<EffortLevel>,
+        result: Result<SessionSettingsResponse, String>,
+    ) {
+        let Some(sync) = self.effort_sync.get_mut(session_id) else {
+            return;
+        };
+        if sync.in_flight != Some(sent) {
+            return;
+        }
+        sync.in_flight = None;
+        let error = match result {
+            Ok(settings) => {
+                if !sync.superseded {
+                    sync.confirmed = settings.effort;
+                    sync.confirmed_pending = sync.echo_pending.unwrap_or(settings.effort_pending);
+                }
+                if sync.desired != sent && sync.desired != sync.confirmed {
+                    self.flush_effort(session_id);
+                    return;
+                }
+                sync.desired = sync.confirmed;
+                None
+            }
+            Err(err) => {
+                if let Some(i) = sync.unechoed.iter().rposition(|e| *e == sent) {
+                    sync.unechoed.remove(i);
+                }
+                // A newer choice is sent even if it matches the confirmed value: the
+                // daemon may have stored the failed one.
+                if sync.desired != sent {
+                    self.send_effort(session_id);
+                    return;
+                }
+                sync.desired = sync.confirmed;
+                Some(err)
+            }
+        };
+        let (effort, pending) = (sync.confirmed, sync.confirmed_pending);
+        let Some(s) = self
+            .active_session
+            .as_mut()
+            .filter(|s| s.session_id == session_id)
+        else {
+            return;
+        };
+        s.effort = effort;
+        s.effort_pending = pending;
+        if let Some(err) = error {
+            self.status_banner = format!("Effort change failed: {err}");
+        } else if pending {
+            self.status_banner = EFFORT_PENDING_MSG.to_string();
+        }
+        self.refresh_options_popup();
+    }
+
+    /// Settings changed on the daemon, by this client or another one.
+    fn on_session_settings(
+        &mut self,
+        model: Option<String>,
+        effort: Option<EffortLevel>,
+        pending: bool,
+    ) {
+        let Some(s) = self.active_session.as_mut() else {
+            return;
+        };
+        s.model = model;
+        let mut outdated = false;
+        if let Some(sync) = self.effort_sync.get_mut(&s.session_id) {
+            let echo = sync.unechoed.iter().position(|e| *e == effort);
+            match echo {
+                Some(i) => drop(sync.unechoed.drain(..=i)),
+                None => sync.unechoed.clear(),
+            }
+            // An echo of an older request while a newer one is still to come.
+            let older = echo.is_some() && !sync.unechoed.is_empty();
+            if sync.in_flight == Some(effort) {
+                sync.echo_pending = Some(pending);
+            } else if sync.in_flight.is_some() && sync.echo_pending.is_some() {
+                sync.superseded = true;
+            }
+            let busy = sync.busy();
+            outdated = older || busy;
+            if busy || !older {
+                sync.confirmed = effort;
+                sync.confirmed_pending = pending;
+                if !busy {
+                    sync.desired = effort;
+                }
+            }
+        }
+        if !outdated {
+            s.effort = effort;
+            s.effort_pending = pending;
+            if pending {
+                self.status_banner = EFFORT_PENDING_MSG.to_string();
+            } else if self.status_banner == EFFORT_PENDING_MSG {
+                self.status_banner.clear();
+            }
+        }
+        self.refresh_options_popup();
+    }
+
     fn apply_settings(&mut self, settings: SessionSettingsResponse) {
+        let keep_effort = self.effort_busy();
         if let Some(ref mut s) = self.active_session {
             s.model = settings.model;
             s.chrome = settings.chrome;
-            s.effort = settings.effort;
+            if !keep_effort {
+                s.effort = settings.effort;
+                s.effort_pending = settings.effort_pending;
+            }
             s.disable_skills = settings.disable_skills;
             s.safe_mode = settings.safe_mode;
             s.enabled_mcps = settings.enabled_mcps;
@@ -3534,7 +3851,7 @@ impl App {
             self.refresh_options_popup();
             return;
         }
-        if self.options_in_flight {
+        if self.options_in_flight || self.effort_busy() {
             self.status_banner = "Updating... wait for the previous change".to_string();
             self.refresh_options_popup();
             return;
@@ -4960,6 +5277,8 @@ impl App {
         self.remote_recovery = self.remote_recovery.wrapping_add(1);
         self.settings_pending = None;
         self.options_in_flight = false;
+        self.effort_sync.clear();
+        self.effort_wait = None;
         self.models_cache.clear();
         self.extensions_cache = None;
         self.ext_catalog = None;
@@ -5240,6 +5559,14 @@ impl App {
     ) {
         let since_seq = resp.resume_from_seq.unwrap_or(0);
         let session_id = resp.session_id.clone();
+        let mut effort = resp.effort;
+        if let Some(sync) = self.effort_sync.get_mut(&session_id) {
+            // Echoes missed while detached will never arrive.
+            sync.unechoed.clear();
+            if sync.busy() {
+                effort = sync.desired;
+            }
+        }
         self.active_session = Some(ActiveSession {
             session_id: resp.session_id,
             draft: false,
@@ -5250,7 +5577,8 @@ impl App {
             status: resp.status,
             model: resp.model,
             chrome: resp.chrome.unwrap_or(false),
-            effort: resp.effort,
+            effort,
+            effort_pending: resp.effort_pending.unwrap_or(false),
             disable_skills: resp.disable_skills.unwrap_or(false),
             safe_mode: resp.safe_mode.unwrap_or(false),
             enabled_mcps: resp.enabled_mcps,
@@ -5504,6 +5832,12 @@ impl App {
                     Ok(resp) => {
                         let session_id = resp.session_id.clone();
                         let agent = resp.agent;
+                        // Changed with Alt+i while the session was being created.
+                        let chosen = self
+                            .active_session
+                            .as_ref()
+                            .filter(|s| s.draft && schedules::agent_supports_effort(s.agent))
+                            .map(|s| s.effort);
                         self.install_session(resp, title, permission_mode);
                         self.remember_agent(agent, true);
                         if let Some(s) = self.active_session.as_mut() {
@@ -5511,6 +5845,11 @@ impl App {
                         }
                         if !self.status_banner.starts_with("Could not save") {
                             self.status_banner = "Sending message...".to_string();
+                        }
+                        if let Some(effort) = chosen
+                            && self.active_session.as_ref().map(|s| s.effort) != Some(effort)
+                        {
+                            self.set_effort(effort);
                         }
                         let client = self.client.clone();
                         let tx = self.action_tx.clone();
@@ -5577,8 +5916,15 @@ impl App {
                     }
                     Err(err) => self.status_banner = format!("Update failed: {err}"),
                 }
+                self.flush_effort(&session_id);
                 self.refresh_options_popup();
             }
+            AppAction::EffortUpdated {
+                session_id,
+                sent,
+                result,
+            } => self.on_effort_updated(&session_id, sent, result),
+            AppAction::EffortModelsLoaded { agent, result } => self.on_effort_models(agent, result),
             AppAction::OptionsLoaded {
                 agent,
                 models,
@@ -6313,6 +6659,15 @@ impl App {
                 {
                     let key = self.context_window_key();
                     self.context_windows.insert(key, *w);
+                }
+                if let StreamEventPayload::SessionSettings {
+                    model,
+                    effort,
+                    effort_pending,
+                } = &event.event
+                {
+                    self.on_session_settings(model.clone(), *effort, *effort_pending);
+                    return;
                 }
                 let prev_running = self.running_activity_count();
                 let refresh_convs = apply_stream_event(
@@ -7111,6 +7466,10 @@ impl App {
             return false;
         }
 
+        if is_alt_lower(key, 'i') {
+            self.cycle_effort();
+            return true;
+        }
         if is_alt_lower(key, 'g') {
             self.alt_pending_key = Some('g');
             return true;
@@ -8144,9 +8503,9 @@ impl App {
     }
 }
 
-/// Effort levels offered for the session's model (none for OpenCode).
+/// Effort levels offered for the session's model (none for agents without effort).
 fn allowed_efforts(session: &ActiveSession, models: &[ModelOption]) -> Vec<EffortLevel> {
-    if session.agent == AgentType::Opencode {
+    if !schedules::agent_supports_effort(session.agent) {
         return Vec::new();
     }
     session
@@ -8950,6 +9309,7 @@ pub fn apply_stream_event(
         StreamEventPayload::UserQuestion { .. }
         | StreamEventPayload::ApprovalRequested { .. }
         | StreamEventPayload::BrowserStatus { .. }
+        | StreamEventPayload::SessionSettings { .. }
         | StreamEventPayload::McpRequestResolved { .. } => false,
         StreamEventPayload::QuestionOptions { options } if options.is_empty() => {
             // Empty list retires stale quick replies from an earlier question tool.
@@ -9244,6 +9604,7 @@ mod tests {
             model: None,
             chrome: false,
             effort: None,
+            effort_pending: false,
             disable_skills: false,
             safe_mode: false,
             enabled_mcps: None,
@@ -12274,6 +12635,7 @@ mod tests {
             model: Some("x".into()),
             chrome: true,
             effort: None,
+            effort_pending: false,
             disable_skills: true,
             safe_mode: false,
             enabled_mcps: None,
@@ -15840,5 +16202,357 @@ mod tests {
         app.modal = None;
         app.handle_key(ctrl('z'));
         assert!(app.composer.is_empty());
+    }
+
+    fn model(value: &str, efforts: Vec<EffortLevel>) -> ModelOption {
+        ModelOption {
+            value: value.into(),
+            label: value.into(),
+            description: None,
+            group: "g".into(),
+            efforts: Some(efforts),
+        }
+    }
+
+    fn effort_app(session: ActiveSession) -> App {
+        let mut app = mk_app();
+        let mut session = session;
+        session.model = Some("m1".into());
+        app.models_cache.insert(
+            session.agent,
+            vec![model("m1", vec![EffortLevel::Low, EffortLevel::High])],
+        );
+        app.active_session = Some(session);
+        app
+    }
+
+    fn alt_i() -> KeyEvent {
+        KeyEvent::new(KeyCode::Char('i'), KeyModifiers::ALT)
+    }
+
+    fn effort_of(app: &App) -> Option<EffortLevel> {
+        app.active_session.as_ref().unwrap().effort
+    }
+
+    fn pending_of(app: &App) -> bool {
+        app.active_session.as_ref().unwrap().effort_pending
+    }
+
+    fn settings_with(effort: Option<EffortLevel>, pending: bool) -> SessionSettingsResponse {
+        SessionSettingsResponse {
+            model: Some("m1".into()),
+            chrome: false,
+            effort,
+            effort_pending: pending,
+            disable_skills: false,
+            safe_mode: false,
+            enabled_mcps: None,
+        }
+    }
+
+    fn answer(app: &mut App, sent: Option<EffortLevel>, pending: bool) {
+        app.handle_action(AppAction::EffortUpdated {
+            session_id: "s1".into(),
+            sent,
+            result: Ok(settings_with(sent, pending)),
+        });
+    }
+
+    fn settings_event(app: &mut App, seq: u64, effort: Option<EffortLevel>, pending: bool) {
+        app.apply_stream_signal(StreamSignal::Event {
+            session_id: "s1".into(),
+            event: SequencedEvent {
+                seq,
+                timestamp: "t".into(),
+                event: StreamEventPayload::SessionSettings {
+                    model: Some("m1".into()),
+                    effort,
+                    effort_pending: pending,
+                },
+            },
+        });
+    }
+
+    #[test]
+    fn alt_i_cycles_model_levels_on_a_draft() {
+        let mut s = idle_claude();
+        s.draft = true;
+        s.session_id.clear();
+        let mut app = effort_app(s);
+        for want in [Some(EffortLevel::Low), Some(EffortLevel::High), None] {
+            app.handle_key(alt_i());
+            assert_eq!(effort_of(&app), want);
+        }
+        assert!(app.composer.is_empty());
+    }
+
+    #[test]
+    fn alt_i_on_agents_without_levels_reports_it() {
+        for agent in [AgentType::Opencode, AgentType::Copilot] {
+            let mut app = mk_app();
+            app.active_session = Some(ActiveSession {
+                agent,
+                ..idle_claude()
+            });
+            app.handle_key(alt_i());
+            assert_eq!(effort_of(&app), None);
+            assert_eq!(app.status_banner, NO_EFFORT_MSG);
+        }
+        let mut app = effort_app(idle_claude());
+        app.models_cache
+            .insert(AgentType::Claude, vec![model("m1", Vec::new())]);
+        app.handle_key(alt_i());
+        assert_eq!(app.status_banner, NO_EFFORT_MSG);
+    }
+
+    #[test]
+    fn alt_i_ignores_ctrl_shift_and_open_modals() {
+        let mut app = effort_app(idle_claude());
+        for (c, mods) in [
+            ('i', KeyModifiers::ALT | KeyModifiers::CONTROL),
+            ('i', KeyModifiers::ALT | KeyModifiers::SHIFT),
+            ('I', KeyModifiers::ALT),
+            ('I', KeyModifiers::ALT | KeyModifiers::SHIFT),
+        ] {
+            app.handle_key(KeyEvent::new(KeyCode::Char(c), mods));
+            assert_eq!(effort_of(&app), None, "{c} {mods:?}");
+        }
+        app.modal = Some(Modal::Help);
+        app.handle_key(alt_i());
+        assert_eq!(effort_of(&app), None);
+    }
+
+    #[tokio::test]
+    async fn alt_i_works_in_vim_normal_mode() {
+        let mut app = effort_app(idle_claude());
+        app.vim_mode = true;
+        app.composer_mode = ComposerMode::Normal;
+        app.handle_key(alt_i());
+        assert_eq!(effort_of(&app), Some(EffortLevel::Low));
+        assert_eq!(app.composer_mode, ComposerMode::Normal);
+    }
+
+    #[tokio::test]
+    async fn running_turn_shows_pending_until_the_event_clears_it() {
+        let mut app = effort_app(mk_session());
+        app.handle_key(alt_i());
+        assert_eq!(effort_of(&app), Some(EffortLevel::Low));
+        answer(&mut app, Some(EffortLevel::Low), true);
+        assert!(pending_of(&app));
+        assert_eq!(app.status_banner, EFFORT_PENDING_MSG);
+        settings_event(&mut app, 1, Some(EffortLevel::Low), true);
+        settings_event(&mut app, 2, Some(EffortLevel::Low), false);
+        assert!(!pending_of(&app));
+        assert!(app.status_banner.is_empty());
+    }
+
+    #[tokio::test]
+    async fn rapid_presses_keep_every_step_and_ignore_older_results() {
+        let mut app = effort_app(idle_claude());
+        app.handle_key(alt_i());
+        app.handle_key(alt_i());
+        assert_eq!(effort_of(&app), Some(EffortLevel::High));
+        // Echo and response of the first request must not roll back the second press.
+        settings_event(&mut app, 1, Some(EffortLevel::Low), false);
+        assert_eq!(effort_of(&app), Some(EffortLevel::High));
+        answer(&mut app, Some(EffortLevel::Low), false);
+        assert_eq!(effort_of(&app), Some(EffortLevel::High));
+        answer(&mut app, Some(EffortLevel::High), false);
+        assert_eq!(effort_of(&app), Some(EffortLevel::High));
+        // A duplicate response is stale.
+        answer(&mut app, Some(EffortLevel::Low), false);
+        assert_eq!(effort_of(&app), Some(EffortLevel::High));
+    }
+
+    #[tokio::test]
+    async fn late_echo_after_the_last_response_does_not_roll_back() {
+        let mut app = effort_app(idle_claude());
+        app.handle_key(alt_i());
+        app.handle_key(alt_i());
+        answer(&mut app, Some(EffortLevel::Low), false);
+        answer(&mut app, Some(EffortLevel::High), false);
+        settings_event(&mut app, 1, Some(EffortLevel::Low), false);
+        assert_eq!(effort_of(&app), Some(EffortLevel::High));
+        settings_event(&mut app, 2, Some(EffortLevel::High), false);
+        // Another client's change applies once our echoes are in.
+        settings_event(&mut app, 3, None, false);
+        assert_eq!(effort_of(&app), None);
+    }
+
+    #[tokio::test]
+    async fn turn_ending_before_the_response_leaves_no_pending_dot() {
+        let mut app = effort_app(mk_session());
+        app.handle_key(alt_i());
+        settings_event(&mut app, 1, Some(EffortLevel::Low), true);
+        settings_event(&mut app, 2, Some(EffortLevel::Low), false);
+        answer(&mut app, Some(EffortLevel::Low), true);
+        assert!(!pending_of(&app));
+        assert_ne!(app.status_banner, EFFORT_PENDING_MSG);
+    }
+
+    fn fail(app: &mut App, sent: Option<EffortLevel>) {
+        app.handle_action(AppAction::EffortUpdated {
+            session_id: "s1".into(),
+            sent,
+            result: Err("boom".into()),
+        });
+    }
+
+    fn in_flight(app: &App) -> Option<Option<EffortLevel>> {
+        app.effort_sync["s1"].in_flight
+    }
+
+    #[tokio::test]
+    async fn failed_request_reverts_with_a_message() {
+        let mut app = effort_app(idle_claude());
+        app.handle_key(alt_i());
+        fail(&mut app, Some(EffortLevel::Low));
+        assert_eq!(effort_of(&app), None);
+        assert_eq!(app.status_banner, "Effort change failed: boom");
+    }
+
+    #[tokio::test]
+    async fn failed_request_sends_the_newer_queued_choice() {
+        let mut app = effort_app(idle_claude());
+        app.handle_key(alt_i());
+        app.handle_key(alt_i());
+        fail(&mut app, Some(EffortLevel::Low));
+        assert_eq!(effort_of(&app), Some(EffortLevel::High));
+        assert_eq!(in_flight(&app), Some(Some(EffortLevel::High)));
+        // Cycling back to the old value is a newer choice too.
+        let mut app = effort_app(idle_claude());
+        for _ in 0..3 {
+            app.handle_key(alt_i());
+        }
+        fail(&mut app, Some(EffortLevel::Low));
+        assert_eq!(effort_of(&app), None);
+        assert_eq!(in_flight(&app), Some(None));
+    }
+
+    #[tokio::test]
+    async fn cycling_back_while_in_flight_is_sent_to_the_daemon() {
+        let mut app = effort_app(idle_claude());
+        for _ in 0..3 {
+            app.handle_key(alt_i());
+        }
+        answer(&mut app, Some(EffortLevel::Low), false);
+        assert_eq!(in_flight(&app), Some(None));
+    }
+
+    #[tokio::test]
+    async fn late_response_keeps_a_newer_change_from_another_client() {
+        let mut app = effort_app(idle_claude());
+        app.handle_key(alt_i());
+        settings_event(&mut app, 1, Some(EffortLevel::Low), false);
+        settings_event(&mut app, 2, Some(EffortLevel::High), false);
+        answer(&mut app, Some(EffortLevel::Low), false);
+        assert_eq!(effort_of(&app), Some(EffortLevel::High));
+        assert_eq!(in_flight(&app), None);
+    }
+
+    #[tokio::test]
+    async fn change_from_before_our_echo_does_not_beat_our_request() {
+        let mut app = effort_app(idle_claude());
+        app.handle_key(alt_i());
+        settings_event(&mut app, 1, Some(EffortLevel::High), false);
+        settings_event(&mut app, 2, Some(EffortLevel::Low), false);
+        answer(&mut app, Some(EffortLevel::Low), false);
+        assert_eq!(effort_of(&app), Some(EffortLevel::Low));
+    }
+
+    #[tokio::test]
+    async fn queued_choice_already_set_by_another_client_settles_the_state() {
+        let mut app = effort_app(mk_session());
+        app.handle_key(alt_i());
+        app.handle_key(alt_i());
+        settings_event(&mut app, 1, Some(EffortLevel::Low), true);
+        settings_event(&mut app, 2, Some(EffortLevel::High), true);
+        answer(&mut app, Some(EffortLevel::Low), true);
+        assert_eq!(in_flight(&app), None);
+        assert_eq!(effort_of(&app), Some(EffortLevel::High));
+        assert!(pending_of(&app));
+        assert_eq!(app.status_banner, EFFORT_PENDING_MSG);
+    }
+
+    #[tokio::test]
+    async fn results_for_another_session_leave_the_active_one_alone() {
+        let mut app = effort_app(idle_claude());
+        app.handle_key(alt_i());
+        app.active_session.as_mut().unwrap().session_id = "s2".into();
+        app.active_session.as_mut().unwrap().effort = None;
+        app.status_banner.clear();
+        app.handle_action(AppAction::EffortUpdated {
+            session_id: "s1".into(),
+            sent: Some(EffortLevel::Low),
+            result: Err("boom".into()),
+        });
+        assert_eq!(effort_of(&app), None);
+        assert!(app.status_banner.is_empty());
+    }
+
+    #[test]
+    fn session_settings_from_another_client_syncs_model_effort_and_options() {
+        let mut app = effort_app(idle_claude());
+        app.modal = Some(Modal::Popup(PopupState {
+            kind: PopupKind::Options,
+            popup: app.build_options_popup().unwrap(),
+        }));
+        app.apply_stream_signal(StreamSignal::Event {
+            session_id: "s1".into(),
+            event: SequencedEvent {
+                seq: 1,
+                timestamp: "t".into(),
+                event: serde_json::from_str(
+                    r#"{"type":"session_settings","effort":"high","effortPending":true}"#,
+                )
+                .unwrap(),
+            },
+        });
+        let s = app.active_session.as_ref().unwrap();
+        assert_eq!(
+            (s.model.clone(), s.effort, s.effort_pending),
+            (None, Some(EffortLevel::High), true)
+        );
+    }
+
+    #[tokio::test]
+    async fn press_while_the_draft_is_being_created_reaches_the_session() {
+        let mut s = idle_claude();
+        s.draft = true;
+        s.session_id.clear();
+        let mut app = effort_app(s);
+        app.active_session.as_mut().unwrap().status = SessionStatus::Running;
+        app.handle_key(alt_i());
+        let mut resp = draft_response("claude");
+        resp.model = Some("m1".into());
+        app.handle_action(AppAction::DraftCreated {
+            req_id: app.open_req_id,
+            title: "t".into(),
+            permission_mode: None,
+            result: Ok(resp),
+            text: "hi".into(),
+            images: None,
+        });
+        assert_eq!(effort_of(&app), Some(EffortLevel::Low));
+        let id = app.active_session.as_ref().unwrap().session_id.clone();
+        assert!(app.effort_sync[&id].in_flight.is_some());
+    }
+
+    #[tokio::test]
+    async fn presses_wait_for_the_model_list() {
+        let mut app = effort_app(idle_claude());
+        app.models_cache.clear();
+        app.handle_key(alt_i());
+        app.handle_key(alt_i());
+        assert_eq!(effort_of(&app), None);
+        app.handle_action(AppAction::EffortModelsLoaded {
+            agent: AgentType::Claude,
+            result: Ok(ModelsResponse {
+                agent: AgentType::Claude,
+                plan: None,
+                models: vec![model("m1", vec![EffortLevel::Medium, EffortLevel::Max])],
+            }),
+        });
+        assert_eq!(effort_of(&app), Some(EffortLevel::Max));
     }
 }

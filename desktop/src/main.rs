@@ -9,6 +9,7 @@ mod config;
 mod connection;
 mod daemon_launcher;
 mod delegation;
+mod effort;
 mod extensions;
 mod icons;
 mod login_path;

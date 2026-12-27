@@ -851,7 +851,11 @@ pub enum AppAction {
     HandoffConfigLoaded(u64, Result<HandoffConfigInfo, String>),
     HandoffConfigSaved(u64, Result<HandoffConfigInfo, String>),
     MessageSent(Result<(), String>),
-    SessionUpdated(Result<SessionSettingsResponse, String>),
+    SessionUpdated(String, Result<SessionSettingsResponse, String>),
+    EffortUpdated {
+        session_id: String,
+        result: Result<SessionSettingsResponse, String>,
+    },
     TurnCancelled(Result<bool, String>),
     /// Image files chosen in the native attach dialog.
     ImagesPicked(Vec<std::path::PathBuf>),
@@ -1181,6 +1185,7 @@ pub struct TillrApp {
     pub window_focused: bool,
     pub image_textures: HashMap<String, Option<egui::TextureHandle>>,
     pub rewind: crate::rewind::RewindState,
+    pub effort_sync: crate::effort::EffortSync,
     pub remote: crate::remote_access::RemoteAccessUi,
     pub autostart: Option<crate::remote_access::AutostartParams>,
     pub connection: crate::connection::ConnectionUi,
@@ -1338,6 +1343,7 @@ impl TillrApp {
             window_focused: true,
             image_textures: HashMap::new(),
             rewind: crate::rewind::RewindState::default(),
+            effort_sync: crate::effort::EffortSync::default(),
             remote: crate::remote_access::RemoteAccessUi::default(),
             autostart: None,
             connection: crate::connection::ConnectionUi::new(
@@ -2032,6 +2038,15 @@ impl TillrApp {
 
     pub fn settings_models_for(&self, agent: AgentType) -> Option<&ModelsResponse> {
         self.right_sidebar.models_cache[settings_agent_slot(agent)].as_ref()
+    }
+
+    pub fn settings_models_failed(&self, agent: AgentType) -> bool {
+        self.right_sidebar.models_error[settings_agent_slot(agent)].is_some()
+    }
+
+    #[cfg(test)]
+    pub fn settings_models_req_id(&self, agent: AgentType) -> u64 {
+        self.right_sidebar.models_req_id[settings_agent_slot(agent)]
     }
 
     pub fn settings_models_loading(&self, agent: AgentType) -> bool {
@@ -3385,7 +3400,7 @@ impl TillrApp {
                 )
                 .await
                 .map_err(|e| e.to_string());
-            Self::send_action(&tx, &repaint, AppAction::SessionUpdated(res));
+            Self::send_action(&tx, &repaint, AppAction::SessionUpdated(session_id, res));
         });
     }
 
@@ -3412,7 +3427,7 @@ impl TillrApp {
                 )
                 .await
                 .map_err(|e| e.to_string());
-            Self::send_action(&tx, &repaint, AppAction::SessionUpdated(res));
+            Self::send_action(&tx, &repaint, AppAction::SessionUpdated(session_id, res));
         });
     }
 
@@ -3456,50 +3471,6 @@ impl TillrApp {
         });
     }
 
-    pub fn cycle_session_effort(&mut self) {
-        let Some(ref session) = self.active_session else {
-            return;
-        };
-        if session.agent == AgentType::Opencode {
-            return;
-        }
-        let session_id = session.session_id.clone();
-        let agent = session.agent;
-        let effort = session.effort;
-        let model = session.model.clone();
-        self.status_text = "Updating session options...".to_string();
-        let client = self.client.clone();
-        let tx = self.action_tx.clone();
-        let repaint = self.repaint_ctx.clone();
-        self.rt.spawn(async move {
-            let res = async {
-                // The levels depend on the model; the daemon caches the list.
-                let efforts = match model {
-                    Some(model) => client
-                        .get_models(agent, None)
-                        .await?
-                        .models
-                        .into_iter()
-                        .find(|m| m.value == model)
-                        .and_then(|m| m.efforts),
-                    None => None,
-                };
-                let next = EffortLevel::cycle_next(
-                    effort,
-                    efforts.as_deref().unwrap_or(EffortLevel::DEFAULTS),
-                );
-                let req = UpdateSessionRequest {
-                    effort: Some(next),
-                    ..Default::default()
-                };
-                client.update_session(&session_id, &req).await
-            }
-            .await
-            .map_err(|e| e.to_string());
-            Self::send_action(&tx, &repaint, AppAction::SessionUpdated(res));
-        });
-    }
-
     pub fn toggle_session_skills(&mut self) {
         let Some(ref session) = self.active_session else {
             return;
@@ -3525,7 +3496,7 @@ impl TillrApp {
                 .update_session(&session_id, &req)
                 .await
                 .map_err(|e| e.to_string());
-            Self::send_action(&tx, &repaint, AppAction::SessionUpdated(res));
+            Self::send_action(&tx, &repaint, AppAction::SessionUpdated(session_id, res));
         });
     }
 
@@ -5252,6 +5223,8 @@ impl TillrApp {
                         let since_seq = resp.resume_from_seq.unwrap_or(0);
                         let session_id = resp.session_id.clone();
                         let worktree_branch = resp.worktree_branch.clone();
+                        let effort = self.wanted_effort(&session_id).unwrap_or(resp.effort);
+                        self.set_effort_pending(&session_id, resp.effort_pending);
                         self.active_session = Some(ActiveSession {
                             session_id: resp.session_id,
                             agent: resp.agent,
@@ -5261,7 +5234,7 @@ impl TillrApp {
                             status: resp.status,
                             model: resp.model,
                             chrome: resp.chrome.unwrap_or(false),
-                            effort: resp.effort,
+                            effort,
                             disable_skills: resp.disable_skills.unwrap_or(false),
                             safe_mode: resp.safe_mode.unwrap_or(false),
                             enabled_mcps: resp.enabled_mcps,
@@ -5501,19 +5474,33 @@ impl TillrApp {
                 }
                 self.status_text = format!("Send failed: {err}");
             }
-            AppAction::SessionUpdated(Ok(settings)) => {
-                if let Some(ref mut s) = self.active_session {
-                    s.model = settings.model;
-                    s.chrome = settings.chrome;
-                    s.effort = settings.effort;
-                    s.disable_skills = settings.disable_skills;
-                    s.safe_mode = settings.safe_mode;
-                    s.enabled_mcps = settings.enabled_mcps;
+            AppAction::SessionUpdated(session_id, result) => {
+                let wanted = self.wanted_effort(&session_id);
+                let Some(s) = self
+                    .active_session
+                    .as_mut()
+                    .filter(|s| s.session_id == session_id)
+                else {
+                    return;
+                };
+                match result {
+                    Ok(settings) => {
+                        s.model = settings.model;
+                        s.chrome = settings.chrome;
+                        s.effort = wanted.unwrap_or(settings.effort);
+                        s.disable_skills = settings.disable_skills;
+                        s.safe_mode = settings.safe_mode;
+                        s.enabled_mcps = settings.enabled_mcps;
+                        if wanted.is_none() {
+                            self.set_effort_pending(&session_id, settings.effort_pending);
+                        }
+                        self.status_text = "Session updated".to_string();
+                    }
+                    Err(err) => self.status_text = format!("Update failed: {err}"),
                 }
-                self.status_text = "Session updated".to_string();
             }
-            AppAction::SessionUpdated(Err(err)) => {
-                self.status_text = format!("Update failed: {err}");
+            AppAction::EffortUpdated { session_id, result } => {
+                self.handle_effort_updated(session_id, result);
             }
             AppAction::TurnCancelled(Ok(cancelled)) => {
                 if let Some(ref mut s) = self.active_session {
@@ -5833,6 +5820,7 @@ impl TillrApp {
                     return;
                 }
                 self.right_sidebar.models_loading[slot] = false;
+                let error = result.as_ref().err().cloned();
                 match result {
                     Ok(data) => {
                         self.right_sidebar.models_cache[slot] = Some(data);
@@ -5845,6 +5833,7 @@ impl TillrApp {
                         self.right_sidebar.models_error[slot] = Some(err);
                     }
                 }
+                self.apply_queued_effort(agent, error.as_deref());
             }
             AppAction::NativeConfigLoaded { req_id, result } => {
                 if req_id != self.native_config_req_id {
@@ -6049,6 +6038,15 @@ impl TillrApp {
                 // Live state only: it never touches the transcript.
                 if let StreamEventPayload::BrowserStatus { browser } = event.event {
                     self.browser.apply_event(&session_id, browser);
+                    return;
+                }
+                if let StreamEventPayload::SessionSettings {
+                    model,
+                    effort,
+                    effort_pending,
+                } = event.event
+                {
+                    self.apply_session_settings(&session_id, model, effort, effort_pending);
                     return;
                 }
                 if let StreamEventPayload::QueueUpdated { ref queue } = event.event {
@@ -6733,6 +6731,7 @@ pub fn apply_stream_event(
         | StreamEventPayload::HandoffCompleted { .. }
         | StreamEventPayload::HandoffFailed { .. }
         | StreamEventPayload::BrowserStatus { .. }
+        | StreamEventPayload::SessionSettings { .. }
         | StreamEventPayload::UserQuestion { .. }
         | StreamEventPayload::Unknown => false,
     }
@@ -12080,6 +12079,7 @@ mod tests {
                 model: None,
                 chrome: None,
                 effort: None,
+                effort_pending: false,
                 disable_skills: None,
                 safe_mode: None,
                 enabled_mcps: None,

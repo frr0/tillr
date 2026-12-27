@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { act, render, screen, fireEvent, within } from '@testing-library/react';
-import type { AgentType, EffortLevel } from '@tillr/shared';
+import type { AgentType, EffortLevel, ModelOption } from '@tillr/shared';
 import type { TillrClient } from '../src/api/client';
 import { ChatSettingsBar } from '../src/components/ChatSettingsBar';
 
@@ -8,11 +8,12 @@ function setup(
   agent: AgentType,
   disabled = false,
   initial: { initialModel?: string; initialEffort?: EffortLevel; initialSafeMode?: boolean } = {},
+  models: ModelOption[] = [{ value: 'haiku', label: 'Haiku 5.5', group: 'Current models' }],
 ) {
   const listModels = vi.fn().mockResolvedValue({
     agent,
     plan: 'Claude Pro',
-    models: [{ value: 'haiku', label: 'Haiku 5.5', group: 'Current models' }],
+    models,
   });
   const getExtensions = vi.fn().mockResolvedValue({
     agent,
@@ -52,7 +53,7 @@ function setup(
 }
 
 describe('ChatSettingsBar', () => {
-  it('renders only the Model button inline (no Options, Commands or attach buttons)', () => {
+  it('renders only the Model and Effort chips inline (no Options, Commands or attach buttons)', () => {
     setup('claude');
 
     expect(screen.getByRole('button', { name: 'Model: Auto model' })).toBeInTheDocument();
@@ -61,8 +62,8 @@ describe('ChatSettingsBar', () => {
     expect(screen.queryByRole('button', { name: 'Attach image' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Model: Auto model' }).parentElement!.className).toContain('flex-nowrap');
 
-    // No separate inline Effort / Skills / MCP / Chrome chips
-    expect(screen.queryByRole('button', { name: /effort:/i })).not.toBeInTheDocument();
+    // Effort has its own chip; no inline Skills / MCP / Chrome chips
+    expect(screen.getByRole('button', { name: 'Effort: Auto' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /skills:/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /mcp:/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('switch', { name: 'Chrome' })).not.toBeInTheDocument();
@@ -101,16 +102,14 @@ describe('ChatSettingsBar', () => {
   });
 
   it('cycles only the efforts offered by the selected model', async () => {
-    const { listModels, updateSession, openOptions } = setup('agy', false, {
-      initialModel: 'helium',
-      initialEffort: 'high',
-    });
-    listModels.mockResolvedValue({
-      agent: 'agy',
-      models: [
-        { value: 'helium', label: 'Helium', group: 'Gemini', efforts: ['low', 'medium', 'high', 'xhigh'] },
-      ],
-    });
+    const { updateSession, openOptions } = setup(
+      'agy',
+      false,
+      { initialModel: 'helium', initialEffort: 'high' },
+      [{ value: 'helium', label: 'Helium', group: 'Gemini', efforts: ['low', 'medium', 'high', 'xhigh'] }],
+    );
+    // The model list loads on mount.
+    await act(async () => {});
 
     openOptions();
     const optionsDialog = await screen.findByRole('dialog', { name: 'Options' });
