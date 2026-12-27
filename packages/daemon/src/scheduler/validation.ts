@@ -28,6 +28,8 @@ export const MAX_INTERVAL_MS = 365 * 24 * 60 * 60_000;
 export const DEFAULT_SHELL_TIMEOUT_MS = 5 * 60_000;
 export const MIN_SHELL_TIMEOUT_MS = 1_000;
 export const MAX_SHELL_TIMEOUT_MS = 30 * 60_000;
+export const DEFAULT_ORCH_MAX_ISSUES = 1;
+export const MAX_ORCH_MAX_ISSUES = 20;
 export const MIN_PACED_DURATION_MS = 60_000;
 export const MAX_PACED_DURATION_MS = 12 * 60 * 60_000;
 export const MIN_EXPIRING_THRESHOLD_MS = 60_000;
@@ -734,8 +736,35 @@ export function validateAction(raw: unknown): ValidationResult<ScheduleAction> {
         },
       };
     }
+    case 'orch': {
+      if (typeof a.cwd !== 'string' || !a.cwd.trim()) {
+        return { ok: false, error: 'action.cwd must be a non-empty string' };
+      }
+      if (a.maxIssues !== undefined) {
+        if (
+          typeof a.maxIssues !== 'number' ||
+          !Number.isFinite(a.maxIssues) ||
+          !Number.isInteger(a.maxIssues) ||
+          a.maxIssues < 1 ||
+          a.maxIssues > MAX_ORCH_MAX_ISSUES
+        ) {
+          return {
+            ok: false,
+            error: `action.maxIssues must be an integer between 1 and ${MAX_ORCH_MAX_ISSUES}`,
+          };
+        }
+      }
+      return {
+        ok: true,
+        value: {
+          kind: 'orch',
+          cwd: a.cwd.trim(),
+          ...(a.maxIssues !== undefined ? { maxIssues: a.maxIssues } : {}),
+        },
+      };
+    }
     default:
-      return { ok: false, error: 'action.kind must be one of: new_session, follow_up, shell' };
+      return { ok: false, error: 'action.kind must be one of: new_session, follow_up, shell, orch' };
   }
 }
 
