@@ -41,14 +41,14 @@ const SUPERVISOR_PREFIX = 'Verification failed (attempt ';
 
 /** Automatic verification follow-up (marked by the daemon, or detected by prefix in older history). */
 export function isSupervisorMessage(message: ChatMessage): boolean {
-  return message.role === 'user' && (message.source === 'supervisor' || message.source === 'handoff' || (message.source === undefined && message.text.startsWith(SUPERVISOR_PREFIX)));
+  return message.role === 'user' && (message.source === 'supervisor' || message.source === 'handoff' || message.source === 'side_report' || (message.source === undefined && message.text.startsWith(SUPERVISOR_PREFIX)));
 }
 
 function SupervisorMessage({ message }: { message: ChatMessage }) {
   const [expanded, setExpanded] = useState(false);
   const [firstLine, ...rest] = message.text.split('\n');
   const hasMore = rest.some((line) => line.trim());
-  const label = message.source === 'handoff' ? '📝 Handoff' : '🛡 Supervisor';
+  const label = message.source === 'handoff' ? '📝 Handoff' : message.source === 'side_report' ? '⚡ Parallel results' : '🛡 Supervisor';
   return (
     <div className="flex justify-start" data-testid="supervisor-message">
       <div className="max-w-[92%] w-full rounded-2xl border border-white/[0.06] bg-[#111113] px-3.5 py-2.5 text-xs text-zinc-400">

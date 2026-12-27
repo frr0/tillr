@@ -348,7 +348,7 @@ export interface ImageAttachment {
   dataBase64: string;
 }
 
-export type MessageSource = 'user' | 'supervisor' | 'handoff' | 'scheduler';
+export type MessageSource = 'user' | 'supervisor' | 'handoff' | 'scheduler' | 'side_report';
 
 export interface QueuedMessage {
   id: string;
@@ -408,7 +408,7 @@ export interface ChatMessage {
   contextTokens?: number;
   /** Context window size of the model, when the agent reports it. */
   contextWindow?: number;
-  /** Who sent a user message. 'supervisor' = automatic verification follow-up; 'scheduler' = scheduled job. */
+  /** Who sent a user message. 'supervisor' = automatic verification follow-up; 'scheduler' = scheduled job; 'side_report' = parallel agent results. */
   source?: MessageSource;
   createdAt: string;
 }

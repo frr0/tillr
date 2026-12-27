@@ -628,7 +628,7 @@ describe('side report propagation', () => {
     expect(wire).toMatch(/do not redo/i);
     expect(wire).toMatch(/reply briefly/i);
     const message = t.of('user_message').at(-1)!;
-    expect(message.source).toBe('supervisor');
+    expect(message.source).toBe('side_report');
     expect(stripSideReports(wire)).toBe(message.text);
     t.main.emit(done);
     await settle();

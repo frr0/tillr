@@ -1514,7 +1514,7 @@ export class SessionManager {
     ) return;
     const token = session.turnToken;
     try {
-      this.sendMessage(id, AUTO_REPORT_TEXT, undefined, 'supervisor', true);
+      this.sendMessage(id, AUTO_REPORT_TEXT, undefined, 'side_report', true);
     } catch (err) {
       this.failAutoTurn(session, session.turnToken !== token, err);
     }
