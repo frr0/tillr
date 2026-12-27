@@ -790,7 +790,10 @@ pub(crate) fn draw_sidebar_section(app: &mut TillrApp, ui: &mut Ui) {
             });
         } else {
             for job in sidebar_jobs.iter().take(6) {
-                let subtitle = format_schedule_subtitle(job, now);
+                let mut subtitle = format_schedule_subtitle(job, now);
+                if subtitle.is_empty() {
+                    subtitle = format_trigger_summary(&job.trigger);
+                }
                 let dot_color = job_status_color(job.status);
                 let (rect, resp) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
