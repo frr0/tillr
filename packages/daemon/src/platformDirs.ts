@@ -54,6 +54,14 @@ export function uploadsDir(opts?: DirOptions): string {
     : r.p.join(cacheBase(opts), 'tillr', 'uploads');
 }
 
+/** Last known Claude quota, kept across daemon restarts. */
+export function claudeQuotaFile(opts?: DirOptions): string {
+  const r = resolve(opts);
+  return r.platform === 'win32'
+    ? r.p.join(cacheBase(opts), 'claude-quota.json')
+    : r.p.join(cacheBase(opts), 'tillr', 'claude-quota.json');
+}
+
 /** Where the dist installers / self-update put binaries (`install-path = "~/.local/bin"` in dist-workspace.toml), on every OS. */
 export function binDir(opts?: DirOptions): string {
   const r = resolve(opts);

@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { AgentQuota, QuotaResponse } from '@tillr/shared';
-import { recordAgyQuota } from './usageLine.js';
+import { ClaudeQuota } from './claudeQuota.js';
+import { onClaudeLimits, recordAgyQuota } from './usageLine.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -146,7 +147,7 @@ async function fetchClaudeQuota(getEnv: QuotaEnvProvider = defaultQuotaEnv): Pro
   );
 }
 
-/** How long the last good values stay visible while the CLI keeps failing. */
+/** How long the last good agy values stay visible while the CLI keeps failing. */
 const MAX_STALE_MS = 30 * 60_000;
 
 export interface QuotaFetchers {
@@ -164,34 +165,49 @@ export function createDefaultQuotaFetchers(
 }
 
 export class QuotaService {
-  private cache: { value: QuotaResponse; expiresAt: number } | null = null;
-  private inflight: Promise<QuotaResponse> | null = null;
-  private readonly lastGood: Partial<Record<keyof QuotaFetchers, AgentQuota>> = {};
+  /** agy only: Claude has its own freshness rules (see ClaudeQuota). */
+  private cache: { value: AgentQuota; expiresAt: number } | null = null;
+  private inflight: Promise<AgentQuota> | null = null;
+  private lastGood: AgentQuota | undefined;
+  private readonly claude: ClaudeQuota;
 
   constructor(
     private readonly ttlMs: number = 60_000,
     private readonly fetchers: QuotaFetchers = createDefaultQuotaFetchers(),
-  ) {}
+    options: { claudeCacheFile?: string } = {},
+  ) {
+    this.claude = new ClaudeQuota(() => this.fetchers.claude(), options.claudeCacheFile);
+  }
 
   invalidate(): void {
     this.cache = null;
+    this.claude.invalidate();
+  }
+
+  /** Feeds the limits of a Claude `rate_limit_event`. */
+  recordClaudeLimits(rateLimitInfo: unknown): void {
+    this.claude.record(rateLimitInfo);
+  }
+
+  /** Records the limits seen by Claude sessions; returns the unsubscribe function. */
+  listenForClaudeLimits(): () => void {
+    return onClaudeLimits((info) => this.recordClaudeLimits(info));
   }
 
   /** A failed read keeps the last good values (with their old updatedAt) instead of blanking them. */
-  private async fetchOne(agent: keyof QuotaFetchers): Promise<AgentQuota> {
+  private async fetchAgy(): Promise<AgentQuota> {
     const updatedAt = new Date().toISOString();
     try {
-      const parsed = await this.fetchers[agent]();
+      const parsed = await this.fetchers.agy();
       if (parsed.fiveHourRemaining === null && parsed.weeklyRemaining === null) {
         throw new Error('no quota values in the CLI output');
       }
-      const quota = { ...parsed, updatedAt };
-      this.lastGood[agent] = quota;
-      return quota;
+      this.lastGood = { ...parsed, updatedAt };
+      return this.lastGood;
     } catch (err) {
       const error = (err as Error).message;
-      console.warn(`[quota] ${agent}: ${error}`);
-      const last = this.lastGood[agent];
+      console.warn(`[quota] agy: ${error}`);
+      const last = this.lastGood;
       if (last && Date.now() - Date.parse(last.updatedAt) < MAX_STALE_MS) {
         return { ...last, error };
       }
@@ -199,22 +215,26 @@ export class QuotaService {
     }
   }
 
-  async getQuota(forceRefresh = false): Promise<QuotaResponse> {
+  private getAgy(forceRefresh: boolean): Promise<AgentQuota> {
     if (!forceRefresh && this.cache && Date.now() < this.cache.expiresAt) {
-      return this.cache.value;
+      return Promise.resolve(this.cache.value);
     }
-    if (this.inflight) return this.inflight;
-
-    this.inflight = Promise.all([this.fetchOne('agy'), this.fetchOne('claude')])
-      .then(([agy, claude]) => {
-        const value: QuotaResponse = { agy, claude };
+    this.inflight ??= this.fetchAgy()
+      .then((value) => {
         this.cache = { value, expiresAt: Date.now() + this.ttlMs };
         return value;
       })
       .finally(() => {
         this.inflight = null;
       });
-
     return this.inflight;
+  }
+
+  async getQuota(forceRefresh = false): Promise<QuotaResponse> {
+    const [agy, claude] = await Promise.all([
+      this.getAgy(forceRefresh),
+      this.claude.get(forceRefresh),
+    ]);
+    return { agy, claude };
   }
 }

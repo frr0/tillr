@@ -31,11 +31,21 @@ export function parseStopHookUsage(content: unknown): string | undefined {
   return content.replace(/^Stop says:\s*/, '').trim();
 }
 
+type ClaudeLimitsListener = (rateLimitInfo: unknown) => void;
+const claudeLimitsListeners = new Set<ClaudeLimitsListener>();
+
+/** Observes the limits Claude sessions report; returns the unsubscribe function. */
+export function onClaudeLimits(listener: ClaudeLimitsListener): () => void {
+  claudeLimitsListeners.add(listener);
+  return () => claudeLimitsListeners.delete(listener);
+}
+
 /**
  * Headless Claude never runs the status line that normally records the 5h/7d limits, so record
  * them from the stream; otherwise the usage line would show stale percentages.
  */
 export async function recordClaudeLimits(rateLimitInfo: unknown): Promise<void> {
+  for (const listener of claudeLimitsListeners) listener(rateLimitInfo);
   const windows = (rateLimitInfo as { unifiedWindows?: unknown } | undefined)?.unifiedWindows;
   if (!windows || typeof windows !== 'object') return;
   const limits: Record<string, unknown> = {};
