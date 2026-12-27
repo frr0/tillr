@@ -1240,6 +1240,8 @@ fn draw_sidebar(app: &mut TillrApp, ui: &mut Ui) {
 
     ui.add_space(8.0);
 
+    crate::schedules_ui::draw_sidebar_section(app, ui);
+
     // Conversations list
     let active_cid = app
         .active_session
@@ -5606,6 +5608,7 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
             }
 
             draw_browser_bar(app, ui);
+            crate::schedules_ui::draw_depleted_quota_chip(app, ui);
 
             const MAX_COMPOSER_H: f32 = 160.0;
             let composer_id = ui.make_persistent_id("tillr_composer_input");
@@ -5713,7 +5716,7 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                                         let desired_rows =
                                             app.composer.lines().count().clamp(1, 6);
                                         let right_controls_w =
-                                            if is_running && has_draft { 244.0 } else { 42.0 };
+                                            if is_running && has_draft { 286.0 } else { 84.0 };
                                         let input_w =
                                             (ui.available_width() - right_controls_w).max(80.0);
 
@@ -5937,6 +5940,8 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                                                 app.interrupt_and_send_now();
                                             }
                                         }
+
+                                        crate::schedules_ui::draw_composer_clock_button(app, ui);
 
                                         // Rounded-square vector Send / Stop button
                                         let (btn_rect, btn_resp) = ui.allocate_exact_size(
@@ -9715,6 +9720,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
             }
         }
         Modal::BrowseInstall => crate::browse_ui::draw_install_modal(app, ctx, backdrop_clicked),
+        Modal::Schedules => crate::schedules_ui::draw_modal(app, ctx, backdrop_clicked),
         Modal::Rewind(rw) => {
             let pending = app.rewind.pending.is_some();
             let agent = app

@@ -1451,6 +1451,9 @@ pub enum NotificationKind {
     TurnComplete,
     Error,
     Question,
+    ScheduleStarted,
+    ScheduleCompleted,
+    ScheduleFailed,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1459,6 +1462,8 @@ pub struct NotificationItem {
     pub id: String,
     pub session_id: String,
     pub conversation_id: Option<String>,
+    #[serde(default)]
+    pub schedule_id: Option<String>,
     pub agent: AgentType,
     pub project_name: String,
     #[allow(dead_code)]
