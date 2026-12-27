@@ -1025,6 +1025,41 @@ describe('daemon HTTP/WS server', () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
   });
 
+  it('accepts an effort-only change while a turn is running', async () => {
+    const headers = { authorization: `Bearer ${token}` };
+    const cwd = path.join(tmpDir, 'projA');
+    const created = await app.inject({ method: 'POST', url: '/api/sessions', headers, payload: { agent: 'agy', cwd, model: 'helium', effort: 'low' } });
+    const id = created.json().sessionId as string;
+    const patch = (payload: object) => app.inject({ method: 'PATCH', url: `/api/sessions/${id}`, headers, payload });
+    sessionManager.sendMessage(id, 'hold: keep running');
+
+    const changed = await patch({ effort: 'xhigh' });
+    expect(changed.statusCode).toBe(200);
+    expect(changed.json()).toMatchObject({ effort: 'xhigh', effortPending: true });
+    expect((await patch({ effort: 'medium' })).statusCode).toBe(400);
+    expect((await patch({ effort: 'low', safeMode: true })).statusCode).toBe(409);
+    expect((await patch({ model: 'gemini-4' })).statusCode).toBe(409);
+    releaseHeldTurns();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  });
+
+  it('validates the effort again if the model changes while the request is being checked', async () => {
+    const headers = { authorization: `Bearer ${token}` };
+    const cwd = path.join(tmpDir, 'projA');
+    const created = await app.inject({ method: 'POST', url: '/api/sessions', headers, payload: { agent: 'agy', cwd, model: 'helium' } });
+    const id = created.json().sessionId as string;
+    const original = ModelService.prototype.supportsEffort;
+    const spy = vi.spyOn(ModelService.prototype, 'supportsEffort').mockImplementationOnce(async function (this: ModelService, ...args) {
+      const result = await original.apply(this, args);
+      sessionManager.updateSession(id, { model: 'orchestrator' });
+      return result;
+    });
+    const res = await app.inject({ method: 'PATCH', url: `/api/sessions/${id}`, headers, payload: { effort: 'xhigh' } });
+    spy.mockRestore();
+    expect(res.statusCode).toBe(400);
+    expect(sessionManager.getLaunchSettings(id)).toMatchObject({ model: 'orchestrator', effort: undefined });
+  });
+
   it('applies supervisor settings at session creation and exposes run/cancel endpoints', async () => {
     const headers = { authorization: `Bearer ${token}` };
     const cwd = path.join(tmpDir, 'projA');

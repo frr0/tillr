@@ -153,6 +153,10 @@ interface ManagedSession {
   browserStatus?: string;
   /** The running process was spawned with the browser tools. */
   processBrowserTools?: boolean;
+  /** Effort the running process was spawned with. */
+  processEffort?: EffortLevel;
+  /** `effortPending` last sent in a `session_settings` event. */
+  announcedEffortPending?: boolean;
   /** Side agent results; those without `deliveredSeq` have not reached the main agent. */
   sideReports?: SideReport[];
   /** The user stopped the turn, it failed, or the agent asked something: no automatic turn until a new message. */
@@ -554,6 +558,7 @@ export class SessionManager {
             queuedMessages: this.cloneQueue(existing),
             subagents: existing.subagents.map(cloneSubagent),
             sideAgents: this.sideAgentsOf(existing),
+            ...(this.effortPending(existing) ? { effortPending: true } : {}),
             ...this.interruptedFor(existing.agent, existing.conversationId, existing.status),
           };
         }
@@ -785,7 +790,7 @@ export class SessionManager {
     const tools = Boolean(session.browserTools);
     const hadRestriction = Boolean(session.processRestricted);
     const hadTools = Boolean(session.processBrowserTools);
-    if (restricted === hadRestriction && tools === hadTools) return null;
+    if (restricted === hadRestriction && tools === hadTools && session.effort === session.processEffort) return null;
     return { tightens: (restricted && !hadRestriction) || (tools && !hadTools) };
   }
 
@@ -941,7 +946,7 @@ export class SessionManager {
         if (stale.tightens) throw new SessionBusyError();
         return session.process;
       }
-      this.retireProcess(session, 'approvals or browser tools');
+      this.retireProcess(session, session.effort === session.processEffort ? 'approvals or browser tools' : 'settings changed');
     }
     let activeCount = this.externalProcessCount;
     for (const s of this.sessions.values()) {
@@ -1011,6 +1016,7 @@ export class SessionManager {
     session.process = proc;
     session.processRestricted = isRestricted(session);
     session.processBrowserTools = Boolean(session.browserTools);
+    session.processEffort = session.effort;
     session.resumeConversationId = undefined;
     session.resumeAtMessageId = undefined;
     session.forkSession = undefined;
@@ -1619,7 +1625,7 @@ export class SessionManager {
 
   private pushEvent(session: ManagedSession, event: StreamEventPayload): void {
     // Chrome connecting or leaving is not activity of the chat.
-    const live = event.type === 'browser_status' || event.type === 'side_progress';
+    const live = event.type === 'browser_status' || event.type === 'side_progress' || event.type === 'session_settings';
     if (!live) session.lastActivityAt = Date.now();
     if (event.type === 'text_delta') {
       session.lastAssistantText += event.text;
@@ -1696,6 +1702,24 @@ export class SessionManager {
         }
       }
     }
+    // The turn ended or a new process took over: tell clients the pending effort changed.
+    if (this.effortPending(session) !== Boolean(session.announcedEffortPending)) this.announceSettings(session);
+  }
+
+  /** A live turn runs with another effort than the chat has now. */
+  private effortPending(session: ManagedSession): boolean {
+    return session.status === 'running' && session.process !== null && session.effort !== session.processEffort;
+  }
+
+  private announceSettings(session: ManagedSession): void {
+    const effortPending = this.effortPending(session);
+    session.announcedEffortPending = effortPending;
+    this.pushEvent(session, {
+      type: 'session_settings',
+      ...(session.model ? { model: session.model } : {}),
+      ...(session.effort ? { effort: session.effort } : {}),
+      effortPending,
+    });
   }
 
   private warnKilledBackground(session: ManagedSession, reason: string): void {
@@ -2156,7 +2180,11 @@ export class SessionManager {
   updateSession(sessionId: string, changes: UpdateSessionRequest): SessionSettingsResponse {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
-    if (session.rewinding || session.status === 'running') throw new SessionBusyError();
+    // Effort alone may change mid-turn: the running process is replaced before the next turn.
+    const running = session.status === 'running';
+    const effortOnly = changes.effort !== undefined &&
+      Object.entries(changes).every(([key, value]) => key === 'effort' || value === undefined);
+    if (session.rewinding || (running && !effortOnly)) throw new SessionBusyError();
 
     const model = changes.model === undefined ? session.model : changes.model ?? undefined;
     const chrome = changes.chrome ?? session.chrome;
@@ -2181,6 +2209,7 @@ export class SessionManager {
       safeMode !== session.safeMode ||
       mcpsChanged
     ) {
+      const announce = model !== session.model || effort !== session.effort;
       session.model = model;
       const chromeChanged = chrome !== session.chrome;
       session.chrome = chrome;
@@ -2191,9 +2220,10 @@ export class SessionManager {
       if (chromeChanged) this.syncChrome(session, true);
       session.lastActivityAt = Date.now();
       // These are launch flags: the next message respawns the agent and resumes the conversation.
-      this.retireProcess(session, 'settings changed');
+      if (!running) this.retireProcess(session, 'settings changed');
+      if (announce) this.announceSettings(session);
     }
-    return { model, chrome, effort, disableSkills, safeMode, enabledMcps };
+    return { model, chrome, effort, effortPending: this.effortPending(session), disableSkills, safeMode, enabledMcps };
   }
 
   /** Remembers that tillr owns this conversation, so it is never mistaken for an automated one. */

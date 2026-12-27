@@ -1109,4 +1109,180 @@ describe('SessionManager', () => {
       sm.shutdownAll();
     });
   });
+
+  describe('effort changes while a turn is running', () => {
+    async function running(effort: 'low' | 'high' = 'low') {
+      const adapter = new FakeAdapter();
+      const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter, codex: adapter });
+      const { sessionId } = await sm.createSession({ agent: 'claude', cwd: tmpDir, effort });
+      const events: StreamEventPayload[] = [];
+      sm.subscribe(sessionId, 0, (ev) => events.push(ev.event));
+      sm.sendMessage(sessionId, 'first');
+      const proc = adapter.lastProcess!;
+      const settings = () => events.filter((e) => e.type === 'session_settings');
+      const finish = () => proc.emit({ type: 'turn_complete', conversationId: 'conv-1' });
+      return { adapter, sm, sessionId, proc, events, settings, finish };
+    }
+    const lastEffort = (adapter: FakeAdapter) => adapter.spawnCalls[adapter.spawnCalls.length - 1].effort;
+
+    it('stores the effort at once without touching the running process', async () => {
+      const { sm, sessionId, proc, settings } = await running();
+      expect(sm.updateSession(sessionId, { effort: 'high' })).toMatchObject({ effort: 'high', effortPending: true });
+      expect(proc.killed).toBe(false);
+      expect(proc.cancelled).toBe(false);
+      expect(sm.getLaunchSettings(sessionId).effort).toBe('high');
+      expect(settings()).toEqual([{ type: 'session_settings', effort: 'high', effortPending: true }]);
+      const reattached = await sm.createSession({ agent: 'claude', cwd: tmpDir, effort: 'low' });
+      expect(reattached.effortPending).toBeUndefined();
+      sm.shutdownAll();
+    });
+
+    it('reports the pending effort to a client reopening the chat', async () => {
+      const { sm, sessionId, finish } = await running();
+      finish();
+      sm.sendMessage(sessionId, 'second');
+      sm.updateSession(sessionId, { effort: 'high' });
+      const reattached = await sm.createSession({ agent: 'claude', cwd: tmpDir, conversationId: 'conv-1' });
+      expect(reattached).toMatchObject({ sessionId, effort: 'high', effortPending: true });
+      sm.shutdownAll();
+    });
+
+    it('rejects any other setting, alone or combined with effort', async () => {
+      const { sm, sessionId, settings } = await running();
+      for (const changes of [{}, { model: 'haiku' }, { effort: 'high' as const, safeMode: false }, { effort: 'high' as const, model: null }]) {
+        expect(() => sm.updateSession(sessionId, changes)).toThrow(SessionBusyError);
+      }
+      expect(sm.getLaunchSettings(sessionId).effort).toBe('low');
+      expect(settings()).toEqual([]);
+      sm.shutdownAll();
+    });
+
+    it('clears the pending flag when the turn ends and respawns on the next message', async () => {
+      const { adapter, sm, sessionId, proc, events, settings, finish } = await running();
+      sm.updateSession(sessionId, { effort: 'high' });
+      finish();
+      expect(proc.killed).toBe(false);
+      expect(settings().at(-1)).toEqual({ type: 'session_settings', effort: 'high', effortPending: false });
+      expect(events.at(-1)?.type).toBe('session_settings');
+      sm.sendMessage(sessionId, 'second');
+      expect(proc.killed).toBe(true);
+      expect(lastEffort(adapter)).toBe('high');
+      expect(adapter.spawnCalls[1].conversationId).toBe('conv-1');
+      expect(settings()).toHaveLength(2);
+      sm.shutdownAll();
+    });
+
+    it('keeps accepting messages sent into the running turn', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const { adapter, sm, sessionId, proc } = await running();
+      sm.updateSession(sessionId, { effort: 'high' });
+      sm.sendMessage(sessionId, 'more');
+      expect(proc.sentMessages).toEqual(['first', 'more']);
+      expect(adapter.spawnCalls).toHaveLength(1);
+      warn.mockRestore();
+      sm.shutdownAll();
+    });
+
+    it('replaces the process before a queued message is drained', async () => {
+      const { adapter, sm, sessionId, proc, settings, finish } = await running();
+      sm.enqueueMessage(sessionId, 'queued');
+      sm.updateSession(sessionId, { effort: 'high' });
+      finish();
+      expect(proc.killed).toBe(true);
+      expect(proc.sentMessages).toEqual(['first']);
+      expect(adapter.lastProcess!.sentMessages).toEqual(['queued']);
+      expect(lastEffort(adapter)).toBe('high');
+      expect(settings().map((e) => e.type === 'session_settings' && e.effortPending)).toEqual([true, false]);
+      sm.shutdownAll();
+    });
+
+    it('applies the new effort to stop and send', async () => {
+      const { adapter, sm, sessionId, settings } = await running();
+      sm.updateSession(sessionId, { effort: 'high' });
+      sm.interruptAndSendNow(sessionId, 'instead');
+      expect(lastEffort(adapter)).toBe('high');
+      expect(adapter.lastProcess!.sentMessages).toEqual(['instead']);
+      expect(settings().at(-1)).toMatchObject({ effortPending: false });
+      sm.shutdownAll();
+    });
+
+    it('applies the new effort to automatic turns', async () => {
+      const { adapter, sm, sessionId, finish } = await running();
+      sm.updateSession(sessionId, { effort: 'high' });
+      finish();
+      sm.queueOrSend(sessionId, 'fix it', undefined, 'supervisor');
+      expect(lastEffort(adapter)).toBe('high');
+      sm.shutdownAll();
+    });
+
+    it('gives side agents the new effort', async () => {
+      const { sm, sessionId } = await running();
+      sm.updateSession(sessionId, { effort: 'high' });
+      expect(sm.getSideParent(sessionId)?.spawn.effort).toBe('high');
+      sm.shutdownAll();
+    });
+
+    it('does not respawn when the effort is set back before the turn ends', async () => {
+      const { adapter, sm, sessionId, proc, settings, finish } = await running();
+      sm.updateSession(sessionId, { effort: 'high' });
+      expect(sm.updateSession(sessionId, { effort: 'low' })).toMatchObject({ effortPending: false });
+      expect(settings().at(-1)).toEqual({ type: 'session_settings', effort: 'low', effortPending: false });
+      finish();
+      sm.sendMessage(sessionId, 'second');
+      expect(proc.killed).toBe(false);
+      expect(adapter.spawnCalls).toHaveLength(1);
+      expect(settings()).toHaveLength(2);
+      sm.shutdownAll();
+    });
+
+    it('treats a reset to the default effort like any other change', async () => {
+      const { adapter, sm, sessionId, settings, finish } = await running();
+      sm.updateSession(sessionId, { effort: null });
+      expect(settings()).toEqual([{ type: 'session_settings', effortPending: true }]);
+      finish();
+      sm.sendMessage(sessionId, 'second');
+      expect(adapter.spawnCalls).toHaveLength(2);
+      expect(lastEffort(adapter)).toBeUndefined();
+      sm.shutdownAll();
+    });
+
+    it('still retires the process at once when changed while idle', async () => {
+      const { sm, sessionId, proc, settings, finish } = await running();
+      finish();
+      expect(sm.updateSession(sessionId, { effort: 'high' })).toMatchObject({ effortPending: false });
+      expect(proc.killed).toBe(true);
+      expect(settings()).toEqual([{ type: 'session_settings', effort: 'high', effortPending: false }]);
+      sm.shutdownAll();
+    });
+
+    it('announces model changes but not other settings', async () => {
+      const { sm, sessionId, settings, finish } = await running();
+      finish();
+      sm.updateSession(sessionId, { safeMode: true });
+      expect(settings()).toEqual([]);
+      sm.updateSession(sessionId, { model: 'haiku' });
+      expect(settings()).toEqual([{ type: 'session_settings', model: 'haiku', effort: 'low', effortPending: false }]);
+      sm.shutdownAll();
+    });
+
+    it('keeps only the latest settings event for replay and leaves it out of the log', async () => {
+      const append = vi.fn(async (..._args: unknown[]) => 1);
+      const adapter = new FakeAdapter();
+      const sm = new SessionManager(
+        { claude: adapter, agy: adapter, opencode: adapter, codex: adapter },
+        { harnessLog: { append, read: async () => [], fork: async () => {}, flush: async () => {} } as never },
+      );
+      const { sessionId } = await sm.createSession({ agent: 'claude', cwd: tmpDir, conversationId: 'conv-log' });
+      sm.sendMessage(sessionId, 'first');
+      sm.updateSession(sessionId, { effort: 'high' });
+      sm.updateSession(sessionId, { effort: 'max' });
+      const replay: StreamEventPayload[] = [];
+      sm.subscribe(sessionId, 0, (ev) => replay.push(ev.event));
+      expect(replay.filter((e) => e.type === 'session_settings')).toEqual([
+        { type: 'session_settings', effort: 'max', effortPending: true },
+      ]);
+      expect(append.mock.calls.map((call) => (call[3] as StreamEventPayload).type)).not.toContain('session_settings');
+      sm.shutdownAll();
+    });
+  });
 });
