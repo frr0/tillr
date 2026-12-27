@@ -124,7 +124,10 @@ async fn run_stream_once(
 /// The first catalog load and a preview can take about a minute.
 const BROWSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
 
-/// A failed browse call; `status` is absent when the daemon did not answer.
+/// Transcribing a long clip on a slow CPU takes minutes.
+const TRANSCRIBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// A failed browse or transcription call; `status` is absent when the daemon did not answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrowseError {
     pub status: Option<u16>,
@@ -133,7 +136,14 @@ pub struct BrowseError {
 
 impl BrowseError {
     async fn send<T: DeserializeOwned>(req: reqwest::RequestBuilder) -> Result<T, Self> {
-        let resp = req.timeout(BROWSE_TIMEOUT).send().await.map_err(|e| Self {
+        Self::send_within(req, BROWSE_TIMEOUT).await
+    }
+
+    async fn send_within<T: DeserializeOwned>(
+        req: reqwest::RequestBuilder,
+        timeout: std::time::Duration,
+    ) -> Result<T, Self> {
+        let resp = req.timeout(timeout).send().await.map_err(|e| Self {
             status: None,
             message: e.to_string(),
         })?;
@@ -146,6 +156,40 @@ impl BrowseError {
 }
 
 impl DaemonClient {
+    pub async fn get_transcription(&self) -> Result<TranscriptionInfo, BrowseError> {
+        BrowseError::send(self.http.get(self.url("/api/transcription"))).await
+    }
+
+    pub async fn update_transcription_config(
+        &self,
+        req: &UpdateTranscriptionConfigRequest,
+    ) -> Result<TranscriptionInfo, BrowseError> {
+        let req = self
+            .http
+            .put(self.url("/api/transcription/config"))
+            .json(req);
+        BrowseError::send(req).await
+    }
+
+    pub async fn install_transcription(&self) -> Result<TranscriptionInfo, BrowseError> {
+        BrowseError::send(self.http.post(self.url("/api/transcription/install"))).await
+    }
+
+    /// Cancels a running download, or removes the downloaded engine and models.
+    pub async fn remove_transcription(&self) -> Result<TranscriptionInfo, BrowseError> {
+        BrowseError::send(self.http.delete(self.url("/api/transcription/install"))).await
+    }
+
+    /// `wav` is 16 kHz mono 16-bit PCM. Dropping the future stops the transcription.
+    pub async fn transcribe(&self, wav: Vec<u8>) -> Result<TranscribeResponse, BrowseError> {
+        let req = self
+            .http
+            .post(self.url("/api/transcribe"))
+            .header(reqwest::header::CONTENT_TYPE, "audio/wav")
+            .body(wav);
+        BrowseError::send_within(req, TRANSCRIBE_TIMEOUT).await
+    }
+
     pub async fn browse_extensions(
         &self,
         kind: BrowseKind,

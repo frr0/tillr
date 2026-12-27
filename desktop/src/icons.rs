@@ -40,6 +40,32 @@ pub fn draw_icon(
     }
 }
 
+/// Microphone icon
+pub fn paint_mic(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    let s = r.width().min(r.height());
+    let stroke = Stroke::new(1.5_f32, color);
+    let body = Rect::from_center_size(pos2(c.x, c.y - s * 0.14), vec2(s * 0.3, s * 0.54));
+    p.rect_stroke(
+        body,
+        CornerRadius::same((s * 0.15) as u8),
+        stroke,
+        egui::StrokeKind::Middle,
+    );
+    let rad = s * 0.3;
+    let arc: Vec<Pos2> = (0..=10)
+        .map(|i| {
+            let a = std::f32::consts::PI * i as f32 / 10.0;
+            pos2(c.x + rad * a.cos(), c.y - s * 0.02 + rad * a.sin())
+        })
+        .collect();
+    p.add(egui::Shape::line(arc, stroke));
+    p.line_segment(
+        [pos2(c.x, c.y + s * 0.28), pos2(c.x, c.y + s * 0.44)],
+        stroke,
+    );
+}
+
 /// Plus (`+`) icon
 pub fn paint_plus(p: &egui::Painter, r: Rect, color: Color32) {
     let c = r.center();

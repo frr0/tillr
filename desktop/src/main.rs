@@ -9,6 +9,8 @@ mod config;
 mod connection;
 mod daemon_launcher;
 mod delegation;
+mod dictation;
+mod dictation_ui;
 mod effort;
 mod extensions;
 mod icons;
