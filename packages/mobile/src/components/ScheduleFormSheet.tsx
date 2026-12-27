@@ -8,24 +8,32 @@ import type {
   NativeBillingMode,
   ProjectInfo,
   QuotaBucketId,
+  QuotaPacedBucketConfig,
+  QuotaPacedTimeWindow,
   ScheduleAction,
+  ScheduleIssueWorkerConfig,
   ScheduleJob,
   ScheduleMissedPolicy,
   ScheduleTrigger,
   UpdateScheduleRequest,
 } from '@tillr/shared';
 import { DEFAULT_MODEL_TITLE, defaultModelDescription, visibleModels } from '@tillr/shared';
-import { AlertTriangle, CalendarClock, Folder, Play, Terminal, Zap } from 'lucide-react';
+import { AlertTriangle, CalendarClock, Folder, Play, Plus, Terminal, X, Zap } from 'lucide-react';
 import { AGENT_ORDER, agentMeta } from '../agents';
 import { effortsFor } from '../effort';
 import { BottomSheet } from './BottomSheet';
 import { ToggleSwitch } from './ToggleSwitch';
 import {
   addMinutesLocalInput,
+  agentForQuotaBucket,
   CRON_PRESETS,
+  DAY_NIGHT_WINDOWS,
+  defaultBrowserTimezone,
   formatDateTimeLocalInput,
   INTERVAL_PRESETS,
+  parseCommaList,
   parseDateTimeLocalToIso,
+  parseIssueNumberList,
   QUOTA_BUCKET_OPTIONS,
   tomorrowAtLocalInput,
 } from '../schedules/scheduleFormat';
@@ -54,10 +62,39 @@ export interface ScheduleFormSheetProps {
 
 interface HiddenActionFields {
   safeMode?: boolean;
-  worktree?: boolean;
   browserTools?: boolean;
   disableSkills?: boolean;
   billingMode?: NativeBillingMode;
+}
+
+interface HiddenIssueWorkerFields {
+  assignee?: string;
+  milestone?: string;
+  promptTemplate?: string;
+  noIssueRetryMs?: number;
+}
+
+interface PacedBucketDraft {
+  bucket: QuotaBucketId;
+  enabled: boolean;
+  priority: string;
+  model: string;
+  effort: EffortLevel | '';
+  maxConcurrent?: number;
+}
+
+interface PacedWindowDraft {
+  id: string;
+  name: string;
+  startTime: string;
+  endTime: string;
+  minFiveHourPct: string;
+  allowRun: boolean;
+  allowExpiringSurplus: boolean;
+  days?: number[];
+  minWeeklyPct?: number;
+  expiringThresholdMs?: number;
+  maxDurationMs?: number;
 }
 
 interface TriggerSnapshot {
@@ -71,6 +108,13 @@ interface TriggerSnapshot {
   intervalMinutes: string;
   cronExpression: string;
   cronTimezone: string;
+  pacedBuckets: PacedBucketDraft[];
+  pacedTimezone: string;
+  pacedWindows: PacedWindowDraft[];
+  pacedMinDurationMin: string;
+  pacedMaxDurationMin: string;
+  pacedGracePeriodMin: string;
+  pacedMaxConcurrent: string;
 }
 
 interface ActionSnapshot {
@@ -80,16 +124,67 @@ interface ActionSnapshot {
   model: string;
   effort: EffortLevel | '';
   permissionMode: ClaudePermissionMode;
+  worktree: boolean | undefined;
   prompt: string;
   followUpSessionId: string;
   shellCommand: string;
   shellTimeoutSec: string;
   hiddenFields: HiddenActionFields;
+  issueWorkerEnabled: boolean;
+  iwRepo: string;
+  iwOrder: 'oldest' | 'newest';
+  iwSkipWithOpenPr: boolean;
+  iwIncludeLabels: string;
+  iwExcludeLabels: string;
+  iwExcludeKeywords: string;
+  iwExcludeNumbers: string;
+  iwHiddenFields: HiddenIssueWorkerFields;
 }
 
-type TriggerTab = 'quota_ready' | 'at' | 'recurring';
+type TriggerTab = 'quota_ready' | 'at' | 'recurring' | 'quota_paced';
 type RecurringMode = 'interval' | 'cron';
 type ActionTab = 'new_session' | 'follow_up' | 'shell';
+
+const PACED_BUCKET_ORDER: readonly QuotaBucketId[] = ['claude', 'agy:gemini', 'agy:claude'];
+const PACED_EFFORT_OPTIONS: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+const TIME_HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const GH_REPO_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+$/;
+
+let nextWindowDraftId = 1;
+function createWindowDraftId(): string {
+  return `win-${nextWindowDraftId++}`;
+}
+
+function defaultPacedBuckets(): PacedBucketDraft[] {
+  return PACED_BUCKET_ORDER.map((bucket) => ({
+    bucket,
+    enabled: bucket === 'claude' || bucket === 'agy:gemini',
+    priority: '1',
+    model: '',
+    effort: '',
+  }));
+}
+
+function windowsToDrafts(windows: readonly QuotaPacedTimeWindow[]): PacedWindowDraft[] {
+  return windows.map((w) => ({
+    id: createWindowDraftId(),
+    name: w.name ?? '',
+    startTime: w.startTime,
+    endTime: w.endTime,
+    minFiveHourPct: String(w.minFiveHourPct),
+    allowRun: w.allowRun !== false,
+    allowExpiringSurplus: w.allowExpiringSurplus !== false,
+    ...(w.days !== undefined ? { days: w.days } : {}),
+    ...(w.minWeeklyPct !== undefined ? { minWeeklyPct: w.minWeeklyPct } : {}),
+    ...(w.expiringThresholdMs !== undefined ? { expiringThresholdMs: w.expiringThresholdMs } : {}),
+    ...(w.maxDurationMs !== undefined ? { maxDurationMs: w.maxDurationMs } : {}),
+  }));
+}
+
+function msToMinutesInput(ms: number): string {
+  const mins = ms / 60_000;
+  return Number.isInteger(mins) ? String(mins) : String(Number(mins.toFixed(2)));
+}
 
 const INPUT_CLASS =
   'w-full min-h-11 rounded-xl bg-[#0a0a0b] border border-white/[0.1] px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-white/[0.25] transition-colors';
@@ -111,7 +206,6 @@ function extractHiddenActionFields(action?: Partial<ScheduleAction> & { kind: Sc
   if (!action || action.kind !== 'new_session') return {};
   return {
     ...(action.safeMode !== undefined ? { safeMode: action.safeMode } : {}),
-    ...(action.worktree !== undefined ? { worktree: action.worktree } : {}),
     ...(action.browserTools !== undefined ? { browserTools: action.browserTools } : {}),
     ...(action.disableSkills !== undefined ? { disableSkills: action.disableSkills } : {}),
     ...(action.billingMode !== undefined ? { billingMode: action.billingMode } : {}),
@@ -121,10 +215,39 @@ function extractHiddenActionFields(action?: Partial<ScheduleAction> & { kind: Sc
 function hiddenFieldsEqual(a: HiddenActionFields, b: HiddenActionFields): boolean {
   return (
     a.safeMode === b.safeMode &&
-    a.worktree === b.worktree &&
     a.browserTools === b.browserTools &&
     a.disableSkills === b.disableSkills &&
     a.billingMode === b.billingMode
+  );
+}
+
+function pacedBucketsEqual(a: PacedBucketDraft[], b: PacedBucketDraft[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every(
+    (entry, i) =>
+      entry.bucket === b[i].bucket &&
+      entry.enabled === b[i].enabled &&
+      entry.priority.trim() === b[i].priority.trim() &&
+      entry.model.trim() === b[i].model.trim() &&
+      entry.effort === b[i].effort &&
+      entry.maxConcurrent === b[i].maxConcurrent,
+  );
+}
+
+function pacedWindowsEqual(a: PacedWindowDraft[], b: PacedWindowDraft[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every(
+    (w, i) =>
+      w.name.trim() === b[i].name.trim() &&
+      w.startTime.trim() === b[i].startTime.trim() &&
+      w.endTime.trim() === b[i].endTime.trim() &&
+      w.minFiveHourPct.trim() === b[i].minFiveHourPct.trim() &&
+      w.allowRun === b[i].allowRun &&
+      w.allowExpiringSurplus === b[i].allowExpiringSurplus &&
+      JSON.stringify(w.days ?? null) === JSON.stringify(b[i].days ?? null) &&
+      w.minWeeklyPct === b[i].minWeeklyPct &&
+      w.expiringThresholdMs === b[i].expiringThresholdMs &&
+      w.maxDurationMs === b[i].maxDurationMs,
   );
 }
 
@@ -139,7 +262,14 @@ function triggerSnapshotsEqual(a: TriggerSnapshot, b: TriggerSnapshot): boolean 
     a.recurringMode === b.recurringMode &&
     a.intervalMinutes.trim() === b.intervalMinutes.trim() &&
     a.cronExpression.trim() === b.cronExpression.trim() &&
-    a.cronTimezone.trim() === b.cronTimezone.trim()
+    a.cronTimezone.trim() === b.cronTimezone.trim() &&
+    pacedBucketsEqual(a.pacedBuckets, b.pacedBuckets) &&
+    a.pacedTimezone.trim() === b.pacedTimezone.trim() &&
+    pacedWindowsEqual(a.pacedWindows, b.pacedWindows) &&
+    a.pacedMinDurationMin.trim() === b.pacedMinDurationMin.trim() &&
+    a.pacedMaxDurationMin.trim() === b.pacedMaxDurationMin.trim() &&
+    a.pacedGracePeriodMin.trim() === b.pacedGracePeriodMin.trim() &&
+    a.pacedMaxConcurrent.trim() === b.pacedMaxConcurrent.trim()
   );
 }
 
@@ -151,11 +281,24 @@ function actionSnapshotsEqual(a: ActionSnapshot, b: ActionSnapshot): boolean {
     a.model.trim() === b.model.trim() &&
     a.effort === b.effort &&
     a.permissionMode === b.permissionMode &&
+    a.worktree === b.worktree &&
     a.prompt.trim() === b.prompt.trim() &&
     a.followUpSessionId.trim() === b.followUpSessionId.trim() &&
     a.shellCommand.trim() === b.shellCommand.trim() &&
     a.shellTimeoutSec.trim() === b.shellTimeoutSec.trim() &&
-    hiddenFieldsEqual(a.hiddenFields, b.hiddenFields)
+    hiddenFieldsEqual(a.hiddenFields, b.hiddenFields) &&
+    a.issueWorkerEnabled === b.issueWorkerEnabled &&
+    a.iwRepo.trim() === b.iwRepo.trim() &&
+    a.iwOrder === b.iwOrder &&
+    a.iwSkipWithOpenPr === b.iwSkipWithOpenPr &&
+    a.iwIncludeLabels.trim() === b.iwIncludeLabels.trim() &&
+    a.iwExcludeLabels.trim() === b.iwExcludeLabels.trim() &&
+    a.iwExcludeKeywords.trim() === b.iwExcludeKeywords.trim() &&
+    a.iwExcludeNumbers.trim() === b.iwExcludeNumbers.trim() &&
+    a.iwHiddenFields.assignee === b.iwHiddenFields.assignee &&
+    a.iwHiddenFields.milestone === b.iwHiddenFields.milestone &&
+    a.iwHiddenFields.promptTemplate === b.iwHiddenFields.promptTemplate &&
+    a.iwHiddenFields.noIssueRetryMs === b.iwHiddenFields.noIssueRetryMs
   );
 }
 
@@ -191,6 +334,13 @@ export function ScheduleFormSheet({
   const [intervalMinutes, setIntervalMinutes] = useState('60');
   const [cronExpression, setCronExpression] = useState('30 8 * * *');
   const [cronTimezone, setCronTimezone] = useState('');
+  const [pacedBuckets, setPacedBuckets] = useState<PacedBucketDraft[]>(defaultPacedBuckets);
+  const [pacedTimezone, setPacedTimezone] = useState<string>(() => defaultBrowserTimezone());
+  const [pacedWindows, setPacedWindows] = useState<PacedWindowDraft[]>([]);
+  const [pacedMinDurationMin, setPacedMinDurationMin] = useState('10');
+  const [pacedMaxDurationMin, setPacedMaxDurationMin] = useState('45');
+  const [pacedGracePeriodMin, setPacedGracePeriodMin] = useState('3');
+  const [pacedMaxConcurrent, setPacedMaxConcurrent] = useState('1');
 
   const [actionTab, setActionTab] = useState<ActionTab>('new_session');
   const [agent, setAgent] = useState<AgentType>('agy');
@@ -198,7 +348,17 @@ export function ScheduleFormSheet({
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState<EffortLevel | ''>('');
   const [permissionMode, setPermissionMode] = useState<ClaudePermissionMode>('auto');
+  const [worktree, setWorktree] = useState<boolean | undefined>(undefined);
   const [hiddenActionFields, setHiddenActionFields] = useState<HiddenActionFields>({});
+  const [issueWorkerEnabled, setIssueWorkerEnabled] = useState(false);
+  const [iwRepo, setIwRepo] = useState('');
+  const [iwOrder, setIwOrder] = useState<'oldest' | 'newest'>('oldest');
+  const [iwSkipWithOpenPr, setIwSkipWithOpenPr] = useState(true);
+  const [iwIncludeLabels, setIwIncludeLabels] = useState('');
+  const [iwExcludeLabels, setIwExcludeLabels] = useState('');
+  const [iwExcludeKeywords, setIwExcludeKeywords] = useState('');
+  const [iwExcludeNumbers, setIwExcludeNumbers] = useState('');
+  const [iwHiddenFields, setIwHiddenFields] = useState<HiddenIssueWorkerFields>({});
   const [prompt, setPrompt] = useState('');
   const [followUpSessionId, setFollowUpSessionId] = useState('');
   const [shellCommand, setShellCommand] = useState('');
@@ -232,6 +392,13 @@ export function ScheduleFormSheet({
       intervalMinutes: '60',
       cronExpression: '30 8 * * *',
       cronTimezone: '',
+      pacedBuckets: defaultPacedBuckets(),
+      pacedTimezone: defaultBrowserTimezone(),
+      pacedWindows: [],
+      pacedMinDurationMin: '10',
+      pacedMaxDurationMin: '45',
+      pacedGracePeriodMin: '3',
+      pacedMaxConcurrent: '1',
     };
 
     if (!sourceTrigger || sourceTrigger.kind === 'quota_ready') {
@@ -267,6 +434,57 @@ export function ScheduleFormSheet({
       triggerSnap.recurringMode = 'cron';
       triggerSnap.cronExpression = sourceTrigger.expression ?? '30 8 * * *';
       triggerSnap.cronTimezone = sourceTrigger.timezone ?? '';
+    } else if (sourceTrigger.kind === 'quota_paced') {
+      triggerSnap.triggerTab = 'quota_paced';
+      const configured = sourceTrigger.buckets ?? [];
+      if (configured.length > 0) {
+        const byBucket = new Map(configured.map((b) => [b.bucket, b]));
+        const drafts: PacedBucketDraft[] = PACED_BUCKET_ORDER.map((bucket) => {
+          const existing = byBucket.get(bucket);
+          if (!existing) {
+            return { bucket, enabled: false, priority: '1', model: '', effort: '' };
+          }
+          return {
+            bucket,
+            enabled: existing.enabled !== false,
+            priority: existing.priority !== undefined ? String(existing.priority) : '1',
+            model: existing.model ?? '',
+            effort: (existing.effort as EffortLevel | undefined) ?? '',
+            ...(existing.maxConcurrent !== undefined ? { maxConcurrent: existing.maxConcurrent } : {}),
+          };
+        });
+        for (const extra of configured) {
+          if (!PACED_BUCKET_ORDER.includes(extra.bucket)) {
+            drafts.push({
+              bucket: extra.bucket,
+              enabled: extra.enabled !== false,
+              priority: extra.priority !== undefined ? String(extra.priority) : '1',
+              model: extra.model ?? '',
+              effort: (extra.effort as EffortLevel | undefined) ?? '',
+              ...(extra.maxConcurrent !== undefined ? { maxConcurrent: extra.maxConcurrent } : {}),
+            });
+          }
+        }
+        triggerSnap.pacedBuckets = drafts;
+      }
+      triggerSnap.pacedTimezone = sourceTrigger.timezone ?? (editingJob ? '' : defaultBrowserTimezone());
+      triggerSnap.pacedWindows = sourceTrigger.windows ? windowsToDrafts(sourceTrigger.windows) : [];
+      triggerSnap.pacedMinDurationMin =
+        sourceTrigger.minDurationMs !== undefined
+          ? msToMinutesInput(sourceTrigger.minDurationMs)
+          : '10';
+      triggerSnap.pacedMaxDurationMin =
+        sourceTrigger.maxDurationMs !== undefined
+          ? msToMinutesInput(sourceTrigger.maxDurationMs)
+          : '45';
+      triggerSnap.pacedGracePeriodMin =
+        sourceTrigger.gracePeriodMs !== undefined
+          ? msToMinutesInput(sourceTrigger.gracePeriodMs)
+          : '3';
+      triggerSnap.pacedMaxConcurrent =
+        sourceTrigger.maxConcurrentGlobal !== undefined
+          ? String(sourceTrigger.maxConcurrentGlobal)
+          : '1';
     }
 
     const actionSnap: ActionSnapshot = {
@@ -276,11 +494,21 @@ export function ScheduleFormSheet({
       model: '',
       effort: '',
       permissionMode: 'auto',
+      worktree: triggerSnap.triggerTab === 'quota_paced' && !editingJob ? true : undefined,
       prompt: '',
       followUpSessionId: '',
       shellCommand: '',
       shellTimeoutSec: '300',
       hiddenFields: {},
+      issueWorkerEnabled: false,
+      iwRepo: '',
+      iwOrder: 'oldest',
+      iwSkipWithOpenPr: true,
+      iwIncludeLabels: '',
+      iwExcludeLabels: '',
+      iwExcludeKeywords: '',
+      iwExcludeNumbers: '',
+      iwHiddenFields: {},
     };
 
     if (!sourceAction || sourceAction.kind === 'new_session') {
@@ -291,14 +519,32 @@ export function ScheduleFormSheet({
         actionSnap.model = sourceAction.model ?? '';
         actionSnap.effort = sourceAction.effort ?? '';
         actionSnap.permissionMode = sourceAction.permissionMode ?? 'auto';
+        actionSnap.worktree = sourceAction.worktree;
         actionSnap.prompt = sourceAction.prompt ?? '';
         actionSnap.hiddenFields = extractHiddenActionFields(sourceAction);
+        const iw = sourceAction.issueWorker;
+        if (iw) {
+          actionSnap.issueWorkerEnabled = iw.enabled !== false;
+          actionSnap.iwRepo = iw.repo ?? '';
+          actionSnap.iwOrder = iw.order ?? 'oldest';
+          actionSnap.iwSkipWithOpenPr = iw.skipWithOpenPr !== false;
+          actionSnap.iwIncludeLabels = (iw.includeLabels ?? []).join(', ');
+          actionSnap.iwExcludeLabels = (iw.excludeLabels ?? []).join(', ');
+          actionSnap.iwExcludeKeywords = (iw.excludeKeywords ?? []).join(', ');
+          actionSnap.iwExcludeNumbers = (iw.excludeNumbers ?? []).join(', ');
+          actionSnap.iwHiddenFields = {
+            ...(iw.assignee !== undefined ? { assignee: iw.assignee } : {}),
+            ...(iw.milestone !== undefined ? { milestone: iw.milestone } : {}),
+            ...(iw.promptTemplate !== undefined ? { promptTemplate: iw.promptTemplate } : {}),
+            ...(iw.noIssueRetryMs !== undefined ? { noIssueRetryMs: iw.noIssueRetryMs } : {}),
+          };
+        }
       }
-    } else if (sourceAction.kind === 'follow_up') {
+    } else if (sourceAction.kind === 'follow_up' && triggerSnap.triggerTab !== 'quota_paced') {
       actionSnap.actionTab = 'follow_up';
       actionSnap.followUpSessionId = sourceAction.sessionId ?? '';
       actionSnap.prompt = sourceAction.prompt ?? '';
-    } else {
+    } else if (sourceAction.kind === 'shell' && triggerSnap.triggerTab !== 'quota_paced') {
       actionSnap.actionTab = 'shell';
       actionSnap.cwd = sourceAction.cwd ?? fallbackCwd;
       actionSnap.shellCommand = sourceAction.command ?? '';
@@ -322,6 +568,13 @@ export function ScheduleFormSheet({
     setIntervalMinutes(triggerSnap.intervalMinutes);
     setCronExpression(triggerSnap.cronExpression);
     setCronTimezone(triggerSnap.cronTimezone);
+    setPacedBuckets(triggerSnap.pacedBuckets);
+    setPacedTimezone(triggerSnap.pacedTimezone);
+    setPacedWindows(triggerSnap.pacedWindows);
+    setPacedMinDurationMin(triggerSnap.pacedMinDurationMin);
+    setPacedMaxDurationMin(triggerSnap.pacedMaxDurationMin);
+    setPacedGracePeriodMin(triggerSnap.pacedGracePeriodMin);
+    setPacedMaxConcurrent(triggerSnap.pacedMaxConcurrent);
 
     setActionTab(actionSnap.actionTab);
     setAgent(actionSnap.agent);
@@ -329,7 +582,17 @@ export function ScheduleFormSheet({
     setModel(actionSnap.model);
     setEffort(actionSnap.effort);
     setPermissionMode(actionSnap.permissionMode);
+    setWorktree(actionSnap.worktree);
     setHiddenActionFields(actionSnap.hiddenFields);
+    setIssueWorkerEnabled(actionSnap.issueWorkerEnabled);
+    setIwRepo(actionSnap.iwRepo);
+    setIwOrder(actionSnap.iwOrder);
+    setIwSkipWithOpenPr(actionSnap.iwSkipWithOpenPr);
+    setIwIncludeLabels(actionSnap.iwIncludeLabels);
+    setIwExcludeLabels(actionSnap.iwExcludeLabels);
+    setIwExcludeKeywords(actionSnap.iwExcludeKeywords);
+    setIwExcludeNumbers(actionSnap.iwExcludeNumbers);
+    setIwHiddenFields(actionSnap.iwHiddenFields);
     setPrompt(actionSnap.prompt);
     setFollowUpSessionId(actionSnap.followUpSessionId);
     setShellCommand(actionSnap.shellCommand);
@@ -337,19 +600,29 @@ export function ScheduleFormSheet({
   }, [open, editingJob, initial]);
 
   useEffect(() => {
-    if (!open || actionTab !== 'new_session' || !onListModels || modelsByAgent[agent]) return;
+    if (!open || !onListModels) return;
+    const targets: AgentType[] =
+      triggerTab === 'quota_paced'
+        ? ['claude', 'agy']
+        : actionTab === 'new_session'
+          ? [agent]
+          : [];
+    const pending = targets.filter((a) => !modelsByAgent[a]);
+    if (pending.length === 0) return;
     let cancelled = false;
-    onListModels(agent)
-      .then((res) => {
-        if (!cancelled) setModelsByAgent((prev) => ({ ...prev, [agent]: res }));
-      })
-      .catch(() => {
-        // Model suggestions are optional; user can still type a custom model.
-      });
+    for (const targetAgent of pending) {
+      onListModels(targetAgent)
+        .then((res) => {
+          if (!cancelled) setModelsByAgent((prev) => ({ ...prev, [targetAgent]: res }));
+        })
+        .catch(() => {
+          // Model suggestions are optional; user can still type a custom model.
+        });
+    }
     return () => {
       cancelled = true;
     };
-  }, [open, actionTab, agent, onListModels, modelsByAgent]);
+  }, [open, triggerTab, actionTab, agent, onListModels, modelsByAgent]);
 
   const modelOptions = visibleModels(modelsByAgent[agent], model);
   const availableEfforts =
@@ -357,7 +630,49 @@ export function ScheduleFormSheet({
       ? []
       : effortsFor(modelOptions, model || undefined);
 
+  const isQuotaPaced = triggerTab === 'quota_paced';
   const showPermissionWarning = permissionMode === 'auto';
+
+  const handleSelectTriggerTab = (tab: TriggerTab) => {
+    setTriggerTab(tab);
+    if (tab === 'quota_paced') {
+      setActionTab('new_session');
+      if (!editingJob) {
+        setWorktree((prev) => (prev === undefined ? true : prev));
+      }
+    }
+  };
+
+  const updatePacedBucket = (bucketId: QuotaBucketId, patch: Partial<PacedBucketDraft>) => {
+    setPacedBuckets((prev) =>
+      prev.map((entry) => (entry.bucket === bucketId ? { ...entry, ...patch } : entry)),
+    );
+  };
+
+  const updatePacedWindow = (windowId: string, patch: Partial<PacedWindowDraft>) => {
+    setPacedWindows((prev) =>
+      prev.map((w) => (w.id === windowId ? { ...w, ...patch } : w)),
+    );
+  };
+
+  const removePacedWindow = (windowId: string) => {
+    setPacedWindows((prev) => prev.filter((w) => w.id !== windowId));
+  };
+
+  const addPacedWindow = () => {
+    setPacedWindows((prev) => [
+      ...prev,
+      {
+        id: createWindowDraftId(),
+        name: 'Window',
+        startTime: '09:00',
+        endTime: '17:00',
+        minFiveHourPct: '20',
+        allowRun: true,
+        allowExpiringSurplus: true,
+      },
+    ]);
+  };
 
   const currentTriggerSnapshot: TriggerSnapshot = {
     triggerTab,
@@ -370,6 +685,13 @@ export function ScheduleFormSheet({
     intervalMinutes,
     cronExpression,
     cronTimezone,
+    pacedBuckets,
+    pacedTimezone,
+    pacedWindows,
+    pacedMinDurationMin,
+    pacedMaxDurationMin,
+    pacedGracePeriodMin,
+    pacedMaxConcurrent,
   };
 
   const currentActionSnapshot: ActionSnapshot = {
@@ -379,14 +701,123 @@ export function ScheduleFormSheet({
     model,
     effort,
     permissionMode,
+    worktree,
     prompt,
     followUpSessionId,
     shellCommand,
     shellTimeoutSec,
     hiddenFields: hiddenActionFields,
+    issueWorkerEnabled: isQuotaPaced && issueWorkerEnabled,
+    iwRepo,
+    iwOrder,
+    iwSkipWithOpenPr,
+    iwIncludeLabels,
+    iwExcludeLabels,
+    iwExcludeKeywords,
+    iwExcludeNumbers,
+    iwHiddenFields,
   };
 
   const buildTrigger = (): ScheduleTrigger | string => {
+    if (triggerTab === 'quota_paced') {
+      const enabledDrafts = pacedBuckets.filter((b) => b.enabled);
+      if (enabledDrafts.length === 0) {
+        return 'Enable at least one quota bucket.';
+      }
+      const existingBucketIds = new Set<string>(
+        editingJob?.trigger.kind === 'quota_paced'
+          ? editingJob.trigger.buckets.map((b) => b.bucket)
+          : [],
+      );
+      const bucketsToInclude = pacedBuckets.filter(
+        (b) =>
+          b.enabled ||
+          existingBucketIds.has(b.bucket) ||
+          b.model.trim() !== '' ||
+          b.effort !== '' ||
+          b.maxConcurrent !== undefined ||
+          (b.priority.trim() !== '' && b.priority.trim() !== '1'),
+      );
+      const buckets: QuotaPacedBucketConfig[] = [];
+      for (const draft of bucketsToInclude) {
+        const prioNum = draft.priority.trim() === '' ? 1 : Number(draft.priority);
+        if (!Number.isFinite(prioNum) || prioNum <= 0 || prioNum > 100) {
+          return `Priority for ${draft.bucket} must be between 1 and 100.`;
+        }
+        const trimmedModel = draft.model.trim();
+        if (trimmedModel && (trimmedModel.startsWith('-') || /\s/.test(trimmedModel))) {
+          return `Model for ${draft.bucket} cannot start with "-" or contain spaces.`;
+        }
+        buckets.push({
+          bucket: draft.bucket,
+          enabled: draft.enabled,
+          priority: prioNum,
+          ...(trimmedModel ? { model: trimmedModel } : {}),
+          ...(draft.effort ? { effort: draft.effort } : {}),
+          ...(draft.maxConcurrent !== undefined ? { maxConcurrent: draft.maxConcurrent } : {}),
+        });
+      }
+
+      const windows: QuotaPacedTimeWindow[] = [];
+      for (let i = 0; i < pacedWindows.length; i++) {
+        const w = pacedWindows[i];
+        const label = w.name.trim() || `Window ${i + 1}`;
+        if (!TIME_HHMM_RE.test(w.startTime.trim())) {
+          return `${label}: start time must be HH:MM (00:00–23:59).`;
+        }
+        if (!TIME_HHMM_RE.test(w.endTime.trim())) {
+          return `${label}: end time must be HH:MM (00:00–23:59).`;
+        }
+        const minPct = Number(w.minFiveHourPct);
+        if (w.minFiveHourPct.trim() === '' || !Number.isFinite(minPct) || minPct < 0 || minPct > 100) {
+          return `${label}: min 5h quota must be between 0 and 100%.`;
+        }
+        windows.push({
+          ...(w.name.trim() ? { name: w.name.trim() } : {}),
+          startTime: w.startTime.trim(),
+          endTime: w.endTime.trim(),
+          minFiveHourPct: minPct,
+          allowRun: w.allowRun,
+          allowExpiringSurplus: w.allowExpiringSurplus,
+          ...(w.days !== undefined ? { days: w.days } : {}),
+          ...(w.minWeeklyPct !== undefined ? { minWeeklyPct: w.minWeeklyPct } : {}),
+          ...(w.expiringThresholdMs !== undefined ? { expiringThresholdMs: w.expiringThresholdMs } : {}),
+          ...(w.maxDurationMs !== undefined ? { maxDurationMs: w.maxDurationMs } : {}),
+        });
+      }
+
+      const minDurMin = Number(pacedMinDurationMin);
+      if (pacedMinDurationMin.trim() === '' || !Number.isFinite(minDurMin) || minDurMin < 1 || minDurMin > 720) {
+        return 'Min duration must be between 1 and 720 minutes.';
+      }
+      const maxDurMin = Number(pacedMaxDurationMin);
+      if (pacedMaxDurationMin.trim() === '' || !Number.isFinite(maxDurMin) || maxDurMin < 1 || maxDurMin > 720) {
+        return 'Max duration must be between 1 and 720 minutes.';
+      }
+      if (minDurMin > maxDurMin) {
+        return 'Min duration must not exceed max duration.';
+      }
+      const graceMin = Number(pacedGracePeriodMin);
+      const graceMs = Math.round(graceMin * 60_000);
+      if (pacedGracePeriodMin.trim() === '' || !Number.isFinite(graceMin) || graceMs < 10_000 || graceMs > 1_800_000) {
+        return 'Grace period must be between 10 seconds and 30 minutes.';
+      }
+      const maxConc = Number(pacedMaxConcurrent);
+      if (pacedMaxConcurrent.trim() === '' || !Number.isInteger(maxConc) || maxConc < 1 || maxConc > 10) {
+        return 'Max concurrent must be an integer between 1 and 10.';
+      }
+
+      return {
+        kind: 'quota_paced',
+        buckets,
+        ...(pacedTimezone.trim() ? { timezone: pacedTimezone.trim() } : {}),
+        ...(windows.length > 0 ? { windows } : {}),
+        minDurationMs: Math.round(minDurMin * 60_000),
+        maxDurationMs: Math.round(maxDurMin * 60_000),
+        gracePeriodMs: graceMs,
+        maxConcurrentGlobal: maxConc,
+      };
+    }
     if (triggerTab === 'quota_ready') {
       const trimmedPct = minFiveHourPct.trim();
       let parsedPct: number | undefined;
@@ -427,32 +858,82 @@ export function ScheduleFormSheet({
   };
 
   const buildAction = (): ScheduleAction | string => {
-    if (actionTab === 'new_session') {
+    if (actionTab === 'new_session' || isQuotaPaced) {
       if (!cwd.trim()) return 'Choose or enter a project folder path.';
-      if (!prompt.trim()) return 'Enter a prompt for the scheduled session.';
+      const useIssueWorker = isQuotaPaced && issueWorkerEnabled;
+      if (!useIssueWorker && !prompt.trim()) {
+        return 'Enter a prompt for the scheduled session.';
+      }
+
+      const buildIssueWorkerPayload = (enabled: boolean): ScheduleIssueWorkerConfig | string => {
+        const trimmedRepo = iwRepo.trim();
+        if (enabled && trimmedRepo && !GH_REPO_RE.test(trimmedRepo)) {
+          return 'Repository must be in "owner/name" format.';
+        }
+        const includeLabels = parseCommaList(iwIncludeLabels);
+        const excludeLabels = parseCommaList(iwExcludeLabels);
+        const excludeKeywords = parseCommaList(iwExcludeKeywords);
+        const excludeNumbers = parseIssueNumberList(iwExcludeNumbers);
+        return {
+          enabled,
+          order: iwOrder,
+          skipWithOpenPr: iwSkipWithOpenPr,
+          ...(trimmedRepo && GH_REPO_RE.test(trimmedRepo) ? { repo: trimmedRepo } : {}),
+          ...(includeLabels.length > 0 ? { includeLabels } : {}),
+          ...(excludeLabels.length > 0 ? { excludeLabels } : {}),
+          ...(excludeKeywords.length > 0 ? { excludeKeywords } : {}),
+          ...(excludeNumbers.length > 0 ? { excludeNumbers } : {}),
+          ...(iwHiddenFields.assignee !== undefined ? { assignee: iwHiddenFields.assignee } : {}),
+          ...(iwHiddenFields.milestone !== undefined ? { milestone: iwHiddenFields.milestone } : {}),
+          ...(iwHiddenFields.promptTemplate !== undefined
+            ? { promptTemplate: iwHiddenFields.promptTemplate }
+            : {}),
+          ...(iwHiddenFields.noIssueRetryMs !== undefined
+            ? { noIssueRetryMs: iwHiddenFields.noIssueRetryMs }
+            : {}),
+        };
+      };
+
+      let issueWorker: ScheduleIssueWorkerConfig | undefined;
+      if (useIssueWorker) {
+        const built = buildIssueWorkerPayload(true);
+        if (typeof built === 'string') return built;
+        issueWorker = built;
+      } else if (editingJob?.action.kind === 'new_session' && editingJob.action.issueWorker) {
+        const built = buildIssueWorkerPayload(false);
+        if (typeof built === 'string') return built;
+        issueWorker = built;
+      }
+
+      const firstEnabledBucket = pacedBuckets.find((b) => b.enabled);
+      const resolvedAgent: AgentType = isQuotaPaced && firstEnabledBucket
+        ? agentForQuotaBucket(firstEnabledBucket.bucket)
+        : agent;
+
       return {
         kind: 'new_session',
         cwd: cwd.trim(),
-        agent,
+        agent: resolvedAgent,
         prompt: prompt.trim(),
         permissionMode,
-        ...(model.trim() ? { model: model.trim() } : {}),
-        ...(effort && availableEfforts.includes(effort) ? { effort } : {}),
+        ...(!isQuotaPaced && model.trim() ? { model: model.trim() } : {}),
+        ...(!isQuotaPaced && effort && availableEfforts.includes(effort) ? { effort } : {}),
+        ...(isQuotaPaced && model.trim() ? { model: model.trim() } : {}),
+        ...(isQuotaPaced && effort ? { effort } : {}),
         ...(hiddenActionFields.safeMode !== undefined
           ? { safeMode: hiddenActionFields.safeMode }
           : {}),
-        ...(hiddenActionFields.worktree !== undefined
-          ? { worktree: hiddenActionFields.worktree }
-          : {}),
+        ...(worktree !== undefined ? { worktree } : {}),
         ...(hiddenActionFields.browserTools !== undefined
           ? { browserTools: hiddenActionFields.browserTools }
           : {}),
         ...(hiddenActionFields.disableSkills !== undefined
           ? { disableSkills: hiddenActionFields.disableSkills }
           : {}),
-        ...(agent === 'native' && hiddenActionFields.billingMode !== undefined
+        ...(resolvedAgent === 'native' && hiddenActionFields.billingMode !== undefined
           ? { billingMode: hiddenActionFields.billingMode }
           : {}),
+        ...(issueWorker !== undefined ? { issueWorker } : {}),
       };
     }
     if (actionTab === 'follow_up') {
@@ -604,12 +1085,13 @@ export function ScheduleFormSheet({
           <span>Trigger</span>
         </div>
 
-        <div role="tablist" aria-label="Trigger type" className="grid grid-cols-3 gap-1.5">
+        <div role="tablist" aria-label="Trigger type" className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
           {(
             [
               { id: 'quota_ready', label: 'Quota reset' },
               { id: 'at', label: 'One-shot' },
               { id: 'recurring', label: 'Recurring' },
+              { id: 'quota_paced', label: 'Quota paced' },
             ] as const
           ).map((tab) => (
             <button
@@ -617,13 +1099,331 @@ export function ScheduleFormSheet({
               type="button"
               role="tab"
               aria-selected={triggerTab === tab.id}
-              onClick={() => setTriggerTab(tab.id)}
+              onClick={() => handleSelectTriggerTab(tab.id)}
               className={chipClass(triggerTab === tab.id)}
             >
               {tab.label}
             </button>
           ))}
         </div>
+
+        {triggerTab === 'quota_paced' && (
+          <div className="space-y-4 pt-1">
+            {/* Buckets pool */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <p className={LABEL_CLASS}>Quota buckets pool</p>
+                <span className="text-[11px] text-zinc-500">Lower priority number = preferred</span>
+              </div>
+              <div className="space-y-2">
+                {pacedBuckets.map((entry) => {
+                  const bucketAgent = agentForQuotaBucket(entry.bucket);
+                  const bucketModelOptions = visibleModels(modelsByAgent[bucketAgent], entry.model);
+                  const datalistId = `paced-model-${entry.bucket.replace(/[^a-z0-9]/gi, '-')}`;
+                  return (
+                    <div
+                      key={entry.bucket}
+                      className={`rounded-xl border p-2.5 space-y-2 transition-colors ${
+                        entry.enabled
+                          ? 'bg-[#0a0a0b] border-white/[0.12]'
+                          : 'bg-[#0a0a0b]/50 border-white/[0.05] opacity-75'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <label className="inline-flex items-center gap-2 text-xs font-mono font-medium text-zinc-100 cursor-pointer min-h-9">
+                          <input
+                            type="checkbox"
+                            checked={entry.enabled}
+                            aria-label={`Enable ${entry.bucket} bucket`}
+                            onChange={(e) =>
+                              updatePacedBucket(entry.bucket, { enabled: e.target.checked })
+                            }
+                            className="h-4 w-4 rounded accent-accent"
+                          />
+                          <span>{entry.bucket}</span>
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <label
+                            htmlFor={`paced-prio-${entry.bucket}`}
+                            className="text-[11px] text-zinc-400"
+                          >
+                            Priority
+                          </label>
+                          <input
+                            id={`paced-prio-${entry.bucket}`}
+                            type="number"
+                            min={1}
+                            max={100}
+                            disabled={!entry.enabled}
+                            value={entry.priority}
+                            aria-label={`${entry.bucket} priority`}
+                            onChange={(e) =>
+                              updatePacedBucket(entry.bucket, { priority: e.target.value })
+                            }
+                            className="w-16 min-h-9 rounded-lg bg-[#111113] border border-white/[0.1] px-2 text-xs text-zinc-100 tabular-nums disabled:opacity-50"
+                          />
+                        </div>
+                      </div>
+
+                      {entry.enabled && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div className="space-y-1">
+                            <label
+                              htmlFor={`paced-model-input-${entry.bucket}`}
+                              className="text-[11px] text-zinc-400"
+                            >
+                              Model (optional)
+                            </label>
+                            <input
+                              id={`paced-model-input-${entry.bucket}`}
+                              type="text"
+                              list={bucketModelOptions.length > 0 ? datalistId : undefined}
+                              value={entry.model}
+                              aria-label={`${entry.bucket} model`}
+                              onChange={(e) =>
+                                updatePacedBucket(entry.bucket, { model: e.target.value })
+                              }
+                              placeholder={DEFAULT_MODEL_TITLE}
+                              className="w-full min-h-10 rounded-lg bg-[#111113] border border-white/[0.1] px-2.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-white/[0.25]"
+                            />
+                            {bucketModelOptions.length > 0 && (
+                              <datalist id={datalistId}>
+                                {bucketModelOptions.map((m) => (
+                                  <option key={m.value} value={m.value}>
+                                    {m.label}
+                                  </option>
+                                ))}
+                              </datalist>
+                            )}
+                          </div>
+                          <div className="space-y-1">
+                            <label
+                              htmlFor={`paced-effort-${entry.bucket}`}
+                              className="text-[11px] text-zinc-400"
+                            >
+                              Effort
+                            </label>
+                            <select
+                              id={`paced-effort-${entry.bucket}`}
+                              value={entry.effort}
+                              aria-label={`${entry.bucket} effort`}
+                              onChange={(e) =>
+                                updatePacedBucket(entry.bucket, {
+                                  effort: e.target.value as EffortLevel | '',
+                                })
+                              }
+                              className="w-full min-h-10 rounded-lg bg-[#111113] border border-white/[0.1] px-2.5 text-xs text-zinc-100 focus:outline-none focus:border-white/[0.25]"
+                            >
+                              <option value="">auto</option>
+                              {PACED_EFFORT_OPTIONS.map((lv) => (
+                                <option key={lv} value={lv}>
+                                  {lv}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Time windows */}
+            <div className="space-y-2 pt-2 border-t border-white/[0.06]">
+              <div className="space-y-1.5">
+                <label htmlFor="paced-timezone" className={LABEL_CLASS}>
+                  Timezone (IANA)
+                </label>
+                <input
+                  id="paced-timezone"
+                  type="text"
+                  value={pacedTimezone}
+                  onChange={(e) => setPacedTimezone(e.target.value)}
+                  placeholder="UTC"
+                  className={INPUT_CLASS}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
+                <p className={LABEL_CLASS}>Time windows</p>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => setPacedWindows(windowsToDrafts(DAY_NIGHT_WINDOWS))}
+                    className={chipClass(false)}
+                  >
+                    Preset: Day/Night
+                  </button>
+                  <button
+                    type="button"
+                    onClick={addPacedWindow}
+                    className={`${chipClass(false)} gap-1`}
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add window</span>
+                  </button>
+                </div>
+              </div>
+
+              {pacedWindows.length === 0 ? (
+                <p className="text-[11px] text-zinc-500">
+                  No time windows configured. Use Preset: Day/Night or add a custom window.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {pacedWindows.map((w, idx) => (
+                    <div
+                      key={w.id}
+                      className="rounded-xl bg-[#0a0a0b] border border-white/[0.08] p-2.5 space-y-2"
+                    >
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={w.name}
+                          aria-label={`Window ${idx + 1} name`}
+                          onChange={(e) => updatePacedWindow(w.id, { name: e.target.value })}
+                          placeholder="Window name"
+                          className="flex-1 min-w-0 min-h-10 rounded-lg bg-[#111113] border border-white/[0.1] px-2.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-white/[0.25]"
+                        />
+                        <button
+                          type="button"
+                          aria-label={`Remove window ${w.name.trim() || idx + 1}`}
+                          onClick={() => removePacedWindow(w.id)}
+                          className="w-10 h-10 shrink-0 inline-flex items-center justify-center rounded-lg bg-white/[0.05] hover:bg-red-500/20 text-zinc-400 hover:text-red-300 transition-colors"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2">
+                        <div className="space-y-1">
+                          <label className="text-[10px] text-zinc-500">Start</label>
+                          <input
+                            type="time"
+                            value={w.startTime}
+                            aria-label={`Window ${idx + 1} start`}
+                            onChange={(e) => updatePacedWindow(w.id, { startTime: e.target.value })}
+                            className="w-full min-h-10 rounded-lg bg-[#111113] border border-white/[0.1] px-2 text-xs text-zinc-100"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[10px] text-zinc-500">End</label>
+                          <input
+                            type="time"
+                            value={w.endTime}
+                            aria-label={`Window ${idx + 1} end`}
+                            onChange={(e) => updatePacedWindow(w.id, { endTime: e.target.value })}
+                            className="w-full min-h-10 rounded-lg bg-[#111113] border border-white/[0.1] px-2 text-xs text-zinc-100"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[10px] text-zinc-500">Min 5h %</label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            value={w.minFiveHourPct}
+                            aria-label={`Window ${idx + 1} min 5h %`}
+                            onChange={(e) =>
+                              updatePacedWindow(w.id, { minFiveHourPct: e.target.value })
+                            }
+                            className="w-full min-h-10 rounded-lg bg-[#111113] border border-white/[0.1] px-2 text-xs text-zinc-100 tabular-nums"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                        <div className="flex items-center gap-2">
+                          <ToggleSwitch
+                            checked={w.allowRun}
+                            label={`Window ${idx + 1} allow run`}
+                            onClick={() => updatePacedWindow(w.id, { allowRun: !w.allowRun })}
+                          />
+                          <span className="text-[11px] text-zinc-300">Allow run</span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <ToggleSwitch
+                            checked={w.allowExpiringSurplus}
+                            label={`Window ${idx + 1} drain expiring`}
+                            onClick={() =>
+                              updatePacedWindow(w.id, {
+                                allowExpiringSurplus: !w.allowExpiringSurplus,
+                              })
+                            }
+                          />
+                          <span className="text-[11px] text-zinc-300">Drain expiring</span>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Duration & Concurrency */}
+            <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-white/[0.06]">
+              <div className="space-y-1">
+                <label htmlFor="paced-min-duration" className={LABEL_CLASS}>
+                  Min duration (min)
+                </label>
+                <input
+                  id="paced-min-duration"
+                  type="number"
+                  min={1}
+                  max={720}
+                  value={pacedMinDurationMin}
+                  onChange={(e) => setPacedMinDurationMin(e.target.value)}
+                  className={INPUT_CLASS}
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="paced-max-duration" className={LABEL_CLASS}>
+                  Max duration (min)
+                </label>
+                <input
+                  id="paced-max-duration"
+                  type="number"
+                  min={1}
+                  max={720}
+                  value={pacedMaxDurationMin}
+                  onChange={(e) => setPacedMaxDurationMin(e.target.value)}
+                  className={INPUT_CLASS}
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="paced-grace-period" className={LABEL_CLASS}>
+                  Grace period (min)
+                </label>
+                <input
+                  id="paced-grace-period"
+                  type="number"
+                  min={0.2}
+                  max={30}
+                  step="any"
+                  value={pacedGracePeriodMin}
+                  onChange={(e) => setPacedGracePeriodMin(e.target.value)}
+                  className={INPUT_CLASS}
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="paced-max-concurrent" className={LABEL_CLASS}>
+                  Max concurrent
+                </label>
+                <input
+                  id="paced-max-concurrent"
+                  type="number"
+                  min={1}
+                  max={10}
+                  value={pacedMaxConcurrent}
+                  onChange={(e) => setPacedMaxConcurrent(e.target.value)}
+                  className={INPUT_CLASS}
+                />
+              </div>
+            </div>
+          </div>
+        )}
 
         {triggerTab === 'quota_ready' && (
           <div className="space-y-3 pt-1">
@@ -831,28 +1631,35 @@ export function ScheduleFormSheet({
           <span>Action</span>
         </div>
 
-        <div role="tablist" aria-label="Action type" className="grid grid-cols-3 gap-1.5">
-          {(
-            [
-              { id: 'new_session', label: 'New session', icon: Play },
-              { id: 'follow_up', label: 'Follow-up', icon: CalendarClock },
-              { id: 'shell', label: 'Shell', icon: Terminal },
-            ] as const
-          ).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={actionTab === tab.id}
-              onClick={() => setActionTab(tab.id)}
-              className={chipClass(actionTab === tab.id)}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
+        {!isQuotaPaced ? (
+          <div role="tablist" aria-label="Action type" className="grid grid-cols-3 gap-1.5">
+            {(
+              [
+                { id: 'new_session', label: 'New session', icon: Play },
+                { id: 'follow_up', label: 'Follow-up', icon: CalendarClock },
+                { id: 'shell', label: 'Shell', icon: Terminal },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={actionTab === tab.id}
+                onClick={() => setActionTab(tab.id)}
+                className={chipClass(actionTab === tab.id)}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="flex items-center gap-2 rounded-xl bg-[#0a0a0b] border border-white/[0.08] px-3 py-2 text-xs text-zinc-300">
+            <Play className="w-3.5 h-3.5 text-accent-soft shrink-0" />
+            <span>New session (quota paced only supports new sessions)</span>
+          </div>
+        )}
 
-        {actionTab === 'new_session' && (
+        {(actionTab === 'new_session' || isQuotaPaced) && (
           <div className="space-y-3 pt-1">
             <div className="space-y-1.5">
               <label htmlFor="schedule-cwd" className={LABEL_CLASS}>
@@ -883,85 +1690,226 @@ export function ScheduleFormSheet({
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <label htmlFor="schedule-agent" className={LABEL_CLASS}>
-                  Agent
-                </label>
-                <select
-                  id="schedule-agent"
-                  value={agent}
-                  onChange={(e) => {
-                    const nextAgent = e.target.value as AgentType;
-                    setAgent(nextAgent);
-                    setModel('');
-                    setEffort('');
-                    if (nextAgent !== 'native') {
-                      setHiddenActionFields((prev) => {
-                        if (prev.billingMode === undefined) return prev;
-                        const { billingMode: _dropped, ...rest } = prev;
-                        return rest;
-                      });
-                    }
-                  }}
-                  className={INPUT_CLASS}
-                >
-                  {AGENT_ORDER.map((a) => (
-                    <option key={a} value={a}>
-                      {agentMeta(a).label}
-                    </option>
-                  ))}
-                </select>
-              </div>
+            {isQuotaPaced ? (
+              <p className="text-[11px] text-zinc-400 italic">
+                Agent is chosen dynamically by the quota planner
+              </p>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <label htmlFor="schedule-agent" className={LABEL_CLASS}>
+                      Agent
+                    </label>
+                    <select
+                      id="schedule-agent"
+                      value={agent}
+                      onChange={(e) => {
+                        const nextAgent = e.target.value as AgentType;
+                        setAgent(nextAgent);
+                        setModel('');
+                        setEffort('');
+                        if (nextAgent !== 'native') {
+                          setHiddenActionFields((prev) => {
+                            if (prev.billingMode === undefined) return prev;
+                            const { billingMode: _dropped, ...rest } = prev;
+                            return rest;
+                          });
+                        }
+                      }}
+                      className={INPUT_CLASS}
+                    >
+                      {AGENT_ORDER.map((a) => (
+                        <option key={a} value={a}>
+                          {agentMeta(a).label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
 
-              <div className="space-y-1.5">
-                <label htmlFor="schedule-model" className={LABEL_CLASS}>
-                  Model (optional)
-                </label>
-                <input
-                  id="schedule-model"
-                  type="text"
-                  list="schedule-model-options"
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                  placeholder={DEFAULT_MODEL_TITLE}
-                  className={INPUT_CLASS}
-                />
-                {!model.trim() && (
-                  <p className="text-xs text-zinc-500">
-                    {defaultModelDescription(modelsByAgent[agent])}
-                  </p>
+                  <div className="space-y-1.5">
+                    <label htmlFor="schedule-model" className={LABEL_CLASS}>
+                      Model (optional)
+                    </label>
+                    <input
+                      id="schedule-model"
+                      type="text"
+                      list="schedule-model-options"
+                      value={model}
+                      onChange={(e) => setModel(e.target.value)}
+                      placeholder={DEFAULT_MODEL_TITLE}
+                      className={INPUT_CLASS}
+                    />
+                    {!model.trim() && (
+                      <p className="text-xs text-zinc-500">
+                        {defaultModelDescription(modelsByAgent[agent])}
+                      </p>
+                    )}
+                    {modelOptions.length > 0 && (
+                      <datalist id="schedule-model-options">
+                        {modelOptions.map((m) => (
+                          <option key={m.value} value={m.value}>
+                            {m.label}
+                          </option>
+                        ))}
+                      </datalist>
+                    )}
+                  </div>
+                </div>
+
+                {availableEfforts.length > 0 && (
+                  <div className="space-y-1.5">
+                    <label htmlFor="schedule-effort" className={LABEL_CLASS}>
+                      Effort (optional)
+                    </label>
+                    <select
+                      id="schedule-effort"
+                      value={effort}
+                      onChange={(e) => setEffort(e.target.value as EffortLevel | '')}
+                      className={INPUT_CLASS}
+                    >
+                      <option value="">Default</option>
+                      {availableEfforts.map((lv) => (
+                        <option key={lv} value={lv}>
+                          {lv}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 )}
-                {modelOptions.length > 0 && (
-                  <datalist id="schedule-model-options">
-                    {modelOptions.map((m) => (
-                      <option key={m.value} value={m.value}>
-                        {m.label}
-                      </option>
-                    ))}
-                  </datalist>
-                )}
+              </>
+            )}
+
+            <div className="flex items-center justify-between gap-3 py-1">
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-zinc-200">Use isolated git worktree</p>
+                <p className="text-[11px] text-zinc-500">
+                  Run each session in its own branch/worktree to avoid conflicts.
+                </p>
               </div>
+              <ToggleSwitch
+                checked={Boolean(worktree)}
+                label="Use isolated git worktree"
+                onClick={() => setWorktree((v) => !Boolean(v))}
+              />
             </div>
 
-            {availableEfforts.length > 0 && (
-              <div className="space-y-1.5">
-                <label htmlFor="schedule-effort" className={LABEL_CLASS}>
-                  Effort (optional)
-                </label>
-                <select
-                  id="schedule-effort"
-                  value={effort}
-                  onChange={(e) => setEffort(e.target.value as EffortLevel | '')}
-                  className={INPUT_CLASS}
-                >
-                  <option value="">Default</option>
-                  {availableEfforts.map((lv) => (
-                    <option key={lv} value={lv}>
-                      {lv}
-                    </option>
-                  ))}
-                </select>
+            {isQuotaPaced && (
+              <div className="rounded-xl bg-[#0a0a0b] border border-white/[0.08] p-3 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-zinc-200">
+                      Enable GitHub Issue Worker
+                    </p>
+                    <p className="text-[11px] text-zinc-500">
+                      Automatically pick the next eligible GitHub issue for each run.
+                    </p>
+                  </div>
+                  <ToggleSwitch
+                    checked={issueWorkerEnabled}
+                    label="Enable GitHub Issue Worker"
+                    onClick={() => setIssueWorkerEnabled((v) => !v)}
+                  />
+                </div>
+
+                {issueWorkerEnabled && (
+                  <div className="space-y-2.5 pt-2 border-t border-white/[0.06]">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div className="space-y-1">
+                        <label htmlFor="iw-repo" className={LABEL_CLASS}>
+                          Repo (optional, owner/name)
+                        </label>
+                        <input
+                          id="iw-repo"
+                          type="text"
+                          value={iwRepo}
+                          onChange={(e) => setIwRepo(e.target.value)}
+                          placeholder="owner/name"
+                          className={INPUT_CLASS}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label htmlFor="iw-order" className={LABEL_CLASS}>
+                          Order
+                        </label>
+                        <select
+                          id="iw-order"
+                          value={iwOrder}
+                          onChange={(e) => setIwOrder(e.target.value as 'oldest' | 'newest')}
+                          className={INPUT_CLASS}
+                        >
+                          <option value="oldest">Oldest</option>
+                          <option value="newest">Newest</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3 py-0.5">
+                      <p className="text-xs font-medium text-zinc-200">Skip issues with open PR</p>
+                      <ToggleSwitch
+                        checked={iwSkipWithOpenPr}
+                        label="Skip issues with open PR"
+                        onClick={() => setIwSkipWithOpenPr((v) => !v)}
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label htmlFor="iw-include-labels" className={LABEL_CLASS}>
+                        Include labels
+                      </label>
+                      <input
+                        id="iw-include-labels"
+                        type="text"
+                        value={iwIncludeLabels}
+                        onChange={(e) => setIwIncludeLabels(e.target.value)}
+                        placeholder="bug, ready"
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label htmlFor="iw-exclude-labels" className={LABEL_CLASS}>
+                        Exclude labels
+                      </label>
+                      <input
+                        id="iw-exclude-labels"
+                        type="text"
+                        value={iwExcludeLabels}
+                        onChange={(e) => setIwExcludeLabels(e.target.value)}
+                        placeholder="wontfix, blocked"
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label htmlFor="iw-exclude-keywords" className={LABEL_CLASS}>
+                        Exclude keywords
+                      </label>
+                      <input
+                        id="iw-exclude-keywords"
+                        type="text"
+                        value={iwExcludeKeywords}
+                        onChange={(e) => setIwExcludeKeywords(e.target.value)}
+                        placeholder="manual, refactor"
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label htmlFor="iw-exclude-numbers" className={LABEL_CLASS}>
+                        Exclude issue #
+                      </label>
+                      <input
+                        id="iw-exclude-numbers"
+                        type="text"
+                        value={iwExcludeNumbers}
+                        onChange={(e) => setIwExcludeNumbers(e.target.value)}
+                        placeholder="12, 42"
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -996,21 +1944,25 @@ export function ScheduleFormSheet({
 
             <div className="space-y-1.5">
               <label htmlFor="schedule-prompt" className={LABEL_CLASS}>
-                Prompt
+                {isQuotaPaced && issueWorkerEnabled ? 'Extra instructions (optional)' : 'Prompt'}
               </label>
               <textarea
                 id="schedule-prompt"
                 rows={4}
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
-                placeholder="Check open pull requests and summarize failing checks..."
+                placeholder={
+                  isQuotaPaced && issueWorkerEnabled
+                    ? 'Optional extra guidance appended to the picked issue prompt...'
+                    : 'Check open pull requests and summarize failing checks...'
+                }
                 className={`${INPUT_CLASS} resize-y min-h-[96px]`}
               />
             </div>
           </div>
         )}
 
-        {actionTab === 'follow_up' && (
+        {!isQuotaPaced && actionTab === 'follow_up' && (
           <div className="space-y-3 pt-1">
             <div className="space-y-1.5">
               <label htmlFor="schedule-session-id" className={LABEL_CLASS}>
@@ -1063,7 +2015,7 @@ export function ScheduleFormSheet({
           </div>
         )}
 
-        {actionTab === 'shell' && (
+        {!isQuotaPaced && actionTab === 'shell' && (
           <div className="space-y-3 pt-1">
             <div className="space-y-1.5">
               <label htmlFor="schedule-shell-cwd" className={LABEL_CLASS}>

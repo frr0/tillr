@@ -3,6 +3,8 @@ import {
   type AgentQuota,
   type AgentType,
   type QuotaBucketId,
+  type QuotaPacedDecision,
+  type QuotaPacedTimeWindow,
   type QuotaResponse,
   type ScheduleAction,
   type ScheduleJob,
@@ -89,6 +91,89 @@ export function scheduleStatusBadgeClass(status: ScheduleJobStatus | ScheduleRun
   }
 }
 
+export const DAY_NIGHT_WINDOWS: readonly QuotaPacedTimeWindow[] = [
+  {
+    name: 'Interactive',
+    startTime: '09:00',
+    endTime: '20:00',
+    minFiveHourPct: 35,
+    allowRun: true,
+    allowExpiringSurplus: true,
+  },
+  {
+    name: 'Off-peak',
+    startTime: '20:00',
+    endTime: '09:00',
+    minFiveHourPct: 10,
+    allowRun: true,
+    allowExpiringSurplus: true,
+  },
+];
+
+export function isIssueWorkerActionEnabled(action: ScheduleAction): boolean {
+  return (
+    action.kind === 'new_session' &&
+    Boolean(action.issueWorker) &&
+    action.issueWorker?.enabled !== false
+  );
+}
+
+export function formatDurationMinutes(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '0m';
+  return `${Math.round(ms / 60_000)}m`;
+}
+
+export function formatWakeupReason(
+  reason?: QuotaPacedDecision['nextWakeupReason'],
+): string {
+  switch (reason) {
+    case 'quota_reset':
+      return 'quota reset';
+    case 'window_transition':
+      return 'window transition';
+    case 'concurrency_wait':
+      return 'concurrency wait';
+    case 'poll_fallback':
+      return 'poll';
+    default:
+      return '';
+  }
+}
+
+export function parseCommaList(input: string): string[] {
+  return input
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+export function parseIssueNumberList(input: string): number[] {
+  const seen = new Set<number>();
+  const result: number[] = [];
+  for (const part of input.split(',')) {
+    const cleaned = part.trim().replace(/^#/, '');
+    if (!cleaned || !/^\d+$/.test(cleaned)) continue;
+    const n = Number(cleaned);
+    if (Number.isSafeInteger(n) && n > 0 && !seen.has(n)) {
+      seen.add(n);
+      result.push(n);
+    }
+  }
+  return result;
+}
+
+export function defaultBrowserTimezone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  } catch {
+    return 'UTC';
+  }
+}
+
+export function agentForQuotaBucket(bucket: QuotaBucketId): AgentType {
+  return bucket === 'claude' ? 'claude' : 'agy';
+}
+
 export function formatDurationMs(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return '0m';
   const totalSeconds = Math.round(ms / 1000);
@@ -156,7 +241,8 @@ export function formatTriggerSummary(trigger: ScheduleTrigger): string {
       return `Quota ${trigger.bucket} >= ${minPct}%`;
     }
     case 'quota_paced': {
-      const count = trigger.buckets.filter((b) => b.enabled !== false).length;
+      const enabledCount = trigger.buckets.filter((b) => b.enabled !== false).length;
+      const count = enabledCount > 0 ? enabledCount : trigger.buckets.length;
       return `Quota paced (${count} bucket${count === 1 ? '' : 's'})`;
     }
   }
@@ -165,6 +251,30 @@ export function formatTriggerSummary(trigger: ScheduleTrigger): string {
 export function formatScheduleSubtitle(job: ScheduleJob, now = Date.now()): string {
   if (job.status === 'running') {
     return 'Running now';
+  }
+  if (job.trigger.kind === 'quota_paced') {
+    if (job.status === 'paused') {
+      return `Paused \u00b7 ${formatTriggerSummary(job.trigger)}`;
+    }
+    const parts: string[] = [];
+    const qs = job.quotaStatus;
+    const reason = qs?.reason ?? qs?.decision?.reason;
+    const nextIso = job.nextRunAt ?? qs?.decision?.nextWakeupAt ?? qs?.nextCheckAt;
+    if (reason) {
+      parts.push(`Waiting: ${reason}`);
+    } else {
+      const enabledCount = job.trigger.buckets.filter((b) => b.enabled !== false).length;
+      const count = enabledCount > 0 ? enabledCount : job.trigger.buckets.length;
+      parts.push(`Paced (${count} bucket${count === 1 ? '' : 's'})`);
+    }
+    if (nextIso) {
+      const clock = formatClockTime(nextIso);
+      if (clock) parts.push(`next ~${clock}`);
+    }
+    if (isIssueWorkerActionEnabled(job.action)) {
+      parts.push('Issue worker');
+    }
+    return parts.join(' \u00b7 ');
   }
   if (job.trigger.kind === 'quota_ready') {
     const parts: string[] = [job.trigger.bucket];

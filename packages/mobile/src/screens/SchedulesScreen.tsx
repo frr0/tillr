@@ -17,6 +17,7 @@ import {
   formatScheduleSubtitle,
   isActiveScheduleStatus,
   isHistoryScheduleStatus,
+  isIssueWorkerActionEnabled,
   scheduleStatusBadgeClass,
   scheduleStatusDotClass,
   scheduleStatusLabel,
@@ -308,9 +309,16 @@ export function SchedulesScreen({
                     </div>
 
                     <p className="text-xs text-zinc-300 truncate">{formatScheduleSubtitle(job)}</p>
-                    <p className="text-[11px] text-zinc-500 truncate">
-                      {formatActionSummary(job.action)}
-                    </p>
+                    <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                      <p className="text-[11px] text-zinc-500 truncate">
+                        {formatActionSummary(job.action)}
+                      </p>
+                      {isIssueWorkerActionEnabled(job.action) && (
+                        <span className="shrink-0 inline-flex items-center rounded-full border border-indigo-500/30 bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-300">
+                          Issue worker
+                        </span>
+                      )}
+                    </div>
 
                     {job.lastError && (
                       <p className="text-[11px] text-red-300 truncate">Error: {job.lastError}</p>

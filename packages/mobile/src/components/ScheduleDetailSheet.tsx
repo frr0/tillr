@@ -13,8 +13,11 @@ import {
 import { BottomSheet } from './BottomSheet';
 import {
   formatActionSummary,
+  formatDurationMinutes,
   formatTimestamp,
   formatTriggerSummary,
+  formatWakeupReason,
+  isIssueWorkerActionEnabled,
   scheduleStatusBadgeClass,
   scheduleStatusDotClass,
   scheduleStatusLabel,
@@ -113,8 +116,15 @@ export function ScheduleDetailSheet({
         </div>
 
         <div className="space-y-1 text-zinc-300">
-          <p className="font-medium text-zinc-100">{formatActionSummary(job.action)}</p>
-          {job.action.kind === 'new_session' && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <p className="font-medium text-zinc-100">{formatActionSummary(job.action)}</p>
+            {isIssueWorkerActionEnabled(job.action) && (
+              <span className="inline-flex items-center rounded-full border border-indigo-500/30 bg-indigo-500/15 px-2 py-0.5 text-[10px] font-medium text-indigo-300">
+                Issue worker
+              </span>
+            )}
+          </div>
+          {job.action.kind === 'new_session' && job.action.prompt && (
             <p className="text-zinc-400 whitespace-pre-wrap break-words line-clamp-4">
               {job.action.prompt}
             </p>
@@ -168,6 +178,126 @@ export function ScheduleDetailSheet({
           <p className="text-[11px] text-red-300 pt-1 break-words">Last error: {job.lastError}</p>
         )}
       </div>
+
+      {/* Scheduler decision / Why waiting (quota_paced) */}
+      {job.trigger.kind === 'quota_paced' && (() => {
+        const qs = job.quotaStatus;
+        const decision = qs?.decision;
+        const reason = qs?.reason ?? decision?.reason;
+        const wakeupAt = job.nextRunAt ?? decision?.nextWakeupAt ?? qs?.nextCheckAt;
+        const wakeupReason = formatWakeupReason(decision?.nextWakeupReason);
+        return (
+          <section
+            aria-label="Scheduler decision"
+            className="rounded-2xl bg-[#111113] border border-white/[0.06] p-3.5 space-y-2.5 text-xs"
+          >
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                Why waiting / Scheduler decision
+              </h3>
+              <span
+                className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                  decision?.shouldRun
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                    : scheduleStatusBadgeClass(job.status)
+                }`}
+              >
+                {decision
+                  ? decision.shouldRun
+                    ? 'Eligible to run'
+                    : 'Waiting'
+                  : scheduleStatusLabel(job.status)}
+              </span>
+            </div>
+
+            {reason && (
+              <p className="text-xs text-zinc-200 leading-snug break-words">{reason}</p>
+            )}
+
+            <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 pt-1.5 border-t border-white/[0.06] text-[11px]">
+              {(decision?.activeWindowName || decision?.reserveFloorFiveHourPct !== undefined) && (
+                <div>
+                  <dt className="text-zinc-500">Active window</dt>
+                  <dd className="text-zinc-200">
+                    {decision?.activeWindowName ?? 'Default'}
+                    {decision?.reserveFloorFiveHourPct !== undefined
+                      ? ` · ${Math.round(decision.reserveFloorFiveHourPct)}% 5h floor`
+                      : ''}
+                  </dd>
+                </div>
+              )}
+              {(wakeupAt || wakeupReason) && (
+                <div>
+                  <dt className="text-zinc-500">Next wake-up</dt>
+                  <dd className="text-zinc-200">
+                    {wakeupAt ? formatTimestamp(wakeupAt) : '—'}
+                    {wakeupReason ? ` (${wakeupReason})` : ''}
+                  </dd>
+                </div>
+              )}
+              {decision?.selectedBucket && (
+                <div>
+                  <dt className="text-zinc-500">Selected bucket</dt>
+                  <dd className="font-mono text-zinc-200">{decision.selectedBucket}</dd>
+                </div>
+              )}
+              {typeof decision?.computedMaxDurationMs === 'number' && (
+                <div>
+                  <dt className="text-zinc-500">Computed cap</dt>
+                  <dd className="text-zinc-200">
+                    {formatDurationMinutes(decision.computedMaxDurationMs)}
+                  </dd>
+                </div>
+              )}
+            </dl>
+
+            {decision && decision.candidates.length > 0 && (
+              <div className="space-y-1.5 pt-2 border-t border-white/[0.06]">
+                <p className="text-[11px] font-medium text-zinc-400">Candidates</p>
+                <div className="space-y-1.5">
+                  {decision.candidates.map((cand) => (
+                    <div
+                      key={cand.bucket}
+                      className="rounded-xl bg-[#0a0a0b] border border-white/[0.06] px-2.5 py-2 space-y-1 text-[11px]"
+                    >
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="font-mono font-medium text-zinc-100">{cand.bucket}</span>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {cand.expiringSurplus && (
+                            <span className="inline-flex items-center rounded-full border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">
+                              expiring
+                            </span>
+                          )}
+                          <span
+                            className={`inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${
+                              cand.eligible
+                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                : 'bg-white/[0.05] text-zinc-400 border-white/[0.1]'
+                            }`}
+                          >
+                            {cand.eligible ? 'Eligible' : 'Ineligible'}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-zinc-400 tabular-nums">
+                        {typeof cand.fiveHourRemaining === 'number' && (
+                          <span>5h {Math.round(cand.fiveHourRemaining)}%</span>
+                        )}
+                        {typeof cand.weeklyRemaining === 'number' && (
+                          <span>weekly {Math.round(cand.weeklyRemaining)}%</span>
+                        )}
+                      </div>
+                      {cand.reason && (
+                        <p className="text-zinc-500 break-words">{cand.reason}</p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </section>
+        );
+      })()}
 
       {/* Actions */}
       {!confirmDelete ? (
@@ -283,6 +413,45 @@ export function ScheduleDetailSheet({
                     <span>Triggered: {formatTimestamp(run.triggeredAt)}</span>
                     {run.completedAt && <span>Completed: {formatTimestamp(run.completedAt)}</span>}
                   </div>
+
+                  {(run.selectedBucket ||
+                    run.issueNumber !== undefined ||
+                    typeof run.computedMaxDurationMs === 'number' ||
+                    run.wrapUpSentAt ||
+                    run.timedOut) && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {run.selectedBucket && (
+                        <span className="inline-flex items-center rounded-full border border-sky-500/30 bg-sky-500/15 px-2 py-0.5 text-[10px] font-mono text-sky-300">
+                          {run.selectedBucket}
+                        </span>
+                      )}
+                      {run.issueNumber !== undefined && (
+                        <span className="inline-flex items-center rounded-full border border-indigo-500/30 bg-indigo-500/15 px-2 py-0.5 text-[10px] font-medium text-indigo-300 max-w-full truncate">
+                          #{run.issueNumber}
+                          {run.issueTitle ? ` ${run.issueTitle}` : ''}
+                        </span>
+                      )}
+                      {typeof run.computedMaxDurationMs === 'number' && (
+                        <span className="inline-flex items-center rounded-full border border-white/[0.12] bg-white/[0.05] px-2 py-0.5 text-[10px] tabular-nums text-zinc-300">
+                          cap {formatDurationMinutes(run.computedMaxDurationMs)}
+                        </span>
+                      )}
+                      {run.wrapUpSentAt && (
+                        <span className="inline-flex items-center rounded-full border border-amber-500/30 bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-300">
+                          Wrap-up sent
+                        </span>
+                      )}
+                      {run.timedOut && (
+                        <span className="inline-flex items-center rounded-full border border-red-500/30 bg-red-500/15 px-2 py-0.5 text-[10px] font-medium text-red-300">
+                          Timed out
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {run.decisionSummary && (
+                    <p className="text-[11px] text-zinc-400 break-words">{run.decisionSummary}</p>
+                  )}
 
                   {run.error && (
                     <p className="text-[11px] text-red-300 break-words">{run.error}</p>
