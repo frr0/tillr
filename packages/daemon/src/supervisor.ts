@@ -144,9 +144,14 @@ export class Supervisor {
     this.removeSessionHook = options.manager.addSessionRemovedHook?.((sessionId) => this.forget(sessionId));
     // An automatic side report turn would abort the cycle: hold it until the cycle ends.
     this.removeGate = options.manager.addAutoTurnGate?.((sessionId) => {
-      const state = this.states.get(sessionId);
-      return Boolean(state && (state.busy > 0 || state.awaitingFix));
+      return this.isBusy(sessionId);
     });
+  }
+
+  /** A verification cycle is in progress: checks are running or a fix turn is expected. */
+  isBusy(sessionId: string): boolean {
+    const state = this.states.get(sessionId);
+    return Boolean(state && (state.busy > 0 || state.awaitingFix));
   }
 
   private state(sessionId: string): CycleState {

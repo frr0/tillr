@@ -117,6 +117,12 @@ export class HandoffManager {
     });
   }
 
+  /** A handoff is running; when it succeeds the new chat takes over. */
+  isInProgress(sessionId: string): boolean {
+    const state = this.states.get(sessionId);
+    return Boolean(state && (state.inProgress || state.waiter || state.lateNoteTurn));
+  }
+
   dispose(): void {
     this.removeHook();
     this.removeSessionHook?.();

@@ -254,6 +254,9 @@ function isRestricted(session: ManagedSession): boolean {
   return Boolean(session.requireApprovals || session.browserTools || session.browserUsed || session.browserUnknown);
 }
 
+/** After this long a background task (e.g. a dev server) no longer counts as work the chat is waiting for. */
+const BACKGROUND_WORK_MAX_MS = 10 * 60_000;
+
 function isRunningBackground(a: SubagentInfo): boolean {
   return a.kind === 'background' && a.status === 'running';
 }
@@ -1498,6 +1501,23 @@ export class SessionManager {
     };
   }
 
+  /** True while the chat is working or something will make it continue without the user. */
+  hasPendingWork(sessionId: string): boolean {
+    const session = this.sessions.get(sessionId);
+    if (!session) return false;
+    if (session.status === 'running' || session.rewinding || session.queue.length > 0) return true;
+    if (this.sideAgents?.hasRunning(sessionId)) return true;
+    const now = Date.now();
+    if (session.subagents.some((a) =>
+      a.status === 'running' &&
+      (a.kind !== 'background' || now - Date.parse(a.startedAt) < BACKGROUND_WORK_MAX_MS))) return true;
+    // Side reports start a turn of their own, unless automatic turns are held.
+    return Boolean(
+      session.sideReports?.some((r) => r.wakes && r.deliveredSeq === undefined) &&
+      !session.autoHeld && !session.handoffHeld && !this.autoTurnGates.some((gate) => gate(sessionId)),
+    );
+  }
+
   /** A gate reopened: pending side reports may now start their turn. */
   recheckAutoTurn(sessionId: string, options: { handoffAbandoned?: boolean } = {}): void {
     const session = this.sessions.get(sessionId);
@@ -1539,6 +1559,7 @@ export class SessionManager {
   /** The automatic turn was not accepted: close it; the reports stay pending and nothing retries by itself. */
   private failAutoTurn(session: ManagedSession, started: boolean, err: unknown): void {
     this.pushEvent(session, { type: 'error', message: err instanceof Error ? err.message : String(err) });
+    session.autoHeld = true;
     if (!started) return;
     this.retireProcess(session, 'automatic turn failed');
     session.status = 'idle';

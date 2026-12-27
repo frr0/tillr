@@ -148,10 +148,8 @@ describe('SchedulerService', () => {
     const runs = svc.getRuns(job.id);
     expect(runs).toHaveLength(1);
     expect(runs[0]).toMatchObject({ status: 'completed', sessionId: 'sess-new-1' });
-    expect(notifications.list().map((n) => n.kind)).toEqual([
-      'schedule_completed',
-      'schedule_started',
-    ]);
+    // The chat notifies its own completion: the schedule must not announce it at delivery time.
+    expect(notifications.list().map((n) => n.kind)).toEqual(['schedule_started']);
     expect(notifications.list()[0].scheduleId).toBe(job.id);
     svc.stop();
   });
@@ -709,13 +707,8 @@ describe('SchedulerService', () => {
 
       const childPid = Number.parseInt(await fs.readFile(pidFile, 'utf8'), 10);
       expect(Number.isFinite(childPid)).toBe(true);
-      let alive = true;
-      try {
-        process.kill(childPid, 0);
-      } catch {
-        alive = false;
-      }
-      expect(alive).toBe(false);
+      // A killed orphan stays visible as a zombie until init reaps it; `sleep 30` far outlives this wait.
+      await vi.waitFor(() => expect(() => process.kill(childPid, 0)).toThrow(), { timeout: 2_000 });
     }
   });
 

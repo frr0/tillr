@@ -82,6 +82,7 @@ import {
   SessionManager,
   SessionNotFoundError,
   TooManySessionsError,
+  type SessionEventContext,
 } from './sessions/sessionManager.js';
 import { ProjectPinStore } from './projectPins.js';
 import { VerifyStore } from './verifyStore.js';
@@ -91,6 +92,7 @@ import { isAgentType } from './agents.js';
 import { createRemoteAccessController, RemoteAccessError, type RemoteAccessController } from './remoteAccess.js';
 import { NativeConfigError, resolveNativeConfig } from './native/nativeAdapter.js';
 import { createDefaultModelFetchers, ModelService, ModelsUnavailableError, NATIVE_MODEL_ID_RE } from './models.js';
+import { CompletionNotifier } from './completionNotifier.js';
 import { NotificationStore } from './notifications.js';
 import {
   ObsidianFileNotFoundError,
@@ -227,18 +229,30 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   const notificationStore = deps.notificationStore ?? new NotificationStore();
   const projectPinStore = deps.projectPinStore ?? new ProjectPinStore();
   const verifyStore = deps.verifyStore ?? new VerifyStore();
-  const supervisor = new Supervisor({
-    manager: sessionManager,
-    verifyStore,
-    quotaService,
-    notify: (ctx, preview) => notificationStore.push({
+  const pushCompletion = (ctx: SessionEventContext, preview: string) => {
+    notificationStore.push({
       sessionId: ctx.sessionId,
       conversationId: ctx.conversationId,
       agent: ctx.agent,
       cwd: ctx.cwd,
       preview,
       kind: 'turn_complete',
-    }),
+    });
+  };
+  const completionNotifier = new CompletionNotifier({
+    hasPendingWork: (id) => sessionManager.hasPendingWork(id),
+    hasPendingFollowUp: (id) => supervisor.isBusy(id) || handoffManager.isInProgress(id),
+    notify: pushCompletion,
+  });
+  const supervisor = new Supervisor({
+    manager: sessionManager,
+    verifyStore,
+    quotaService,
+    notify: (ctx, preview) => {
+      // A fix turn that stalled may never end: report it now. Otherwise the outcome is the chat's completion.
+      if (sessionManager.getSupervisorContext(ctx.sessionId).running) pushCompletion(ctx, preview);
+      else completionNotifier.complete(ctx, preview);
+    },
   });
   const handoffManager = deps.handoffManager ?? new HandoffManager({ manager: sessionManager, getConfig: () => config });
   const ownsScheduler = !deps.schedulerService;
@@ -259,26 +273,20 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     sessionManager.attachBrowser(deps.browserBridge);
   }
   app.addHook('onClose', async () => {
+    completionNotifier.dispose();
     supervisor.dispose();
     if (!deps.handoffManager) handoffManager.dispose();
     if (ownsScheduler) schedulerService.stop();
   });
   const terminalManager = deps.terminalManager ?? new TerminalManager();
 
+  const removeCompletionHook = sessionManager.addSessionRemovedHook((id) => completionNotifier.discard(id));
   const removeSessionHook = sessionManager.addEventHook((ctx, ev) => {
+    completionNotifier.onEvent(ctx, ev);
     if (ev.type === 'user_message') {
       notificationStore.markRead({
         sessionId: ctx.sessionId,
         conversationId: ctx.conversationId,
-      });
-    } else if (ev.type === 'turn_complete') {
-      notificationStore.push({
-        sessionId: ctx.sessionId,
-        conversationId: ev.conversationId ?? ctx.conversationId,
-        agent: ctx.agent,
-        cwd: ctx.cwd,
-        preview: ctx.lastAssistantText,
-        kind: 'turn_complete',
       });
     } else if (ev.type === 'error') {
       notificationStore.push({
@@ -2165,6 +2173,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   app.addHook('onClose', async () => {
     removeSessionHook();
+    removeCompletionHook();
     sessionManager.shutdownAll();
     terminalManager.shutdownAll();
     await systemMonitor.stop();
