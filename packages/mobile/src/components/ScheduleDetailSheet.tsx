@@ -16,6 +16,7 @@ import {
   formatDurationMinutes,
   formatTimestamp,
   formatTriggerSummary,
+  formatCandidateWeekly,
   formatWakeupReason,
   isHttpUrl,
   isIssueWorkerActionEnabled,
@@ -301,23 +302,25 @@ export function ScheduleDetailSheet({
                               expiring
                             </span>
                           )}
-                          <span
-                            className={`inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${
-                              cand.eligible
-                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                                : 'bg-white/[0.05] text-zinc-400 border-white/[0.1]'
-                            }`}
-                          >
-                            {cand.eligible ? 'Eligible' : 'Ineligible'}
-                          </span>
+                          {(cand.eligible || !cand.reason) && (
+                            <span
+                              className={`inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${
+                                cand.eligible
+                                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                  : 'bg-white/[0.05] text-zinc-400 border-white/[0.1]'
+                              }`}
+                            >
+                              {cand.eligible ? 'Eligible' : 'Ineligible'}
+                            </span>
+                          )}
                         </div>
                       </div>
                       <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-zinc-400 tabular-nums">
                         {typeof cand.fiveHourRemaining === 'number' && (
                           <span>5h {Math.round(cand.fiveHourRemaining)}%</span>
                         )}
-                        {typeof cand.weeklyRemaining === 'number' && (
-                          <span>weekly {Math.round(cand.weeklyRemaining)}%</span>
+                        {formatCandidateWeekly(cand) && (
+                          <span className="break-words">{formatCandidateWeekly(cand)}</span>
                         )}
                       </div>
                       {cand.reason && (

@@ -623,6 +623,35 @@ pub fn format_duration_ms(ms: u64) -> String {
     }
 }
 
+/// `w 14% · resets 2d 11h · pace 0.40x`; unknown parts are omitted.
+pub fn format_candidate_weekly(c: &QuotaPacedBucketDecision, now: DateTime<Utc>) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(weekly) = c.weekly_remaining {
+        parts.push(format!("w {}%", weekly.round()));
+    }
+    let left_min = c
+        .weekly_resets_at
+        .as_deref()
+        .and_then(|iso| DateTime::parse_from_rfc3339(iso).ok())
+        .map(|dt| dt.with_timezone(&Utc).signed_duration_since(now))
+        .filter(|left| left.num_milliseconds() > 0)
+        .map(|left| left.num_minutes());
+    if let Some(total) = left_min {
+        let (days, hours, minutes) = (total / 1440, (total % 1440) / 60, total % 60);
+        parts.push(if days > 0 {
+            format!("resets {days}d {hours}h")
+        } else if hours > 0 {
+            format!("resets {hours}h {minutes}m")
+        } else {
+            format!("resets {minutes}m")
+        });
+    }
+    if let Some(pace) = c.weekly_pace_ratio {
+        parts.push(format!("pace {pace:.2}x"));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 pub fn format_clock_time(iso: &str) -> Option<String> {
     let dt = DateTime::parse_from_rfc3339(iso).ok()?;
     Some(dt.with_timezone(&Local).format("%H:%M").to_string())
@@ -4455,5 +4484,27 @@ mod tests {
         for bad in [Some("file:///etc"), Some("obsidian://x"), Some(""), None] {
             assert_eq!(web_url(bad), None);
         }
+    }
+
+    #[test]
+    fn candidate_weekly_shows_reset_and_pace_when_known() {
+        let now = DateTime::parse_from_rfc3339("2026-12-14T10:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mut c: QuotaPacedBucketDecision = serde_json::from_value(serde_json::json!({
+            "bucket": "claude",
+            "eligible": false,
+            "weeklyRemaining": 14,
+            "weeklyResetsAt": "2026-12-16T21:00:00Z",
+            "weeklyPaceRatio": 0.4
+        }))
+        .unwrap();
+        assert_eq!(
+            format_candidate_weekly(&c, now).as_deref(),
+            Some("w 14% · resets 2d 11h · pace 0.40x")
+        );
+        c.weekly_resets_at = Some("2026-12-14T09:00:00Z".to_string());
+        c.weekly_pace_ratio = None;
+        assert_eq!(format_candidate_weekly(&c, now).as_deref(), Some("w 14%"));
     }
 }

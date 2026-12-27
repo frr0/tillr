@@ -175,6 +175,34 @@ export function agentForQuotaBucket(bucket: QuotaBucketId): AgentType {
   return bucket === 'claude' ? 'claude' : 'agy';
 }
 
+/** `w 14% · resets 2d 11h · pace 0.40x`; unknown parts are omitted. */
+export function formatCandidateWeekly(
+  cand: Pick<
+    QuotaPacedDecision['candidates'][number],
+    'weeklyRemaining' | 'weeklyResetsAt' | 'weeklyPaceRatio'
+  >,
+  now = Date.now(),
+): string {
+  const parts: string[] = [];
+  if (typeof cand.weeklyRemaining === 'number') {
+    parts.push(`w ${Math.round(cand.weeklyRemaining)}%`);
+  }
+  const leftMs = cand.weeklyResetsAt ? Date.parse(cand.weeklyResetsAt) - now : NaN;
+  if (leftMs > 0) {
+    const totalMin = Math.floor(leftMs / 60_000);
+    const days = Math.floor(totalMin / 1440);
+    const hours = Math.floor((totalMin % 1440) / 60);
+    const minutes = totalMin % 60;
+    parts.push(
+      `resets ${days > 0 ? `${days}d ${hours}h` : hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`}`,
+    );
+  }
+  if (typeof cand.weeklyPaceRatio === 'number') {
+    parts.push(`pace ${cand.weeklyPaceRatio.toFixed(2)}x`);
+  }
+  return parts.join(' · ');
+}
+
 export function formatDurationMs(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return '0m';
   const totalSeconds = Math.round(ms / 1000);

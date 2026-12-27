@@ -466,7 +466,7 @@ describe('SchedulerService quota_paced integration', () => {
       name: 'AGY Claude repo B',
       trigger: {
         kind: 'quota_paced',
-        buckets: [{ bucket: 'agy:claude' }],
+        buckets: [{ bucket: 'agy:claude', model: 'claude-sonnet-4' }],
         maxConcurrentGlobal: 2,
       },
       action: { kind: 'new_session', cwd: repoB, agent: 'agy', prompt: 'task 3' },
@@ -486,7 +486,7 @@ describe('SchedulerService quota_paced integration', () => {
       name: 'AGY repo A',
       trigger: {
         kind: 'quota_paced',
-        buckets: [{ bucket: 'agy:gemini' }],
+        buckets: [{ bucket: 'agy:gemini', model: 'gemini-2.5-pro' }],
         maxConcurrentGlobal: 2,
       },
       action: { kind: 'new_session', cwd: repoA, agent: 'agy', prompt: 'task 1' },
@@ -692,7 +692,7 @@ describe('SchedulerService quota_paced integration', () => {
       name: 'AGY blocked by user session',
       trigger: {
         kind: 'quota_paced',
-        buckets: [{ bucket: 'agy:gemini' }],
+        buckets: [{ bucket: 'agy:gemini', model: 'gemini-2.5-pro' }],
       },
       action: { kind: 'new_session', cwd: repoA, agent: 'agy', prompt: 'work' },
     });
@@ -776,7 +776,7 @@ describe('SchedulerService quota_paced integration', () => {
       name: 'Manual AGY A',
       trigger: {
         kind: 'quota_paced',
-        buckets: [{ bucket: 'agy:gemini' }],
+        buckets: [{ bucket: 'agy:gemini', model: 'gemini-2.5-pro' }],
       },
       action: { kind: 'new_session', cwd: repoA, agent: 'agy', prompt: 'a' },
     });
@@ -792,7 +792,7 @@ describe('SchedulerService quota_paced integration', () => {
       name: 'Other AGY',
       trigger: {
         kind: 'quota_paced',
-        buckets: [{ bucket: 'agy:claude' }],
+        buckets: [{ bucket: 'agy:claude', model: 'claude-sonnet-4' }],
       },
       action: { kind: 'new_session', cwd: repoB, agent: 'agy', prompt: 'c' },
     });
@@ -807,6 +807,35 @@ describe('SchedulerService quota_paced integration', () => {
     await expect(svc.runNow(jobOtherAgy.id)).rejects.toThrow(ScheduleBusyError);
 
     svc.stop();
+  });
+
+  it('never launches an agy bucket with a mismatched model (scheduled, run-now, fallback)', async () => {
+    quotaState = makeQuota({ agyClaudeFive: 100, agyClaudeWeek: 100 });
+    const svc = createService();
+    svc.start();
+
+    const job = await svc.createJob({
+      name: 'No model',
+      trigger: { kind: 'quota_paced', buckets: [{ bucket: 'agy:claude' }] },
+      action: { kind: 'new_session', cwd: repoA, agent: 'agy', prompt: 'a' },
+    });
+
+    await svc.pollQuotaNow();
+    await svc.waitForIdle();
+    expect(svc.getJob(job.id)!.quotaStatus?.decision?.candidates[0].reason).toMatch(
+      /Set a Claude model/,
+    );
+    // Run-now with a quota snapshot available.
+    await expect(svc.runNow(job.id)).rejects.toThrow(/Set a Claude model/);
+    expect(sessionManager.createSession).not.toHaveBeenCalled();
+    svc.stop();
+
+    // Run-now through the fallback path (no quota snapshot yet).
+    const fresh = createService();
+    fresh.start();
+    await expect(fresh.runNow(job.id)).rejects.toThrow(/Set a Claude model/);
+    expect(sessionManager.createSession).not.toHaveBeenCalled();
+    fresh.stop();
   });
 
   it('recovers persisted running quota_paced job back to waiting_quota on start', async () => {

@@ -29,7 +29,7 @@ function makeQuota(overrides?: Partial<{
       : {
           label: 'Claude',
           fiveHourRemaining: 70,
-          weeklyRemaining: 60,
+          weeklyRemaining: 80,
           fiveHourResets: 'in 3h',
           weeklyResets: 'in 4d',
           ...overrides?.agyClaude,
@@ -37,7 +37,7 @@ function makeQuota(overrides?: Partial<{
   return {
     agy: {
       fiveHourRemaining: 80,
-      weeklyRemaining: 60,
+      weeklyRemaining: 80,
       fiveHourResets: 'in 3h',
       weeklyResets: 'in 4d',
       ...(secondary ? { secondary } : {}),
@@ -46,7 +46,7 @@ function makeQuota(overrides?: Partial<{
     },
     claude: {
       fiveHourRemaining: 60,
-      weeklyRemaining: 60,
+      weeklyRemaining: 80,
       fiveHourResets: 'in 3h',
       weeklyResets: 'in 4d',
       updatedAt,
@@ -253,8 +253,8 @@ describe('evaluateQuotaPacedPlan', () => {
       ],
     };
     const quota = makeQuota({
-      gemini: { fiveHourRemaining: 90, weeklyRemaining: 60 },
-      agyClaude: { fiveHourRemaining: 50, weeklyRemaining: 60 },
+      gemini: { fiveHourRemaining: 90, weeklyRemaining: 80 },
+      agyClaude: { fiveHourRemaining: 50, weeklyRemaining: 80 },
       claude: { fiveHourRemaining: 100, weeklyRemaining: 100 },
     });
 
@@ -341,7 +341,7 @@ describe('evaluateQuotaPacedPlan', () => {
       kind: 'quota_paced',
       buckets: [{ bucket: 'agy:gemini' }, { bucket: 'claude' }],
     };
-    // gemini: 10% weekly left with 5 days left -> ratio ~0.14 (< 0.35 stop) => ineligible
+    // gemini: 10% weekly left with 5 days left -> ratio ~0.14 (< 1.2) => ineligible
     // claude: 20% weekly left with 6h left -> expiring weekly boost
     const quota = makeQuota({
       gemini: { fiveHourRemaining: 95, weeklyRemaining: 10, weeklyResets: 'in 5d' },
@@ -352,23 +352,20 @@ describe('evaluateQuotaPacedPlan', () => {
     expect(res.selectedBucket).toBe('claude');
     const geminiCand = res.candidates.find((c) => c.bucket === 'agy:gemini');
     expect(geminiCand?.eligible).toBe(false);
-    expect(geminiCand?.weeklyPaceRatio).toBeLessThan(0.35);
+    expect(geminiCand?.weeklyPaceRatio).toBeLessThan(1.2);
 
-    // Compare throttled vs healthy weekly pace
-    const throttledQuota = makeQuota({
-      gemini: { fiveHourRemaining: 70, weeklyRemaining: 30, weeklyResets: 'in 4d' }, // ratio ~0.525 (< 0.85)
+    // Behind the 1.2x weekly pace: blocked even though 30% is left
+    const behindQuota = makeQuota({
+      gemini: { fiveHourRemaining: 70, weeklyRemaining: 30, weeklyResets: 'in 4d' }, // ratio ~0.525
       claude: { fiveHourRemaining: 70, weeklyRemaining: 80, weeklyResets: 'in 4d' }, // ratio ~1.4
     });
-    const throttledRes = evaluateQuotaPacedPlan(trigger, throttledQuota, { nowMs, jitterMs });
-    expect(throttledRes.shouldRun).toBe(true);
-    expect(throttledRes.selectedBucket).toBe('claude');
-    const gScore = throttledRes.candidates.find((c) => c.bucket === 'agy:gemini')?.score ?? 0;
-    const cScore = throttledRes.candidates.find((c) => c.bucket === 'claude')?.score ?? 0;
-    expect(cScore).toBeGreaterThan(gScore);
+    const behindRes = evaluateQuotaPacedPlan(trigger, behindQuota, { nowMs, jitterMs });
+    expect(behindRes.selectedBucket).toBe('claude');
+    expect(behindRes.candidates.find((c) => c.bucket === 'agy:gemini')?.eligible).toBe(false);
 
     // Weekly boost: claude with 25% weekly left resetting in 6h beats gemini with equal 5h quota & 4d weekly
     const weeklyBoostQuota = makeQuota({
-      gemini: { fiveHourRemaining: 60, weeklyRemaining: 60, weeklyResets: 'in 4d' },
+      gemini: { fiveHourRemaining: 60, weeklyRemaining: 80, weeklyResets: 'in 4d' },
       claude: { fiveHourRemaining: 60, weeklyRemaining: 25, weeklyResets: 'in 6h' },
     });
     const boostRes = evaluateQuotaPacedPlan(trigger, weeklyBoostQuota, { nowMs, jitterMs });
@@ -377,7 +374,7 @@ describe('evaluateQuotaPacedPlan', () => {
 
   it('handles 5h expiring surplus in normal and paused daytime windows', () => {
     const quota = makeQuota({
-      gemini: { fiveHourRemaining: 20, weeklyRemaining: 60, fiveHourResets: 'in 25m', weeklyResets: 'in 4d' },
+      gemini: { fiveHourRemaining: 20, weeklyRemaining: 80, fiveHourResets: 'in 25m', weeklyResets: 'in 4d' },
     });
 
     // Paused window with allowExpiringSurplus: true -> overrides pause & caps duration to 25m
@@ -417,7 +414,7 @@ describe('evaluateQuotaPacedPlan', () => {
 
   it('clamps computedMaxDurationMs and defers when paused window starts in < minDurationMs', () => {
     const quota = makeQuota({
-      gemini: { fiveHourRemaining: 80, weeklyRemaining: 60, fiveHourResets: 'in 3h', weeklyResets: 'in 4d' },
+      gemini: { fiveHourRemaining: 80, weeklyRemaining: 80, fiveHourResets: 'in 3h', weeklyResets: 'in 4d' },
     });
 
     // 20m before paused window -> cap duration to 20m
@@ -469,8 +466,8 @@ describe('evaluateQuotaPacedPlan', () => {
       buckets: [{ bucket: 'agy:gemini' }, { bucket: 'claude' }],
     };
     const quota = makeQuota({
-      gemini: { fiveHourRemaining: 5, weeklyRemaining: 60, fiveHourResets: 'in 20m' },
-      claude: { fiveHourRemaining: 5, weeklyRemaining: 60, fiveHourResets: 'in 50m' },
+      gemini: { fiveHourRemaining: 5, weeklyRemaining: 80, fiveHourResets: 'in 20m' },
+      claude: { fiveHourRemaining: 5, weeklyRemaining: 80, fiveHourResets: 'in 50m' },
     });
     const res = evaluateQuotaPacedPlan(trigger, quota, { nowMs, jitterMs });
     expect(res.shouldRun).toBe(false);
@@ -479,8 +476,8 @@ describe('evaluateQuotaPacedPlan', () => {
 
     // Very soon reset clamps to MIN_QUOTA_POLL_MS
     const soonQuota = makeQuota({
-      gemini: { fiveHourRemaining: 5, weeklyRemaining: 60, fiveHourResets: 'in 5s' },
-      claude: { fiveHourRemaining: 5, weeklyRemaining: 60, fiveHourResets: 'in 50m' },
+      gemini: { fiveHourRemaining: 5, weeklyRemaining: 80, fiveHourResets: 'in 5s' },
+      claude: { fiveHourRemaining: 5, weeklyRemaining: 80, fiveHourResets: 'in 50m' },
     });
     const soonRes = evaluateQuotaPacedPlan(trigger, soonQuota, { nowMs, jitterMs });
     expect(soonRes.nextWakeupAt).toBe(new Date(nowMs + MIN_QUOTA_POLL_MS).toISOString());

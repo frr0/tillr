@@ -29,8 +29,11 @@ export const DEFAULT_MAX_CONCURRENT_GLOBAL = 1;
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 const WEEKLY_EXPIRING_BOOST_MS = 12 * 60 * 60 * 1000;
 const MIN_EXPIRING_TAIL_MS = 2 * 60 * 1000;
-const WEEKLY_PACE_THROTTLE_RATIO = 0.85;
-const WEEKLY_PACE_STOP_RATIO = 0.35;
+/** A bucket may run only while its weekly pace (remaining share / time share) is at least this. */
+const WEEKLY_PACE_MIN_RATIO = 1.2;
+/** Caps the required weekly share so a freshly reset week can start. */
+const WEEKLY_PACE_MAX_REQUIRED_SHARE = 0.9;
+const WEEKLY_PACE_EPSILON = 1e-9;
 const WINDOW_SCAN_HORIZON_MS = 8 * 24 * 60 * 60 * 1000;
 const MAX_COARSE_STEP_MIN = 30;
 const CONCURRENCY_WAIT_MS = 60_000;
@@ -52,6 +55,11 @@ export interface QuotaPacedEvalOptions {
   agyBusy?: boolean;
   globalActiveRuns?: number;
   jitterMs?: number;
+  /**
+   * Set for `new_session` actions only: each bucket must resolve to a model of its own family
+   * (`bucket.model ?? actionModel`). Orch jobs derive their models and leave this unset.
+   */
+  newSessionModel?: { actionModel?: string };
 }
 
 export interface ResolvedTimeWindow {
@@ -67,6 +75,30 @@ interface WallClock {
 
 export function isAgyBucket(bucket: QuotaBucketId): boolean {
   return bucket.startsWith('agy:');
+}
+
+/**
+ * Returns why `model` cannot be launched on `bucket`, or null when they are coherent.
+ * agy buckets need an explicit model: without one agy falls back to its default Gemini model.
+ */
+export function getBucketModelIssue(
+  bucket: QuotaBucketId,
+  model: string | undefined,
+): string | null {
+  if (!isAgyBucket(bucket)) return null;
+  const family = bucket === 'agy:claude' ? 'Claude' : 'Gemini';
+  if (!model) return `Set a ${family} model for this bucket (agy would use its default)`;
+  if (model.toLowerCase().startsWith(family.toLowerCase())) return null;
+  return `Set a ${family} model for this bucket ("${model}" is not a ${family} model)`;
+}
+
+function formatResumeDelay(ms: number): string {
+  const totalMin = Math.max(1, Math.ceil(ms / 60_000));
+  const days = Math.floor(totalMin / MINUTES_PER_DAY);
+  const hours = Math.floor((totalMin % MINUTES_PER_DAY) / 60);
+  if (days > 0) return `${days}d ${hours}h`;
+  if (hours > 0) return `${hours}h ${totalMin % 60}m`;
+  return `${totalMin}m`;
 }
 
 /**
@@ -373,18 +405,36 @@ export function evaluateQuotaPacedPlan(
     const fiveHourResetsMs = parseResetTime(snap.fiveHourResets, nowMs);
     const weeklyResetsMs = parseResetTime(snap.weeklyResets, nowMs);
 
+    const timeTo5hReset =
+      fiveHourResetsMs !== null && fiveHourResetsMs > nowMs ? fiveHourResetsMs - nowMs : null;
+    const timeToWeeklyReset =
+      weeklyResetsMs !== null && weeklyResetsMs > nowMs ? weeklyResetsMs - nowMs : null;
+
+    let weeklyPaceRatio: number | undefined;
+    if (weeklyRemaining !== undefined && timeToWeeklyReset !== null) {
+      const weeklyFracRemaining = Math.min(1, Math.max(0.02, timeToWeeklyReset / SEVEN_DAYS_MS));
+      weeklyPaceRatio = (weeklyRemaining / 100) / weeklyFracRemaining;
+    }
+
     const telemetryBase: Omit<QuotaPacedBucketDecision, 'eligible' | 'reason'> = {
       bucket,
       fiveHourRemaining,
       ...(weeklyRemaining !== undefined ? { weeklyRemaining } : {}),
       ...(fiveHourResetsMs !== null ? { fiveHourResetsAt: new Date(fiveHourResetsMs).toISOString() } : {}),
       ...(weeklyResetsMs !== null ? { weeklyResetsAt: new Date(weeklyResetsMs).toISOString() } : {}),
+      ...(weeklyPaceRatio !== undefined ? { weeklyPaceRatio } : {}),
     };
 
-    const timeTo5hReset =
-      fiveHourResetsMs !== null && fiveHourResetsMs > nowMs ? fiveHourResetsMs - nowMs : null;
-    const timeToWeeklyReset =
-      weeklyResetsMs !== null && weeklyResetsMs > nowMs ? weeklyResetsMs - nowMs : null;
+    if (options?.newSessionModel) {
+      const modelIssue = getBucketModelIssue(
+        bucket,
+        cfg.model ?? options.newSessionModel.actionModel,
+      );
+      if (modelIssue) {
+        candidates.push({ ...telemetryBase, eligible: false, reason: modelIssue });
+        continue;
+      }
+    }
 
     if (fiveHourRemaining <= 0) {
       if (timeTo5hReset !== null && fiveHourResetsMs !== null) {
@@ -453,29 +503,32 @@ export function evaluateQuotaPacedPlan(
       continue;
     }
 
-    let weeklyPaceRatio: number | undefined;
-    if (weeklyRemaining !== undefined && timeToWeeklyReset !== null) {
-      const weeklyFracRemaining = Math.min(1, Math.max(0.02, timeToWeeklyReset / SEVEN_DAYS_MS));
-      weeklyPaceRatio = (weeklyRemaining / 100) / weeklyFracRemaining;
-    }
-
+    // Weekly pace gate: expiring 5h surplus does not bypass it; only the last hours of the week do.
     if (
-      weeklyPaceRatio !== undefined &&
-      weeklyPaceRatio < WEEKLY_PACE_STOP_RATIO &&
-      !weeklyExpiring &&
-      !expiringSurplus
+      weeklyRemaining !== undefined &&
+      weeklyResetsMs !== null &&
+      timeToWeeklyReset !== null &&
+      timeToWeeklyReset > WEEKLY_EXPIRING_BOOST_MS &&
+      weeklyRemaining / 100 + WEEKLY_PACE_EPSILON <
+        Math.min(
+          WEEKLY_PACE_MIN_RATIO * (timeToWeeklyReset / SEVEN_DAYS_MS),
+          WEEKLY_PACE_MAX_REQUIRED_SHARE,
+        )
     ) {
-      if (timeToWeeklyReset !== null && weeklyResetsMs !== null) {
-        quotaBlockedResetMs.push(weeklyResetsMs);
-      } else if (weeklyResetsMs !== null && weeklyResetsMs <= nowMs) {
-        sawPastReset = true;
-      }
+      // Time left until the reset at which the remaining share is back on pace.
+      const resumeTimeLeftMs = Math.max(
+        WEEKLY_EXPIRING_BOOST_MS,
+        Math.floor((weeklyRemaining / 100 / WEEKLY_PACE_MIN_RATIO) * SEVEN_DAYS_MS),
+      );
+      const resumeAtMs = weeklyResetsMs - resumeTimeLeftMs;
+      quotaBlockedResetMs.push(resumeAtMs);
+      // Truncate so a ratio just under the minimum is not displayed as equal to it.
+      const shownRatio = (Math.floor((weeklyPaceRatio ?? 0) * 100) / 100).toFixed(2);
       candidates.push({
         ...telemetryBase,
         eligible: false,
-        weeklyPaceRatio,
         expiringSurplus,
-        reason: `Weekly pace ratio ${weeklyPaceRatio.toFixed(2)} below conservation threshold ${WEEKLY_PACE_STOP_RATIO}`,
+        reason: `Weekly pace ${shownRatio} is below ${WEEKLY_PACE_MIN_RATIO.toFixed(2)}; resumes in ${formatResumeDelay(resumeAtMs - nowMs)}`,
       });
       continue;
     }
@@ -492,7 +545,6 @@ export function evaluateQuotaPacedPlan(
         candidates.push({
           ...telemetryBase,
           eligible: false,
-          ...(weeklyPaceRatio !== undefined ? { weeklyPaceRatio } : {}),
           expiringSurplus,
           reason: `Blocked by time window ${winLabel}`,
         });
@@ -515,7 +567,6 @@ export function evaluateQuotaPacedPlan(
         candidates.push({
           ...telemetryBase,
           eligible: false,
-          ...(weeklyPaceRatio !== undefined ? { weeklyPaceRatio } : {}),
           expiringSurplus,
           reason: `Five-hour quota ${fiveHourRemaining}% is below ${reserveFloor}% reserve floor`,
         });
@@ -529,13 +580,7 @@ export function evaluateQuotaPacedPlan(
         ? 40 * (1 - timeTo5hReset / expiringThresholdMs)
         : 0;
 
-    let weeklyMultiplier = 1;
-    if (weeklyPaceRatio !== undefined && weeklyPaceRatio < WEEKLY_PACE_THROTTLE_RATIO) {
-      weeklyMultiplier = Math.pow(weeklyPaceRatio / WEEKLY_PACE_THROTTLE_RATIO, 2);
-    }
-    if (weeklyNearResetBoost) {
-      weeklyMultiplier *= 1.5;
-    }
+    const weeklyMultiplier = weeklyNearResetBoost ? 1.5 : 1;
 
     const priority = cfg.priority ?? 1;
     const score = Number(((baseHeadroom + surplusBonus) * weeklyMultiplier * priority).toFixed(4));
@@ -544,7 +589,6 @@ export function evaluateQuotaPacedPlan(
       ...telemetryBase,
       eligible: true,
       score,
-      ...(weeklyPaceRatio !== undefined ? { weeklyPaceRatio } : {}),
       expiringSurplus,
       reason: expiringSurplus ? 'Eligible (expiring 5h surplus)' : 'Eligible',
     };

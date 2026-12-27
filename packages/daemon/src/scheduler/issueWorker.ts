@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import type { ScheduleAction, ScheduleIssueWorkerConfig } from '@tillr/shared';
 import type { QuotaPacedPreflightHook } from './scheduler.js';
 
-export const DEFAULT_NO_ISSUE_RETRY_MS = 15 * 60 * 1000;
+export const DEFAULT_NO_ISSUE_RETRY_MS = 60 * 60 * 1000;
 export const MAX_ISSUE_BODY_CHARS = 16_000;
 export const GH_REPO_REGEX = /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+$/;
 const DEFAULT_GH_TIMEOUT_MS = 30_000;

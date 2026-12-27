@@ -9,8 +9,8 @@ use crate::schedules::{
     QUOTA_PACED_EFFORT_OPTIONS, QuotaPacedWindowRow, ScheduleAction, ScheduleJob,
     ScheduleJobStatus, ScheduleMissedPolicy, ScheduleModalView, ScheduleRun, ScheduleRunStatus,
     ScheduleTrigger, SchedulesTab, TriggerKind, UNATTENDED_AUTO_PERMISSION_WARNING,
-    add_minutes_local_input, agent_supports_effort, format_action_summary, format_clock_time,
-    format_duration_ms, format_pct_compact, format_relative_time_from_now,
+    add_minutes_local_input, agent_supports_effort, format_action_summary, format_candidate_weekly,
+    format_clock_time, format_duration_ms, format_pct_compact, format_relative_time_from_now,
     format_schedule_subtitle, format_timestamp, format_trigger_summary, format_wakeup_reason,
     is_agy_bucket, orch_outcome_style, permission_mode_warns_unattended, quota_bucket_label,
     tomorrow_at_local_input, web_url,
@@ -336,9 +336,8 @@ fn draw_decision_banner(ui: &mut Ui, job: &ScheduleJob) {
                         );
                     });
 
-                    // Column 2: aligned quota percentages
-                    fixed_col(ui, 130.0, 18.0, |ui| {
-                        ui.spacing_mut().item_spacing.x = 10.0;
+                    // Column 2: aligned 5h percentage
+                    fixed_col(ui, 56.0, 18.0, |ui| {
                         if let Some(five_h) = c.five_hour_remaining {
                             ui.label(
                                 RichText::new(format!("5h {}%", format_pct_compact(five_h)))
@@ -354,17 +353,9 @@ fn draw_decision_banner(ui: &mut Ui, job: &ScheduleJob) {
                                     .color(theme::TEXT_DIM),
                             );
                         }
-                        if let Some(weekly) = c.weekly_remaining {
-                            ui.label(
-                                RichText::new(format!("w {}%", format_pct_compact(weekly)))
-                                    .monospace()
-                                    .size(10.5)
-                                    .color(theme::TEXT_MUTED),
-                            );
-                        }
                     });
 
-                    // Column 3: state / skip reason + optional expiring pill (wraps within card).
+                    // Column 3: weekly budget, state / skip reason + optional expiring pill (wraps within card).
                     let rem_w = ui.available_width().max(60.0);
                     ui.allocate_ui_with_layout(
                         vec2(rem_w, 18.0),
@@ -373,6 +364,17 @@ fn draw_decision_banner(ui: &mut Ui, job: &ScheduleJob) {
                             ui.set_max_width(rem_w);
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
+                                if let Some(weekly) = format_candidate_weekly(c, Utc::now()) {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(weekly)
+                                                .monospace()
+                                                .size(10.5)
+                                                .color(theme::TEXT_MUTED),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
                                 if c.expiring_surplus == Some(true) {
                                     info_pill(ui, "expiring", theme::AMBER_SOFT);
                                 }
