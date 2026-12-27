@@ -5,9 +5,9 @@ use crate::protocol::{
 };
 use crate::schedules::{
     ActionKind, CRON_PRESETS, DetailTab, INTERVAL_PRESETS, IntervalUnit, KNOWN_QUOTA_BUCKETS,
-    MAX_SHELL_TIMEOUT_MS, MIN_SHELL_TIMEOUT_MS, QUOTA_PACED_EFFORT_OPTIONS,
-    QuotaPacedWindowRow, ScheduleJob, ScheduleJobStatus, ScheduleMissedPolicy, ScheduleModalView,
-    ScheduleRun, ScheduleRunStatus, ScheduleTrigger, SchedulesTab, TriggerKind,
+    MAX_SHELL_TIMEOUT_MS, MIN_SHELL_TIMEOUT_MS, QUOTA_PACED_EFFORT_OPTIONS, QuotaPacedWindowRow,
+    ScheduleJob, ScheduleJobStatus, ScheduleMissedPolicy, ScheduleModalView, ScheduleRun,
+    ScheduleRunStatus, ScheduleTrigger, SchedulesTab, TriggerKind,
     UNATTENDED_AUTO_PERMISSION_WARNING, add_minutes_local_input, agent_supports_effort,
     format_action_summary, format_clock_time, format_duration_ms, format_pct_compact,
     format_relative_time_from_now, format_schedule_subtitle, format_timestamp,
@@ -118,7 +118,11 @@ fn draw_decision_banner(ui: &mut Ui, job: &ScheduleJob) {
                         .unwrap_or_default();
                     info_pill(ui, &format!("{win}{floor_part}"), theme::SKY);
                 } else if let Some(floor) = decision.and_then(|d| d.reserve_floor_five_hour_pct) {
-                    info_pill(ui, &format!("Floor {}%", format_pct_compact(floor)), theme::SKY);
+                    info_pill(
+                        ui,
+                        &format!("Floor {}%", format_pct_compact(floor)),
+                        theme::SKY,
+                    );
                 }
                 let wakeup = decision
                     .and_then(|d| d.next_wakeup_at.as_deref())
@@ -203,15 +207,11 @@ fn draw_decision_banner(ui: &mut Ui, job: &ScheduleJob) {
                         } else {
                             c.reason.as_deref().unwrap_or("skipped")
                         };
-                        ui.label(
-                            RichText::new(state)
-                                .size(10.5)
-                                .color(if c.eligible {
-                                    theme::EMERALD_SOFT
-                                } else {
-                                    theme::TEXT_MUTED
-                                }),
-                        );
+                        ui.label(RichText::new(state).size(10.5).color(if c.eligible {
+                            theme::EMERALD_SOFT
+                        } else {
+                            theme::TEXT_MUTED
+                        }));
                     });
                 }
             }
@@ -1026,11 +1026,12 @@ fn draw_config_form(
                                     form_label(ui, "Effort");
                                     combo(
                                         ui,
-                                        ComboBox::from_id_salt(("paced_bucket_effort", &row.bucket))
-                                            .selected_text(paced_effort_label(
-                                                row.effort.as_deref(),
-                                            ))
-                                            .width(80.0),
+                                        ComboBox::from_id_salt((
+                                            "paced_bucket_effort",
+                                            &row.bucket,
+                                        ))
+                                        .selected_text(paced_effort_label(row.effort.as_deref()))
+                                        .width(80.0),
                                         |ui| {
                                             ui.selectable_value(&mut row.effort, None, "Auto");
                                             for (val, label) in QUOTA_PACED_EFFORT_OPTIONS {
@@ -1752,14 +1753,22 @@ fn draw_runs_tab(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
                                 info_pill(ui, bucket, theme::SKY);
                             }
                             if let Some(num) = run.issue_number {
-                                let label = match run.issue_title.as_deref().filter(|t| !t.trim().is_empty()) {
+                                let label = match run
+                                    .issue_title
+                                    .as_deref()
+                                    .filter(|t| !t.trim().is_empty())
+                                {
                                     Some(title) => format!("#{num} {title}"),
                                     None => format!("#{num}"),
                                 };
                                 info_pill(ui, &label, theme::EMERALD_SOFT);
                             }
                             if let Some(cap_ms) = run.computed_max_duration_ms {
-                                info_pill(ui, &format!("cap {}", format_duration_ms(cap_ms)), theme::TEXT_MUTED);
+                                info_pill(
+                                    ui,
+                                    &format!("cap {}", format_duration_ms(cap_ms)),
+                                    theme::TEXT_MUTED,
+                                );
                             }
                             if run.wrap_up_sent_at.is_some() {
                                 info_pill(ui, "Wrap-up sent", theme::AMBER_SOFT);
@@ -1769,13 +1778,13 @@ fn draw_runs_tab(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
                             }
                         });
                     }
-                    if let Some(summary) = run.decision_summary.as_deref().filter(|s| !s.trim().is_empty()) {
+                    if let Some(summary) = run
+                        .decision_summary
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                    {
                         ui.add_space(3.0);
-                        ui.label(
-                            RichText::new(summary)
-                                .size(11.0)
-                                .color(theme::TEXT_BODY),
-                        );
+                        ui.label(RichText::new(summary).size(11.0).color(theme::TEXT_BODY));
                     }
                     if let Some(err) = &run.error {
                         ui.add_space(4.0);

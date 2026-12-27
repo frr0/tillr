@@ -1074,7 +1074,12 @@ impl QuotaPacedBucketRow {
             enabled: self.enabled,
             priority: self.priority.trim().to_string(),
             model: self.model.trim().to_string(),
-            effort: self.effort.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+            effort: self
+                .effort
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
             max_concurrent: self.max_concurrent.trim().to_string(),
         }
     }
@@ -1395,8 +1400,10 @@ impl ScheduleForm {
                 max_concurrent_global,
             } => {
                 form.trigger_kind = TriggerKind::QuotaPaced;
-                let mut rows: Vec<QuotaPacedBucketRow> =
-                    buckets.iter().map(QuotaPacedBucketRow::from_config).collect();
+                let mut rows: Vec<QuotaPacedBucketRow> = buckets
+                    .iter()
+                    .map(QuotaPacedBucketRow::from_config)
+                    .collect();
                 for default_b in DEFAULT_PACED_BUCKETS {
                     if !rows.iter().any(|r| r.bucket == default_b) {
                         let mut row = QuotaPacedBucketRow::default_for(default_b);
@@ -1456,10 +1463,8 @@ impl ScheduleForm {
                     form.issue_worker_enabled = enabled;
                     form.issue_worker_was_present_disabled = !enabled;
                     form.issue_worker_repo = iw.repo.clone().unwrap_or_default();
-                    form.issue_worker_order = iw
-                        .order
-                        .clone()
-                        .unwrap_or_else(|| "oldest".to_string());
+                    form.issue_worker_order =
+                        iw.order.clone().unwrap_or_else(|| "oldest".to_string());
                     form.issue_worker_skip_with_open_pr = iw.skip_with_open_pr.unwrap_or(true);
                     form.issue_worker_include_labels = iw
                         .include_labels
@@ -1479,12 +1484,7 @@ impl ScheduleForm {
                     form.issue_worker_exclude_numbers = iw
                         .exclude_numbers
                         .as_deref()
-                        .map(|ns| {
-                            ns.iter()
-                                .map(u64::to_string)
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        })
+                        .map(|ns| ns.iter().map(u64::to_string).collect::<Vec<_>>().join(", "))
                         .unwrap_or_default();
                     form.issue_worker_assignee = iw.assignee.clone();
                     form.issue_worker_milestone = iw.milestone.clone();
@@ -1578,7 +1578,8 @@ impl ScheduleForm {
     }
 
     fn issue_worker_snapshot(&self) -> Option<IssueWorkerSnapshot> {
-        if self.trigger_kind != TriggerKind::QuotaPaced || self.action_kind != ActionKind::NewSession
+        if self.trigger_kind != TriggerKind::QuotaPaced
+            || self.action_kind != ActionKind::NewSession
         {
             return None;
         }
