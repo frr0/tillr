@@ -130,7 +130,7 @@ describe('SchedulerService', () => {
       },
     });
 
-    svc.runNow(job.id);
+    await svc.runNow(job.id);
     await svc.waitForIdle();
 
     expect(sessionManager.createSession).toHaveBeenCalledWith({
@@ -163,7 +163,7 @@ describe('SchedulerService', () => {
       action: { kind: 'follow_up', sessionId: 'sess-42', prompt: 'Status?' },
     });
 
-    svc.runNow(job.id);
+    await svc.runNow(job.id);
     await svc.waitForIdle();
     expect(sessionManager.queueOrSend).toHaveBeenCalledWith(
       'sess-42',
@@ -176,7 +176,7 @@ describe('SchedulerService', () => {
     sessionManager.queueOrSend.mockImplementationOnce(() => {
       throw new Error('Session sess-42 not found');
     });
-    svc.runNow(job.id);
+    await svc.runNow(job.id);
     await svc.waitForIdle();
     expect(svc.getRuns(job.id)[0]).toMatchObject({
       status: 'failed',
@@ -203,8 +203,8 @@ describe('SchedulerService', () => {
       action: { kind: 'shell', cwd: tmpDir, command: 'exit 2', timeoutMs: 5_000 },
     });
 
-    svc.runNow(job.id);
-    expect(() => svc.runNow(job.id)).toThrow(ScheduleBusyError);
+    await svc.runNow(job.id);
+    await expect(svc.runNow(job.id)).rejects.toThrow(ScheduleBusyError);
 
     release();
     await svc.waitForIdle();
@@ -307,7 +307,7 @@ describe('SchedulerService', () => {
     });
 
     for (let i = 0; i < MAX_RUNS_PER_JOB + 5; i++) {
-      svc.runNow(job.id);
+      await svc.runNow(job.id);
       await svc.waitForIdle();
     }
 
@@ -498,7 +498,7 @@ describe('SchedulerService', () => {
       action: { kind: 'shell', cwd: tmpDir, command: 'sleep 1' },
     });
 
-    svc.runNow(job.id);
+    await svc.runNow(job.id);
     expect(() => svc.resumeJob(job.id)).toThrow(ScheduleBusyError);
     await expect(
       svc.updateJob(job.id, { trigger: { kind: 'interval', everyMs: 120_000 } }),
@@ -573,7 +573,7 @@ describe('SchedulerService', () => {
     });
 
     allow = false;
-    svc.runNow(job.id);
+    await svc.runNow(job.id);
     await svc.waitForIdle();
 
     expect(shellRunner).not.toHaveBeenCalled();
@@ -619,7 +619,7 @@ describe('SchedulerService', () => {
       );
     }
 
-    for (const j of jobs) svc.runNow(j.id);
+    for (const j of jobs) await svc.runNow(j.id);
     await Promise.resolve();
     expect(maxActive).toBe(2);
 
@@ -667,9 +667,9 @@ describe('SchedulerService', () => {
       action: { kind: 'shell', cwd: tmpDir, command: 'echo 3' },
     });
 
-    svc.runNow(j1.id);
-    svc.runNow(j2.id);
-    svc.runNow(j3.id);
+    await svc.runNow(j1.id);
+    await svc.runNow(j2.id);
+    await svc.runNow(j3.id);
     await Promise.resolve();
     expect(shellRunner).toHaveBeenCalledTimes(1);
 
@@ -725,7 +725,7 @@ describe('SchedulerService', () => {
     });
 
     const startMs = Date.now();
-    svc.runNow(job.id);
+    await svc.runNow(job.id);
     await new Promise((r) => setTimeout(r, 150));
     svc.stop();
     await svc.waitForIdle();

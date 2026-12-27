@@ -2168,7 +2168,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   app.post('/api/schedules/:id/run', async (request, reply) => {
     const { id } = request.params as { id: string };
     try {
-      const run = schedulerService.runNow(id);
+      const run = await schedulerService.runNow(id);
       return reply.code(202).send(run);
     } catch (err) {
       return handleScheduleError(err, reply);

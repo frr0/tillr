@@ -7,6 +7,7 @@ import type {
   QuotaPacedBucketConfig,
   QuotaPacedTimeWindow,
   ScheduleAction,
+  ScheduleIssueWorkerConfig,
   ScheduleMissedPolicy,
   ScheduleTrigger,
   UpdateScheduleRequest,
@@ -14,6 +15,7 @@ import type {
 import { KNOWN_QUOTA_BUCKETS, NATIVE_BILLING_MODES } from '@tillr/shared';
 import { isAgentType } from '../agents.js';
 import { isValidTimezone, validateCronExpression } from './cron.js';
+import { GH_REPO_REGEX, isIssueWorkerEnabled } from './issueWorker.js';
 import {
   DEFAULT_MAX_DURATION_MS,
   DEFAULT_MIN_DURATION_MS,
@@ -37,6 +39,12 @@ export const MAX_PACED_WINDOWS = 24;
 export const MAX_CONCURRENT_LIMIT = 10;
 const MAX_WINDOW_NAME_LEN = 80;
 const MAX_NAME_LEN = 120;
+const MAX_ISSUE_FILTER_ITEMS = 50;
+const MAX_ISSUE_FILTER_STR_LEN = 100;
+const MAX_EXCLUDE_NUMBERS = 200;
+const MAX_PROMPT_TEMPLATE_LEN = 16_000;
+export const MIN_NO_ISSUE_RETRY_MS = 60_000;
+export const MAX_NO_ISSUE_RETRY_MS = 86_400_000;
 
 const VALID_PERMISSION_MODES = new Set<ClaudePermissionMode>(['auto', 'bypassPermissions', 'plan']);
 const VALID_EFFORTS = new Set<EffortLevel>(['low', 'medium', 'high', 'xhigh', 'max']);
@@ -441,6 +449,151 @@ export function validateTrigger(raw: unknown): ValidationResult<ScheduleTrigger>
   }
 }
 
+export function validateIssueWorkerConfig(
+  raw: unknown,
+): ValidationResult<ScheduleIssueWorkerConfig> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'action.issueWorker must be an object' };
+  }
+  const w = raw as Record<string, unknown>;
+  const out: ScheduleIssueWorkerConfig = {};
+
+  if (w.enabled !== undefined) {
+    if (typeof w.enabled !== 'boolean') {
+      return { ok: false, error: 'action.issueWorker.enabled must be a boolean' };
+    }
+    out.enabled = w.enabled;
+  }
+
+  if (w.repo !== undefined) {
+    if (typeof w.repo !== 'string') {
+      return { ok: false, error: 'action.issueWorker.repo must be a string in "owner/name" format' };
+    }
+    const repo = w.repo.trim();
+    if (!repo || repo.startsWith('-') || !GH_REPO_REGEX.test(repo)) {
+      return { ok: false, error: 'action.issueWorker.repo must match "owner/name"' };
+    }
+    out.repo = repo;
+  }
+
+  for (const field of ['includeLabels', 'excludeLabels', 'excludeKeywords'] as const) {
+    if (w[field] !== undefined) {
+      if (!Array.isArray(w[field]) || w[field].length > MAX_ISSUE_FILTER_ITEMS) {
+        return {
+          ok: false,
+          error: `action.issueWorker.${field} must be an array of at most ${MAX_ISSUE_FILTER_ITEMS} strings`,
+        };
+      }
+      const list: string[] = [];
+      for (let i = 0; i < w[field].length; i++) {
+        const entry = w[field][i];
+        if (typeof entry !== 'string') {
+          return { ok: false, error: `action.issueWorker.${field}[${i}] must be a non-empty string` };
+        }
+        const trimmed = entry.trim();
+        if (!trimmed || trimmed.length > MAX_ISSUE_FILTER_STR_LEN) {
+          return {
+            ok: false,
+            error: `action.issueWorker.${field}[${i}] must be 1..${MAX_ISSUE_FILTER_STR_LEN} characters`,
+          };
+        }
+        list.push(trimmed);
+      }
+      out[field] = list;
+    }
+  }
+
+  if (w.excludeNumbers !== undefined) {
+    if (!Array.isArray(w.excludeNumbers) || w.excludeNumbers.length > MAX_EXCLUDE_NUMBERS) {
+      return {
+        ok: false,
+        error: `action.issueWorker.excludeNumbers must be an array of at most ${MAX_EXCLUDE_NUMBERS} integers`,
+      };
+    }
+    const nums: number[] = [];
+    for (let i = 0; i < w.excludeNumbers.length; i++) {
+      const n = w.excludeNumbers[i];
+      if (typeof n !== 'number' || !Number.isSafeInteger(n) || n <= 0) {
+        return {
+          ok: false,
+          error: `action.issueWorker.excludeNumbers[${i}] must be a positive safe integer`,
+        };
+      }
+      nums.push(n);
+    }
+    out.excludeNumbers = nums;
+  }
+
+  if (w.assignee !== undefined) {
+    if (typeof w.assignee !== 'string') {
+      return { ok: false, error: 'action.issueWorker.assignee must be a non-empty string' };
+    }
+    const assignee = w.assignee.trim();
+    if (!assignee || assignee.length > MAX_ISSUE_FILTER_STR_LEN || assignee.startsWith('-')) {
+      return {
+        ok: false,
+        error: `action.issueWorker.assignee must be 1..${MAX_ISSUE_FILTER_STR_LEN} characters and not start with "-"`,
+      };
+    }
+    out.assignee = assignee;
+  }
+
+  if (w.milestone !== undefined) {
+    if (typeof w.milestone !== 'string') {
+      return { ok: false, error: 'action.issueWorker.milestone must be a non-empty string' };
+    }
+    const milestone = w.milestone.trim();
+    if (!milestone || milestone.length > MAX_ISSUE_FILTER_STR_LEN) {
+      return {
+        ok: false,
+        error: `action.issueWorker.milestone must be 1..${MAX_ISSUE_FILTER_STR_LEN} characters`,
+      };
+    }
+    out.milestone = milestone;
+  }
+
+  if (w.order !== undefined) {
+    if (w.order !== 'oldest' && w.order !== 'newest') {
+      return { ok: false, error: 'action.issueWorker.order must be "oldest" or "newest"' };
+    }
+    out.order = w.order;
+  }
+
+  if (w.skipWithOpenPr !== undefined) {
+    if (typeof w.skipWithOpenPr !== 'boolean') {
+      return { ok: false, error: 'action.issueWorker.skipWithOpenPr must be a boolean' };
+    }
+    out.skipWithOpenPr = w.skipWithOpenPr;
+  }
+
+  if (w.promptTemplate !== undefined) {
+    if (typeof w.promptTemplate !== 'string' || w.promptTemplate.length > MAX_PROMPT_TEMPLATE_LEN) {
+      return {
+        ok: false,
+        error: `action.issueWorker.promptTemplate must be a string of at most ${MAX_PROMPT_TEMPLATE_LEN} characters`,
+      };
+    }
+    out.promptTemplate = w.promptTemplate;
+  }
+
+  if (w.noIssueRetryMs !== undefined) {
+    if (
+      typeof w.noIssueRetryMs !== 'number' ||
+      !Number.isFinite(w.noIssueRetryMs) ||
+      w.noIssueRetryMs < MIN_NO_ISSUE_RETRY_MS ||
+      w.noIssueRetryMs > MAX_NO_ISSUE_RETRY_MS
+    ) {
+      return {
+        ok: false,
+        error: `action.issueWorker.noIssueRetryMs must be between ${MIN_NO_ISSUE_RETRY_MS} and ${MAX_NO_ISSUE_RETRY_MS} ms`,
+      };
+    }
+    out.noIssueRetryMs = Math.round(w.noIssueRetryMs);
+  }
+
+  return { ok: true, value: out };
+}
+
 export function validateAction(raw: unknown): ValidationResult<ScheduleAction> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ok: false, error: 'action must be an object' };
@@ -454,8 +607,27 @@ export function validateAction(raw: unknown): ValidationResult<ScheduleAction> {
       if (typeof a.agent !== 'string' || !isAgentType(a.agent)) {
         return { ok: false, error: `Invalid action.agent "${String(a.agent)}"` };
       }
-      if (typeof a.prompt !== 'string' || !a.prompt.trim()) {
-        return { ok: false, error: 'action.prompt must be a non-empty string' };
+      let issueWorker: ScheduleIssueWorkerConfig | undefined;
+      if (a.issueWorker !== undefined) {
+        const iw = validateIssueWorkerConfig(a.issueWorker);
+        if (!iw.ok) return iw;
+        issueWorker = iw.value;
+      }
+      const issueWorkerEnabled = issueWorker !== undefined && issueWorker.enabled !== false;
+      let prompt: string;
+      if (issueWorkerEnabled) {
+        if (a.prompt === undefined) {
+          prompt = '';
+        } else if (typeof a.prompt !== 'string') {
+          return { ok: false, error: 'action.prompt must be a string' };
+        } else {
+          prompt = a.prompt;
+        }
+      } else {
+        if (typeof a.prompt !== 'string' || !a.prompt.trim()) {
+          return { ok: false, error: 'action.prompt must be a non-empty string' };
+        }
+        prompt = a.prompt;
       }
       if (a.model !== undefined) {
         if (typeof a.model !== 'string' || !a.model.trim()) {
@@ -501,7 +673,7 @@ export function validateAction(raw: unknown): ValidationResult<ScheduleAction> {
           kind: 'new_session',
           cwd: a.cwd.trim(),
           agent: a.agent as AgentType,
-          prompt: a.prompt,
+          prompt,
           ...(typeof a.model === 'string' ? { model: a.model.trim() } : {}),
           ...(a.effort !== undefined ? { effort: a.effort as EffortLevel } : {}),
           ...(a.permissionMode !== undefined
@@ -512,6 +684,7 @@ export function validateAction(raw: unknown): ValidationResult<ScheduleAction> {
           ...(a.browserTools !== undefined ? { browserTools: a.browserTools as boolean } : {}),
           ...(a.disableSkills !== undefined ? { disableSkills: a.disableSkills as boolean } : {}),
           ...(a.billingMode !== undefined ? { billingMode: a.billingMode as NativeBillingMode } : {}),
+          ...(issueWorker !== undefined ? { issueWorker } : {}),
         },
       };
     }
@@ -579,6 +752,12 @@ export function validateQuotaPacedAction(
     return {
       ok: false,
       error: 'action.kind must be "new_session" when trigger.kind is "quota_paced"',
+    };
+  }
+  if (isIssueWorkerEnabled(action) && trigger.kind !== 'quota_paced') {
+    return {
+      ok: false,
+      error: 'action.issueWorker is only supported when trigger.kind is "quota_paced"',
     };
   }
   return { ok: true, value: undefined };

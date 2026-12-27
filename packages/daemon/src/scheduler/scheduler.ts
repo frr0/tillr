@@ -22,6 +22,7 @@ import type { NotificationStore } from '../notifications.js';
 import type { QuotaService } from '../quota.js';
 import type { SessionManager } from '../sessions/sessionManager.js';
 import { getNextCronDate } from './cron.js';
+import { createIssueWorkerPreflight, isIssueWorkerEnabled } from './issueWorker.js';
 import {
   DEFAULT_GRACE_PERIOD_MS,
   DEFAULT_MAX_CONCURRENT_GLOBAL,
@@ -64,8 +65,16 @@ export const QUOTA_PACED_CONCURRENCY_WAIT_MS = 60_000;
 export const QUOTA_PACED_WRAP_UP_PROMPT =
   'Time budget for this autonomous run has been reached. Please wrap up your current step, commit or summarize any progress cleanly, and stop.';
 
+export type QuotaPacedPreflightOkResult = {
+  ok: true;
+  prompt?: string;
+  worktree?: boolean;
+  issueNumber?: number;
+  issueTitle?: string;
+};
+
 export type QuotaPacedPreflightResult =
-  | { ok: true }
+  | QuotaPacedPreflightOkResult
   | { ok: false; reason: string; nextWakeupMs?: number };
 
 export type QuotaPacedPreflightHook = (ctx: {
@@ -73,6 +82,7 @@ export type QuotaPacedPreflightHook = (ctx: {
   trigger: QuotaPacedTrigger;
   decision: QuotaPacedDecision;
   nowMs: number;
+  inFlightIssueNumbers?: ReadonlySet<number>;
 }) => Promise<QuotaPacedPreflightResult> | QuotaPacedPreflightResult;
 
 export class ScheduleNotFoundError extends Error {
@@ -90,8 +100,8 @@ export class ScheduleValidationError extends Error {
 }
 
 export class ScheduleBusyError extends Error {
-  constructor(id: string) {
-    super(`Schedule "${id}" is already running`);
+  constructor(id: string, message?: string) {
+    super(message ?? `Schedule "${id}" is already running`);
     this.name = 'ScheduleBusyError';
   }
 }
@@ -137,6 +147,8 @@ interface ActiveQuotaPacedRun {
   sessionId?: string;
   bucket: QuotaBucketId;
   cwd?: string;
+  issueNumber?: number;
+  issueTitle?: string;
   startedAtMs: number;
   computedMaxDurationMs?: number;
   previousStatus: ScheduleJobStatus;
@@ -371,7 +383,7 @@ function cloneJob(job: ScheduleJob): ScheduleJob {
   return {
     ...job,
     trigger: structuredClone(job.trigger),
-    action: { ...job.action },
+    action: structuredClone(job.action),
     ...(job.quotaStatus ? { quotaStatus: structuredClone(job.quotaStatus) } : {}),
   };
 }
@@ -409,10 +421,17 @@ function formatDurationCompact(ms: number): string {
   return m > 0 ? `${h}h${m}m` : `${h}h`;
 }
 
-function formatDecisionSummary(decision: QuotaPacedDecision, manual = false): string {
+function formatDecisionSummary(
+  decision: QuotaPacedDecision,
+  manual = false,
+  issueNumber?: number,
+): string {
   const bucket = decision.selectedBucket ?? 'none';
   const cand = decision.candidates.find((c) => c.bucket === decision.selectedBucket);
   const parts: string[] = [];
+  if (issueNumber !== undefined) {
+    parts.push(`#${issueNumber}`);
+  }
   if (cand?.fiveHourRemaining !== undefined) {
     parts.push(`5h ${Math.round(cand.fiveHourRemaining)}%`);
   }
@@ -475,6 +494,8 @@ export class SchedulerService {
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private quotaPollTimer: NodeJS.Timeout | null = null;
   private readonly activeJobs = new Set<string>();
+  private readonly preflightInFlightJobs = new Set<string>();
+  private readonly preflightInFlightCwds = new Set<string>();
   private readonly activeQuotaPacedRuns = new Map<string, ActiveQuotaPacedRun>();
   private readonly quotaPacedCooldownUntilMs = new Map<string, number>();
   private readonly activePromises = new Set<Promise<void>>();
@@ -499,7 +520,7 @@ export class SchedulerService {
       1,
       Math.floor(deps.maxConcurrentShell ?? DEFAULT_MAX_CONCURRENT_SHELL),
     );
-    this.preflight = deps.preflight;
+    this.preflight = deps.preflight ?? createIssueWorkerPreflight();
   }
 
   start(): void {
@@ -900,15 +921,91 @@ export class SchedulerService {
     return cloneJob(job);
   }
 
-  runNow(id: string): ScheduleRun {
+  async runNow(id: string): Promise<ScheduleRun> {
     const job = this.findJob(id);
     if (!job) throw new ScheduleNotFoundError(id);
-    if (this.activeJobs.has(id)) {
+    if (this.activeJobs.has(id) || this.preflightInFlightJobs.has(id)) {
       throw new ScheduleBusyError(id);
     }
     if (job.trigger.kind === 'quota_paced') {
-      const decision = this.resolveManualQuotaPacedDecision(job, job.trigger);
-      const run = this.launchRun(id, 'manual', false, decision);
+      let decision = this.resolveManualQuotaPacedDecision(job, job.trigger);
+      let preflightOk: QuotaPacedPreflightOkResult | undefined;
+      if (this.preflight && isIssueWorkerEnabled(job.action)) {
+        const nowMs = this.now();
+        const nowIso = new Date(nowMs).toISOString();
+        const cwdKey = normalizeCwdKey(job.action.cwd);
+        if (this.preflightInFlightCwds.has(cwdKey)) {
+          throw new ScheduleBusyError(
+            id,
+            'Another autonomous run preflight is already active for this repository',
+          );
+        }
+        const inFlightIssueNumbers = this.getInFlightIssueNumbers(cwdKey);
+        this.preflightInFlightJobs.add(id);
+        this.preflightInFlightCwds.add(cwdKey);
+        let preflightResult: QuotaPacedPreflightResult;
+        try {
+          preflightResult = await this.preflight({
+            job: cloneJob(job),
+            trigger: structuredClone(job.trigger),
+            decision: structuredClone(decision),
+            nowMs,
+            inFlightIssueNumbers,
+          });
+        } catch (err) {
+          const reason = `Preflight check failed: ${(err as Error).message || 'Unknown error'}`;
+          const liveJob = this.findJob(id);
+          if (liveJob) {
+            const deferredDecision: QuotaPacedDecision = {
+              ...decision,
+              shouldRun: false,
+              reason,
+              nextWakeupReason: 'poll_fallback',
+            };
+            liveJob.quotaStatus = buildQuotaStatusFromDecision(deferredDecision, nowIso);
+            liveJob.updatedAt = nowIso;
+            this.persist();
+            this.broadcast({ type: 'job_updated', job: cloneJob(liveJob) });
+          }
+          throw new ScheduleBusyError(id, reason);
+        } finally {
+          this.preflightInFlightJobs.delete(id);
+          this.preflightInFlightCwds.delete(cwdKey);
+        }
+        const postJob = this.findJob(id);
+        if (!postJob) throw new ScheduleNotFoundError(id);
+        if (this.activeJobs.has(id)) throw new ScheduleBusyError(id);
+        if (postJob.trigger.kind !== 'quota_paced' || !isIssueWorkerEnabled(postJob.action)) {
+          throw new ScheduleValidationError(
+            'Schedule trigger or issueWorker configuration changed during preflight',
+          );
+        }
+        if (!preflightResult.ok) {
+          const deferredDecision: QuotaPacedDecision = {
+            ...decision,
+            shouldRun: false,
+            reason: preflightResult.reason,
+            nextWakeupReason: 'poll_fallback',
+          };
+          postJob.quotaStatus = buildQuotaStatusFromDecision(deferredDecision, nowIso);
+          postJob.updatedAt = nowIso;
+          this.persist();
+          this.broadcast({ type: 'job_updated', job: cloneJob(postJob) });
+          throw new ScheduleBusyError(id, preflightResult.reason);
+        }
+        const postCwdKey = normalizeCwdKey(postJob.action.cwd);
+        if (
+          preflightResult.issueNumber !== undefined &&
+          this.getInFlightIssueNumbers(postCwdKey).has(preflightResult.issueNumber)
+        ) {
+          const reason = `Issue #${preflightResult.issueNumber} is already in flight`;
+          throw new ScheduleBusyError(id, reason);
+        }
+        // Re-verify concurrency locks after awaiting preflight and use the refreshed decision.
+        decision = this.resolveManualQuotaPacedDecision(postJob, postJob.trigger);
+        preflightOk = preflightResult;
+      }
+      const run = this.launchRun(id, 'manual', false, decision, preflightOk);
       if (!run) {
         throw new ScheduleBusyError(id);
       }
@@ -987,7 +1084,10 @@ export class SchedulerService {
           const cwdKey =
             liveJob.action.kind === 'new_session' ? normalizeCwdKey(liveJob.action.cwd) : undefined;
           const conc = this.getQuotaPacedConcurrency(liveJob.id);
-          if (cwdKey && conc.activeCwds.has(cwdKey)) {
+          const preflightBusy =
+            this.preflightInFlightJobs.has(liveJob.id) ||
+            (cwdKey !== undefined && this.preflightInFlightCwds.has(cwdKey));
+          if ((cwdKey && conc.activeCwds.has(cwdKey)) || preflightBusy) {
             const wakeupIso = new Date(nowMs + QUOTA_PACED_CONCURRENCY_WAIT_MS).toISOString();
             const repoReason = 'Another autonomous run is already active for this repository';
             const decision: QuotaPacedDecision = {
@@ -1023,7 +1123,11 @@ export class SchedulerService {
           });
 
           if (decision.shouldRun && decision.selectedBucket) {
+            let preflightOk: QuotaPacedPreflightOkResult | undefined;
             if (this.preflight) {
+              const inFlightIssueNumbers = this.getInFlightIssueNumbers(cwdKey);
+              this.preflightInFlightJobs.add(liveJob.id);
+              if (cwdKey) this.preflightInFlightCwds.add(cwdKey);
               let preflightResult: QuotaPacedPreflightResult;
               try {
                 preflightResult = await this.preflight({
@@ -1031,6 +1135,7 @@ export class SchedulerService {
                   trigger: structuredClone(trigger),
                   decision: structuredClone(decision),
                   nowMs,
+                  inFlightIssueNumbers,
                 });
               } catch (err) {
                 const reason = `Preflight check failed: ${(err as Error).message || 'Unknown error'}`;
@@ -1058,6 +1163,9 @@ export class SchedulerService {
                 minDelayMs = Math.min(minDelayMs, QUOTA_PACED_CONCURRENCY_WAIT_MS);
                 this.broadcast({ type: 'job_updated', job: cloneJob(retryJob) });
                 continue;
+              } finally {
+                this.preflightInFlightJobs.delete(liveJob.id);
+                if (cwdKey) this.preflightInFlightCwds.delete(cwdKey);
               }
 
               // Re-check live job state and locks after awaiting preflight.
@@ -1097,12 +1205,20 @@ export class SchedulerService {
                 postJob.action.kind === 'new_session'
                   ? normalizeCwdKey(postJob.action.cwd)
                   : undefined;
+              const postPreflightBusy =
+                this.preflightInFlightJobs.has(postJob.id) ||
+                (postCwdKey !== undefined && this.preflightInFlightCwds.has(postCwdKey));
+              const postIssueInFlight =
+                preflightResult.issueNumber !== undefined &&
+                this.getInFlightIssueNumbers(postCwdKey).has(preflightResult.issueNumber);
               const postBucketLimit = isAgyBucket(decision.selectedBucket)
                 ? 1
                 : (postJob.trigger.buckets.find((b) => b.bucket === decision.selectedBucket)
                     ?.maxConcurrent ?? 1);
               const lockConflict =
-                (postCwdKey && postConc.activeCwds.has(postCwdKey)) ||
+                (postCwdKey !== undefined && postConc.activeCwds.has(postCwdKey)) ||
+                postPreflightBusy ||
+                postIssueInFlight ||
                 (postConc.bucketCounts.get(decision.selectedBucket) ?? 0) >= postBucketLimit ||
                 (isAgyBucket(decision.selectedBucket) && postConc.agyBusy) ||
                 postConc.globalActiveRuns >=
@@ -1124,6 +1240,7 @@ export class SchedulerService {
                 this.broadcast({ type: 'job_updated', job: cloneJob(postJob) });
                 continue;
               }
+              preflightOk = preflightResult;
             }
 
             // Launch immediately so subsequent jobs observe the live repo/bucket/agy/global locks.
@@ -1140,7 +1257,7 @@ export class SchedulerService {
             launchTarget.nextRunAt = undefined;
             launchTarget.updatedAt = nowIso;
             stateChanged = false;
-            this.launchRun(launchTarget.id, 'quota_paced', true, decision);
+            this.launchRun(launchTarget.id, 'quota_paced', true, decision, preflightOk);
           } else {
             liveJob.quotaStatus = buildQuotaStatusFromDecision(decision, nowIso);
             liveJob.nextRunAt = decision.nextWakeupAt;
@@ -1366,6 +1483,17 @@ export class SchedulerService {
     );
   }
 
+  private getInFlightIssueNumbers(cwdKey?: string): Set<number> {
+    const out = new Set<number>();
+    if (!cwdKey) return out;
+    for (const run of this.activeQuotaPacedRuns.values()) {
+      if (run.cwd === cwdKey && run.issueNumber !== undefined) {
+        out.add(run.issueNumber);
+      }
+    }
+    return out;
+  }
+
   private getQuotaPacedConcurrency(excludeJobId?: string): {
     bucketCounts: Map<QuotaBucketId, number>;
     agyBusy: boolean;
@@ -1508,6 +1636,7 @@ export class SchedulerService {
     triggerReason: string,
     triggeredBySchedule: boolean,
     quotaPacedDecision?: QuotaPacedDecision,
+    preflightResult?: QuotaPacedPreflightOkResult,
   ): ScheduleRun | null {
     const job = this.findJob(jobId);
     if (!job || this.activeJobs.has(jobId)) return null;
@@ -1535,9 +1664,19 @@ export class SchedulerService {
             ...(quotaPacedDecision.computedMaxDurationMs !== undefined
               ? { computedMaxDurationMs: quotaPacedDecision.computedMaxDurationMs }
               : {}),
-            decisionSummary: formatDecisionSummary(quotaPacedDecision, isManual),
+            decisionSummary: formatDecisionSummary(
+              quotaPacedDecision,
+              isManual,
+              preflightResult?.issueNumber,
+            ),
             decision: structuredClone(quotaPacedDecision),
           }
+        : {}),
+      ...(preflightResult?.issueNumber !== undefined
+        ? { issueNumber: preflightResult.issueNumber }
+        : {}),
+      ...(preflightResult?.issueTitle !== undefined
+        ? { issueTitle: preflightResult.issueTitle }
         : {}),
     };
 
@@ -1548,6 +1687,12 @@ export class SchedulerService {
         runId: run.id,
         bucket: quotaPacedDecision.selectedBucket,
         cwd: normalizeCwdKey(job.action.cwd),
+        ...(preflightResult?.issueNumber !== undefined
+          ? { issueNumber: preflightResult.issueNumber }
+          : {}),
+        ...(preflightResult?.issueTitle !== undefined
+          ? { issueTitle: preflightResult.issueTitle }
+          : {}),
         startedAtMs: nowMs,
         computedMaxDurationMs: quotaPacedDecision.computedMaxDurationMs,
         previousStatus,
@@ -1578,7 +1723,7 @@ export class SchedulerService {
 
     const promise = (
       activeQuotaPaced && quotaPacedDecision && job.trigger.kind === 'quota_paced'
-        ? this.executeQuotaPacedRun(job, run, activeQuotaPaced, quotaPacedDecision)
+        ? this.executeQuotaPacedRun(job, run, activeQuotaPaced, quotaPacedDecision, preflightResult)
         : this.executeRunBody(job, run, previousStatus, triggeredBySchedule)
     ).finally(() => {
       if (!activeQuotaPaced) {
@@ -1595,6 +1740,7 @@ export class SchedulerService {
     run: ScheduleRun,
     active: ActiveQuotaPacedRun,
     decision: QuotaPacedDecision,
+    preflightResult?: QuotaPacedPreflightOkResult,
   ): Promise<void> {
     if (job.action.kind !== 'new_session' || !decision.selectedBucket) {
       this.finalizeActiveQuotaPacedRun(active, run, job, 'failed', 'Invalid quota_paced action');
@@ -1647,6 +1793,8 @@ export class SchedulerService {
     }
 
     try {
+      const effectiveWorktree = preflightResult?.worktree ?? action.worktree;
+      const effectivePrompt = preflightResult?.prompt ?? action.prompt;
       const created = await this.sessionManager.createSession({
         agent,
         cwd: action.cwd,
@@ -1654,7 +1802,7 @@ export class SchedulerService {
         ...(model ? { model } : {}),
         ...(effort ? { effort } : {}),
         ...(action.safeMode !== undefined ? { safeMode: action.safeMode } : {}),
-        ...(action.worktree !== undefined ? { worktree: action.worktree } : {}),
+        ...(effectiveWorktree !== undefined ? { worktree: effectiveWorktree } : {}),
         ...(action.browserTools !== undefined ? { browserTools: action.browserTools } : {}),
         ...(action.disableSkills !== undefined ? { disableSkills: action.disableSkills } : {}),
         ...(action.billingMode ? { billingMode: action.billingMode } : {}),
@@ -1667,7 +1815,7 @@ export class SchedulerService {
       this.persist();
       this.broadcast({ type: 'run_updated', run: cloneRun(run) });
 
-      this.sessionManager.sendMessage(created.sessionId, action.prompt, undefined, 'scheduler');
+      this.sessionManager.sendMessage(created.sessionId, effectivePrompt, undefined, 'scheduler');
       if (active.settled) {
         return;
       }

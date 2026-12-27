@@ -732,10 +732,10 @@ describe('SchedulerService quota_paced integration', () => {
     await svc.waitForIdle();
     // jobDelete was unshifted ahead of jobPause so it launched first; launch jobPause manually.
     if (svc.getJob(jobPause.id)!.status !== 'running') {
-      svc.runNow(jobPause.id);
+      await svc.runNow(jobPause.id);
       await svc.waitForIdle();
     } else if (svc.getJob(jobDelete.id)!.status !== 'running') {
-      svc.runNow(jobDelete.id);
+      await svc.runNow(jobDelete.id);
       await svc.waitForIdle();
     }
 
@@ -789,14 +789,14 @@ describe('SchedulerService quota_paced integration', () => {
       action: { kind: 'new_session', cwd: repoB, agent: 'agy', prompt: 'c' },
     });
 
-    const run = svc.runNow(jobA.id);
+    const run = await svc.runNow(jobA.id);
     await svc.waitForIdle();
     expect(run.selectedBucket).toBe('agy:gemini');
     expect(run.decisionSummary).toMatch(/^manual:/);
 
-    expect(() => svc.runNow(jobA.id)).toThrow(ScheduleBusyError);
-    expect(() => svc.runNow(jobSameRepo.id)).toThrow(ScheduleBusyError);
-    expect(() => svc.runNow(jobOtherAgy.id)).toThrow(ScheduleBusyError);
+    await expect(svc.runNow(jobA.id)).rejects.toThrow(ScheduleBusyError);
+    await expect(svc.runNow(jobSameRepo.id)).rejects.toThrow(ScheduleBusyError);
+    await expect(svc.runNow(jobOtherAgy.id)).rejects.toThrow(ScheduleBusyError);
 
     svc.stop();
   });
@@ -939,7 +939,7 @@ describe('SchedulerService quota_paced integration', () => {
     svc.pauseJob(job.id);
     expect(svc.getJob(job.id)!.status).toBe('paused');
 
-    svc.runNow(job.id);
+    await svc.runNow(job.id);
     await svc.waitForIdle();
     expect(svc.getJob(job.id)!.status).toBe('running');
 
