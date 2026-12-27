@@ -8,9 +8,20 @@ import type {
 } from '@tillr/shared';
 import { ChatsDrawer } from '../src/components/ChatsDrawer';
 import { Composer } from '../src/components/Composer';
+import { ScheduleDetailSheet } from '../src/components/ScheduleDetailSheet';
 import { ScheduleFormSheet } from '../src/components/ScheduleFormSheet';
 import { SchedulesScreen } from '../src/screens/SchedulesScreen';
 import { NewChatPage } from '../src/screens/NewChatPage';
+import {
+  DAY_NIGHT_WINDOWS,
+  formatClockTime,
+  formatDurationMinutes,
+  formatScheduleSubtitle,
+  formatTriggerSummary,
+  formatWakeupReason,
+  parseCommaList,
+  parseIssueNumberList,
+} from '../src/schedules/scheduleFormat';
 import { sortJobs, useSchedules } from '../src/hooks/useSchedules';
 import type { TillrClient } from '../src/api/client';
 
@@ -651,5 +662,412 @@ describe('Composer & NewChatPage quick schedule', () => {
         }),
       }),
     );
+  });
+});
+
+describe('quota_paced helpers, UI, and tests', () => {
+  it('formats quota_paced trigger summaries, subtitles, wake-up reasons, durations, and CSV lists', () => {
+    expect(
+      formatTriggerSummary({
+        kind: 'quota_paced',
+        buckets: [
+          { bucket: 'claude', enabled: true, priority: 1 },
+          { bucket: 'agy:gemini', enabled: false, priority: 2 },
+        ],
+      }),
+    ).toBe('Quota paced (1 bucket)');
+
+    expect(
+      formatTriggerSummary({
+        kind: 'quota_paced',
+        buckets: [
+          { bucket: 'claude', enabled: false },
+          { bucket: 'agy:gemini', enabled: false },
+        ],
+      }),
+    ).toBe('Quota paced (2 buckets)');
+
+    const nextIso = '2026-12-27T20:00:00Z';
+    const expectedClock = formatClockTime(nextIso);
+    const waitingJob = makeJob({
+      status: 'waiting_quota',
+      nextRunAt: nextIso,
+      trigger: {
+        kind: 'quota_paced',
+        buckets: [
+          { bucket: 'claude', enabled: true },
+          { bucket: 'agy:gemini', enabled: true },
+        ],
+      },
+      action: {
+        kind: 'new_session',
+        cwd: '/home/u/shellgui',
+        agent: 'claude',
+        prompt: '',
+        issueWorker: { enabled: true },
+      },
+      quotaStatus: {
+        reason: 'Below 35% reserve floor',
+      },
+    });
+    expect(formatScheduleSubtitle(waitingJob)).toBe(
+      `Waiting: Below 35% reserve floor · next ~${expectedClock} · Issue worker`,
+    );
+
+    const idleJob = makeJob({
+      status: 'scheduled',
+      nextRunAt: undefined,
+      quotaStatus: undefined,
+      trigger: {
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude', enabled: true }],
+      },
+      action: {
+        kind: 'new_session',
+        cwd: '/home/u/shellgui',
+        agent: 'claude',
+        prompt: 'Audit',
+      },
+    });
+    expect(formatScheduleSubtitle(idleJob)).toBe('Paced (1 bucket)');
+
+    expect(formatDurationMinutes(45 * 60_000)).toBe('45m');
+    expect(formatWakeupReason('quota_reset')).toBe('quota reset');
+    expect(formatWakeupReason('window_transition')).toBe('window transition');
+    expect(formatWakeupReason('concurrency_wait')).toBe('concurrency wait');
+    expect(formatWakeupReason('poll_fallback')).toBe('poll');
+    expect(parseCommaList(' bug, ready , , docs ')).toEqual(['bug', 'ready', 'docs']);
+    expect(parseIssueNumberList('#12, 42, 12, abc, -3, 0, 99')).toEqual([12, 42, 99]);
+  });
+
+  it('creates a quota_paced + issueWorker job with Day/Night preset and optional prompt', async () => {
+    const onCreate = vi.fn(async (req) => makeJob({ name: req.name, trigger: req.trigger, action: req.action }));
+    const onClose = vi.fn();
+
+    render(
+      <ScheduleFormSheet
+        open
+        onClose={onClose}
+        projects={projects}
+        onCreate={onCreate}
+        onUpdate={vi.fn()}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Auto issue worker' } });
+    fireEvent.click(screen.getByRole('tab', { name: 'Quota paced' }));
+
+    // Action tabs Follow-up / Shell and single Agent selector are hidden
+    expect(screen.queryByRole('tab', { name: 'Follow-up' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Shell' })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Agent')).not.toBeInTheDocument();
+    expect(screen.getByText(/Agent is chosen dynamically by the quota planner/i)).toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'Use isolated git worktree' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+
+    // Populate Day/Night windows preset
+    fireEvent.click(screen.getByRole('button', { name: 'Preset: Day/Night' }));
+    expect(screen.getByLabelText('Window 1 name')).toHaveValue('Interactive');
+    expect(screen.getByLabelText('Window 2 name')).toHaveValue('Off-peak');
+
+    // Configure bucket priority & effort
+    fireEvent.change(screen.getByLabelText('claude priority'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText('claude effort'), { target: { value: 'high' } });
+    fireEvent.change(screen.getByLabelText('Timezone (IANA)'), { target: { value: 'Europe/Rome' } });
+
+    // Enable GitHub Issue Worker -> prompt becomes optional
+    fireEvent.click(screen.getByRole('switch', { name: 'Enable GitHub Issue Worker' }));
+    expect(screen.getByLabelText('Extra instructions (optional)')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Repo (optional, owner/name)'), {
+      target: { value: 'acme/app' },
+    });
+    fireEvent.change(screen.getByLabelText('Order'), { target: { value: 'newest' } });
+    fireEvent.change(screen.getByLabelText('Include labels'), { target: { value: 'ready, bug' } });
+    fireEvent.change(screen.getByLabelText('Exclude labels'), { target: { value: 'blocked' } });
+    fireEvent.change(screen.getByLabelText('Exclude keywords'), { target: { value: 'manual' } });
+    fireEvent.change(screen.getByLabelText('Exclude issue #'), { target: { value: '#7, 15' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create schedule' }));
+
+    await waitFor(() => {
+      expect(onCreate).toHaveBeenCalledWith({
+        name: 'Auto issue worker',
+        trigger: {
+          kind: 'quota_paced',
+          buckets: [
+            { bucket: 'claude', enabled: true, priority: 2, effort: 'high' },
+            { bucket: 'agy:gemini', enabled: true, priority: 1 },
+          ],
+          timezone: 'Europe/Rome',
+          windows: DAY_NIGHT_WINDOWS,
+          minDurationMs: 10 * 60_000,
+          maxDurationMs: 45 * 60_000,
+          gracePeriodMs: 3 * 60_000,
+          maxConcurrentGlobal: 1,
+        },
+        action: {
+          kind: 'new_session',
+          cwd: '/home/u/shellgui',
+          agent: 'claude',
+          prompt: '',
+          permissionMode: 'auto',
+          worktree: true,
+          issueWorker: {
+            enabled: true,
+            repo: 'acme/app',
+            order: 'newest',
+            skipWithOpenPr: true,
+            includeLabels: ['ready', 'bug'],
+            excludeLabels: ['blocked'],
+            excludeKeywords: ['manual'],
+            excludeNumbers: [7, 15],
+          },
+        },
+        missedPolicy: 'skip',
+      });
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('populates and updates an existing quota_paced job accurately', async () => {
+    const onUpdate = vi.fn(async (_id, req) => makeJob({ ...req }));
+    const existing = makeJob({
+      id: 'job-paced',
+      name: 'Paced Worker',
+      trigger: {
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'agy:claude', enabled: true, priority: 3, model: 'claude-sonnet', effort: 'medium' }],
+        timezone: 'UTC',
+        windows: [
+          {
+            name: 'Night',
+            startTime: '22:00',
+            endTime: '06:00',
+            minFiveHourPct: 15,
+            allowRun: true,
+            allowExpiringSurplus: false,
+          },
+        ],
+        minDurationMs: 15 * 60_000,
+        maxDurationMs: 60 * 60_000,
+        gracePeriodMs: 5 * 60_000,
+        maxConcurrentGlobal: 2,
+      },
+      action: {
+        kind: 'new_session',
+        cwd: '/home/u/shellgui',
+        agent: 'agy',
+        prompt: 'Keep PRs small',
+        permissionMode: 'bypassPermissions',
+        worktree: true,
+        issueWorker: {
+          enabled: true,
+          repo: 'acme/repo',
+          order: 'oldest',
+          skipWithOpenPr: false,
+          includeLabels: ['good first issue'],
+        },
+      },
+    });
+
+    render(
+      <ScheduleFormSheet
+        open
+        editingJob={existing}
+        onClose={() => {}}
+        projects={projects}
+        onCreate={vi.fn()}
+        onUpdate={onUpdate}
+      />,
+    );
+
+    expect(screen.getByLabelText('Enable agy:claude bucket')).toBeChecked();
+    expect(screen.getByLabelText('Enable claude bucket')).not.toBeChecked();
+    expect(screen.getByLabelText('agy:claude priority')).toHaveValue(3);
+    expect(screen.getByLabelText('agy:claude model')).toHaveValue('claude-sonnet');
+    expect(screen.getByLabelText('agy:claude effort')).toHaveValue('medium');
+    expect(screen.getByLabelText('Window 1 name')).toHaveValue('Night');
+    expect(screen.getByLabelText('Min duration (min)')).toHaveValue(15);
+    expect(screen.getByLabelText('Max duration (min)')).toHaveValue(60);
+    expect(screen.getByLabelText('Grace period (min)')).toHaveValue(5);
+    expect(screen.getByLabelText('Max concurrent')).toHaveValue(2);
+    expect(screen.getByLabelText('Repo (optional, owner/name)')).toHaveValue('acme/repo');
+    expect(screen.getByRole('switch', { name: 'Skip issues with open PR' })).toHaveAttribute(
+      'aria-checked',
+      'false',
+    );
+    expect(screen.getByLabelText('Include labels')).toHaveValue('good first issue');
+
+    fireEvent.change(screen.getByLabelText('Max duration (min)'), { target: { value: '90' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => {
+      expect(onUpdate).toHaveBeenCalledWith('job-paced', {
+        trigger: {
+          kind: 'quota_paced',
+          buckets: [{ bucket: 'agy:claude', enabled: true, priority: 3, model: 'claude-sonnet', effort: 'medium' }],
+          timezone: 'UTC',
+          windows: [
+            {
+              name: 'Night',
+              startTime: '22:00',
+              endTime: '06:00',
+              minFiveHourPct: 15,
+              allowRun: true,
+              allowExpiringSurplus: false,
+            },
+          ],
+          minDurationMs: 15 * 60_000,
+          maxDurationMs: 90 * 60_000,
+          gracePeriodMs: 5 * 60_000,
+          maxConcurrentGlobal: 2,
+        },
+      });
+    });
+  });
+
+  it('renders scheduler decision panel, candidate rows, and run telemetry in ScheduleDetailSheet', () => {
+    const job = makeJob({
+      id: 'job-paced-detail',
+      name: 'Quota Paced Detail',
+      status: 'waiting_quota',
+      nextRunAt: '2026-12-27T20:00:00Z',
+      trigger: {
+        kind: 'quota_paced',
+        buckets: [
+          { bucket: 'claude', enabled: true },
+          { bucket: 'agy:gemini', enabled: true },
+        ],
+      },
+      action: {
+        kind: 'new_session',
+        cwd: '/home/u/shellgui',
+        agent: 'claude',
+        prompt: '',
+        issueWorker: { enabled: true },
+      },
+      quotaStatus: {
+        reason: 'Waiting for Off-peak window',
+        decision: {
+          shouldRun: false,
+          reason: 'Waiting for Off-peak window',
+          activeWindowName: 'Interactive',
+          reserveFloorFiveHourPct: 35,
+          nextWakeupAt: '2026-12-27T20:00:00Z',
+          nextWakeupReason: 'window_transition',
+          candidates: [
+            {
+              bucket: 'claude',
+              eligible: false,
+              fiveHourRemaining: 22,
+              weeklyRemaining: 80,
+              reason: 'Below 35% floor',
+            },
+            {
+              bucket: 'agy:gemini',
+              eligible: true,
+              fiveHourRemaining: 65,
+              weeklyRemaining: 90,
+              expiringSurplus: true,
+            },
+          ],
+        },
+      },
+    });
+
+    const runs: ScheduleRun[] = [
+      makeRun({
+        id: 'run-paced-1',
+        jobId: job.id,
+        status: 'completed',
+        selectedBucket: 'claude',
+        computedMaxDurationMs: 45 * 60_000,
+        issueNumber: 363,
+        issueTitle: 'Quota-paced UI',
+        decisionSummary: 'Selected claude (60% 5h left)',
+        wrapUpSentAt: '2026-12-27T09:12:00Z',
+        timedOut: true,
+      }),
+    ];
+
+    render(
+      <ScheduleDetailSheet
+        open
+        job={job}
+        runs={runs}
+        onClose={() => {}}
+        onLoadRuns={vi.fn(async () => runs)}
+        onEdit={() => {}}
+        onPause={vi.fn()}
+        onResume={vi.fn()}
+        onRunNow={vi.fn()}
+        onDelete={vi.fn()}
+        onOpenSession={() => {}}
+      />,
+    );
+
+    const decisionSection = screen.getByRole('region', { name: 'Scheduler decision' });
+    expect(within(decisionSection).getByText('Waiting for Off-peak window')).toBeInTheDocument();
+    expect(within(decisionSection).getByText(/Interactive · 35% 5h floor/)).toBeInTheDocument();
+    expect(within(decisionSection).getByText(/window transition/)).toBeInTheDocument();
+    expect(within(decisionSection).getByText('5h 22%')).toBeInTheDocument();
+    expect(within(decisionSection).getByText('weekly 80%')).toBeInTheDocument();
+    expect(within(decisionSection).getByText('Ineligible')).toBeInTheDocument();
+    expect(within(decisionSection).getByText('Below 35% floor')).toBeInTheDocument();
+    expect(within(decisionSection).getByText('Eligible')).toBeInTheDocument();
+    expect(within(decisionSection).getByText('expiring')).toBeInTheDocument();
+
+    expect(screen.getByText('#363 Quota-paced UI')).toBeInTheDocument();
+    expect(screen.getByText('cap 45m')).toBeInTheDocument();
+    expect(screen.getByText('Selected claude (60% 5h left)')).toBeInTheDocument();
+    expect(screen.getByText('Wrap-up sent')).toBeInTheDocument();
+    expect(screen.getByText('Timed out')).toBeInTheDocument();
+  });
+
+  it('shows Issue worker badge and waiting subtitle in SchedulesScreen', () => {
+    const job = makeJob({
+      id: 'j-paced',
+      name: 'Nightly Worker',
+      status: 'waiting_quota',
+      nextRunAt: '2026-12-27T20:00:00Z',
+      trigger: {
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude', enabled: true }],
+      },
+      action: {
+        kind: 'new_session',
+        cwd: '/home/u/shellgui',
+        agent: 'claude',
+        prompt: '',
+        issueWorker: { enabled: true },
+      },
+      quotaStatus: {
+        reason: 'Low 5h quota',
+      },
+    });
+
+    render(
+      <SchedulesScreen
+        jobs={[job]}
+        runsByJob={{}}
+        loading={false}
+        projects={projects}
+        onOpenDrawer={() => {}}
+        onRefresh={() => {}}
+        onCreate={vi.fn()}
+        onUpdate={vi.fn()}
+        onDelete={vi.fn()}
+        onPause={vi.fn()}
+        onResume={vi.fn()}
+        onRunNow={vi.fn()}
+        onLoadRuns={vi.fn(async () => [])}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/Waiting: Low 5h quota/)).toBeInTheDocument();
+    expect(screen.getByText('Issue worker')).toBeInTheDocument();
   });
 });

@@ -5,12 +5,14 @@ use crate::protocol::{
 };
 use crate::schedules::{
     ActionKind, CRON_PRESETS, DetailTab, INTERVAL_PRESETS, IntervalUnit, KNOWN_QUOTA_BUCKETS,
-    MAX_SHELL_TIMEOUT_MS, MIN_SHELL_TIMEOUT_MS, ScheduleJob, ScheduleJobStatus,
-    ScheduleMissedPolicy, ScheduleModalView, ScheduleRun, ScheduleRunStatus, SchedulesTab,
-    TriggerKind, UNATTENDED_AUTO_PERMISSION_WARNING, add_minutes_local_input,
-    agent_supports_effort, format_action_summary, format_clock_time, format_schedule_subtitle,
-    format_timestamp, format_trigger_summary, permission_mode_warns_unattended, quota_bucket_label,
-    tomorrow_at_local_input,
+    MAX_SHELL_TIMEOUT_MS, MIN_SHELL_TIMEOUT_MS, QUOTA_PACED_EFFORT_OPTIONS,
+    QuotaPacedWindowRow, ScheduleJob, ScheduleJobStatus, ScheduleMissedPolicy, ScheduleModalView,
+    ScheduleRun, ScheduleRunStatus, ScheduleTrigger, SchedulesTab, TriggerKind,
+    UNATTENDED_AUTO_PERMISSION_WARNING, add_minutes_local_input, agent_supports_effort,
+    format_action_summary, format_clock_time, format_duration_ms, format_pct_compact,
+    format_relative_time_from_now, format_schedule_subtitle, format_timestamp,
+    format_trigger_summary, format_wakeup_reason, is_agy_bucket, permission_mode_warns_unattended,
+    quota_bucket_label, tomorrow_at_local_input,
 };
 use crate::state::TillrApp;
 use crate::ui::{
@@ -62,6 +64,157 @@ fn status_badge(ui: &mut Ui, label: &str, color: Color32) {
         .inner_margin(Margin::symmetric(8, 2))
         .show(ui, |ui| {
             ui.label(RichText::new(label).size(10.5).strong().color(color));
+        });
+}
+
+fn info_pill(ui: &mut Ui, label: &str, color: Color32) {
+    egui::Frame::new()
+        .fill(color.linear_multiply(0.12))
+        .stroke(Stroke::new(1.0_f32, color.linear_multiply(0.35)))
+        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+        .inner_margin(Margin::symmetric(7, 1))
+        .show(ui, |ui| {
+            ui.label(RichText::new(label).size(10.0).color(color));
+        });
+}
+
+fn paced_effort_label(effort: Option<&str>) -> &'static str {
+    match effort {
+        Some("low") => "Low",
+        Some("medium") => "Medium",
+        Some("high") => "High",
+        Some("xhigh") => "XHigh",
+        Some("max") => "Max",
+        _ => "Auto",
+    }
+}
+
+fn draw_decision_banner(ui: &mut Ui, job: &ScheduleJob) {
+    let qs = job.quota_status.as_ref();
+    let decision = qs.and_then(|q| q.decision.as_ref());
+    let now = Utc::now();
+    let accent = if job.status == ScheduleJobStatus::WaitingQuota {
+        theme::AMBER_SOFT
+    } else if decision.is_some_and(|d| d.should_run) {
+        theme::EMERALD_SOFT
+    } else {
+        theme::SKY
+    };
+
+    egui::Frame::new()
+        .fill(accent.linear_multiply(0.10))
+        .stroke(Stroke::new(1.0_f32, accent.linear_multiply(0.40)))
+        .corner_radius(SETTINGS_CARD_RADIUS)
+        .inner_margin(Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                status_badge(ui, job.status.label(), job_status_color(job.status));
+                if let Some(win) = decision.and_then(|d| d.active_window_name.as_deref()) {
+                    let floor_part = decision
+                        .and_then(|d| d.reserve_floor_five_hour_pct)
+                        .map(|f| format!(" · floor {}%", format_pct_compact(f)))
+                        .unwrap_or_default();
+                    info_pill(ui, &format!("{win}{floor_part}"), theme::SKY);
+                } else if let Some(floor) = decision.and_then(|d| d.reserve_floor_five_hour_pct) {
+                    info_pill(ui, &format!("Floor {}%", format_pct_compact(floor)), theme::SKY);
+                }
+                let wakeup = decision
+                    .and_then(|d| d.next_wakeup_at.as_deref())
+                    .or_else(|| qs.and_then(|q| q.next_check_at.as_deref()))
+                    .or(job.next_run_at.as_deref());
+                if let Some(at) = wakeup {
+                    let rel = format_relative_time_from_now(at, now);
+                    let clock = format_clock_time(at)
+                        .map(|c| format!(" ({c})"))
+                        .unwrap_or_default();
+                    let why = decision
+                        .and_then(|d| d.next_wakeup_reason.as_deref())
+                        .map(|r| format!(" · {}", format_wakeup_reason(r)))
+                        .unwrap_or_default();
+                    if !rel.is_empty() {
+                        ui.label(
+                            RichText::new(format!("Next wake-up: {rel}{clock}{why}"))
+                                .size(11.0)
+                                .color(theme::TEXT_BODY),
+                        );
+                    }
+                }
+            });
+
+            let reason = qs
+                .and_then(|q| q.reason.as_deref())
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    decision
+                        .map(|d| d.reason.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                })
+                .or_else(|| {
+                    qs.and_then(|q| q.note.as_deref())
+                        .filter(|s| !s.trim().is_empty())
+                });
+            if let Some(text) = reason {
+                ui.add_space(4.0);
+                ui.label(RichText::new(text).size(11.5).color(theme::TEXT_PRIMARY));
+            }
+
+            if let Some(d) = decision
+                && !d.candidates.is_empty()
+            {
+                ui.add_space(5.0);
+                for c in &d.candidates {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let dot_color = if c.eligible {
+                            theme::EMERALD_SOFT
+                        } else {
+                            theme::TEXT_DIM
+                        };
+                        let (r, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
+                        ui.painter().circle_filled(r.center(), 3.0, dot_color);
+                        ui.label(
+                            RichText::new(&c.bucket)
+                                .monospace()
+                                .size(10.5)
+                                .strong()
+                                .color(theme::TEXT_PRIMARY),
+                        );
+                        if let Some(five_h) = c.five_hour_remaining {
+                            ui.label(
+                                RichText::new(format!("5h {}%", format_pct_compact(five_h)))
+                                    .size(10.5)
+                                    .color(theme::TEXT_BODY),
+                            );
+                        }
+                        if let Some(weekly) = c.weekly_remaining {
+                            ui.label(
+                                RichText::new(format!("w {}%", format_pct_compact(weekly)))
+                                    .size(10.5)
+                                    .color(theme::TEXT_BODY),
+                            );
+                        }
+                        if c.expiring_surplus == Some(true) {
+                            info_pill(ui, "expiring", theme::AMBER_SOFT);
+                        }
+                        let state = if c.eligible {
+                            "eligible"
+                        } else {
+                            c.reason.as_deref().unwrap_or("skipped")
+                        };
+                        ui.label(
+                            RichText::new(state)
+                                .size(10.5)
+                                .color(if c.eligible {
+                                    theme::EMERALD_SOFT
+                                } else {
+                                    theme::TEXT_MUTED
+                                }),
+                        );
+                    });
+                }
+            }
         });
 }
 
@@ -736,7 +889,7 @@ fn draw_create_or_detail_view(
     {
         draw_runs_tab(app, ui, &j);
     } else {
-        draw_config_form(app, ui, existing_job.is_some(), &mut go_back);
+        draw_config_form(app, ui, existing_job.as_ref(), &mut go_back);
     }
 
     if go_back {
@@ -756,7 +909,13 @@ fn draw_create_or_detail_view(
     }
 }
 
-fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mut bool) {
+fn draw_config_form(
+    app: &mut TillrApp,
+    ui: &mut Ui,
+    existing_job: Option<&ScheduleJob>,
+    go_back: &mut bool,
+) {
+    let is_edit = existing_job.is_some();
     let busy = app.schedules.busy;
     let active_sid = app.active_session.as_ref().map(|s| {
         (
@@ -778,6 +937,14 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
             .id_salt("schedule_form_scroll")
             .max_height(scroll_h),
         |ui| {
+            if let Some(job) = existing_job
+                && (matches!(job.trigger, ScheduleTrigger::QuotaPaced { .. })
+                    || job.status == ScheduleJobStatus::WaitingQuota)
+            {
+                draw_decision_banner(ui, job);
+                ui.add_space(10.0);
+            }
+
             let f = &mut app.schedules.form;
 
             // Name
@@ -832,6 +999,162 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
                         );
                         checkbox(ui, &mut f.require_weekly_available, "Require weekly quota");
                         checkbox(ui, &mut f.wait_for_reset, "Wait for reset");
+                    });
+                }
+                TriggerKind::QuotaPaced => {
+                    form_label(ui, "Quota buckets");
+                    ui.add_space(3.0);
+                    for (idx, row) in f.paced_buckets.iter_mut().enumerate() {
+                        card_frame(Margin::symmetric(8, 6)).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                checkbox(ui, &mut row.enabled, &row.bucket);
+                                ui.add_space(4.0);
+                                form_label(ui, "Priority");
+                                ui.add(
+                                    settings_field(TextEdit::singleline(&mut row.priority))
+                                        .desired_width(40.0),
+                                );
+                                form_label(ui, "Model");
+                                ui.add(
+                                    settings_field(TextEdit::singleline(&mut row.model))
+                                        .hint_text("default")
+                                        .desired_width(120.0),
+                                );
+                                form_label(ui, "Effort");
+                                combo(
+                                    ui,
+                                    ComboBox::from_id_salt(("paced_bucket_effort", idx))
+                                        .selected_text(paced_effort_label(row.effort.as_deref()))
+                                        .width(80.0),
+                                    |ui| {
+                                        ui.selectable_value(&mut row.effort, None, "Auto");
+                                        for (val, label) in QUOTA_PACED_EFFORT_OPTIONS {
+                                            ui.selectable_value(
+                                                &mut row.effort,
+                                                Some(val.to_string()),
+                                                label,
+                                            );
+                                        }
+                                    },
+                                );
+                                if !is_agy_bucket(&row.bucket) {
+                                    form_label(ui, "Max");
+                                    ui.add(
+                                        settings_field(TextEdit::singleline(
+                                            &mut row.max_concurrent,
+                                        ))
+                                        .desired_width(36.0),
+                                    );
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+                    }
+
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        form_label(ui, "Time windows");
+                        ui.add_space(6.0);
+                        form_label(ui, "Timezone");
+                        ui.add(
+                            settings_field(TextEdit::singleline(&mut f.paced_timezone))
+                                .hint_text("Europe/Rome / UTC")
+                                .desired_width(140.0),
+                        );
+                        if small_action_button(ui, "Preset: Day/Night", theme::SKY, true).clicked()
+                        {
+                            f.apply_day_night_preset();
+                        }
+                        if small_action_button(ui, "+ Window", theme::TEXT_BODY, true).clicked() {
+                            f.paced_windows.push(QuotaPacedWindowRow::new_blank());
+                        }
+                    });
+                    ui.add_space(4.0);
+                    if f.paced_windows.is_empty() {
+                        ui.label(
+                            RichText::new("No windows configured (uses default 15% 5h floor).")
+                                .size(10.5)
+                                .color(theme::TEXT_DIM),
+                        );
+                    } else {
+                        let mut remove_idx: Option<usize> = None;
+                        for (idx, w) in f.paced_windows.iter_mut().enumerate() {
+                            card_frame(Margin::symmetric(8, 5)).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    ui.add(
+                                        settings_field(TextEdit::singleline(&mut w.name))
+                                            .hint_text("Name")
+                                            .desired_width(92.0),
+                                    );
+                                    ui.add(
+                                        settings_field(TextEdit::singleline(&mut w.start_time))
+                                            .hint_text("09:00")
+                                            .desired_width(52.0),
+                                    );
+                                    ui.label(RichText::new("–").color(theme::TEXT_DIM));
+                                    ui.add(
+                                        settings_field(TextEdit::singleline(&mut w.end_time))
+                                            .hint_text("20:00")
+                                            .desired_width(52.0),
+                                    );
+                                    form_label(ui, "Min 5h %");
+                                    ui.add(
+                                        settings_field(TextEdit::singleline(
+                                            &mut w.min_five_hour_pct,
+                                        ))
+                                        .desired_width(42.0),
+                                    );
+                                    checkbox(ui, &mut w.allow_run, "Run");
+                                    checkbox(
+                                        ui,
+                                        &mut w.allow_expiring_surplus,
+                                        "Drain expiring",
+                                    );
+                                    if small_action_button(ui, "×", theme::RED, true)
+                                        .on_hover_text("Remove window")
+                                        .clicked()
+                                    {
+                                        remove_idx = Some(idx);
+                                    }
+                                });
+                            });
+                            ui.add_space(3.0);
+                        }
+                        if let Some(idx) = remove_idx {
+                            f.paced_windows.remove(idx);
+                        }
+                    }
+
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        form_label(ui, "Min (m)");
+                        ui.add(
+                            settings_field(TextEdit::singleline(&mut f.paced_min_duration_min))
+                                .desired_width(48.0),
+                        );
+                        form_label(ui, "Max (m)");
+                        ui.add(
+                            settings_field(TextEdit::singleline(&mut f.paced_max_duration_min))
+                                .desired_width(48.0),
+                        );
+                        form_label(ui, "Grace (m)");
+                        ui.add(
+                            settings_field(TextEdit::singleline(&mut f.paced_grace_period_min))
+                                .desired_width(48.0),
+                        );
+                        form_label(ui, "Max concurrent");
+                        ui.add(
+                            settings_field(TextEdit::singleline(
+                                &mut f.paced_max_concurrent_global,
+                            ))
+                            .desired_width(42.0),
+                        );
                     });
                 }
                 TriggerKind::At => {
@@ -927,16 +1250,31 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
             ui.add_space(12.0);
 
             // Action selector
+            let is_paced = f.trigger_kind == TriggerKind::QuotaPaced;
             form_label(ui, "Action");
             ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                for kind in ActionKind::ALL {
-                    if tab_button(ui, kind.label(), f.action_kind == kind).clicked() {
-                        f.action_kind = kind;
+            if is_paced {
+                f.action_kind = ActionKind::NewSession;
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    info_pill(ui, "New chat", theme::SKY);
+                    ui.label(
+                        RichText::new("Agent is chosen dynamically by the quota planner")
+                            .size(11.0)
+                            .italics()
+                            .color(theme::TEXT_DIM),
+                    );
+                });
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for kind in ActionKind::ALL {
+                        if tab_button(ui, kind.label(), f.action_kind == kind).clicked() {
+                            f.action_kind = kind;
+                        }
                     }
-                }
-            });
+                });
+            }
             ui.add_space(6.0);
 
             match f.action_kind {
@@ -946,48 +1284,56 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
                         settings_field(TextEdit::singleline(&mut f.cwd))
                             .desired_width(f32::INFINITY),
                     );
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        form_label(ui, "Agent");
-                        let mut selected_agent = f.agent;
-                        combo(
-                            ui,
-                            ComboBox::from_id_salt("schedule_agent").selected_text(f.agent.label()),
-                            |ui| {
-                                for a in AGENT_ORDER {
-                                    ui.selectable_value(&mut selected_agent, a, a.label());
-                                }
-                            },
-                        );
-                        if selected_agent != f.agent {
-                            f.set_agent(selected_agent);
-                        }
-                        form_label(ui, "Model (opt)");
-                        ui.add(
-                            settings_field(TextEdit::singleline(&mut f.model)).desired_width(150.0),
-                        );
-                        if agent_supports_effort(f.agent) {
-                            form_label(ui, "Effort");
-                            let effort_label = f.effort.map_or("Default", |e| e.label());
+                    if !is_paced {
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            form_label(ui, "Agent");
+                            let mut selected_agent = f.agent;
                             combo(
                                 ui,
-                                ComboBox::from_id_salt("schedule_effort")
-                                    .selected_text(effort_label),
+                                ComboBox::from_id_salt("schedule_agent")
+                                    .selected_text(f.agent.label()),
                                 |ui| {
-                                    ui.selectable_value(&mut f.effort, None, "Default");
-                                    for lv in [
-                                        EffortLevel::Low,
-                                        EffortLevel::Medium,
-                                        EffortLevel::High,
-                                        EffortLevel::Xhigh,
-                                        EffortLevel::Max,
-                                    ] {
-                                        ui.selectable_value(&mut f.effort, Some(lv), lv.label());
+                                    for a in AGENT_ORDER {
+                                        ui.selectable_value(&mut selected_agent, a, a.label());
                                     }
                                 },
                             );
-                        }
-                    });
+                            if selected_agent != f.agent {
+                                f.set_agent(selected_agent);
+                            }
+                            form_label(ui, "Model (opt)");
+                            ui.add(
+                                settings_field(TextEdit::singleline(&mut f.model))
+                                    .desired_width(150.0),
+                            );
+                            if agent_supports_effort(f.agent) {
+                                form_label(ui, "Effort");
+                                let effort_label = f.effort.map_or("Default", |e| e.label());
+                                combo(
+                                    ui,
+                                    ComboBox::from_id_salt("schedule_effort")
+                                        .selected_text(effort_label),
+                                    |ui| {
+                                        ui.selectable_value(&mut f.effort, None, "Default");
+                                        for lv in [
+                                            EffortLevel::Low,
+                                            EffortLevel::Medium,
+                                            EffortLevel::High,
+                                            EffortLevel::Xhigh,
+                                            EffortLevel::Max,
+                                        ] {
+                                            ui.selectable_value(
+                                                &mut f.effort,
+                                                Some(lv),
+                                                lv.label(),
+                                            );
+                                        }
+                                    },
+                                );
+                            }
+                        });
+                    }
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         form_label(ui, "Permission mode");
@@ -1029,7 +1375,7 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
                         checkbox(ui, &mut f.worktree, "Git worktree");
                         checkbox(ui, &mut f.browser_tools, "Browser tools");
                         checkbox(ui, &mut f.disable_skills, "Disable skills");
-                        if f.agent == AgentType::Native {
+                        if !is_paced && f.agent == AgentType::Native {
                             combo(
                                 ui,
                                 ComboBox::from_id_salt("schedule_billing_mode").selected_text(
@@ -1055,13 +1401,123 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
                             );
                         }
                     });
+                    if is_paced {
+                        ui.add_space(8.0);
+                        card_frame(Margin::symmetric(10, 8)).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                form_label(ui, "GitHub Issue Worker");
+                                ui.add_space(6.0);
+                                checkbox(
+                                    ui,
+                                    &mut f.issue_worker_enabled,
+                                    "Enable GitHub Issue Worker",
+                                );
+                            });
+                            if f.issue_worker_enabled {
+                                ui.add_space(6.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    form_label(ui, "Repo (optional, owner/name)");
+                                    ui.add(
+                                        settings_field(TextEdit::singleline(
+                                            &mut f.issue_worker_repo,
+                                        ))
+                                        .hint_text("owner/name")
+                                        .desired_width(180.0),
+                                    );
+                                    form_label(ui, "Order");
+                                    let order_label = if f.issue_worker_order == "newest" {
+                                        "Newest"
+                                    } else {
+                                        "Oldest"
+                                    };
+                                    combo(
+                                        ui,
+                                        ComboBox::from_id_salt("schedule_issue_worker_order")
+                                            .selected_text(order_label)
+                                            .width(90.0),
+                                        |ui| {
+                                            ui.selectable_value(
+                                                &mut f.issue_worker_order,
+                                                "oldest".to_string(),
+                                                "Oldest",
+                                            );
+                                            ui.selectable_value(
+                                                &mut f.issue_worker_order,
+                                                "newest".to_string(),
+                                                "Newest",
+                                            );
+                                        },
+                                    );
+                                    checkbox(
+                                        ui,
+                                        &mut f.issue_worker_skip_with_open_pr,
+                                        "Skip open PRs",
+                                    );
+                                });
+                                ui.add_space(4.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    form_label(ui, "Include labels");
+                                    ui.add(
+                                        settings_field(TextEdit::singleline(
+                                            &mut f.issue_worker_include_labels,
+                                        ))
+                                        .hint_text("bug, ready")
+                                        .desired_width(180.0),
+                                    );
+                                    form_label(ui, "Exclude labels");
+                                    ui.add(
+                                        settings_field(TextEdit::singleline(
+                                            &mut f.issue_worker_exclude_labels,
+                                        ))
+                                        .hint_text("blocked, wip")
+                                        .desired_width(180.0),
+                                    );
+                                });
+                                ui.add_space(4.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    form_label(ui, "Exclude keywords");
+                                    ui.add(
+                                        settings_field(TextEdit::singleline(
+                                            &mut f.issue_worker_exclude_keywords,
+                                        ))
+                                        .hint_text("epic, tracking")
+                                        .desired_width(180.0),
+                                    );
+                                    form_label(ui, "Exclude #");
+                                    ui.add(
+                                        settings_field(TextEdit::singleline(
+                                            &mut f.issue_worker_exclude_numbers,
+                                        ))
+                                        .hint_text("12, 45")
+                                        .desired_width(120.0),
+                                    );
+                                });
+                            }
+                        });
+                    }
                     ui.add_space(6.0);
-                    form_label(ui, "Prompt");
+                    let iw_active = is_paced && f.issue_worker_enabled;
+                    form_label(
+                        ui,
+                        if iw_active {
+                            "Extra instructions (optional)"
+                        } else {
+                            "Prompt"
+                        },
+                    );
                     ui.add(
                         text_area(TextEdit::multiline(&mut f.prompt))
                             .desired_rows(4)
                             .desired_width(f32::INFINITY)
-                            .hint_text("Check open pull requests and summarize failing checks..."),
+                            .hint_text(if iw_active {
+                                "Optional extra guidance appended to the picked GitHub issue..."
+                            } else {
+                                "Check open pull requests and summarize failing checks..."
+                            }),
                     );
                 }
                 ActionKind::FollowUp => {
@@ -1260,7 +1716,8 @@ fn draw_runs_tab(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
                         });
                     });
                     ui.add_space(3.0);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
                         ui.label(
                             RichText::new(format!("Reason: {}", run.trigger_reason))
                                 .size(11.0)
@@ -1276,6 +1733,44 @@ fn draw_runs_tab(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
                             ));
                         }
                     });
+                    let has_telemetry = run.selected_bucket.is_some()
+                        || run.issue_number.is_some()
+                        || run.computed_max_duration_ms.is_some()
+                        || run.wrap_up_sent_at.is_some()
+                        || run.timed_out == Some(true);
+                    if has_telemetry {
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            if let Some(bucket) = run.selected_bucket.as_deref() {
+                                info_pill(ui, bucket, theme::SKY);
+                            }
+                            if let Some(num) = run.issue_number {
+                                let label = match run.issue_title.as_deref().filter(|t| !t.trim().is_empty()) {
+                                    Some(title) => format!("#{num} {title}"),
+                                    None => format!("#{num}"),
+                                };
+                                info_pill(ui, &label, theme::EMERALD_SOFT);
+                            }
+                            if let Some(cap_ms) = run.computed_max_duration_ms {
+                                info_pill(ui, &format!("cap {}", format_duration_ms(cap_ms)), theme::TEXT_MUTED);
+                            }
+                            if run.wrap_up_sent_at.is_some() {
+                                info_pill(ui, "Wrap-up sent", theme::AMBER_SOFT);
+                            }
+                            if run.timed_out == Some(true) {
+                                info_pill(ui, "Timed out", theme::RED);
+                            }
+                        });
+                    }
+                    if let Some(summary) = run.decision_summary.as_deref().filter(|s| !s.trim().is_empty()) {
+                        ui.add_space(3.0);
+                        ui.label(
+                            RichText::new(summary)
+                                .size(11.0)
+                                .color(theme::TEXT_BODY),
+                        );
+                    }
                     if let Some(err) = &run.error {
                         ui.add_space(4.0);
                         ui.label(RichText::new(err).size(11.0).color(theme::RED));
