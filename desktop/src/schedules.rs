@@ -7,6 +7,13 @@ use crate::state::{AppAction, Modal, TillrApp};
 use chrono::{DateTime, Duration, Local, NaiveDateTime, TimeZone, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_WINDOW_ROW_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_window_row_id() -> u64 {
+    NEXT_WINDOW_ROW_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 pub const KNOWN_QUOTA_BUCKETS: [&str; 3] = ["agy:gemini", "agy:claude", "claude"];
 pub const DEFAULT_PACED_BUCKETS: [&str; 3] = ["claude", "agy:gemini", "agy:claude"];
@@ -1075,6 +1082,7 @@ impl QuotaPacedBucketRow {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct QuotaPacedWindowRow {
+    pub id: u64,
     pub name: String,
     pub start_time: String,
     pub end_time: String,
@@ -1091,12 +1099,13 @@ pub struct QuotaPacedWindowRow {
 impl QuotaPacedWindowRow {
     pub fn new_blank() -> Self {
         Self {
+            id: next_window_row_id(),
             name: String::new(),
             start_time: "09:00".to_string(),
             end_time: "18:00".to_string(),
             min_five_hour_pct: "20".to_string(),
             allow_run: true,
-            allow_expiring_surplus: false,
+            allow_expiring_surplus: true,
             days: None,
             min_weekly_pct: None,
             expiring_threshold_ms: None,
@@ -1106,12 +1115,13 @@ impl QuotaPacedWindowRow {
 
     pub fn from_window(w: &QuotaPacedTimeWindow) -> Self {
         Self {
+            id: next_window_row_id(),
             name: w.name.clone().unwrap_or_default(),
             start_time: w.start_time.clone(),
             end_time: w.end_time.clone(),
             min_five_hour_pct: format_number_compact(w.min_five_hour_pct),
             allow_run: w.allow_run.unwrap_or(true),
-            allow_expiring_surplus: w.allow_expiring_surplus.unwrap_or(false),
+            allow_expiring_surplus: w.allow_expiring_surplus.unwrap_or(true),
             days: w.days.clone(),
             min_weekly_pct: w.min_weekly_pct,
             expiring_threshold_ms: w.expiring_threshold_ms,
@@ -1121,6 +1131,8 @@ impl QuotaPacedWindowRow {
 
     fn normalized(&self) -> Self {
         Self {
+            // Exclude UI-only identity from snapshot equality checks.
+            id: 0,
             name: self.name.trim().to_string(),
             start_time: self.start_time.trim().to_string(),
             end_time: self.end_time.trim().to_string(),
@@ -2117,10 +2129,12 @@ fn is_valid_hhmm(value: &str) -> bool {
     if bytes.len() != 5 || bytes[2] != b':' {
         return false;
     }
-    let Ok(h) = value[0..2].parse::<u32>() else {
+    let h_str = &value[0..2];
+    let m_str = &value[3..5];
+    if !h_str.bytes().all(|b| b.is_ascii_digit()) || !m_str.bytes().all(|b| b.is_ascii_digit()) {
         return false;
-    };
-    let Ok(m) = value[3..5].parse::<u32>() else {
+    }
+    let (Ok(h), Ok(m)) = (h_str.parse::<u32>(), m_str.parse::<u32>()) else {
         return false;
     };
     h < 24 && m < 60
@@ -3983,5 +3997,106 @@ mod tests {
         assert!(subtitle.contains("Issue worker"), "got: {subtitle}");
         assert!(subtitle.contains("below floor"), "got: {subtitle}");
         assert!(subtitle.contains("next in 25m"), "got: {subtitle}");
+    }
+
+    #[test]
+    fn quota_paced_window_defaults_hhmm_strictness_and_stable_ids() {
+        // Omitted allow_expiring_surplus defaults to true (matching daemon quotaPacing.ts).
+        let w = QuotaPacedTimeWindow {
+            name: Some("Defaulted".into()),
+            days: None,
+            start_time: "08:00".into(),
+            end_time: "18:00".into(),
+            min_five_hour_pct: 20.0,
+            min_weekly_pct: None,
+            allow_run: None,
+            allow_expiring_surplus: None,
+            expiring_threshold_ms: None,
+            max_duration_ms: None,
+        };
+        let row = QuotaPacedWindowRow::from_window(&w);
+        assert!(row.allow_run);
+        assert!(row.allow_expiring_surplus);
+        let blank = QuotaPacedWindowRow::new_blank();
+        assert!(blank.allow_expiring_surplus);
+
+        // Editing an unrelated trigger field keeps allow_expiring_surplus = true.
+        let job = make_job(
+            "jw",
+            "Window default",
+            ScheduleTrigger::QuotaPaced {
+                buckets: vec![QuotaPacedBucketConfig {
+                    bucket: "claude".into(),
+                    enabled: Some(true),
+                    model: None,
+                    effort: None,
+                    priority: Some(1.0),
+                    max_concurrent: Some(1),
+                }],
+                timezone: None,
+                windows: Some(vec![w]),
+                min_duration_ms: None,
+                max_duration_ms: None,
+                grace_period_ms: None,
+                max_concurrent_global: None,
+            },
+            ScheduleAction::NewSession {
+                cwd: "/repo".into(),
+                agent: AgentType::Claude,
+                prompt: "work".into(),
+                model: None,
+                effort: None,
+                permission_mode: Some(ClaudePermissionMode::BypassPermissions),
+                safe_mode: None,
+                worktree: None,
+                browser_tools: None,
+                disable_skills: None,
+                billing_mode: None,
+                issue_worker: None,
+            },
+        );
+        let mut form = ScheduleForm::from_job(&job);
+        form.paced_timezone = "UTC".into();
+        let patch = form.build_update_request().unwrap();
+        match patch.trigger {
+            Some(ScheduleTrigger::QuotaPaced {
+                windows: Some(ws), ..
+            }) => {
+                assert_eq!(ws[0].allow_expiring_surplus, Some(true));
+            }
+            _ => panic!("expected QuotaPaced trigger patch"),
+        }
+
+        // Strict HH:MM validation rejects signed or non-digit hours/minutes.
+        assert!(is_valid_hhmm("00:00"));
+        assert!(is_valid_hhmm("23:59"));
+        for bad in ["+1:00", "-1:00", "01:+0", "9:00", "24:00", "12:60", "ab:cd"] {
+            assert!(!is_valid_hhmm(bad), "should reject {bad:?}");
+        }
+
+        // Window row IDs are unique and stay attached to remaining rows after removal.
+        let mut rows = vec![
+            QuotaPacedWindowRow::new_blank(),
+            QuotaPacedWindowRow::new_blank(),
+            QuotaPacedWindowRow::new_blank(),
+        ];
+        let id0 = rows[0].id;
+        let id1 = rows[1].id;
+        let id2 = rows[2].id;
+        assert_ne!(id0, id1);
+        assert_ne!(id1, id2);
+        assert_ne!(id0, id2);
+        rows.remove(0);
+        assert_eq!(rows[0].id, id1);
+        assert_eq!(rows[1].id, id2);
+        let inserted = QuotaPacedWindowRow::new_blank();
+        assert_ne!(inserted.id, id0);
+        assert_ne!(inserted.id, id1);
+        assert_ne!(inserted.id, id2);
+
+        // Normalized snapshot ignores UI-only row id.
+        let mut same = rows[0].clone();
+        same.id = inserted.id;
+        assert_eq!(rows[0].normalized(), same.normalized());
     }
 }

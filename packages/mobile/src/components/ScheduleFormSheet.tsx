@@ -148,7 +148,7 @@ type ActionTab = 'new_session' | 'follow_up' | 'shell';
 const PACED_BUCKET_ORDER: readonly QuotaBucketId[] = ['claude', 'agy:gemini', 'agy:claude'];
 const PACED_EFFORT_OPTIONS: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 const TIME_HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
-const GH_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const GH_REPO_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+$/;
 
 let nextWindowDraftId = 1;
 function createWindowDraftId(): string {
@@ -637,7 +637,9 @@ export function ScheduleFormSheet({
     setTriggerTab(tab);
     if (tab === 'quota_paced') {
       setActionTab('new_session');
-      setWorktree((prev) => (prev === undefined ? true : prev));
+      if (!editingJob) {
+        setWorktree((prev) => (prev === undefined ? true : prev));
+      }
     }
   };
 
@@ -705,7 +707,7 @@ export function ScheduleFormSheet({
     shellCommand,
     shellTimeoutSec,
     hiddenFields: hiddenActionFields,
-    issueWorkerEnabled,
+    issueWorkerEnabled: isQuotaPaced && issueWorkerEnabled,
     iwRepo,
     iwOrder,
     iwSkipWithOpenPr,
@@ -722,8 +724,22 @@ export function ScheduleFormSheet({
       if (enabledDrafts.length === 0) {
         return 'Enable at least one quota bucket.';
       }
+      const existingBucketIds = new Set<string>(
+        editingJob?.trigger.kind === 'quota_paced'
+          ? editingJob.trigger.buckets.map((b) => b.bucket)
+          : [],
+      );
+      const bucketsToInclude = pacedBuckets.filter(
+        (b) =>
+          b.enabled ||
+          existingBucketIds.has(b.bucket) ||
+          b.model.trim() !== '' ||
+          b.effort !== '' ||
+          b.maxConcurrent !== undefined ||
+          (b.priority.trim() !== '' && b.priority.trim() !== '1'),
+      );
       const buckets: QuotaPacedBucketConfig[] = [];
-      for (const draft of enabledDrafts) {
+      for (const draft of bucketsToInclude) {
         const prioNum = draft.priority.trim() === '' ? 1 : Number(draft.priority);
         if (!Number.isFinite(prioNum) || prioNum <= 0 || prioNum > 100) {
           return `Priority for ${draft.bucket} must be between 1 and 100.`;
@@ -734,7 +750,7 @@ export function ScheduleFormSheet({
         }
         buckets.push({
           bucket: draft.bucket,
-          enabled: true,
+          enabled: draft.enabled,
           priority: prioNum,
           ...(trimmedModel ? { model: trimmedModel } : {}),
           ...(draft.effort ? { effort: draft.effort } : {}),
@@ -849,21 +865,20 @@ export function ScheduleFormSheet({
         return 'Enter a prompt for the scheduled session.';
       }
 
-      let issueWorker: ScheduleIssueWorkerConfig | undefined;
-      if (useIssueWorker) {
+      const buildIssueWorkerPayload = (enabled: boolean): ScheduleIssueWorkerConfig | string => {
         const trimmedRepo = iwRepo.trim();
-        if (trimmedRepo && !GH_REPO_RE.test(trimmedRepo)) {
+        if (enabled && trimmedRepo && !GH_REPO_RE.test(trimmedRepo)) {
           return 'Repository must be in "owner/name" format.';
         }
         const includeLabels = parseCommaList(iwIncludeLabels);
         const excludeLabels = parseCommaList(iwExcludeLabels);
         const excludeKeywords = parseCommaList(iwExcludeKeywords);
         const excludeNumbers = parseIssueNumberList(iwExcludeNumbers);
-        issueWorker = {
-          enabled: true,
+        return {
+          enabled,
           order: iwOrder,
           skipWithOpenPr: iwSkipWithOpenPr,
-          ...(trimmedRepo ? { repo: trimmedRepo } : {}),
+          ...(trimmedRepo && GH_REPO_RE.test(trimmedRepo) ? { repo: trimmedRepo } : {}),
           ...(includeLabels.length > 0 ? { includeLabels } : {}),
           ...(excludeLabels.length > 0 ? { excludeLabels } : {}),
           ...(excludeKeywords.length > 0 ? { excludeKeywords } : {}),
@@ -877,12 +892,17 @@ export function ScheduleFormSheet({
             ? { noIssueRetryMs: iwHiddenFields.noIssueRetryMs }
             : {}),
         };
-      } else if (
-        isQuotaPaced &&
-        editingJob?.action.kind === 'new_session' &&
-        editingJob.action.issueWorker
-      ) {
-        issueWorker = { enabled: false };
+      };
+
+      let issueWorker: ScheduleIssueWorkerConfig | undefined;
+      if (useIssueWorker) {
+        const built = buildIssueWorkerPayload(true);
+        if (typeof built === 'string') return built;
+        issueWorker = built;
+      } else if (editingJob?.action.kind === 'new_session' && editingJob.action.issueWorker) {
+        const built = buildIssueWorkerPayload(false);
+        if (typeof built === 'string') return built;
+        issueWorker = built;
       }
 
       const firstEnabledBucket = pacedBuckets.find((b) => b.enabled);

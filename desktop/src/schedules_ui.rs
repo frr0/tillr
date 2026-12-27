@@ -1004,50 +1004,54 @@ fn draw_config_form(
                 TriggerKind::QuotaPaced => {
                     form_label(ui, "Quota buckets");
                     ui.add_space(3.0);
-                    for (idx, row) in f.paced_buckets.iter_mut().enumerate() {
-                        card_frame(Margin::symmetric(8, 6)).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                checkbox(ui, &mut row.enabled, &row.bucket);
-                                ui.add_space(4.0);
-                                form_label(ui, "Priority");
-                                ui.add(
-                                    settings_field(TextEdit::singleline(&mut row.priority))
-                                        .desired_width(40.0),
-                                );
-                                form_label(ui, "Model");
-                                ui.add(
-                                    settings_field(TextEdit::singleline(&mut row.model))
-                                        .hint_text("default")
-                                        .desired_width(120.0),
-                                );
-                                form_label(ui, "Effort");
-                                combo(
-                                    ui,
-                                    ComboBox::from_id_salt(("paced_bucket_effort", idx))
-                                        .selected_text(paced_effort_label(row.effort.as_deref()))
-                                        .width(80.0),
-                                    |ui| {
-                                        ui.selectable_value(&mut row.effort, None, "Auto");
-                                        for (val, label) in QUOTA_PACED_EFFORT_OPTIONS {
-                                            ui.selectable_value(
-                                                &mut row.effort,
-                                                Some(val.to_string()),
-                                                label,
-                                            );
-                                        }
-                                    },
-                                );
-                                if !is_agy_bucket(&row.bucket) {
-                                    form_label(ui, "Max");
+                    for row in f.paced_buckets.iter_mut() {
+                        ui.push_id(&row.bucket, |ui| {
+                            card_frame(Margin::symmetric(8, 6)).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    checkbox(ui, &mut row.enabled, &row.bucket);
+                                    ui.add_space(4.0);
+                                    form_label(ui, "Priority");
                                     ui.add(
-                                        settings_field(TextEdit::singleline(
-                                            &mut row.max_concurrent,
-                                        ))
-                                        .desired_width(36.0),
+                                        settings_field(TextEdit::singleline(&mut row.priority))
+                                            .desired_width(40.0),
                                     );
-                                }
+                                    form_label(ui, "Model");
+                                    ui.add(
+                                        settings_field(TextEdit::singleline(&mut row.model))
+                                            .hint_text("default")
+                                            .desired_width(120.0),
+                                    );
+                                    form_label(ui, "Effort");
+                                    combo(
+                                        ui,
+                                        ComboBox::from_id_salt(("paced_bucket_effort", &row.bucket))
+                                            .selected_text(paced_effort_label(
+                                                row.effort.as_deref(),
+                                            ))
+                                            .width(80.0),
+                                        |ui| {
+                                            ui.selectable_value(&mut row.effort, None, "Auto");
+                                            for (val, label) in QUOTA_PACED_EFFORT_OPTIONS {
+                                                ui.selectable_value(
+                                                    &mut row.effort,
+                                                    Some(val.to_string()),
+                                                    label,
+                                                );
+                                            }
+                                        },
+                                    );
+                                    if !is_agy_bucket(&row.bucket) {
+                                        form_label(ui, "Max");
+                                        ui.add(
+                                            settings_field(TextEdit::singleline(
+                                                &mut row.max_concurrent,
+                                            ))
+                                            .desired_width(36.0),
+                                        );
+                                    }
+                                });
                             });
                         });
                         ui.add_space(4.0);
@@ -1082,45 +1086,47 @@ fn draw_config_form(
                     } else {
                         let mut remove_idx: Option<usize> = None;
                         for (idx, w) in f.paced_windows.iter_mut().enumerate() {
-                            card_frame(Margin::symmetric(8, 5)).show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                    ui.add(
-                                        settings_field(TextEdit::singleline(&mut w.name))
-                                            .hint_text("Name")
-                                            .desired_width(92.0),
-                                    );
-                                    ui.add(
-                                        settings_field(TextEdit::singleline(&mut w.start_time))
-                                            .hint_text("09:00")
-                                            .desired_width(52.0),
-                                    );
-                                    ui.label(RichText::new("–").color(theme::TEXT_DIM));
-                                    ui.add(
-                                        settings_field(TextEdit::singleline(&mut w.end_time))
-                                            .hint_text("20:00")
-                                            .desired_width(52.0),
-                                    );
-                                    form_label(ui, "Min 5h %");
-                                    ui.add(
-                                        settings_field(TextEdit::singleline(
-                                            &mut w.min_five_hour_pct,
-                                        ))
-                                        .desired_width(42.0),
-                                    );
-                                    checkbox(ui, &mut w.allow_run, "Run");
-                                    checkbox(
-                                        ui,
-                                        &mut w.allow_expiring_surplus,
-                                        "Drain expiring",
-                                    );
-                                    if small_action_button(ui, "×", theme::RED, true)
-                                        .on_hover_text("Remove window")
-                                        .clicked()
-                                    {
-                                        remove_idx = Some(idx);
-                                    }
+                            ui.push_id(w.id, |ui| {
+                                card_frame(Margin::symmetric(8, 5)).show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 5.0;
+                                        ui.add(
+                                            settings_field(TextEdit::singleline(&mut w.name))
+                                                .hint_text("Name")
+                                                .desired_width(92.0),
+                                        );
+                                        ui.add(
+                                            settings_field(TextEdit::singleline(&mut w.start_time))
+                                                .hint_text("09:00")
+                                                .desired_width(52.0),
+                                        );
+                                        ui.label(RichText::new("–").color(theme::TEXT_DIM));
+                                        ui.add(
+                                            settings_field(TextEdit::singleline(&mut w.end_time))
+                                                .hint_text("20:00")
+                                                .desired_width(52.0),
+                                        );
+                                        form_label(ui, "Min 5h %");
+                                        ui.add(
+                                            settings_field(TextEdit::singleline(
+                                                &mut w.min_five_hour_pct,
+                                            ))
+                                            .desired_width(42.0),
+                                        );
+                                        checkbox(ui, &mut w.allow_run, "Run");
+                                        checkbox(
+                                            ui,
+                                            &mut w.allow_expiring_surplus,
+                                            "Drain expiring",
+                                        );
+                                        if small_action_button(ui, "×", theme::RED, true)
+                                            .on_hover_text("Remove window")
+                                            .clicked()
+                                        {
+                                            remove_idx = Some(idx);
+                                        }
+                                    });
                                 });
                             });
                             ui.add_space(3.0);

@@ -1070,4 +1070,203 @@ describe('quota_paced helpers, UI, and tests', () => {
     expect(screen.getByText(/Waiting: Low 5h quota/)).toBeInTheDocument();
     expect(screen.getByText('Issue worker')).toBeInTheDocument();
   });
+
+  it('switching Edit trigger from quota_paced+issueWorker to cron emits action with issueWorker.enabled=false and preserved fields', async () => {
+    const onUpdate = vi.fn(async (_id, req) => makeJob({ ...req }));
+    const existing = makeJob({
+      id: 'job-switch-cron',
+      name: 'Switch to Cron',
+      trigger: {
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude', enabled: true, priority: 1 }],
+      },
+      action: {
+        kind: 'new_session',
+        cwd: '/home/u/shellgui',
+        agent: 'claude',
+        prompt: 'Check issues',
+        permissionMode: 'auto',
+        issueWorker: {
+          enabled: true,
+          repo: 'acme/app',
+          order: 'newest',
+          skipWithOpenPr: false,
+          includeLabels: ['ready'],
+          assignee: 'alice',
+          milestone: 'v2',
+          promptTemplate: 'Fix #{{number}}',
+          noIssueRetryMs: 120_000,
+        },
+      },
+    });
+
+    render(
+      <ScheduleFormSheet
+        open
+        editingJob={existing}
+        onClose={() => {}}
+        projects={projects}
+        onCreate={vi.fn()}
+        onUpdate={onUpdate}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Recurring' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cron' }));
+    fireEvent.change(screen.getByLabelText('Cron expression (5 fields)'), {
+      target: { value: '0 9 * * *' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => {
+      expect(onUpdate).toHaveBeenCalledWith('job-switch-cron', {
+        trigger: { kind: 'cron', expression: '0 9 * * *' },
+        action: {
+          kind: 'new_session',
+          cwd: '/home/u/shellgui',
+          agent: 'claude',
+          prompt: 'Check issues',
+          permissionMode: 'auto',
+          issueWorker: {
+            enabled: false,
+            repo: 'acme/app',
+            order: 'newest',
+            skipWithOpenPr: false,
+            includeLabels: ['ready'],
+            assignee: 'alice',
+            milestone: 'v2',
+            promptTemplate: 'Fix #{{number}}',
+            noIssueRetryMs: 120_000,
+          },
+        },
+      });
+    });
+  });
+
+  it('preserves disabled buckets and their custom fields when editing a quota_paced job', async () => {
+    const onUpdate = vi.fn(async (_id, req) => makeJob({ ...req }));
+    const existing = makeJob({
+      id: 'job-disabled-bucket',
+      name: 'Disabled Bucket Test',
+      trigger: {
+        kind: 'quota_paced',
+        buckets: [
+          { bucket: 'claude', enabled: true, priority: 1 },
+          {
+            bucket: 'agy:gemini',
+            enabled: false,
+            priority: 5,
+            model: 'gemini-2.5-pro',
+            effort: 'high',
+            maxConcurrent: 1,
+          },
+        ],
+        minDurationMs: 10 * 60_000,
+        maxDurationMs: 45 * 60_000,
+        gracePeriodMs: 3 * 60_000,
+        maxConcurrentGlobal: 1,
+      },
+      action: {
+        kind: 'new_session',
+        cwd: '/home/u/shellgui',
+        agent: 'claude',
+        prompt: 'Keep working',
+        permissionMode: 'auto',
+      },
+    });
+
+    render(
+      <ScheduleFormSheet
+        open
+        editingJob={existing}
+        onClose={() => {}}
+        projects={projects}
+        onCreate={vi.fn()}
+        onUpdate={onUpdate}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText('Max duration (min)'), { target: { value: '60' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => {
+      expect(onUpdate).toHaveBeenCalledWith('job-disabled-bucket', {
+        trigger: {
+          kind: 'quota_paced',
+          buckets: [
+            { bucket: 'claude', enabled: true, priority: 1 },
+            {
+              bucket: 'agy:gemini',
+              enabled: false,
+              priority: 5,
+              model: 'gemini-2.5-pro',
+              effort: 'high',
+              maxConcurrent: 1,
+            },
+          ],
+          minDurationMs: 10 * 60_000,
+          maxDurationMs: 60 * 60_000,
+          gracePeriodMs: 3 * 60_000,
+          maxConcurrentGlobal: 1,
+        },
+      });
+    });
+  });
+
+  it('rejects repo starting with "-" via tightened GH_REPO_RE and keeps worktree unchanged on edit trigger switch', async () => {
+    const onCreate = vi.fn();
+    const { rerender } = render(
+      <ScheduleFormSheet
+        open
+        onClose={() => {}}
+        projects={projects}
+        onCreate={onCreate}
+        onUpdate={vi.fn()}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Bad Repo' } });
+    fireEvent.click(screen.getByRole('tab', { name: 'Quota paced' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Enable GitHub Issue Worker' }));
+    fireEvent.change(screen.getByLabelText('Repo (optional, owner/name)'), {
+      target: { value: '-owner/repo' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Create schedule' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Repository must be in "owner/name" format.',
+      );
+    });
+    expect(onCreate).not.toHaveBeenCalled();
+
+    // Edit mode: switching non-paced job with worktree=undefined to quota_paced does not flip worktree on
+    const existingNoWorktree = makeJob({
+      id: 'job-no-wt',
+      name: 'No Worktree',
+      trigger: { kind: 'quota_ready', bucket: 'claude' },
+      action: {
+        kind: 'new_session',
+        cwd: '/home/u/shellgui',
+        agent: 'claude',
+        prompt: 'Audit',
+        permissionMode: 'auto',
+      },
+    });
+    rerender(
+      <ScheduleFormSheet
+        open
+        editingJob={existingNoWorktree}
+        onClose={() => {}}
+        projects={projects}
+        onCreate={vi.fn()}
+        onUpdate={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole('tab', { name: 'Quota paced' }));
+    expect(screen.getByRole('switch', { name: 'Use isolated git worktree' })).toHaveAttribute(
+      'aria-checked',
+      'false',
+    );
+  });
 });
