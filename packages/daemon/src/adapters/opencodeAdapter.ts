@@ -495,7 +495,8 @@ export function spawnOpencodeProcess(
       }
       if (cancelled || killed) return finish(null, null);
       let model = opts.model;
-      if (!model && freshSession) model = await defaultModel().catch(() => OPENCODE_FALLBACK_MODEL);
+      // A resumed session keeps its previous model, so a reset one needs the default passed too.
+      if (!model && (freshSession || opts.modelReset)) model = await defaultModel().catch(() => OPENCODE_FALLBACK_MODEL);
       if (cancelled || killed) return finish(null, null);
       const args = buildArgs({ ...opts, model, conversationId: sessionId });
       if (server) args.splice(1, 0, '--server', server);

@@ -4,6 +4,7 @@ import {
   CLAUDE_AI_CONNECTORS_ID,
   writeSessionMcpOverride,
 } from '../extensions.js';
+import { claudeDefaultModel } from '../modelReset.js';
 import { claudeSkillKeysOff, linkClaudeSkills } from '../sharedSkills.js';
 import { tillrMcpConfigPath, writeTillrMcpConfig } from '../tillrMcp/config.js';
 import { spawnStreamJsonProcess } from './streamJsonProcess.js';
@@ -55,6 +56,9 @@ export class ClaudeAdapter implements AgentAdapter {
     }
     if (opts.model) {
       args.push('--model', opts.model);
+    } else if (opts.modelReset && opts.conversationId) {
+      // A resumed conversation keeps its previous model unless one is passed.
+      args.push('--model', claudeDefaultModel(this.getEnv(), opts.cwd, this.homeDir));
     }
     if (opts.effort) {
       args.push('--effort', opts.effort);
