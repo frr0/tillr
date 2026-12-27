@@ -22,6 +22,7 @@ import { TillrChatRegistry } from './tillrChats.js';
 import { SessionManager } from './sessions/sessionManager.js';
 import { TillrMcpHost } from './tillrMcp/host.js';
 import { createDefaultQuotaFetchers, QuotaService } from './quota.js';
+import { claudeQuotaFile } from './platformDirs.js';
 import { DelegationManager } from './delegation/delegationManager.js';
 import { SideAgentManager } from './delegation/sideAgentManager.js';
 import { SystemMonitor } from './systemMonitor.js';
@@ -53,7 +54,12 @@ export async function serve(options: ServeOptions): Promise<void> {
   );
   const harnessLog = new HarnessEventLog();
   const checkpoints = new CheckpointStore();
-  const quotaService = new QuotaService(60_000, createDefaultQuotaFetchers((agent) => buildProviderEnv(agent, config)));
+  const quotaService = new QuotaService(
+    60_000,
+    createDefaultQuotaFetchers((agent) => buildProviderEnv(agent, config)),
+    { claudeCacheFile: claudeQuotaFile() },
+  );
+  quotaService.listenForClaudeLimits();
   let sessionManager: SessionManager;
   let delegationManager: DelegationManager | undefined;
   let handoffManager: HandoffManager | undefined;
