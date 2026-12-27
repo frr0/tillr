@@ -186,8 +186,21 @@ describe('Browse tab', () => {
     fireEvent.click(button);
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(installs(calls)).toEqual([expect.objectContaining({ body: { previewId: 'p1', confirm: true } })]);
-    expect(screen.getByRole('status')).toHaveTextContent('Installed notes.');
+    expect(screen.getByRole('status')).toHaveTextContent('Installed notes. Available in new chats.');
     expect(within(screen.getByTestId('browse-notes')).getByText('Installed')).toBeInTheDocument();
+  });
+
+  it('reloads the open list when an install finishes after leaving Browse', async () => {
+    let release: (r: Response) => void = () => {};
+    const calls = stub({ install: () => new Promise<Response>((r) => (release = r)) });
+    openBrowse();
+    await installRow();
+    fireEvent.click(await confirmButton());
+    fireEvent.click(screen.getByRole('tab', { name: 'All', hidden: true }));
+    const loads = () => calls.filter((c) => c.path === '/api/extensions/shared').length;
+    await waitFor(() => expect(loads()).toBe(2));
+    release(json({ items: [], browser: { connected: false } }));
+    await waitFor(() => expect(loads()).toBe(3));
   });
 
   it('lists commands verbatim and says when there are no variables', async () => {

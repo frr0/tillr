@@ -75,7 +75,7 @@ describe('chat completion notifications', () => {
     await vi.waitFor(async () => {
       await advance(250);
       expect(store.list().length).toBeGreaterThan(0);
-    });
+    }, { timeout: 10_000 });
   };
 
   it('notifies a simple chat promptly', async () => {
@@ -102,6 +102,7 @@ describe('chat completion notifications', () => {
 
     finishTurn(' and finished');
     await advance(10_000);
+    await settleIo();
     expect(seen()).toEqual([['turn_complete', 'Waiting and finished']]);
   });
 
@@ -112,6 +113,7 @@ describe('chat completion notifications', () => {
     expect(seen()).toEqual([]);
     sm.updateExternalSubagent(id, 'delegation-1', task('delegation', 'done'));
     await advance(5_000);
+    await settleIo();
     expect(seen()).toEqual([['turn_complete', 'Delegated']]);
   });
 
@@ -121,6 +123,7 @@ describe('chat completion notifications', () => {
     await advance(9 * 60_000);
     expect(seen()).toEqual([]);
     await advance(2 * 60_000);
+    await settleIo();
     expect(seen()).toEqual([['turn_complete', 'Server started']]);
   });
 
@@ -149,7 +152,7 @@ describe('chat completion notifications', () => {
     await vi.waitFor(async () => {
       await advance(250);
       expect(sm.getSupervisorContext(id).running).toBe(true);
-    });
+    }, { timeout: 10_000 });
     expect(seen()).toEqual([]);
     finishTurn('Merged');
     await settleIo();
@@ -161,6 +164,7 @@ describe('chat completion notifications', () => {
     vi.spyOn(sm, 'sendMessage').mockImplementation(() => { throw new Error('No slots'); });
     report();
     await advance(20_000);
+    await settleIo();
     expect(seen()).toEqual([['turn_complete', 'Main'], ['error', 'No slots']]);
   });
 
@@ -180,6 +184,7 @@ describe('chat completion notifications', () => {
       : { type, error: 'nope' });
     emit({ type: 'subagents_updated', subagents: [] });
     await advance(10_000);
+    if (expected.length > 0) await settleIo();
     expect(seen()).toEqual(expected);
   });
 

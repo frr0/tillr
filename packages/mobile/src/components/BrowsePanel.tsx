@@ -28,9 +28,12 @@ const message = (e: unknown, fallback: string) => (e instanceof Error && e.messa
 export function BrowsePanel({
   config,
   onInstalled,
+  onChanged,
 }: {
   config: ConnectionConfig;
   onInstalled: (res: SharedExtensionsResponse, kind: BrowseKind) => void;
+  /** An install finished, even if this panel was left meanwhile: other lists must reload. */
+  onChanged: () => void;
 }) {
   const [kind, setKind] = useState<BrowseKind>('skill');
   const [input, setInput] = useState('');
@@ -162,11 +165,12 @@ export function BrowsePanel({
     try {
       const req = values ? { previewId, confirm: true as const, values } : { previewId, confirm: true as const };
       const res = await new TillrClient(config).installExtension(forKind, req);
+      onChanged();
       if (actionGen.current !== gen) return;
       onInstalled(res, forKind);
       setInstalled((prev) => new Set(prev).add(`${forKind}:${item.id}`));
       setReview(null);
-      setNotice(`Installed ${item.name}.`);
+      setNotice(`Installed ${item.name}. Available in new chats.`);
     } catch (e) {
       if (actionGen.current !== gen) return;
       const status = (e as { status?: number } | null)?.status;

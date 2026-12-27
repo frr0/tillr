@@ -549,7 +549,9 @@ impl TillrApp {
                     self.ext_settings.mcp = None;
                     self.fetch_ext_mcp();
                 }
-                self.status_text = format!("Installed {name}");
+                self.invalidate_extensions();
+                self.refresh_ext_engine_tab();
+                self.status_text = format!("Installed {name}. Available in new chats.");
             }
             Err(e) => {
                 let message = clean(&e.message);
@@ -907,7 +909,39 @@ mod tests {
         assert!(app.modal.is_none() && app.ext_settings.browse.installing.is_none());
         assert!(app.ext_settings.browse.items[0].installed);
         assert!(app.ext_settings.shared.is_some());
-        assert_eq!(app.status_text, "Installed a");
+        assert_eq!(app.status_text, "Installed a. Available in new chats.");
+    }
+
+    #[tokio::test]
+    async fn install_drops_the_lists_cached_for_chat_options() {
+        let mut app = app();
+        for agent in crate::extensions::MCP_ENGINES {
+            app.handle_action(AppAction::ExtensionsLoaded {
+                agent,
+                result: Ok(crate::protocol::ExtensionsResponse {
+                    agent,
+                    mcps: vec![],
+                    plugins: vec![],
+                    skills: vec![],
+                    replaces_native_mcps: false,
+                }),
+            });
+            assert!(app.extensions_for(agent).is_some(), "{agent:?}");
+        }
+        // The user moved to an engine tab while the install was running.
+        app.ext_settings.all = false;
+        app.ext_settings.loading = false;
+        app.ext_settings.browse.installing = Some("srv".into());
+        app.handle_browse(BrowseAction::Installed {
+            kind: BrowseKind::Mcp,
+            id: "srv".into(),
+            name: "srv".into(),
+            result: Ok(Default::default()),
+        });
+        for agent in crate::extensions::MCP_ENGINES {
+            assert!(app.should_auto_fetch_extensions(agent), "{agent:?}");
+        }
+        assert!(app.ext_settings.loading, "the engine tab reloads too");
     }
 
     #[tokio::test]

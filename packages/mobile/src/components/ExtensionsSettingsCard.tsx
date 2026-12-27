@@ -502,6 +502,7 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
         {browsing && connected && config && (
           <BrowsePanel
             config={config}
+            onChanged={() => setReload((n) => n + 1)}
             onInstalled={(res, kind) => {
               setShared(res);
               setSharedUnsupported(false);
