@@ -17,6 +17,7 @@ import {
   type McpLocation,
   type McpScope,
 } from '../mcpServers';
+import { PRIMARY_BUTTON, SECONDARY_BUTTON } from './browseShared';
 import { useReveal } from './useReveal';
 
 type Pair = { key: string; value: string };
@@ -484,13 +485,13 @@ export function McpServersSettingsCard({ config, cfg, target, onSaved, onClose, 
           <span />
         )}
         <span className="flex items-center gap-1.5">
-          <button type="button" onClick={onClose} disabled={saving} className={GHOST_BTN}>
+          <button type="button" onClick={onClose} disabled={saving} className={SECONDARY_BUTTON}>
             Cancel
           </button>
           <button
             type="submit"
             disabled={saving}
-            className="text-[11px] font-medium px-2.5 py-1.5 rounded-md bg-accent/20 hover:bg-accent/30 text-accent-soft border border-accent/30 transition-colors disabled:opacity-50"
+            className={PRIMARY_BUTTON}
           >
             Save
           </button>

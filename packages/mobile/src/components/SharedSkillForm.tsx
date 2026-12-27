@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { TillrClient, type ConnectionConfig } from '../api/client';
+import { PRIMARY_BUTTON, SECONDARY_BUTTON } from './browseShared';
 import { useReveal } from './useReveal';
 
 const INPUT =
@@ -102,14 +103,14 @@ export function SharedSkillForm({
           type="button"
           onClick={onClose}
           disabled={saving}
-          className="text-[11px] px-2.5 py-1.5 rounded-md bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300 disabled:opacity-50"
+          className={SECONDARY_BUTTON}
         >
           Cancel
         </button>
         <button
           type="submit"
           disabled={saving}
-          className="text-[11px] font-medium px-2.5 py-1.5 rounded-md bg-accent/20 hover:bg-accent/30 text-accent-soft border border-accent/30 disabled:opacity-50"
+          className={PRIMARY_BUTTON}
         >
           Save
         </button>
