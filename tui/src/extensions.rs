@@ -593,46 +593,42 @@ pub const OLD_DAEMON: &str = "Update the daemon to see shared extensions.";
 /// Footer of the Extensions list.
 pub const LIST_HINT: &str = "enter open · space toggle · tab view · / search · esc back";
 
-/// Views of `/extensions`; Browse is its own modal, the others are the settings submenu.
+/// Views of `/extensions`; the install catalog is its own modal, not a view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExtView {
     All,
-    Browse,
     Engine,
 }
 
 /// Title of the Extensions panel; every switch there applies to all chats.
 pub const TITLE: &str = "Extensions · all chats";
 
-/// View switcher of Extensions and Browse, with the selected view flagged.
+/// Title of the catalog modal and label of the action row that opens it.
+pub const INSTALL_TITLE: &str = "Install skills & MCP servers";
+
+/// View switcher of Extensions, with the selected view flagged.
 pub fn view_tabs(view: ExtView, agent: AgentType) -> Vec<(String, bool)> {
-    [
-        ("All", view == ExtView::All),
-        ("Browse", view == ExtView::Browse),
-    ]
-    .into_iter()
-    .chain(
-        AgentType::ALL
-            .iter()
-            .map(|a| (a.as_str(), view == ExtView::Engine && *a == agent)),
-    )
-    .map(|(name, on)| (name.to_string(), on))
-    .collect()
+    std::iter::once(("All", view == ExtView::All))
+        .chain(
+            AgentType::ALL
+                .iter()
+                .map(|a| (a.as_str(), view == ExtView::Engine && *a == agent)),
+        )
+        .map(|(name, on)| (name.to_string(), on))
+        .collect()
 }
 
-/// Tab order: All, Browse, then each engine, then All again.
+/// Tab order: All, then each engine, then All again.
 pub fn cycle_view(view: ExtView, agent: AgentType, back: bool) -> (ExtView, AgentType) {
-    let n = AgentType::ALL.len() + 2;
+    let n = AgentType::ALL.len() + 1;
     let current = match view {
         ExtView::All => 0,
-        ExtView::Browse => 1,
-        ExtView::Engine => 2 + AgentType::ALL.iter().position(|a| *a == agent).unwrap_or(0),
+        ExtView::Engine => 1 + AgentType::ALL.iter().position(|a| *a == agent).unwrap_or(0),
     };
     let next = (current + if back { n - 1 } else { 1 }) % n;
     match next {
         0 => (ExtView::All, agent),
-        1 => (ExtView::Browse, agent),
-        i => (ExtView::Engine, AgentType::ALL[i - 2]),
+        i => (ExtView::Engine, AgentType::ALL[i - 1]),
     }
 }
 
@@ -679,6 +675,7 @@ pub fn extensions_menu(d: &ExtensionsData) -> PopupItem {
     }
     let view = if d.all { "All" } else { d.agent.as_str() };
     items.push(PopupItem::separator());
+    items.push(PopupItem::action(INSTALL_TITLE, INSTALL_ID).with_value("i"));
     let add_common = PopupItem::action("Add MCP server (all engines)", format!("ext:add:{COMMON}"));
     items.push(if d.all {
         PopupItem {
@@ -696,7 +693,7 @@ pub fn extensions_menu(d: &ExtensionsData) -> PopupItem {
         ];
         PopupItem::new(ADD_MCP, ItemKind::Submenu(scopes)).with_value("a")
     });
-    items.push(PopupItem::action("+ New skill", "ext:skill").with_value("s"));
+    items.push(PopupItem::action("+ Custom skill", "ext:skill").with_value("s"));
     PopupItem::new("Extensions", ItemKind::Submenu(items)).with_value(format!("{view} · {count}"))
 }
 
@@ -710,7 +707,10 @@ pub fn first_row(items: &[PopupItem]) -> usize {
         .unwrap_or(0)
 }
 
-const ADD_MCP: &str = "+ Add MCP server";
+const ADD_MCP: &str = "+ Custom MCP server";
+
+/// Action id of the row that opens the install catalog.
+pub const INSTALL_ID: &str = "ext:install";
 
 /// Shortcut of the Extensions list that the generic popup does not handle.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -769,6 +769,7 @@ pub fn list_key(popup: &Popup, key: KeyEvent) -> Option<ListKey> {
             _ => None,
         }),
         KeyCode::Char('s') => Some(ListKey::Run("ext:skill".to_string())),
+        KeyCode::Char('i') => Some(ListKey::Run(INSTALL_ID.to_string())),
         _ => None,
     }
 }
@@ -1111,11 +1112,11 @@ mod tests {
     fn view_cycle_and_title() {
         let mut view = (ExtView::All, AgentType::Claude);
         let mut seen = Vec::new();
-        for _ in 0..AgentType::ALL.len() + 2 {
+        for _ in 0..AgentType::ALL.len() + 1 {
             view = cycle_view(view.0, view.1, false);
             seen.push(view.0);
         }
-        assert_eq!(seen.first(), Some(&ExtView::Browse), "right after All");
+        assert_eq!(seen.first(), Some(&ExtView::Engine), "right after All");
         assert_eq!(seen.last(), Some(&ExtView::All));
         assert_eq!(
             seen.iter().filter(|v| **v == ExtView::Engine).count(),
@@ -1127,7 +1128,7 @@ mod tests {
         );
         assert_eq!(
             cycle_view(ExtView::Engine, AgentType::ALL[0], true).0,
-            ExtView::Browse
+            ExtView::All
         );
         let names = |view, agent| {
             view_tabs(view, agent)
@@ -1136,12 +1137,39 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(" ")
         };
-        assert!(names(ExtView::All, AgentType::Claude).starts_with("[All] Browse agy"));
-        assert!(names(ExtView::Browse, AgentType::Claude).contains("All [Browse] agy"));
+        assert!(names(ExtView::All, AgentType::Claude).starts_with("[All] agy"));
         assert!(
-            names(ExtView::Engine, AgentType::Codex)
-                .contains("All Browse agy claude opencode [codex]")
+            names(ExtView::Engine, AgentType::Codex).starts_with("All agy claude opencode [codex]")
         );
+        assert!(!names(ExtView::All, AgentType::Claude).contains("Browse"));
+    }
+
+    #[test]
+    fn every_view_ends_with_the_three_action_rows() {
+        for all in [true, false] {
+            let menu = extensions_menu(&data(all, None, None, None));
+            let items = children(&menu);
+            let tail = &rows(&menu)[items.len() - 3..];
+            assert_eq!(
+                tail,
+                [
+                    pair(INSTALL_TITLE, "i"),
+                    pair("+ Custom MCP server", "a"),
+                    pair("+ Custom skill", "s"),
+                ]
+            );
+            assert!(matches!(items[items.len() - 4].kind, ItemKind::Separator));
+        }
+    }
+
+    #[test]
+    fn install_key_is_left_to_the_search_query() {
+        let mut p = open_list(extensions_menu(&data(true, None, None, None))).with_slash_search();
+        let install = Some(ListKey::Run(INSTALL_ID.into()));
+        assert_eq!(list_key(&p, key(KeyCode::Char('i'))), install);
+        p.handle_key(key(KeyCode::Char('/')));
+        assert_eq!(p.filter(), Some(""));
+        assert_eq!(list_key(&p, key(KeyCode::Char('i'))), None);
     }
 
     #[test]

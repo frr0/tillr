@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import type { BrowseItem, BrowseKind, BrowsePreview, BrowseResponse, SharedExtensionsResponse } from '@tillr/shared';
 import { TillrClient, type ConnectionConfig } from '../api/client';
 import { BrowseInstallSheet } from './BrowseInstallSheet';
@@ -30,11 +30,14 @@ export function BrowsePanel({
   config,
   onInstalled,
   onChanged,
+  backRef,
 }: {
   config: ConnectionConfig;
   onInstalled: (res: SharedExtensionsResponse) => void;
   /** An install finished, even if this panel was left meanwhile: other lists must reload. */
   onChanged: (kind: BrowseKind) => void;
+  /** Lets the hardware back button close an open preview first. */
+  backRef?: MutableRefObject<(() => boolean) | null>;
 }) {
   const [kind, setKind] = useState<BrowseKind>('skill');
   const [input, setInput] = useState('');
@@ -156,6 +159,19 @@ export function BrowsePanel({
     setPending(null);
     setReview(null);
   };
+
+  useEffect(() => {
+    if (!backRef) return;
+    backRef.current = review
+      ? () => {
+          cancel();
+          return true;
+        }
+      : null;
+    return () => {
+      backRef.current = null;
+    };
+  });
 
   const install = async (previewId: string, values?: Record<string, string>) => {
     if (!review || installingRef.current) return;

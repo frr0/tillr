@@ -84,7 +84,7 @@ describe('All tab', () => {
     stub();
     render(<ExtensionsSettingsCard config={CONFIG} />);
     expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual([
-      'All', 'Browse', 'Claude Code', 'Antigravity', 'OpenCode', 'Codex', 'Copilot', 'Kimi', 'Native',
+      'All', 'Claude Code', 'Antigravity', 'OpenCode', 'Codex', 'Copilot', 'Kimi', 'Native',
     ]);
     expect(screen.getByRole('tab', { name: 'All' })).toHaveAttribute('aria-selected', 'true');
     const mcp = await screen.findByTestId('shared-mcp-context7');
@@ -104,7 +104,7 @@ describe('All tab', () => {
     stub();
     render(<ExtensionsSettingsCard config={CONFIG} />);
     fireEvent.keyDown(screen.getByRole('tab', { name: 'All' }), { key: 'ArrowRight' });
-    expect(screen.getByRole('tab', { name: 'Browse' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'Claude Code' })).toHaveAttribute('aria-selected', 'true');
   });
 
   it('toggles for every engine and does not call a disabled item unsupported', async () => {
@@ -147,7 +147,7 @@ describe('All tab', () => {
   it('adds an MCP server to the common scope', async () => {
     const calls = stub();
     render(<ExtensionsSettingsCard config={CONFIG} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Add MCP server' }));
+    fireEvent.click(await screen.findByRole('button', { name: '+ Custom MCP' }));
     fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'pw' } });
     fireEvent.change(screen.getByLabelText('Command'), { target: { value: 'npx' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
@@ -164,7 +164,7 @@ describe('All tab', () => {
       create: () => (fail ? json({ error: 'A skill named "notes" already exists' }, 409) : json(sharedData())),
     });
     render(<ExtensionsSettingsCard config={CONFIG} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Add skill' }));
+    fireEvent.click(screen.getByRole('button', { name: '+ Custom skill' }));
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'notes' } });
     fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Writes notes' } });
     fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: 'Do it.' } });
@@ -185,7 +185,7 @@ describe('All tab', () => {
     stub({ shared: () => json({}, 404) });
     render(<ExtensionsSettingsCard config={CONFIG} />);
     expect(await screen.findByText(/Update the daemon/)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Add skill' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '+ Custom skill' })).not.toBeInTheDocument();
     openTab('Claude Code');
     expect(await screen.findByText('clangd-lsp')).toBeInTheDocument();
     expect(screen.queryByText(/Update the daemon/)).not.toBeInTheDocument();
@@ -224,7 +224,7 @@ describe('forms and failures', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Edit context7' }));
     expect(scroll).toHaveBeenLastCalledWith({ block: 'nearest', behavior: 'auto' });
     expect(screen.getByLabelText('Scope')).toHaveFocus();
-    fireEvent.click(screen.getByRole('button', { name: 'Add skill' }));
+    fireEvent.click(screen.getByRole('button', { name: '+ Custom skill' }));
     expect(screen.getByLabelText('Name')).toHaveFocus();
     delete (Element.prototype as Partial<Element>).scrollIntoView;
   });
@@ -232,11 +232,11 @@ describe('forms and failures', () => {
   it('keeps only one of the two add forms open', async () => {
     stub();
     render(<ExtensionsSettingsCard config={CONFIG} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Add MCP server' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Add skill' }));
+    fireEvent.click(await screen.findByRole('button', { name: '+ Custom MCP' }));
+    fireEvent.click(screen.getByRole('button', { name: '+ Custom skill' }));
     expect(screen.getAllByRole('form')).toHaveLength(1);
     expect(screen.getByRole('form', { name: 'Add skill' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Add MCP server' }));
+    fireEvent.click(screen.getByRole('button', { name: '+ Custom MCP' }));
     expect(screen.getAllByRole('form')).toHaveLength(1);
     expect(screen.getByRole('form', { name: 'Add server' })).toBeInTheDocument();
   });

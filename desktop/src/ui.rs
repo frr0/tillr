@@ -13642,6 +13642,51 @@ pub(crate) fn ext_small_button(ui: &mut Ui, label: &str, primary: bool) -> egui:
     resp
 }
 
+const INSTALL_CATALOG_LABEL: &str = "Install skills & MCP servers";
+
+/// Full-width action that opens the install catalog; deliberately unlike a tab.
+fn ext_install_button(ui: &mut Ui) -> egui::Response {
+    let size = vec2(ui.available_width(), 38.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            ui.is_enabled(),
+            INSTALL_CATALOG_LABEL,
+        )
+    });
+    if ui.is_rect_visible(rect) {
+        let (fill, stroke) = if resp.hovered() || resp.has_focus() {
+            (theme::BG_SURFACE, theme::BORDER_STRONG)
+        } else {
+            (theme::BG_ELEVATED, theme::BORDER_STRONG)
+        };
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            SETTINGS_RADIUS,
+            fill,
+            Stroke::new(1.0_f32, stroke),
+            egui::StrokeKind::Inside,
+        );
+        let icon =
+            |x: f32| egui::Rect::from_center_size(pos2(x, rect.center().y), vec2(14.0, 14.0));
+        icons::paint_download(painter, icon(rect.left() + 19.0), theme::TEXT_PRIMARY);
+        icons::paint_chevron_right(painter, icon(rect.right() - 16.0), theme::TEXT_MUTED);
+        painter.text(
+            rect.left_center() + vec2(34.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            INSTALL_CATALOG_LABEL,
+            FontId::proportional(12.5),
+            theme::TEXT_PRIMARY,
+        );
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
 /// Left-aligned button that opens one of the "add" forms.
 fn ext_add_button(ui: &mut Ui, label: &str, width: f32) -> egui::Response {
     let size = vec2(width, 32.0);
@@ -13778,7 +13823,7 @@ fn ext_transport_control(ui: &mut Ui, http: &mut bool) {
 }
 
 enum ExtAction {
-    Browse,
+    Install,
     SelectAll,
     Select(AgentType),
     Toggle(crate::extensions::RowKind, String, bool),
@@ -14142,32 +14187,64 @@ fn draw_ext_content(app: &mut TillrApp, ui: &mut Ui) {
     let agent = app.ext_settings.agent;
     let all = app.ext_settings.all;
 
+    // The catalog is a sub-view: no tabs, and its back control is the section header.
+    if app.ext_settings.browse.open {
+        crate::browse_ui::draw_catalog(app, ui);
+        return;
+    }
+
     // "All", then one tab per engine.
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-        let browsing = app.ext_settings.browse.open;
-        // "All" stays clickable while Browse covers it.
-        if ext_tab(ui, "All", all && !browsing) {
+        if ext_tab(ui, "All", all) {
             action = Some(ExtAction::SelectAll);
-        }
-        if ext_tab(ui, "Browse", browsing) {
-            action = Some(ExtAction::Browse);
         }
         for a in crate::extensions::MCP_ENGINES {
             if matches!(a, AgentType::Copilot | AgentType::Kimi) && app.ext_settings.mcp.is_none() {
                 continue;
             }
-            if ext_tab(ui, a.label(), !browsing && !all && a == agent) {
+            if ext_tab(ui, a.label(), !all && a == agent) {
                 action = Some(ExtAction::Select(a));
             }
         }
     });
     ui.add_space(8.0);
-
-    if app.ext_settings.browse.open {
-        crate::browse_ui::draw_tab(app, ui);
-        return finish_ext_action(app, action);
+    if ext_install_button(ui).clicked() {
+        action = Some(ExtAction::Install);
     }
+    ui.add_space(6.0);
+
+    if app.ext_settings.draft.is_some() {
+        draw_ext_draft_form(ui, app, &mut action);
+        ui.add_space(8.0);
+    } else if app.ext_settings.skill.is_some() {
+        draw_ext_skill_form(ui, app, &mut action);
+        ui.add_space(8.0);
+    } else {
+        let can_add_mcp = app.ext_settings.can_edit_mcp();
+        let can_add_skill = app.ext_settings.shared.is_some() && !app.ext_settings.skill_saving;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let width = ((ui.available_width() - 6.0) * 0.5).max(0.0);
+            if ui
+                .add_enabled_ui(can_add_mcp, |ui| ext_add_button(ui, "+ Custom MCP", width))
+                .inner
+                .clicked()
+            {
+                action = Some(ExtAction::Add);
+            }
+            if ui
+                .add_enabled_ui(can_add_skill, |ui| {
+                    ext_add_button(ui, "+ Custom skill", width)
+                })
+                .inner
+                .clicked()
+            {
+                action = Some(ExtAction::AddSkill);
+            }
+        });
+    }
+    ui.add_space(8.0);
 
     let ext = &app.ext_settings;
     if all && ext.shared_unsupported {
@@ -14187,37 +14264,6 @@ fn draw_ext_content(app: &mut TillrApp, ui: &mut Ui) {
         ext_note(ui, e, theme::RED);
     }
 
-    if app.ext_settings.draft.is_some() {
-        draw_ext_draft_form(ui, app, &mut action);
-        ui.add_space(8.0);
-    } else if app.ext_settings.skill.is_some() {
-        draw_ext_skill_form(ui, app, &mut action);
-        ui.add_space(8.0);
-    } else {
-        let can_add_mcp = app.ext_settings.can_edit_mcp();
-        let can_add_skill = app.ext_settings.shared.is_some() && !app.ext_settings.skill_saving;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let width = ((ui.available_width() - 6.0) * 0.5).max(0.0);
-            if ui
-                .add_enabled_ui(can_add_mcp, |ui| ext_add_button(ui, "+ MCP", width))
-                .inner
-                .clicked()
-            {
-                action = Some(ExtAction::Add);
-            }
-            if ui
-                .add_enabled_ui(can_add_skill, |ui| ext_add_button(ui, "+ Skill", width))
-                .inner
-                .clicked()
-            {
-                action = Some(ExtAction::AddSkill);
-            }
-        });
-    }
-    ui.add_space(8.0);
-
-    let ext = &app.ext_settings;
     let free = ext.toggling.is_none();
     let state = ExtRowState {
         can_edit: ext.can_edit_mcp(),
@@ -14384,7 +14430,7 @@ fn finish_ext_action(app: &mut TillrApp, action: Option<ExtAction>) {
     match action {
         None => {}
         Some(ExtAction::SelectAll) => app.select_ext_all(),
-        Some(ExtAction::Browse) => app.select_ext_browse(),
+        Some(ExtAction::Install) => app.select_ext_browse(),
         Some(ExtAction::Select(a)) => app.select_ext_agent(a),
         Some(ExtAction::ToggleShared(kind, id, en)) => app.toggle_ext_shared(kind, id, en),
         Some(ExtAction::AddSkill) => app.ext_settings.skill = Some(Default::default()),
@@ -14715,6 +14761,7 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
 
     ui.add_space(6.0);
     if let Some(section) = app.settings_section {
+        let catalog = section == SettingsSection::Extensions && app.ext_settings.browse.open;
         let back_id = ui.id().with("settings_back_header");
         let back_hovered = ui.rect_contains_pointer(
             ui.ctx()
@@ -14734,12 +14781,13 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     ui.label(
                         RichText::new(match (section, app.settings_subscription) {
+                            _ if catalog => format!("‹ {}", section.label()),
                             (SettingsSection::Models, Some(agent)) => {
                                 format!("← {}", provider_display_name(agent))
                             }
                             _ => format!("← {}", section.label()),
                         })
-                        .size(16.0)
+                        .size(if catalog { 12.5 } else { 16.0 })
                         .strong()
                         .color(theme::TEXT_PRIMARY),
                     );
@@ -14755,6 +14803,15 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
         if back_resp.clicked() {
             go_back = true;
         }
+        if catalog {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(INSTALL_CATALOG_LABEL)
+                    .size(16.0)
+                    .strong()
+                    .color(theme::TEXT_PRIMARY),
+            );
+        }
     } else {
         ui.label(
             RichText::new("Settings")
@@ -14766,7 +14823,12 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
     ui.add_space(10.0);
 
     ScrollArea::vertical()
-        .id_salt(("right_settings_sidebar_scroll", app.settings_section))
+        // The catalog scrolls on its own, so going back keeps the list position.
+        .id_salt((
+            "right_settings_sidebar_scroll",
+            app.settings_section,
+            app.ext_settings.browse.open,
+        ))
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -15213,7 +15275,10 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
         });
 
     if go_back {
-        if app.settings_subscription.is_some() {
+        if app.settings_section == Some(SettingsSection::Extensions) && app.ext_settings.browse.open
+        {
+            app.close_ext_browse();
+        } else if app.settings_subscription.is_some() {
             app.close_settings_subscription();
         } else {
             app.close_settings_section();
@@ -17781,5 +17846,132 @@ mod tests {
         );
         assert_eq!(header_session_title("", "New (general)"), "New (general)");
         assert_eq!(header_session_title("general", " (general)"), " (general)");
+    }
+
+    /// One frame of the right sidebar; returns every painted text with its position.
+    fn sidebar_texts(
+        ctx: &egui::Context,
+        app: &mut super::TillrApp,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        fn collect(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    let rect = t.galley.rect.translate(t.pos.to_vec2());
+                    out.push((t.galley.text().to_string(), rect));
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
+                _ => {}
+            }
+        }
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(420.0, 900.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| super::draw_right_sidebar(app, ui));
+        });
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut texts);
+        }
+        texts
+    }
+
+    fn click(
+        ctx: &egui::Context,
+        app: &mut super::TillrApp,
+        texts: &[(String, egui::Rect)],
+        label: &str,
+    ) {
+        let pos = texts
+            .iter()
+            .find(|(t, _)| t == label)
+            .unwrap_or_else(|| panic!("{label:?} is not drawn"))
+            .1
+            .center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        sidebar_texts(ctx, app, vec![egui::Event::PointerMoved(pos)]);
+        sidebar_texts(ctx, app, vec![button(true)]);
+        sidebar_texts(ctx, app, vec![button(false)]);
+    }
+
+    fn extensions_app() -> super::TillrApp {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:1".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let mut app = super::TillrApp::new(
+            tokio::runtime::Handle::current(),
+            crate::client::DaemonClient::new(&cfg).unwrap(),
+            "/tmp".into(),
+            None,
+            None,
+        );
+        app.show_right_sidebar = true;
+        app.settings_section = Some(super::SettingsSection::Extensions);
+        app
+    }
+
+    #[tokio::test]
+    async fn extensions_tabs_have_no_browse_and_keep_the_install_action() {
+        let ctx = egui::Context::default();
+        let mut app = extensions_app();
+        for all in [true, false] {
+            app.ext_settings.all = all;
+            let texts = sidebar_texts(&ctx, &mut app, vec![]);
+            let has = |label: &str| texts.iter().any(|(t, _)| t == label);
+            assert!(!has("Browse"));
+            for label in [
+                "All",
+                super::INSTALL_CATALOG_LABEL,
+                "+ Custom MCP",
+                "+ Custom skill",
+            ] {
+                assert!(has(label), "{label:?} missing (all: {all})");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn catalog_back_returns_to_the_view_it_was_opened_from() {
+        for all in [true, false] {
+            let ctx = egui::Context::default();
+            let mut app = extensions_app();
+            if !all {
+                app.select_ext_agent(super::AgentType::Codex);
+            }
+            let texts = sidebar_texts(&ctx, &mut app, vec![]);
+            click(&ctx, &mut app, &texts, super::INSTALL_CATALOG_LABEL);
+            assert!(app.ext_settings.browse.open);
+
+            let texts = sidebar_texts(&ctx, &mut app, vec![]);
+            let has = |label: &str| texts.iter().any(|(t, _)| t == label);
+            assert!(has(super::INSTALL_CATALOG_LABEL) && has("MCP") && has("Skills"));
+            assert!(!has("All") && !has("+ Custom MCP"));
+
+            app.ext_settings.loading = false;
+            click(&ctx, &mut app, &texts, "‹ Extensions");
+            assert!(!app.ext_settings.browse.open);
+            assert_eq!(
+                app.settings_section,
+                Some(super::SettingsSection::Extensions)
+            );
+            assert_eq!(app.ext_settings.all, all);
+            if !all {
+                assert_eq!(app.ext_settings.agent, super::AgentType::Codex);
+                assert!(app.ext_settings.loading, "the engine list is fetched again");
+            }
+        }
     }
 }

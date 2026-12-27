@@ -93,14 +93,14 @@ describe('managed MCP servers in the unified Extensions list', () => {
   it('shows the empty state', async () => {
     stubFetch({});
     renderClaude(<ExtensionsSettingsCard config={CONFIG} />);
-    expect(await screen.findByRole('button', { name: /Add MCP server/ })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '+ Custom MCP' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Edit / })).not.toBeInTheDocument();
   });
 
   it('adds a stdio server and PUTs the full config', async () => {
     const puts = stubFetch(INITIAL);
     renderClaude(<ExtensionsSettingsCard config={CONFIG} />);
-    fireEvent.click(await screen.findByRole('button', { name: /Add MCP server/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '+ Custom MCP' }));
     fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'obsidian' } });
     fireEvent.change(screen.getByLabelText('Scope'), { target: { value: 'agy' } });
     fireEvent.change(screen.getByLabelText('Command'), { target: { value: 'node' } });
@@ -116,7 +116,7 @@ describe('managed MCP servers in the unified Extensions list', () => {
       obsidian: { type: 'stdio', command: 'node', args: ['srv.js'], autoAllow: true },
     });
     // Saved under Antigravity, so it is not in this Claude Code catalog; the form closes.
-    expect(await screen.findByRole('button', { name: /Add MCP server/ })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '+ Custom MCP' })).toBeInTheDocument();
     expect(screen.queryByRole('form')).not.toBeInTheDocument();
   });
 
@@ -169,7 +169,7 @@ describe('managed MCP servers in the unified Extensions list', () => {
       () => new Response(JSON.stringify({ error: 'server id "a__b" must not contain "__"' }), { status: 400 }),
     );
     renderClaude(<ExtensionsSettingsCard config={CONFIG} />);
-    fireEvent.click(await screen.findByRole('button', { name: /Add MCP server/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '+ Custom MCP' }));
     fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'a__b' } });
     fireEvent.change(screen.getByLabelText('Command'), { target: { value: 'x' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
@@ -232,7 +232,7 @@ describe('managed MCP servers in the unified Extensions list', () => {
     expect(await screen.findByTestId('ext-mcp-playwright')).toBeInTheDocument();
     expect(await screen.findByRole('alert')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Edit / })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Add MCP server/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '+ Custom MCP' })).not.toBeInTheDocument();
   });
 
   it('lists managed servers from the config on old daemons (404 catalog), scope-qualified', async () => {

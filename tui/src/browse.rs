@@ -2,10 +2,10 @@
 //! the app wires the daemon calls. Catalog text is untrusted and is cleaned before drawing.
 
 use crate::client::BrowseError;
-use crate::extensions::{self, ExtView};
+use crate::extensions;
 use crate::panel::{self, truncate};
 use crate::protocol::{
-    AgentType, BrowseItem, BrowseKind, BrowsePreview, BrowsePreviewVariable, BrowseResponse,
+    BrowseItem, BrowseKind, BrowsePreview, BrowsePreviewVariable, BrowseResponse,
 };
 use crate::theme;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -110,11 +110,8 @@ pub struct BrowseState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     None,
-    /// Leave Browse for the settings.
+    /// Leave the catalog for the Extensions view it was opened from.
     Close,
-    View {
-        back: bool,
-    },
     Load {
         seq: u64,
         offset: usize,
@@ -496,13 +493,6 @@ impl BrowseState {
                     self.screen = Screen::List;
                     Effect::None
                 }
-                KeyCode::Tab | KeyCode::BackTab
-                    if matches!(self.screen, Screen::Previewing { .. }) =>
-                {
-                    Effect::View {
-                        back: key.code == KeyCode::BackTab,
-                    }
-                }
                 _ => Effect::None,
             },
             Screen::Confirm { .. } => self.confirm_key(key, scroll),
@@ -544,9 +534,7 @@ impl BrowseState {
             }
             KeyCode::Tab | KeyCode::BackTab => {
                 self.editing = false;
-                return Effect::View {
-                    back: key.code == KeyCode::BackTab,
-                };
+                return self.switch_kind(seq);
             }
             KeyCode::Esc => self.editing = false,
             KeyCode::Backspace => {
@@ -560,11 +548,19 @@ impl BrowseState {
         Effect::None
     }
 
+    /// Skills <-> MCP, reloading the list with the current query.
+    fn switch_kind(&mut self, seq: &mut u64) -> Effect {
+        self.kind = match self.kind {
+            BrowseKind::Skill => BrowseKind::Mcp,
+            BrowseKind::Mcp => BrowseKind::Skill,
+        };
+        self.notice = None;
+        self.begin_load(seq, 0)
+    }
+
     fn list_key(&mut self, key: KeyEvent, seq: &mut u64, scroll: &mut usize) -> Effect {
         match key.code {
             KeyCode::Esc => Effect::Close,
-            KeyCode::Tab => Effect::View { back: false },
-            KeyCode::BackTab => Effect::View { back: true },
             KeyCode::Down | KeyCode::Char('j') => {
                 self.selected = (self.selected + 1).min(self.rows().saturating_sub(1));
                 Effect::None
@@ -578,14 +574,9 @@ impl BrowseState {
                 self.notice = None;
                 Effect::None
             }
-            KeyCode::Char('t') => {
-                self.kind = match self.kind {
-                    BrowseKind::Skill => BrowseKind::Mcp,
-                    BrowseKind::Mcp => BrowseKind::Skill,
-                };
-                self.notice = None;
+            KeyCode::Tab | KeyCode::BackTab | KeyCode::Char('t') => {
                 *scroll = 0;
-                self.begin_load(seq, 0)
+                self.switch_kind(seq)
             }
             KeyCode::Char('r') if !self.loading => {
                 let offset = if self.error.is_some() && !self.items.is_empty() {
@@ -1256,8 +1247,8 @@ fn list_lines(s: &BrowseState, width: usize) -> (Vec<Line<'static>>, (usize, usi
     (lines, selected)
 }
 
-/// Draws the Browse modal; `scroll` is clamped to the confirmation text.
-pub fn draw(frame: &mut Frame, s: &BrowseState, agent: AgentType, scroll: &mut usize) -> Rect {
+/// Draws the install catalog; `scroll` is clamped to the confirmation text.
+pub fn draw(frame: &mut Frame, s: &BrowseState, scroll: &mut usize) -> Rect {
     let screen = frame.area();
     let width = panel::WIDTH.min(screen.width);
     let height = screen.height.saturating_sub(2).max(5).min(screen.height);
@@ -1270,7 +1261,7 @@ pub fn draw(frame: &mut Frame, s: &BrowseState, agent: AgentType, scroll: &mut u
     frame.render_widget(Clear, area);
     let title = match s.screen {
         Screen::Confirm { .. } => "Review before installing",
-        _ => extensions::TITLE,
+        _ => extensions::INSTALL_TITLE,
     };
     // The frame is drawn last, once the screen has chosen its key hints.
     let inner = Rect {
@@ -1290,8 +1281,6 @@ pub fn draw(frame: &mut Frame, s: &BrowseState, agent: AgentType, scroll: &mut u
     match &s.screen {
         Screen::List => {
             header = list_header(s, w);
-            let tabs = extensions::view_tabs(ExtView::Browse, agent);
-            header.insert(0, panel::tabs_line(&tabs));
             if let Some(n) = &s.notice {
                 push(&mut footer, n, w, "", fg(theme::EMERALD_SOFT));
             }
@@ -1300,9 +1289,9 @@ pub fn draw(frame: &mut Frame, s: &BrowseState, agent: AgentType, scroll: &mut u
                 push(&mut footer, &visible(&item.url), w, "", dim);
             }
             hint = if s.editing {
-                "enter search · type to filter · tab view · esc back"
+                "enter search · type to filter · tab skills/mcp · esc back"
             } else {
-                "enter open · tab view · / search · t skills/mcp · o repo · esc back"
+                "enter open · tab skills/mcp · / search · o repo · esc back"
             };
             let (lines, (start, end)) = list_lines(s, w);
             let room = h.saturating_sub(header.len() + footer.len());
