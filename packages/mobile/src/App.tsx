@@ -939,6 +939,7 @@ export function App() {
         />
       ) : (
         <NewChatPage
+          voiceApi={client}
           projects={projects}
           generalDir={generalDir}
           conversations={conversations}

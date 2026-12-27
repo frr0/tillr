@@ -1764,6 +1764,7 @@ export function ChatScreen({
       <BrowserBar browser={browser} />
 
       <Composer
+        voiceApi={client}
         running={running}
         queuedMessages={queuedMessages}
         draftInsert={draftInsert}

@@ -687,6 +687,7 @@ describe('SetupScreen section order', () => {
       'Models',
       'Extensions',
       'Handoff',
+      'Voice dictation',
       'System',
       'Remote access',
       'Notifications',
