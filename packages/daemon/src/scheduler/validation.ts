@@ -57,7 +57,10 @@ export type ValidationResult<T> =
   | { ok: true; value: T }
   | { ok: false; error: string };
 
-export function validateTrigger(raw: unknown): ValidationResult<ScheduleTrigger> {
+export function validateTrigger(
+  raw: unknown,
+  options?: { allowEmptyBuckets?: boolean },
+): ValidationResult<ScheduleTrigger> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ok: false, error: 'trigger must be an object' };
   }
@@ -152,10 +155,13 @@ export function validateTrigger(raw: unknown): ValidationResult<ScheduleTrigger>
       };
     }
     case 'quota_paced': {
-      if (!Array.isArray(t.buckets) || t.buckets.length === 0 || t.buckets.length > MAX_PACED_BUCKETS) {
+      const minBuckets = options?.allowEmptyBuckets ? 0 : 1;
+      if (!Array.isArray(t.buckets) || t.buckets.length < minBuckets || t.buckets.length > MAX_PACED_BUCKETS) {
         return {
           ok: false,
-          error: `trigger.buckets must be a non-empty array of 1 to ${MAX_PACED_BUCKETS} entries`,
+          error: options?.allowEmptyBuckets
+            ? `trigger.buckets must be an array of 0 to ${MAX_PACED_BUCKETS} entries`
+            : `trigger.buckets must be a non-empty array of 1 to ${MAX_PACED_BUCKETS} entries`,
         };
       }
       const seenBuckets = new Set<string>();
@@ -777,10 +783,16 @@ export function validateQuotaPacedAction(
   trigger: ScheduleTrigger,
   action: ScheduleAction,
 ): ValidationResult<void> {
-  if (trigger.kind === 'quota_paced' && action.kind !== 'new_session') {
+  if (trigger.kind === 'quota_paced' && action.kind !== 'new_session' && action.kind !== 'orch') {
     return {
       ok: false,
-      error: 'action.kind must be "new_session" when trigger.kind is "quota_paced"',
+      error: 'action.kind must be "new_session" or "orch" when trigger.kind is "quota_paced"',
+    };
+  }
+  if (trigger.kind === 'quota_paced' && trigger.buckets.length === 0 && action.kind !== 'orch') {
+    return {
+      ok: false,
+      error: 'trigger.buckets must be non-empty when action.kind is not "orch"',
     };
   }
   if (isIssueWorkerEnabled(action) && trigger.kind !== 'quota_paced') {
@@ -790,6 +802,15 @@ export function validateQuotaPacedAction(
     };
   }
   return { ok: true, value: undefined };
+}
+
+function isRawOrchAction(rawAction: unknown): boolean {
+  return (
+    !!rawAction &&
+    typeof rawAction === 'object' &&
+    !Array.isArray(rawAction) &&
+    (rawAction as Record<string, unknown>).kind === 'orch'
+  );
 }
 
 export function validateCreateScheduleRequest(raw: unknown): ValidationResult<CreateScheduleRequest> {
@@ -803,7 +824,7 @@ export function validateCreateScheduleRequest(raw: unknown): ValidationResult<Cr
   if (r.name.trim().length > MAX_NAME_LEN) {
     return { ok: false, error: `name must not exceed ${MAX_NAME_LEN} characters` };
   }
-  const trigger = validateTrigger(r.trigger);
+  const trigger = validateTrigger(r.trigger, { allowEmptyBuckets: isRawOrchAction(r.action) });
   if (!trigger.ok) return trigger;
   const action = validateAction(r.action);
   if (!action.ok) return action;
@@ -826,7 +847,10 @@ export function validateCreateScheduleRequest(raw: unknown): ValidationResult<Cr
   };
 }
 
-export function validateUpdateScheduleRequest(raw: unknown): ValidationResult<UpdateScheduleRequest> {
+export function validateUpdateScheduleRequest(
+  raw: unknown,
+  options?: { allowEmptyBuckets?: boolean },
+): ValidationResult<UpdateScheduleRequest> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ok: false, error: 'Request body must be an object' };
   }
@@ -842,7 +866,9 @@ export function validateUpdateScheduleRequest(raw: unknown): ValidationResult<Up
     out.name = r.name.trim();
   }
   if (r.trigger !== undefined) {
-    const trigger = validateTrigger(r.trigger);
+    const allowEmptyBuckets =
+      r.action !== undefined ? isRawOrchAction(r.action) : Boolean(options?.allowEmptyBuckets);
+    const trigger = validateTrigger(r.trigger, { allowEmptyBuckets });
     if (!trigger.ok) return trigger;
     out.trigger = trigger.value;
   }
