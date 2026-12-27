@@ -236,7 +236,6 @@ describe.skipIf(!posix)('transcription routes', () => {
     const { app, manager } = await installed({
       fetch: (async () => new Response(new Uint8Array(payload()))) as unknown as typeof fetch,
     });
-    await settle(manager);
     const result = await info(app);
     expect(result.state).toBe('failed');
     expect(result.error).toMatch(error);
@@ -260,6 +259,47 @@ describe.skipIf(!posix)('transcription routes', () => {
     expect(cancelled.json()).toMatchObject({ state: 'not_installed' });
     expect(cancelled.json().error).toBeUndefined();
     expect(stalled).toHaveBeenCalledTimes(1);
+    expect(tmpEntries()).toEqual([]);
+  });
+
+  it.each([
+    ['response headers', ((_url: string, init: RequestInit) =>
+      new Promise((_resolve, reject) => init.signal!.addEventListener('abort', () => reject(new Error('aborted'))))) as unknown],
+    ['the next chunk', (async () =>
+      new Response(new ReadableStream({ start: (c) => c.enqueue(new Uint8Array(1)) }))) as unknown],
+  ])('fails a download stalled waiting for %s', async (_name, stalled) => {
+    const { app } = await installed({ fetch: stalled as typeof fetch, stallTimeoutMs: 50 });
+    const result = await info(app);
+    expect(result.state).toBe('failed');
+    expect(result.error).toMatch(/stalled/);
+    expect(tmpEntries()).toEqual([]);
+  });
+
+  it('does not time out a slow download that keeps making progress', async () => {
+    const slow = (async (url: string) => {
+      const data = body(url);
+      const step = Math.ceil(data.length / 6);
+      let offset = 0;
+      return new Response(
+        new ReadableStream({
+          async pull(c) {
+            await new Promise((r) => setTimeout(r, 40));
+            c.enqueue(new Uint8Array(data.subarray(offset, (offset += step))));
+            if (offset >= data.length) c.close();
+          },
+        }),
+      );
+    }) as unknown as typeof fetch;
+    // Each file takes about 240 ms in total, more than the inactivity limit.
+    const { app } = await installed({ fetch: slow, stallTimeoutMs: 150 });
+    expect(await info(app)).toMatchObject({ state: 'ready' });
+  });
+
+  it('does not start the engine for an already cancelled request', async () => {
+    const whisper = vi.fn(async () => 'text');
+    const { manager } = await installed({ run: fakeRun(whisper) });
+    await expect(manager.transcribe(speech, AbortSignal.abort())).rejects.toThrow('cancelled');
+    expect(whisper).not.toHaveBeenCalled();
     expect(tmpEntries()).toEqual([]);
   });
 
@@ -346,6 +386,10 @@ describe.skipIf(!posix)('transcription routes', () => {
     await vi.waitFor(() => expect(engineSignal).toBeDefined());
     expect(engineSignal!.aborted).toBe(false);
     expect((await transcribe(app)).statusCode).toBe(429);
+    const removal = await app.inject({ method: 'DELETE', url: '/api/transcription/install', headers: auth });
+    expect(removal.statusCode).toBe(409);
+    expect(removal.json().error).toMatch(/running/);
+    expect(await info(app)).toMatchObject({ state: 'ready' });
     client.abort();
     await expect(first).rejects.toThrow();
     await vi.waitFor(() => expect(engineSignal!.aborted).toBe(true));

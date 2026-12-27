@@ -581,7 +581,7 @@ export type TranscriptionModel = 'base' | 'small';
 
 export interface TranscriptionConfig {
   model: TranscriptionModel;
-  /** `auto` or a two-letter Whisper language code such as `en` or `it`. */
+  /** `auto` or a Whisper language code such as `en` or `it` (some have three letters, e.g. `yue`). */
   language: string;
 }
 

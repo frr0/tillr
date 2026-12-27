@@ -682,7 +682,14 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     }
   });
 
-  app.delete('/api/transcription/install', async () => transcriptionManager.remove());
+  app.delete('/api/transcription/install', async (_request, reply) => {
+    try {
+      return await transcriptionManager.remove();
+    } catch (err) {
+      if (!(err instanceof TranscriptionError)) throw err;
+      return reply.code(err.statusCode).send({ error: err.message });
+    }
+  });
 
   // Encapsulated so that only this route accepts raw audio bodies.
   app.register(async (audioApp) => {

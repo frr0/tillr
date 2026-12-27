@@ -186,6 +186,8 @@ export interface TranscriptionManagerOptions {
   run?: ProcessRunner;
   assets?: TranscriptionAssets;
   timeoutMs?: number;
+  /** Longest wait for response headers or the next chunk of a download. */
+  stallTimeoutMs?: number;
 }
 
 interface InstallJob {
@@ -205,6 +207,7 @@ export class TranscriptionManager {
   private readonly run: ProcessRunner;
   private readonly assets: TranscriptionAssets;
   private readonly timeoutMs: number;
+  private readonly stallTimeoutMs: number;
   private job?: InstallJob;
   private active?: { abort: AbortController; done: Promise<unknown> };
   private lastError?: { model: TranscriptionModel; message: string };
@@ -220,6 +223,7 @@ export class TranscriptionManager {
     this.run = options.run ?? runProcess;
     this.assets = options.assets ?? DEFAULT_ASSETS;
     this.timeoutMs = options.timeoutMs ?? 5 * 60_000;
+    this.stallTimeoutMs = options.stallTimeoutMs ?? 60_000;
     this.purgeTmp();
   }
 
@@ -270,6 +274,9 @@ export class TranscriptionManager {
       this.job.abort.abort();
       await this.job.done;
     } else {
+      if (this.active) {
+        throw new TranscriptionError(409, 'A transcription is running. Try again when it has finished.');
+      }
       // Synchronous, so that a concurrent install cannot interleave with the removal.
       for (const entry of [this.engineDir(), path.join(this.baseDir, 'models')]) {
         fs.rmSync(entry, { recursive: true, force: true });
@@ -291,11 +298,11 @@ export class TranscriptionManager {
     if (this.active) throw new TranscriptionError(429, 'Another transcription is already running. Try again shortly.');
     const noSpeech = () => new TranscriptionError(422, 'No speech detected in the recording.');
     if (isSilent(pcm)) throw noSpeech();
+    if (signal.aborted) throw new TranscriptionError(500, 'Transcription cancelled.');
 
     const abort = new AbortController();
     const onAbort = () => abort.abort();
-    if (signal.aborted) abort.abort();
-    else signal.addEventListener('abort', onAbort, { once: true });
+    signal.addEventListener('abort', onAbort, { once: true });
     const done = this.runEngine(pcm, model, language, abort.signal);
     this.active = { abort, done };
     try {
@@ -379,31 +386,42 @@ export class TranscriptionManager {
   }
 
   private async fetchAsset(asset: AssetSpec, dest: string, job: InstallJob): Promise<void> {
-    const signal = job.abort.signal;
-    const res = await this.fetchImpl(asset.url, { signal });
-    if (!res.ok || !res.body) {
-      await res.body?.cancel();
-      throw new TranscriptionError(500, `Download failed (HTTP ${res.status}).`);
-    }
-    const hash = crypto.createHash('sha256');
-    let size = 0;
-    const verify = new Transform({
-      transform(chunk: Buffer, _encoding, callback) {
-        size += chunk.length;
-        if (size > asset.size) return callback(new TranscriptionError(500, 'Downloaded file is larger than expected.'));
-        hash.update(chunk);
-        job.received += chunk.length;
-        callback(null, chunk);
-      },
-    });
-    await pipeline(
-      Readable.fromWeb(res.body as Parameters<typeof Readable.fromWeb>[0]),
-      verify,
-      fs.createWriteStream(dest, { mode: 0o600 }),
-      { signal },
-    );
-    if (size !== asset.size || hash.digest('hex') !== asset.sha256) {
-      throw new TranscriptionError(500, 'Downloaded file failed verification.');
+    const stall = new AbortController();
+    const signal = AbortSignal.any([job.abort.signal, stall.signal]);
+    const timer = setTimeout(() => stall.abort(), this.stallTimeoutMs);
+    try {
+      const res = await this.fetchImpl(asset.url, { signal });
+      timer.refresh();
+      if (!res.ok || !res.body) {
+        await res.body?.cancel();
+        throw new TranscriptionError(500, `Download failed (HTTP ${res.status}).`);
+      }
+      const hash = crypto.createHash('sha256');
+      let size = 0;
+      const verify = new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+          timer.refresh();
+          size += chunk.length;
+          if (size > asset.size) return callback(new TranscriptionError(500, 'Downloaded file is larger than expected.'));
+          hash.update(chunk);
+          job.received += chunk.length;
+          callback(null, chunk);
+        },
+      });
+      await pipeline(
+        Readable.fromWeb(res.body as Parameters<typeof Readable.fromWeb>[0]),
+        verify,
+        fs.createWriteStream(dest, { mode: 0o600 }),
+        { signal },
+      );
+      if (size !== asset.size || hash.digest('hex') !== asset.sha256) {
+        throw new TranscriptionError(500, 'Downloaded file failed verification.');
+      }
+    } catch (err) {
+      if (stall.signal.aborted) throw new TranscriptionError(500, 'Download stalled. Check the connection and try again.');
+      throw err;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
