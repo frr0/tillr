@@ -221,7 +221,7 @@ export function Composer({
 
   const query = getSlashEntries ? slashQuery(text) : null;
   const slashEntries =
-    query !== null && dismissedText !== text && getSlashEntries ? getSlashEntries(query) : [];
+    query !== null && !voiceBusy && dismissedText !== text && getSlashEntries ? getSlashEntries(query) : [];
   const slashOpen = slashEntries.length > 0;
   const activeSlash = Math.min(slashIndex, Math.max(slashEntries.length - 1, 0));
 
@@ -565,7 +565,9 @@ export function Composer({
           ) : running ? (
             <button
               type="button"
-              onClick={onStop}
+              onClick={() => {
+                if (!voice.justEnded()) onStop();
+              }}
               aria-label="Stop"
               className={`${ROUND_BUTTON} bg-red-500/90 hover:bg-red-500 active:scale-95 text-white`}
             >

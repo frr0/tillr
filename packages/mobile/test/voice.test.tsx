@@ -145,6 +145,46 @@ describe('Composer dictation', () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
+  it('does not stop the agent with a tap meant for cancelling the transcription', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const onStop = vi.fn();
+    render(
+      <Composer
+        voiceApi={{ getTranscription: async () => info(), transcribe: async () => ({ text: 'x' }) }}
+        running
+        onSend={() => {}}
+        onStop={onStop}
+      />,
+    );
+    await click('Dictate message');
+    feed(1);
+    await click('Stop recording');
+    await click('Stop');
+    expect(onStop).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(500);
+    await click('Stop');
+    expect(onStop).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides the slash commands while dictating', async () => {
+    render(
+      <Composer
+        voiceApi={{ getTranscription: async () => info(), transcribe: () => new Promise(() => {}) }}
+        running={false}
+        onSend={() => {}}
+        onStop={() => {}}
+        getSlashEntries={() => [{ kind: 'tillr', id: 'new', label: '/new', description: 'New chat' } as never]}
+      />,
+    );
+    fireEvent.change(screen.getByPlaceholderText('Message agent...'), { target: { value: '/' } });
+    expect(screen.getByRole('listbox')).toBeInTheDocument();
+    await click('Dictate message');
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+    feed(1);
+    await click('Stop recording');
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+  });
+
   it('auto-stops at the maximum duration', async () => {
     const transcribe = vi.fn(async () => ({ text: 'capped' }));
     setup({ getTranscription: async () => info({ maxDurationSec: 1 }), transcribe });
