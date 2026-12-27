@@ -155,6 +155,10 @@ export function formatTriggerSummary(trigger: ScheduleTrigger): string {
       const minPct = trigger.minFiveHourPct ?? 20;
       return `Quota ${trigger.bucket} >= ${minPct}%`;
     }
+    case 'quota_paced': {
+      const count = trigger.buckets.filter((b) => b.enabled !== false).length;
+      return `Quota paced (${count} bucket${count === 1 ? '' : 's'})`;
+    }
   }
 }
 

@@ -262,7 +262,7 @@ export function ScheduleFormSheet({
       triggerSnap.intervalMinutes = sourceTrigger.everyMs
         ? String(Math.max(1, Math.round(sourceTrigger.everyMs / 60_000)))
         : '60';
-    } else {
+    } else if (sourceTrigger.kind === 'cron') {
       triggerSnap.triggerTab = 'recurring';
       triggerSnap.recurringMode = 'cron';
       triggerSnap.cronExpression = sourceTrigger.expression ?? '30 8 * * *';
