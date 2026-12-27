@@ -99,6 +99,14 @@ export class NativeAdapter implements AgentAdapter {
     return [];
   }
 
+  /** Model a chat with none selected runs on. Needs no API key, unlike resolveNativeConfig. */
+  defaultModel(billingMode?: NativeBillingMode): string {
+    const cfg = this.getConfig().native ?? {};
+    return (billingMode ?? cfg.billingMode ?? 'api-key') === 'local'
+      ? (cfg.localModel ?? DEFAULT_LOCAL_MODEL)
+      : (cfg.model ?? DEFAULT_API_MODEL);
+  }
+
   /** Models offered for the native agent: provider listing when available, else the configured one. */
   async listModels(billingMode?: NativeBillingMode): Promise<string[]> {
     let resolved: ResolvedNativeConfig;

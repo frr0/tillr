@@ -136,6 +136,20 @@ Claude chats start without the claude.ai account connectors (Notion, Calendar, .
 - Connectors: turn on **claude.ai connectors** in the MCP list, for every chat (global toggle) or for one chat (custom MCP selection).
 - Synced skills/plugins: set `"syncClaudeAiSkills": true` / `"syncClaudeAiPlugins": true` in `~/.claude/settings.json`.
 
+### Default model
+
+Every model picker has a **Default** option (no model selected), with a line saying what it means for the agent:
+
+| Agent | Default |
+| --- | --- |
+| claude | `--model` is omitted, so the CLI default applies (or `ANTHROPIC_MODEL` / `model` in `~/.claude/settings.json`). |
+| agy | Print mode uses `model` from agy's `settings.json`. The ACP path (used when tillr's MCP server is on) ignored it in testing and started on Gemini Neon (High). |
+| opencode | tillr picks a free OpenCode model for new chats. |
+| codex | The Codex CLI config or built-in default. |
+| copilot | Copilot's own `auto`, the only real automatic routing. |
+| kimi | Not verified (CLI not installed). |
+| native | The model configured in Settings for the billing mode. |
+
 ## Chrome extension
 
 A side panel client for your daemon (Chrome 116 or later).

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { AgentType, ModelsResponse } from '@tillr/shared';
+import { DEFAULT_MODEL_TITLE, defaultModelDescription, visibleModels } from '@tillr/shared';
 import { Check, ChevronRight } from 'lucide-react';
 import { BottomSheet } from './BottomSheet';
 import { AgentIcon } from './AgentIcon';
@@ -8,8 +9,6 @@ import { MarkdownBlock } from './MessageBubble';
 import { handoffTargets, parseHandoffContext } from '../handoff';
 import { AGENT_ORDER } from '../agents';
 import { NATIVE_MODELS_UNAVAILABLE } from '../nativeBilling';
-
-const DEFAULT_MODEL_LABEL = 'Default (auto)';
 
 interface HandoffSheetProps {
   open: boolean;
@@ -100,9 +99,9 @@ export function HandoffSheet({
 
   const modelLabel = model
     ? (models?.models.find((m) => m.value === model)?.label ?? model)
-    : DEFAULT_MODEL_LABEL;
+    : DEFAULT_MODEL_TITLE;
   const needle = modelFilter.trim().toLowerCase();
-  const filteredModels = (models?.models ?? []).filter(
+  const filteredModels = visibleModels(models, model).filter(
     (m) =>
       !needle ||
       m.label.toLowerCase().includes(needle) ||
@@ -207,7 +206,7 @@ export function HandoffSheet({
             className="w-full rounded-xl bg-[#0a0a0b] border border-white/[0.08] px-3.5 py-2.5 text-sm text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.2]"
           />
           <div className="rounded-xl overflow-hidden bg-[#0a0a0b] border border-white/[0.06] divide-y divide-white/[0.04] max-h-[44dvh] overflow-y-auto">
-            {(!needle || DEFAULT_MODEL_LABEL.toLowerCase().includes(needle)) && (
+            {(!needle || DEFAULT_MODEL_TITLE.toLowerCase().includes(needle)) && (
               <button
                 type="button"
                 onClick={() => {
@@ -216,7 +215,12 @@ export function HandoffSheet({
                 }}
                 className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left text-sm text-zinc-200 hover:bg-white/[0.04]"
               >
-                <span>{DEFAULT_MODEL_LABEL}</span>
+                <span className="min-w-0">
+                  <span className="block">{DEFAULT_MODEL_TITLE}</span>
+                  <span className="block text-xs text-zinc-500 line-clamp-2">
+                    {defaultModelDescription(models)}
+                  </span>
+                </span>
                 {!model && <Check className="w-4 h-4 text-zinc-300 shrink-0" />}
               </button>
             )}

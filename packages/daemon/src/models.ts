@@ -2,6 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import os from 'node:os';
 import { promisify } from 'node:util';
 import type { AgentType, EffortLevel, ModelOption, ModelsResponse, NativeBillingMode } from '@tillr/shared';
+import { claudeDefaultModel } from './modelReset.js';
 import { NdjsonLineSplitter } from './adapters/ndjsonLineSplitter.js';
 import { resolveCopilotBinary } from './adapters/copilotAdapter.js';
 import { resolveKimiBinary } from './adapters/kimiAdapter.js';
@@ -75,7 +76,7 @@ export function parseOpencodeModels(output: string): ModelOption[] {
     if (!prefix || value.length === prefix.length || /\s/.test(value)) continue;
     models.push({
       value,
-      label: opencodeLabel(value.slice(prefix.length)),
+      label: value === 'github-copilot/auto' ? 'Auto (GitHub Copilot)' : opencodeLabel(value.slice(prefix.length)),
       group: OPENCODE_GROUPS[prefix],
       efforts: [],
     });
@@ -88,6 +89,12 @@ export function pickOpencodeDefaultModel(models: ModelOption[]): string {
   if (models.some((m) => m.value === OPENCODE_FALLBACK_MODEL)) return OPENCODE_FALLBACK_MODEL;
   const own = models.filter((m) => m.value.startsWith('opencode/'));
   return (own.find((m) => m.value.endsWith('-free')) ?? own[0])?.value ?? OPENCODE_FALLBACK_MODEL;
+}
+
+export function opencodeDefaultInfo(models: ModelOption[]): NonNullable<ModelsResponse['defaultModel']> {
+  const id = pickOpencodeDefaultModel(models);
+  const label = models.find((m) => m.value === id)?.label ?? opencodeLabel(id.replace(/^[^/]+\//, '').trim());
+  return { description: `Currently ${label}` };
 }
 
 export const CODEX_CURATED_MODELS: ModelOption[] = [
@@ -266,15 +273,35 @@ async function fetchOpencodeModels(
     timeout: 20_000,
     env: getEnv('opencode'),
   });
-  return { agent: 'opencode', models: parseOpencodeModels(stdout) };
+  const models = parseOpencodeModels(stdout);
+  return { agent: 'opencode', models, defaultModel: opencodeDefaultInfo(models) };
 }
 
 async function fetchCodexModels(): Promise<ModelsResponse> {
-  return { agent: 'codex', models: CODEX_CURATED_MODELS };
+  return {
+    agent: 'codex',
+    models: CODEX_CURATED_MODELS,
+    defaultModel: { description: 'Chosen by the Codex CLI settings' },
+  };
 }
 
-/** Parses the reply to an `initialize` control request; returns null for any other line. */
-export function parseClaudeModels(line: string): Omit<ModelsResponse, 'agent'> | null {
+/**
+ * Model forced by the user's environment or `settings.json`, which the CLI applies instead of its
+ * "default" entry. Undefined when nothing is set.
+ */
+export function claudeModelOverride(
+  env: Record<string, string | undefined>,
+  homeDir: string = env.HOME || os.homedir(),
+): string | undefined {
+  const model = claudeDefaultModel(env, undefined, homeDir);
+  return model === 'default' ? undefined : model;
+}
+
+/**
+ * Parses the reply to an `initialize` control request; returns null for any other line.
+ * `override` is the model the user's settings force (see claudeModelOverride).
+ */
+export function parseClaudeModels(line: string, override?: string): Omit<ModelsResponse, 'agent'> | null {
   let obj: any;
   try {
     obj = JSON.parse(line);
@@ -296,7 +323,30 @@ export function parseClaudeModels(line: string): Omit<ModelsResponse, 'agent'> |
     });
   }
   const plan = payload.account?.subscriptionType;
-  return { models, ...(typeof plan === 'string' ? { plan } : {}) };
+  return {
+    models,
+    defaultModel: claudeDefaultInfo(payload.models, override),
+    ...(typeof plan === 'string' ? { plan } : {}),
+  };
+}
+
+function claudeDefaultInfo(entries: any[], override?: string): NonNullable<ModelsResponse['defaultModel']> {
+  const listed = entries.filter((m) => typeof m?.value === 'string' && m.value);
+  const named = listed.filter((m) => m.value !== 'default');
+  const labelOf = (m: any): string => (typeof m.displayName === 'string' ? m.displayName : m.value);
+  if (override) {
+    const match =
+      named.find((m) => m.value === override) ?? named.find((m) => m.resolvedModel === override);
+    return { description: `Currently ${match ? labelOf(match) : override}` };
+  }
+  const entry = listed.find((m) => m.value === 'default');
+  const resolved = entry?.resolvedModel;
+  const equivalent = entry ? { equivalentValue: 'default' } : {};
+  if (typeof resolved !== 'string' || !resolved) {
+    return { description: 'Chosen by the Claude CLI settings', ...equivalent };
+  }
+  const match = named.find((m) => m.resolvedModel === resolved);
+  return { description: `Currently ${match ? labelOf(match) : resolved}`, ...equivalent };
 }
 
 async function fetchAgyModels(
@@ -306,13 +356,14 @@ async function fetchAgyModels(
     timeout: 20_000,
     env: getEnv('agy'),
   });
-  return { agent: 'agy', models: parseAgyModels(stdout) };
+  return { agent: 'agy', models: parseAgyModels(stdout), defaultModel: { description: 'Chosen by the agy CLI' } };
 }
 
 /** Asks the CLI which models the signed-in account offers, without running a turn. */
 function fetchClaudeModels(
   getEnv: EnvForAgent = defaultEnvForAgent,
 ): Promise<ModelsResponse> {
+  const env = getEnv('claude');
   return new Promise((resolve, reject) => {
     const child = spawn(
       'claude',
@@ -326,7 +377,7 @@ function fetchClaudeModels(
         '--no-session-persistence',
         '--strict-mcp-config',
       ],
-      { cwd: os.homedir(), stdio: ['pipe', 'pipe', 'ignore'], env: getEnv('claude') },
+      { cwd: os.homedir(), stdio: ['pipe', 'pipe', 'ignore'], env },
     );
     const splitter = new NdjsonLineSplitter();
     const timer = setTimeout(() => finish(new Error('timed out')), 20_000);
@@ -345,7 +396,7 @@ function fetchClaudeModels(
     });
     child.stdout.on('data', (chunk: Buffer) => {
       for (const line of splitter.push(chunk)) {
-        const parsed = parseClaudeModels(line);
+        const parsed = parseClaudeModels(line, claudeModelOverride(env));
         if (parsed) finish({ agent: 'claude', ...parsed });
       }
     });
@@ -372,18 +423,25 @@ export function createDefaultModelFetchers(
   getEnv: EnvForAgent = defaultEnvForAgent,
   /** Model ids of the native agent's provider (provider listing, else the configured model). */
   nativeModels: (billingMode?: NativeBillingMode) => Promise<string[]> = async () => [],
+  /** The model a native chat with none selected runs on, when known. */
+  nativeDefaultModel: (billingMode?: NativeBillingMode) => string | undefined = () => undefined,
 ): ModelFetchers {
+  const withDefault = async (response: Promise<ModelsResponse>, description: string): Promise<ModelsResponse> => ({
+    ...(await response),
+    defaultModel: { description },
+  });
   return {
     agy: () => fetchAgyModels(getEnv),
     claude: () => fetchClaudeModels(getEnv),
     opencode: () => fetchOpencodeModels(getEnv),
     codex: fetchCodexModels,
-    copilot: () => fetchCopilotModels(getEnv),
-    kimi: () => fetchKimiModels(getEnv),
-    native: async (opts) => ({
-      agent: 'native',
-      models: (await nativeModels(opts?.billingMode)).map((id) => ({ value: id, label: id, group: 'Native' })),
-    }),
+    copilot: () => withDefault(fetchCopilotModels(getEnv), 'Copilot picks the model (auto)'),
+    kimi: () => withDefault(fetchKimiModels(getEnv), 'Chosen by the Kimi CLI settings'),
+    native: async (opts) => {
+      const models = (await nativeModels(opts?.billingMode)).map((id) => ({ value: id, label: id, group: 'Native' }));
+      const model = nativeDefaultModel(opts?.billingMode);
+      return { agent: 'native', models, ...(model ? { defaultModel: { description: `Currently ${model}` } } : {}) };
+    },
   };
 }
 

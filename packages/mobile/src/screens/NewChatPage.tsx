@@ -16,6 +16,7 @@ import type {
   ToggleExtensionRequest,
   SessionSupervisorSettings,
 } from '@tillr/shared';
+import { DEFAULT_MODEL_TITLE, defaultModelDescription, visibleModels } from '@tillr/shared';
 import {
   Check,
   ChevronDown,
@@ -424,7 +425,7 @@ export function NewChatPage({
   const agentModels = modelsByAgent[modelCacheKey];
   const selectedModelLabel = selectedModel
     ? (agentModels?.models.find((m) => m.value === selectedModel)?.label ?? selectedModel)
-    : 'Auto model';
+    : DEFAULT_MODEL_TITLE;
   // OpenCode, Copilot and Native have no effort levels.
   const efforts =
     agent === 'opencode' || agent === 'copilot' || agent === 'native'
@@ -440,7 +441,8 @@ export function NewChatPage({
     safeMode,
     mcpMode,
   });
-  const modelGroups = [...new Set(agentModels?.models.map((m) => m.group))];
+  const shownModels = visibleModels(agentModels, selectedModel);
+  const modelGroups = [...new Set(shownModels.map((m) => m.group))];
   const quotaEntries = (['agy', 'claude'] as const)
     .map((a) => ({ agent: a, data: quota?.[a] ?? null }))
     .filter((entry): entry is { agent: 'agy' | 'claude'; data: NonNullable<QuotaResponse['agy']> } =>
@@ -853,11 +855,12 @@ export function NewChatPage({
           }`}
         >
           <div className="min-w-0">
-            <p className="text-sm font-medium">Default model (auto)</p>
+            <p className="text-sm font-medium">{DEFAULT_MODEL_TITLE}</p>
             <p className="text-xs text-zinc-500">
-              {agent === 'native' && nativeDefaultModel
-                ? `Use the default model (${nativeDefaultModel})`
-                : "Use the agent's default model"}
+              {defaultModelDescription(
+                agentModels,
+                agent === 'native' ? nativeDefaultModel : undefined,
+              )}
             </p>
           </div>
           {!selectedModel && <Check className="w-4 h-4 text-zinc-300 shrink-0" />}
@@ -875,7 +878,7 @@ export function NewChatPage({
                   </p>
                 )}
                 <div className="rounded-[24px] bg-surface-base border border-white/[0.06] divide-y divide-white/[0.04] overflow-hidden">
-                  {agentModels.models
+                  {shownModels
                     .filter((m) => m.group === group)
                     .map((opt) => {
                       const isSelected = selectedModel === opt.value;

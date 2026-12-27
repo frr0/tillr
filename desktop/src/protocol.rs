@@ -1294,6 +1294,30 @@ pub struct ModelOption {
     pub efforts: Option<Vec<EffortLevel>>,
 }
 
+/// Label of the "no model selected" entry and chip.
+pub const DEFAULT_MODEL_LABEL: &str = "Default";
+
+/// What "no model selected" means for an agent.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DefaultModelInfo {
+    /// Ready-to-show line.
+    pub description: String,
+    /// Listed entry that is the same as the default; pickers hide it.
+    #[serde(default)]
+    pub equivalent_value: Option<String>,
+}
+
+/// Second line of the default entry.
+pub fn default_model_description(info: Option<&DefaultModelInfo>) -> &str {
+    info.map_or("Chosen by the agent", |d| d.description.as_str())
+}
+
+/// Whether a listed model duplicates the default entry; the selected model stays visible.
+pub fn hides_model(info: Option<&DefaultModelInfo>, value: &str, current: Option<&str>) -> bool {
+    current != Some(value) && info.and_then(|d| d.equivalent_value.as_deref()) == Some(value)
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelsResponse {
@@ -1301,6 +1325,9 @@ pub struct ModelsResponse {
     #[serde(default)]
     pub plan: Option<String>,
     pub models: Vec<ModelOption>,
+    /// Absent from older daemons.
+    #[serde(default)]
+    pub default_model: Option<DefaultModelInfo>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2361,5 +2388,51 @@ mod tests {
         let rm: RemoveQueuedResponse =
             serde_json::from_str(r#"{"removed":false,"queue":[]}"#).unwrap();
         assert!(!rm.removed);
+    }
+}
+
+#[cfg(test)]
+mod default_model_tests {
+    use super::*;
+
+    fn parse(extra: &str) -> ModelsResponse {
+        serde_json::from_str(&format!(r#"{{"agent":"claude","models":[]{extra}}}"#)).unwrap()
+    }
+
+    #[test]
+    fn default_model_is_optional_and_camel_case() {
+        assert_eq!(parse("").default_model, None);
+        let info = parse(
+            r#","defaultModel":{"description":"Currently Opus","equivalentValue":"default"}"#,
+        )
+        .default_model
+        .unwrap();
+        assert_eq!(info.description, "Currently Opus");
+        assert_eq!(info.equivalent_value.as_deref(), Some("default"));
+        let info = parse(r#","defaultModel":{"description":"x"}"#).default_model;
+        assert_eq!(info.unwrap().equivalent_value, None);
+    }
+
+    #[test]
+    fn equivalent_entry_is_hidden_unless_selected() {
+        let info = DefaultModelInfo {
+            description: "d".into(),
+            equivalent_value: Some("default".into()),
+        };
+        assert!(hides_model(Some(&info), "default", None));
+        assert!(hides_model(Some(&info), "default", Some("opus")));
+        assert!(!hides_model(Some(&info), "default", Some("default")));
+        assert!(!hides_model(Some(&info), "opus", None));
+        assert!(!hides_model(None, "default", None));
+    }
+
+    #[test]
+    fn description_falls_back_without_info() {
+        assert_eq!(default_model_description(None), "Chosen by the agent");
+        let info = DefaultModelInfo {
+            description: "Currently X".into(),
+            equivalent_value: None,
+        };
+        assert_eq!(default_model_description(Some(&info)), "Currently X");
     }
 }

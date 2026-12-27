@@ -1,5 +1,17 @@
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
-import { ModelService, ModelsUnavailableError, parseAgyModels, parseClaudeModels } from '../src/models.js';
+import {
+  claudeModelOverride,
+  createDefaultModelFetchers,
+  ModelService,
+  ModelsUnavailableError,
+  opencodeDefaultInfo,
+  parseAgyModels,
+  parseClaudeModels,
+  parseOpencodeModels,
+} from '../src/models.js';
 
 describe('model list parsing', () => {
   it('merges agy effort variants into one model and skips progress output', () => {
@@ -43,11 +55,77 @@ describe('model list parsing', () => {
     });
     expect(parseClaudeModels(line)).toEqual({
       plan: 'Claude Pro',
+      defaultModel: { description: 'Chosen by the Claude CLI settings' },
       models: [
         { value: 'haiku', label: 'Haiku 5.5', description: 'Fastest', group: 'Current models' },
         { value: 'claude-opus-5', label: 'Opus 5', group: 'Older models' },
       ],
     });
+  });
+});
+
+describe('default model', () => {
+  const claudeLine = JSON.stringify({
+    type: 'control_response',
+    response: {
+      response: {
+        models: [
+          { value: 'default', displayName: 'Default (recommended)', resolvedModel: 'claude-opus-5-6' },
+          { value: 'opus', displayName: 'Opus 5.6', resolvedModel: 'claude-opus-5-6' },
+          { value: 'haiku', displayName: 'Haiku 5.5', resolvedModel: 'claude-haiku-5-5' },
+        ],
+      },
+    },
+  });
+
+  it('describes the claude default entry and marks it as equivalent', () => {
+    const parsed = parseClaudeModels(claudeLine)!;
+    expect(parsed.defaultModel).toEqual({ description: 'Currently Opus 5.6', equivalentValue: 'default' });
+    expect(parsed.models.map((m) => m.value)).toContain('default');
+  });
+
+  it('falls back to the raw claude id when no other entry resolves to it', () => {
+    const line = JSON.stringify({
+      type: 'control_response',
+      response: { response: { models: [{ value: 'default', resolvedModel: 'claude-x' }] } },
+    });
+    expect(parseClaudeModels(line)!.defaultModel?.description).toBe('Currently claude-x');
+  });
+
+  it('follows the user override and drops the equivalence', () => {
+    expect(parseClaudeModels(claudeLine, 'haiku')!.defaultModel).toEqual({ description: 'Currently Haiku 5.5' });
+    expect(parseClaudeModels(claudeLine, 'claude-haiku-5-5')!.defaultModel).toEqual({
+      description: 'Currently Haiku 5.5',
+    });
+    expect(parseClaudeModels(claudeLine, 'my-model')!.defaultModel).toEqual({ description: 'Currently my-model' });
+  });
+
+  it('reads the override from the environment and settings.json', () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'tillr-models-'));
+    try {
+      expect(claudeModelOverride({}, home)).toBeUndefined();
+      expect(claudeModelOverride({ ANTHROPIC_MODEL: 'sonnet' }, home)).toBe('sonnet');
+      mkdirSync(path.join(home, '.claude'));
+      writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify({ model: 'opus' }));
+      expect(claudeModelOverride({}, home)).toBe('opus');
+      expect(claudeModelOverride({ ANTHROPIC_MODEL: 'sonnet' }, home)).toBe('sonnet');
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('labels the opencode default and Copilot Auto', () => {
+    const models = parseOpencodeModels('opencode/big-pickle\ngithub-copilot/auto');
+    expect(models[1].label).toBe('Auto (GitHub Copilot)');
+    expect(opencodeDefaultInfo([models[0]]).description).toBe(`Currently ${models[0].label}`);
+  });
+
+  it('describes codex and the native configured model', async () => {
+    const fetchers = createDefaultModelFetchers(undefined, async () => ['m'], () => 'qwen3');
+    expect((await fetchers.codex()).defaultModel?.description).toBe('Chosen by the Codex CLI settings');
+    expect((await fetchers.native()).defaultModel).toEqual({ description: 'Currently qwen3' });
+    const unknown = createDefaultModelFetchers(undefined, async () => ['m']);
+    expect((await unknown.native()).defaultModel).toBeUndefined();
   });
 });
 

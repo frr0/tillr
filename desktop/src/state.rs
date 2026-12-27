@@ -436,6 +436,8 @@ pub struct ModelPickerModal {
     pub for_launch: bool,
     pub loading: bool,
     pub models: Vec<ModelOption>,
+    pub default_model: Option<DefaultModelInfo>,
+    /// Highlighted row: 0 is the default entry, then `models` in order.
     pub selected: usize,
     pub error: Option<String>,
 }
@@ -483,11 +485,12 @@ pub struct HandoffModal {
     pub models: Vec<ModelOption>,
     pub models_loading: bool,
     pub models_error: Option<String>,
+    pub default_model: Option<DefaultModelInfo>,
     /// Inline model list is expanded.
     pub model_open: bool,
     pub model_filter: String,
     /// Explicit model choice: `None` = untouched (keep current default),
-    /// `Some(None)` = "Default (auto)", `Some(Some(opt))` = that model.
+    /// `Some(None)` = "Default", `Some(Some(opt))` = that model.
     pub model_choice: Option<Option<ModelOption>>,
     /// Daemon-driven handoff ("New chat with handoff"): the daemon asks the agent for a note
     /// and opens a fresh session; no client-side transcript summary is built.
@@ -555,6 +558,7 @@ impl HandoffModal {
         self.models.clear();
         self.models_loading = false;
         self.models_error = None;
+        self.default_model = None;
         self.model_open = false;
         self.model_filter.clear();
         self.model_choice = None;
@@ -578,10 +582,10 @@ impl HandoffModal {
     pub fn model_label(&self, launch_opts: &LaunchOptions, target: AgentType) -> String {
         match &self.model_choice {
             Some(Some(opt)) => opt.label.clone(),
-            Some(None) => "Default (auto)".to_string(),
+            Some(None) => DEFAULT_MODEL_LABEL.to_string(),
             None => launch_opts
                 .model_label_for(target)
-                .unwrap_or("Default (auto)")
+                .unwrap_or(DEFAULT_MODEL_LABEL)
                 .to_string(),
         }
     }
@@ -2927,6 +2931,7 @@ impl TillrApp {
             for_launch,
             loading: true,
             models: Vec::new(),
+            default_model: None,
             selected: 0,
             error: None,
         }));
@@ -3384,7 +3389,7 @@ impl TillrApp {
         let session_id = session.session_id.clone();
         self.status_text = format!(
             "Switching model to {}...",
-            model.as_deref().unwrap_or("default")
+            model.as_deref().unwrap_or(DEFAULT_MODEL_LABEL)
         );
         let client = self.client.clone();
         let tx = self.action_tx.clone();
@@ -4542,6 +4547,7 @@ impl TillrApp {
             models: Vec::new(),
             models_loading: false,
             models_error: None,
+            default_model: None,
             model_open: false,
             model_filter: String::new(),
             model_choice: None,
@@ -4573,6 +4579,7 @@ impl TillrApp {
             models: Vec::new(),
             models_loading: false,
             models_error: None,
+            default_model: None,
             model_open: false,
             model_filter: String::new(),
             model_choice: None,
@@ -5788,11 +5795,15 @@ impl TillrApp {
                     picker.loading = false;
                     match res {
                         Ok(data) => {
+                            let current = current_model.as_deref();
                             picker.models = data.models;
-                            picker.selected = current_model
-                                .as_deref()
+                            picker.models.retain(|m| {
+                                !hides_model(data.default_model.as_ref(), &m.value, current)
+                            });
+                            picker.default_model = data.default_model;
+                            picker.selected = current
                                 .and_then(|cur| picker.models.iter().position(|m| m.value == cur))
-                                .unwrap_or(0);
+                                .map_or(0, |i| i + 1);
                         }
                         Err(err) => picker.error = Some(err),
                     }
@@ -5804,7 +5815,10 @@ impl TillrApp {
                 {
                     h.models_loading = false;
                     match res {
-                        Ok(data) => h.models = data.models,
+                        Ok(data) => {
+                            h.models = data.models;
+                            h.default_model = data.default_model;
+                        }
                         Err(err) => h.models_error = Some(err),
                     }
                 }
@@ -7869,6 +7883,7 @@ mod tests {
         ModelsResponse {
             agent,
             plan: None,
+            default_model: None,
             models: vec![ModelOption {
                 value: "m-cheap".into(),
                 label: "Cheap".into(),
@@ -7877,6 +7892,34 @@ mod tests {
                 efforts: Some(vec![EffortLevel::Low]),
             }],
         }
+    }
+
+    #[tokio::test]
+    async fn model_picker_hides_the_default_equivalent_and_offsets_selection() {
+        let mut app = handoff_app(AgentType::Agy).await;
+        app.launch_opts.set_model_for(
+            AgentType::Claude,
+            Some("m-cheap".into()),
+            Some("Cheap".into()),
+            None,
+        );
+        app.open_launch_model_picker(AgentType::Claude);
+        let mut data = handoff_models(AgentType::Claude);
+        let mut equivalent = data.models[0].clone();
+        equivalent.value = "default".into();
+        data.models.insert(0, equivalent);
+        data.default_model = Some(DefaultModelInfo {
+            description: "Currently Cheap".into(),
+            equivalent_value: Some("default".into()),
+        });
+        app.handle_action(AppAction::ModelsLoaded(Ok(data)));
+        let Some(Modal::ModelPicker(picker)) = app.modal.clone() else {
+            panic!("expected model picker");
+        };
+        assert_eq!(picker.models.len(), 1);
+        // Row 0 is the default entry.
+        assert_eq!(picker.selected, 1);
+        assert!(picker.default_model.is_some());
     }
 
     #[tokio::test]
@@ -7935,7 +7978,7 @@ mod tests {
         assert_eq!(m.models_error.as_deref(), Some("boom"));
         assert_eq!(
             m.model_label(&app.launch_opts, AgentType::Claude),
-            "Default (auto)"
+            "Default"
         );
         app.confirm_handoff(&m);
         assert_eq!(app.launch_opts.model_for(AgentType::Claude), None);
@@ -11244,6 +11287,7 @@ mod tests {
             result: Ok(ModelsResponse {
                 agent: AgentType::Claude,
                 plan: Some("stale".into()),
+                default_model: None,
                 models: vec![],
             }),
         });
@@ -11259,6 +11303,7 @@ mod tests {
             result: Ok(ModelsResponse {
                 agent: AgentType::Claude,
                 plan: Some("pro".into()),
+                default_model: None,
                 models: vec![ModelOption {
                     value: "claude-sonnet-4".into(),
                     label: "Sonnet 4".into(),

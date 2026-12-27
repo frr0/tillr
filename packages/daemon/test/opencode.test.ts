@@ -251,7 +251,7 @@ describe('opencode models', () => {
 
   it('keeps only opencode/ and github-copilot/ with readable labels', () => {
     expect(parseOpencodeModels(out)).toEqual([
-      { value: 'github-copilot/auto', label: 'Auto', group: 'GitHub Copilot', efforts: [] },
+      { value: 'github-copilot/auto', label: 'Auto (GitHub Copilot)', group: 'GitHub Copilot', efforts: [] },
       { value: 'opencode/big-pickle', label: 'Big Pickle', group: 'OpenCode free', efforts: [] },
       { value: 'opencode/deepseek-v4.1-flash-free', label: 'Deepseek V4.1 Flash', group: 'OpenCode free', efforts: [] },
     ]);

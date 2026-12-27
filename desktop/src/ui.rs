@@ -7,10 +7,11 @@ use crate::icons;
 use crate::markdown::{MarkdownAction, render_markdown};
 use crate::protocol::{
     AGENT_ORDER, ActivityKind, AgentType, BrowserActivity, ChatMessage, ClaudePermissionMode,
-    EffortLevel, ExtensionItem, ExtensionsResponse, MarkNotificationsReadRequest, MessagePart,
-    MessageRole, ModelOption, NativeBillingMode, SessionBrowserStatus, SessionStatus,
-    SideAgentStatus, SubagentInfo, SubagentStatus, ToolCallBlock, ToolStatus,
-    UpdateEnergySettingsRequest, UpdateSessionRequest,
+    DEFAULT_MODEL_LABEL, EffortLevel, ExtensionItem, ExtensionsResponse,
+    MarkNotificationsReadRequest, MessagePart, MessageRole, ModelOption, NativeBillingMode,
+    SessionBrowserStatus, SessionStatus, SideAgentStatus, SubagentInfo, SubagentStatus,
+    ToolCallBlock, ToolStatus, UpdateEnergySettingsRequest, UpdateSessionRequest,
+    default_model_description, hides_model,
 };
 use crate::side_agent::{SideEntry, side_elapsed_ms};
 use crate::state::{
@@ -19,6 +20,7 @@ use crate::state::{
     parse_handoff_context, toggle_mcp_id,
 };
 use crate::theme;
+use egui::text::{LayoutJob, TextFormat};
 use egui::{
     Align, Color32, CornerRadius, FontId, Key, Layout, Margin, RichText, ScrollArea, Sense, Stroke,
     TextEdit, Ui, Vec2, pos2, vec2,
@@ -6627,7 +6629,7 @@ fn draw_composer_controls(app: &mut TillrApp, ui: &mut Ui, chat: bool) {
                             ui.make_persistent_id("chat_model_trigger"),
                             None,
                             None,
-                            s.model.as_deref().unwrap_or("Auto model"),
+                            s.model.as_deref().unwrap_or(DEFAULT_MODEL_LABEL),
                             max_label_w,
                             // No active highlight: the model label is plain text, not a pill.
                             false,
@@ -7037,13 +7039,13 @@ fn draw_home_model_chip(
         ui.make_persistent_id("home_model_trigger"),
         None,
         None,
-        cur.as_deref().unwrap_or("Auto model"),
+        cur.as_deref().unwrap_or(DEFAULT_MODEL_LABEL),
         max_label_w,
         // Not "active": the active highlight draws a filled pill, which the model label avoids.
         false,
         false,
         None,
-        // Reset lives in the picker ("Default model (auto)"), so no clear (x) pill here.
+        // Reset lives in the picker ("Default"), so no clear (x) pill here.
         false,
         ChipKind::Menu,
         "Switch model (Ctrl+M / Alt+M)",
@@ -8956,10 +8958,11 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                         if i.key_pressed(Key::Escape) || i.key_pressed(Key::Q) {
                             close = true;
                         }
-                        if !picker.models.is_empty() {
+                        if !picker.loading && picker.error.is_none() {
+                            // Row 0 is the default entry.
+                            let last = picker.models.len();
                             if i.key_pressed(Key::ArrowDown) || i.key_pressed(Key::J) {
-                                picker.selected =
-                                    (picker.selected + 1).min(picker.models.len() - 1);
+                                picker.selected = (picker.selected + 1).min(last);
                                 moved = true;
                             }
                             if i.key_pressed(Key::ArrowUp) || i.key_pressed(Key::K) {
@@ -8971,13 +8974,14 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                 moved = true;
                             }
                             if i.key_pressed(Key::G) && i.modifiers.shift {
-                                picker.selected = picker.models.len() - 1;
+                                picker.selected = last;
                                 moved = true;
                             }
-                            if i.key_pressed(Key::Enter)
-                                && let Some(opt) = picker.models.get(picker.selected)
-                            {
-                                chosen = Some(opt.clone());
+                            if i.key_pressed(Key::Enter) {
+                                match picker.selected.checked_sub(1) {
+                                    None => reset_default = true,
+                                    Some(idx) => chosen = picker.models.get(idx).cloned(),
+                                }
                             }
                         }
                     });
@@ -8994,7 +8998,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                             {
                                 let is_cur = current_model.is_none();
                                 let def_resp = egui::Frame::new()
-                                    .fill(if is_cur {
+                                    .fill(if picker.selected == 0 {
                                         theme::BG_ELEVATED
                                     } else {
                                         Color32::TRANSPARENT
@@ -9006,7 +9010,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                         ui.set_width((ui.available_width() - 8.0).max(100.0));
                                         ui.horizontal(|ui| {
                                             ui.label(
-                                                RichText::new("Default model (auto)")
+                                                RichText::new(DEFAULT_MODEL_LABEL)
                                                     .strong()
                                                     .color(theme::TEXT_PRIMARY),
                                             );
@@ -9024,11 +9028,22 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                                 );
                                             }
                                         });
+                                        ui.label(
+                                            RichText::new(default_model_description(
+                                                picker.default_model.as_ref(),
+                                            ))
+                                            .size(11.0)
+                                            .color(theme::TEXT_MUTED),
+                                        );
                                     })
                                     .response
                                     .interact(Sense::click());
                                 if def_resp.hovered() {
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    picker.selected = 0;
+                                }
+                                if picker.selected == 0 && moved {
+                                    def_resp.scroll_to_me(Some(Align::Center));
                                 }
                                 if def_resp.clicked() {
                                     reset_default = true;
@@ -9038,7 +9053,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
 
                             for (idx, opt) in picker.models.iter().enumerate() {
                                 let is_cur = current_model.as_deref() == Some(opt.value.as_str());
-                                let is_sel = idx == picker.selected;
+                                let is_sel = idx + 1 == picker.selected;
                                 let resp = egui::Frame::new()
                                     .fill(if is_sel {
                                         theme::BG_ELEVATED
@@ -9075,7 +9090,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                     .interact(Sense::click());
                                 if resp.hovered() {
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                    picker.selected = idx;
+                                    picker.selected = idx + 1;
                                 }
                                 if is_sel && moved {
                                     resp.scroll_to_me(Some(Align::Center));
@@ -9773,6 +9788,13 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                                         .models
                                                         .iter()
                                                         .filter(|m| {
+                                                            !hides_model(
+                                                                handoff.default_model.as_ref(),
+                                                                &m.value,
+                                                                current_value.as_deref(),
+                                                            )
+                                                        })
+                                                        .filter(|m| {
                                                             needle.is_empty()
                                                                 || m.label
                                                                     .to_lowercase()
@@ -9786,7 +9808,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                                 for row in rows {
                                                     let (label, is_cur) = match row {
                                                         None => (
-                                                            "Default (auto)".to_string(),
+                                                            DEFAULT_MODEL_LABEL.to_string(),
                                                             current_value.is_none(),
                                                         ),
                                                         Some(m) => (
@@ -9795,12 +9817,30 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                                                 == Some(m.value.as_str()),
                                                         ),
                                                     };
+                                                    let mut text = LayoutJob::default();
+                                                    text.append(
+                                                        &label,
+                                                        0.0,
+                                                        TextFormat::simple(
+                                                            FontId::proportional(12.0),
+                                                            theme::TEXT_PRIMARY,
+                                                        ),
+                                                    );
+                                                    if row.is_none() {
+                                                        let desc = default_model_description(
+                                                            handoff.default_model.as_ref(),
+                                                        );
+                                                        text.append(
+                                                            &format!("\n{desc}"),
+                                                            0.0,
+                                                            TextFormat::simple(
+                                                                FontId::proportional(11.0),
+                                                                theme::TEXT_MUTED,
+                                                            ),
+                                                        );
+                                                    }
                                                     let resp = ui.add(
-                                                        egui::Button::new(
-                                                            RichText::new(label)
-                                                                .size(12.0)
-                                                                .color(theme::TEXT_PRIMARY),
-                                                        )
+                                                        egui::Button::new(text)
                                                         .fill(if is_cur {
                                                             theme::BG_ELEVATED
                                                         } else {
@@ -13498,7 +13538,15 @@ fn draw_subscription_detail(
                         );
                     } else {
                         let selected = app.launch_opts.model_for(agent).map(str::to_string);
-                        draw_model_list(ui, models, selected.as_deref());
+                        let info = app
+                            .settings_models_for(agent)
+                            .and_then(|r| r.default_model.as_ref());
+                        let visible: Vec<ModelOption> = models
+                            .iter()
+                            .filter(|m| !hides_model(info, &m.value, selected.as_deref()))
+                            .cloned()
+                            .collect();
+                        draw_model_list(ui, &visible, selected.as_deref());
                     }
                 } else {
                     ui.label(

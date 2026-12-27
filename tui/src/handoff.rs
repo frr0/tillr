@@ -2,7 +2,10 @@
 //! another subscription. Ports the context/prompt builders of `desktop/src/state.rs`
 //! (same output text); no daemon endpoint is involved.
 
-use crate::protocol::{AgentType, ChatMessage, MessageRole, ModelOption};
+use crate::protocol::{
+    AgentType, ChatMessage, DEFAULT_MODEL_LABEL, DefaultModelInfo, MessageRole, ModelOption,
+    hides_model,
+};
 use ratatui::layout::Rect;
 
 const HANDOFF_MAX_REQUEST_CHARS: usize = 2_000;
@@ -30,6 +33,7 @@ pub struct HandoffModal {
     pub models: Vec<ModelOption>,
     pub models_loading: bool,
     pub models_error: Option<String>,
+    pub default_model: Option<DefaultModelInfo>,
     /// Inline model list state: open flag, text filter and highlighted row.
     pub list_open: bool,
     pub filter: String,
@@ -38,9 +42,6 @@ pub struct HandoffModal {
     /// the note) instead of starting a draft with the client-side transcript summary.
     pub daemon: bool,
 }
-
-/// Label of the "agent default model" entry.
-pub const DEFAULT_MODEL_LABEL: &str = "Default (auto)";
 
 impl HandoffModal {
     /// Rows of the inline model list: the default entry plus the models matching the filter.
@@ -51,6 +52,9 @@ impl HandoffModal {
         rows.extend(
             self.models
                 .iter()
+                .filter(|m| {
+                    !hides_model(self.default_model.as_ref(), &m.value, self.model.as_deref())
+                })
                 .filter(|m| {
                     q.is_empty()
                         || m.label.to_lowercase().contains(&q)
@@ -433,6 +437,7 @@ mod tests {
             models: Vec::new(),
             models_loading: false,
             models_error: None,
+            default_model: None,
             list_open: false,
             filter: String::new(),
             selected: 0,
@@ -473,5 +478,28 @@ mod tests {
         assert_eq!(t.len(), 4);
         assert!(!t.contains(&AgentType::Claude));
         assert!(t.contains(&AgentType::Copilot));
+    }
+
+    #[test]
+    fn model_rows_hide_the_default_equivalent_unless_selected() {
+        let mut m = modal_with("ctx");
+        m.default_model = Some(DefaultModelInfo {
+            description: "Currently Opus".into(),
+            equivalent_value: Some("default".into()),
+        });
+        m.set_models(Ok(["default", "opus"]
+            .map(|v| ModelOption {
+                value: v.into(),
+                label: v.into(),
+                description: None,
+                group: String::new(),
+                efforts: None,
+            })
+            .to_vec()));
+        let values =
+            |m: &HandoffModal| -> Vec<String> { m.model_rows().into_iter().map(|r| r.0).collect() };
+        assert_eq!(values(&m), ["", "opus"]);
+        m.model = Some("default".into());
+        assert_eq!(values(&m), ["", "default", "opus"]);
     }
 }

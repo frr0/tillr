@@ -697,6 +697,13 @@ export interface ModelsResponse {
   agent: AgentType;
   plan?: string;
   models: ModelOption[];
+  /** What "no model selected" means for this agent. Absent from older daemons. */
+  defaultModel?: {
+    /** Ready-to-show line, e.g. "Currently Opus 5.6" or "Chosen by the agy CLI". */
+    description: string;
+    /** Listed entry that is the same as the default (claude's "default"); pickers hide it. */
+    equivalentValue?: string;
+  };
 }
 
 export interface SendMessageRequest {

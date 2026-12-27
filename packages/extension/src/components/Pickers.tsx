@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import type { AgentType, ModelOption, NativeBillingMode, ProjectInfo } from '@tillr/shared';
+import type { AgentType, ModelsResponse, NativeBillingMode, ProjectInfo } from '@tillr/shared';
+import { DEFAULT_MODEL_TITLE, defaultModelDescription, visibleModels } from '@tillr/shared';
 import type { TillrClient } from '@tillr/shared/client';
 import { AGENTS } from '../session';
 import type { NewChatChoice } from '../storage';
@@ -17,7 +18,7 @@ export function Pickers({
   /** Takes an updater: results that arrive late must build on the choice as it is by then. */
   onChange: (update: (current: NewChatChoice) => NewChatChoice) => void;
 }) {
-  const [models, setModels] = useState<ModelOption[]>([]);
+  const [models, setModels] = useState<ModelsResponse | null>(null);
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
   const { agent, billingMode } = choice;
 
@@ -41,7 +42,7 @@ export function Pickers({
   useEffect(() => {
     if (!online) return;
     let cancelled = false;
-    setModels([]);
+    setModels(null);
     if (agent === 'native' && !billingMode) {
       void client
         .getNativeConfig()
@@ -55,7 +56,7 @@ export function Pickers({
       void client
         .listModels(agent, agent === 'native' ? { billingMode } : undefined)
         .then((res) => {
-          if (!cancelled) setModels(res.models);
+          if (!cancelled) setModels(res);
         })
         .catch(() => {});
     }
@@ -102,8 +103,8 @@ export function Pickers({
           onChange((c) => ({ ...c, model }));
         }}
       >
-        <option value="">Default model</option>
-        {models.map((m) => (
+        <option value="">{`${DEFAULT_MODEL_TITLE} — ${defaultModelDescription(models)}`}</option>
+        {visibleModels(models, choice.model).map((m) => (
           <option key={m.value} value={m.value}>{m.label}</option>
         ))}
       </select>

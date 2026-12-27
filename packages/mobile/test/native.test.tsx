@@ -120,8 +120,8 @@ describe('native agent UI', () => {
     await waitFor(() =>
       expect(onListModels).toHaveBeenCalledWith('native', { billingMode: 'local' }),
     );
-    const defaultOption = await screen.findByRole('button', { name: /default model \(auto\)/i });
-    expect(defaultOption).toHaveTextContent('Use the default model (qwen3:14b)');
+    const defaultOption = await screen.findByRole('button', { name: /^default\b/i });
+    expect(defaultOption).toHaveTextContent('Currently qwen3:14b');
     fireEvent.click(await screen.findByRole('button', { name: /qwen 3/i }));
     expect(screen.getByRole('button', { name: /^model: qwen 3/i })).toBeInTheDocument();
 
@@ -134,7 +134,7 @@ describe('native agent UI', () => {
         'true',
       ),
     );
-    expect(screen.getByRole('button', { name: /^model: auto model/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Model: Default' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /^model:/i }));
     await waitFor(() =>
@@ -206,7 +206,7 @@ describe('native agent UI', () => {
     fireEvent.click(screen.getByRole('button', { name: /^model:/i }));
     expect(await screen.findByText(/models unavailable/i)).toBeInTheDocument();
     expect(
-      screen.getByRole('button', { name: /default model \(auto\)/i }),
+      screen.getByRole('button', { name: /^default\b/i }),
     ).toBeInTheDocument();
   });
 
