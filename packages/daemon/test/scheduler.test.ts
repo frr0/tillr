@@ -412,7 +412,7 @@ describe('SchedulerService', () => {
     expect(updated.name).toBe('Edited');
     expect(updated.status).toBe('paused');
 
-    const resumed = svc.resumeJob(job.id);
+    const resumed = await svc.resumeJob(job.id);
     expect(resumed.status).toBe('scheduled');
     expect(resumed.nextRunAt).toBeDefined();
 
@@ -499,7 +499,7 @@ describe('SchedulerService', () => {
     });
 
     await svc.runNow(job.id);
-    expect(() => svc.resumeJob(job.id)).toThrow(ScheduleBusyError);
+    await expect(svc.resumeJob(job.id)).rejects.toThrow(ScheduleBusyError);
     await expect(
       svc.updateJob(job.id, { trigger: { kind: 'interval', everyMs: 120_000 } }),
     ).rejects.toThrow(ScheduleBusyError);

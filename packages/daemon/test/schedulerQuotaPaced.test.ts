@@ -1116,7 +1116,7 @@ describe('SchedulerService quota_paced integration', () => {
     );
 
     svc.pauseJob(job.id);
-    svc.resumeJob(job.id);
+    await svc.resumeJob(job.id);
     await vi.advanceTimersByTimeAsync(0);
     await svc.waitForIdle();
     sessIdx += 1;
@@ -1318,7 +1318,7 @@ describe('SchedulerService quota_paced integration', () => {
     expect(svc.getJob(job.id)!.nextRunAt).toBeUndefined();
 
     // Resume and verify the next failure starts at base 1m (streak was NOT incremented while paused).
-    svc.resumeJob(job.id);
+    await svc.resumeJob(job.id);
     await svc.pollQuotaNow();
     await svc.waitForIdle();
     emitSessionEvent('sess-3', 'claude', {

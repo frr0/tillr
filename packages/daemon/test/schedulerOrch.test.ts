@@ -360,6 +360,28 @@ describe('systemd-run launcher helpers', () => {
     expect(throwOk).toBe(true);
   });
 
+  it('re-checks pidPath/exitPath after isUnitActiveFn resolves to inactive on timeout', async () => {
+    const dir = makeTempDir('tillr-orch-recheck-');
+    const pidPath = path.join(dir, 'pid.json');
+    const fakeSpawn = (() => {
+      const ee = new EventEmitter() as EventEmitter & { kill: () => boolean };
+      ee.kill = () => true;
+      return ee;
+    }) as unknown as typeof import('node:child_process').spawn;
+
+    const ok = await trySpawnViaSystemd('tillr-orch-late-pid', dir, ['node', 'runner.js'], {
+      spawnFn: fakeSpawn,
+      timeoutMs: 20,
+      pidPath,
+      isUnitActiveFn: async () => {
+        // Runner finishes writing pid.json while systemctl is-active is in flight.
+        fs.writeFileSync(pidPath, JSON.stringify({ wrapperPid: process.pid, childPid: null, startedAt: new Date().toISOString() }));
+        return 'inactive';
+      },
+    });
+    expect(ok).toBe(true);
+  });
+
   it('maps getSystemdUnitState stdout and errors to tri-state values', async () => {
     const probe = (err: Error | null, stdout: string, stderr = '') =>
       getSystemdUnitState('tillr-orch-u', {
@@ -374,7 +396,7 @@ describe('systemd-run launcher helpers', () => {
     expect(await probe(new Error('exit 3'), 'inactive\n')).toBe('inactive');
     expect(await probe(new Error('exit 3'), 'failed\n')).toBe('inactive');
     expect(await probe(new Error('exit 3'), 'dead\n')).toBe('inactive');
-    expect(await probe(new Error('exit 3'), 'deactivating\n')).toBe('inactive');
+    expect(await probe(new Error('exit 3'), 'deactivating\n')).toBe('active');
     expect(await probe(new Error('exit 1'), '', 'Failed to connect to bus')).toBe('unknown');
     expect(await probe(Object.assign(new Error('timeout'), { killed: true }), 'inactive\n')).toBe('unknown');
     expect(await probe(Object.assign(new Error('missing'), { code: 'ENOENT' }), '')).toBe('unknown');
@@ -1134,7 +1156,7 @@ describe('SchedulerService detached orch execution & restart reattachment', () =
     });
     s2.start();
     expect(s2.getJob(job.id)?.status).toBe('paused');
-    expect(() => s2.resumeJob(job.id)).toThrow(ScheduleBusyError);
+    await expect(s2.resumeJob(job.id)).rejects.toThrow(ScheduleBusyError);
     await expect(s2.runNow(job.id)).rejects.toThrow(ScheduleBusyError);
 
     fs.writeFileSync(releaseFile, 'go\n', 'utf8');
@@ -1143,7 +1165,7 @@ describe('SchedulerService detached orch execution & restart reattachment', () =
     s2.stop();
   });
 
-  it('stops watching and drops activeOrchRuns on deleteJob without killing detached orch', async () => {
+  it('keeps tracking detached activeOrchRuns on deleteJob until exit without killing orch', async () => {
     const { repoDir } = createGitRepoWithOrigin({ withRemoteConfig: true });
     const storeDir = makeTempDir('tillr-orch-delete-');
     const storePath = path.join(storeDir, 'schedules.json');
@@ -1188,12 +1210,17 @@ describe('SchedulerService detached orch execution & restart reattachment', () =
     const started = JSON.parse(fs.readFileSync(startedFile, 'utf8')) as { pid: number };
 
     s.deleteJob(job.id);
-    expect(new ScheduleStore(storePath).load().activeOrchRuns ?? {}).toEqual({});
+    // Keep tracking detached orch until it finishes so overlap/concurrency guards hold.
+    const trackedAfterDelete = new ScheduleStore(storePath).load().activeOrchRuns ?? {};
+    expect(Object.keys(trackedAfterDelete)).toHaveLength(1);
+    const trackedStateDir = Object.values(trackedAfterDelete)[0].stateDir;
     await new Promise((r) => setTimeout(r, 80));
     expect(isPidAlive(started.pid)).toBe(true);
 
     fs.writeFileSync(releaseFile, 'go\n', 'utf8');
     await waitForCondition(() => !isPidAlive(started.pid));
+    await waitForCondition(() => Object.keys(new ScheduleStore(storePath).load().activeOrchRuns ?? {}).length === 0);
+    expect(fs.existsSync(trackedStateDir)).toBe(false);
     s.stop();
   });
 
@@ -1400,5 +1427,67 @@ describe('SchedulerService detached orch execution & restart reattachment', () =
     s.start();
     expect(fs.existsSync(deadDir)).toBe(true);
     s.stop();
+  });
+
+  it('uses PID liveness when pid.json has launchMode=direct even if stale unitName survived restart', async () => {
+    const dir = makeTempDir('tillr-orch-direct-stale-');
+    const stateDir = path.join(dir, 'run-state');
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(stateDir, 'pid.json'),
+      JSON.stringify({
+        wrapperPid: process.pid,
+        childPid: null,
+        startedAt: new Date().toISOString(),
+        launchMode: 'direct',
+      }),
+    );
+
+    const probeSpy = vi.fn(async () => 'inactive' as const);
+    const result = await pollOrchRunStatus(
+      {
+        runId: 'r-direct',
+        jobId: 'j-direct',
+        cwd: dir,
+        maxIssues: 1,
+        stateDir,
+        startedAt: new Date().toISOString(),
+        existingRunDirs: [],
+        unitName: 'tillr-orch-stale-unit',
+      },
+      { isUnitActiveFn: probeSpy },
+    );
+
+    expect(result).toEqual({ done: false });
+    expect(probeSpy).not.toHaveBeenCalled();
+
+    // Once direct PID is gone, it reports failed without consulting systemd.
+    fs.writeFileSync(
+      path.join(stateDir, 'pid.json'),
+      JSON.stringify({
+        wrapperPid: 999_999,
+        childPid: 999_998,
+        startedAt: new Date().toISOString(),
+        launchMode: 'direct',
+      }),
+    );
+    const deadResult = await pollOrchRunStatus(
+      {
+        runId: 'r-direct',
+        jobId: 'j-direct',
+        cwd: dir,
+        maxIssues: 1,
+        stateDir,
+        startedAt: new Date().toISOString(),
+        existingRunDirs: [],
+        unitName: 'tillr-orch-stale-unit',
+      },
+      { isUnitActiveFn: probeSpy },
+    );
+    expect(deadResult.done).toBe(true);
+    if (deadResult.done) {
+      expect(deadResult.runStatus).toBe('failed');
+    }
+    expect(probeSpy).not.toHaveBeenCalled();
   });
 });

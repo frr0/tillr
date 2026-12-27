@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import type { OrchItemOutcome, OrchRunItem, OrchRunOutcome } from '@tillr/shared';
+import type { OrchItemOutcome, OrchRunItem, OrchRunOutcome, QuotaBucketId } from '@tillr/shared';
 import { tillrConfigDir } from '../legacy.js';
 import { isNodeSea } from '../sea.js';
 import {
@@ -50,6 +50,17 @@ export type OrchConfigCheckResult =
   | { ok: true; branch: string; configText: string }
   | { ok: false; error: string };
 
+export type OrchWorkerEngine = 'claude' | 'agy';
+
+export interface OrchWorkerRole {
+  engine: OrchWorkerEngine;
+  model: string;
+}
+
+export type OrchWorkerConfigResult =
+  | { ok: true; branch: string; engine: OrchWorkerEngine; model: string; bucket: QuotaBucketId }
+  | { ok: false; error: string };
+
 export interface OrchRunnerSpec {
   binary: string;
   args: string[];
@@ -57,12 +68,14 @@ export interface OrchRunnerSpec {
   outputPath: string;
   exitPath: string;
   pidPath: string;
+  launchMode?: 'systemd' | 'direct';
 }
 
 export interface OrchPidFile {
   wrapperPid: number;
   childPid: number | null;
   startedAt: string;
+  launchMode?: 'systemd' | 'direct';
 }
 
 export interface OrchExitFile {
@@ -156,6 +169,8 @@ export function prepareOrchRunRecord(options: {
   existingRunDirs?: string[];
   previousStatus?: ActiveOrchRunRecord['previousStatus'];
   triggeredBySchedule?: boolean;
+  quotaPaced?: boolean;
+  selectedBucket?: QuotaBucketId;
 }): ActiveOrchRunRecord {
   const stateRoot = options.stateRoot ?? defaultOrchStateRoot();
   const safeRunId = sanitizeOrchRunId(options.runId);
@@ -178,6 +193,8 @@ export function prepareOrchRunRecord(options: {
     ...(options.triggeredBySchedule !== undefined
       ? { triggeredBySchedule: options.triggeredBySchedule }
       : {}),
+    ...(options.quotaPaced !== undefined ? { quotaPaced: options.quotaPaced } : {}),
+    ...(options.selectedBucket !== undefined ? { selectedBucket: options.selectedBucket } : {}),
   };
 }
 
@@ -295,6 +312,403 @@ export async function checkOrchRepoConfig(
   }
 
   return { ok: true, branch, configText: show.stdout };
+}
+
+function skipTomlHorizontalWs(text: string, pos: number): number {
+  let i = pos;
+  while (i < text.length && (text[i] === ' ' || text[i] === '\t')) i++;
+  return i;
+}
+
+function skipTomlToLineEnd(text: string, pos: number): number {
+  let i = pos;
+  while (i < text.length && text[i] !== '\n') i++;
+  return i < text.length ? i + 1 : i;
+}
+
+function readTomlBasicString(
+  text: string,
+  pos: number,
+  multiline: boolean,
+): { value: string; next: number } {
+  let i = pos + (multiline ? 3 : 1);
+  if (multiline) {
+    if (text[i] === '\r' && text[i + 1] === '\n') i += 2;
+    else if (text[i] === '\n') i += 1;
+  }
+  let out = '';
+  while (i < text.length) {
+    const ch = text[i];
+    if (multiline && text.startsWith('"""', i)) {
+      let quoteCount = 0;
+      while (text[i + quoteCount] === '"') quoteCount++;
+      // Up to 2 trailing quotes before closing delimiter belong to the string content.
+      const closing = Math.min(quoteCount, 3);
+      const extra = quoteCount - closing;
+      if (extra > 0) {
+        out += '"'.repeat(extra);
+      }
+      return { value: out, next: i + quoteCount };
+    }
+    if (!multiline && (ch === '"' || ch === '\n' || ch === '\r')) {
+      return { value: out, next: ch === '"' ? i + 1 : i };
+    }
+    if (ch === '\\' && i + 1 < text.length) {
+      const next = text[i + 1];
+      if (multiline && (next === '\n' || next === '\r' || next === ' ' || next === '\t')) {
+        let j = i + 1;
+        while (j < text.length && (text[j] === ' ' || text[j] === '\t' || text[j] === '\r' || text[j] === '\n')) {
+          j++;
+        }
+        i = j;
+        continue;
+      }
+      switch (next) {
+        case 'n': out += '\n'; break;
+        case 'r': out += '\r'; break;
+        case 't': out += '\t'; break;
+        case 'b': out += '\b'; break;
+        case 'f': out += '\f'; break;
+        case '"': out += '"'; break;
+        case '\\': out += '\\'; break;
+        case 'u': {
+          const hex = text.slice(i + 2, i + 6);
+          if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+            out += String.fromCodePoint(parseInt(hex, 16));
+            i += 6;
+            continue;
+          }
+          out += next;
+          break;
+        }
+        case 'U': {
+          const hex = text.slice(i + 2, i + 10);
+          if (/^[0-9a-fA-F]{8}$/.test(hex)) {
+            out += String.fromCodePoint(parseInt(hex, 16));
+            i += 10;
+            continue;
+          }
+          out += next;
+          break;
+        }
+        default: out += next; break;
+      }
+      i += 2;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return { value: out, next: i };
+}
+
+function readTomlLiteralString(
+  text: string,
+  pos: number,
+  multiline: boolean,
+): { value: string; next: number } {
+  let i = pos + (multiline ? 3 : 1);
+  if (multiline) {
+    if (text[i] === '\r' && text[i + 1] === '\n') i += 2;
+    else if (text[i] === '\n') i += 1;
+  }
+  let out = '';
+  while (i < text.length) {
+    if (multiline && text.startsWith("'''", i)) {
+      let quoteCount = 0;
+      while (text[i + quoteCount] === "'") quoteCount++;
+      const closing = Math.min(quoteCount, 3);
+      const extra = quoteCount - closing;
+      if (extra > 0) {
+        out += "'".repeat(extra);
+      }
+      return { value: out, next: i + quoteCount };
+    }
+    if (!multiline && (text[i] === "'" || text[i] === '\n' || text[i] === '\r')) {
+      return { value: out, next: text[i] === "'" ? i + 1 : i };
+    }
+    out += text[i];
+    i += 1;
+  }
+  return { value: out, next: i };
+}
+
+function readTomlKeyPath(
+  text: string,
+  pos: number,
+  stopChars: string,
+): { parts: string[]; next: number } | null {
+  const parts: string[] = [];
+  let i = skipTomlHorizontalWs(text, pos);
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '"') {
+      const str = readTomlBasicString(text, i, false);
+      parts.push(str.value);
+      i = str.next;
+    } else if (ch === "'") {
+      const str = readTomlLiteralString(text, i, false);
+      parts.push(str.value);
+      i = str.next;
+    } else {
+      const start = i;
+      while (i < text.length && /[A-Za-z0-9_-]/.test(text[i])) i++;
+      if (i === start) return null;
+      parts.push(text.slice(start, i));
+    }
+    i = skipTomlHorizontalWs(text, i);
+    if (text[i] === '.') {
+      i = skipTomlHorizontalWs(text, i + 1);
+      continue;
+    }
+    if (i >= text.length || stopChars.includes(text[i])) {
+      return { parts, next: i };
+    }
+    return null;
+  }
+  return parts.length > 0 ? { parts, next: i } : null;
+}
+
+function consumeTomlValue(
+  text: string,
+  pos: number,
+): { stringValue?: string; inlineTable?: Record<string, string>; next: number } {
+  let i = skipTomlHorizontalWs(text, pos);
+  if (i >= text.length) return { next: i };
+
+  if (text.startsWith('"""', i)) {
+    const res = readTomlBasicString(text, i, true);
+    return { stringValue: res.value, next: res.next };
+  }
+  if (text.startsWith("'''", i)) {
+    const res = readTomlLiteralString(text, i, true);
+    return { stringValue: res.value, next: res.next };
+  }
+  if (text[i] === '"') {
+    const res = readTomlBasicString(text, i, false);
+    return { stringValue: res.value, next: res.next };
+  }
+  if (text[i] === "'") {
+    const res = readTomlLiteralString(text, i, false);
+    return { stringValue: res.value, next: res.next };
+  }
+  if (text[i] === '{') {
+    const table: Record<string, string> = {};
+    i += 1;
+    while (i < text.length) {
+      i = skipTomlHorizontalWs(text, i);
+      if (text[i] === '\n' || text[i] === '\r') {
+        i += 1;
+        continue;
+      }
+      if (text[i] === '#') {
+        i = skipTomlToLineEnd(text, i);
+        continue;
+      }
+      if (text[i] === '}') {
+        return { inlineTable: table, next: i + 1 };
+      }
+      const keyRes = readTomlKeyPath(text, i, '=');
+      if (!keyRes || text[keyRes.next] !== '=') {
+        while (i < text.length && text[i] !== '}' && text[i] !== '\n') i++;
+        return { inlineTable: table, next: text[i] === '}' ? i + 1 : i };
+      }
+      const valRes = consumeTomlValue(text, keyRes.next + 1);
+      const prefix = keyRes.parts.join('.');
+      if (valRes.stringValue !== undefined) {
+        table[prefix] = valRes.stringValue;
+      } else if (valRes.inlineTable) {
+        for (const [subKey, subVal] of Object.entries(valRes.inlineTable)) {
+          table[`${prefix}.${subKey}`] = subVal;
+        }
+      }
+      i = skipTomlHorizontalWs(text, valRes.next);
+      if (text[i] === ',') {
+        i += 1;
+        continue;
+      }
+      if (text[i] === '}') {
+        return { inlineTable: table, next: i + 1 };
+      }
+      if (text[i] === '\n' || text[i] === '\r') {
+        i += 1;
+        continue;
+      }
+      if (text[i] === '#') {
+        i = skipTomlToLineEnd(text, i);
+        continue;
+      }
+      return { inlineTable: table, next: i };
+    }
+    return { inlineTable: table, next: i };
+  }
+  if (text[i] === '[') {
+    let depth = 0;
+    while (i < text.length) {
+      const ch = text[i];
+      if (text.startsWith('"""', i)) {
+        i = readTomlBasicString(text, i, true).next;
+        continue;
+      }
+      if (text.startsWith("'''", i)) {
+        i = readTomlLiteralString(text, i, true).next;
+        continue;
+      }
+      if (ch === '"') {
+        i = readTomlBasicString(text, i, false).next;
+        continue;
+      }
+      if (ch === "'") {
+        i = readTomlLiteralString(text, i, false).next;
+        continue;
+      }
+      if (ch === '#') {
+        i = skipTomlToLineEnd(text, i);
+        continue;
+      }
+      if (ch === '[') depth++;
+      else if (ch === ']') {
+        depth--;
+        if (depth === 0) return { next: i + 1 };
+      }
+      i += 1;
+    }
+    return { next: i };
+  }
+
+  while (i < text.length && text[i] !== '\n' && text[i] !== '\r' && text[i] !== '#' && text[i] !== ',' && text[i] !== '}') {
+    i += 1;
+  }
+  return { next: i };
+}
+
+export function parseOrchWorkerRole(tomlText: string): OrchWorkerRole {
+  let currentSection: string[] = [];
+  let rawEngine: string | undefined;
+  let rawModel: string | undefined;
+  let i = 0;
+
+  while (i < tomlText.length) {
+    i = skipTomlHorizontalWs(tomlText, i);
+    if (i >= tomlText.length) break;
+    const ch = tomlText[i];
+    if (ch === '\n' || ch === '\r') {
+      i += 1;
+      continue;
+    }
+    if (ch === '#') {
+      i = skipTomlToLineEnd(tomlText, i);
+      continue;
+    }
+    if (ch === '[') {
+      const isArrayTable = tomlText[i + 1] === '[';
+      const start = i + (isArrayTable ? 2 : 1);
+      const keyRes = readTomlKeyPath(tomlText, start, ']');
+      if (keyRes && tomlText[keyRes.next] === ']' && (!isArrayTable || tomlText[keyRes.next + 1] === ']')) {
+        currentSection = keyRes.parts;
+      }
+      i = skipTomlToLineEnd(tomlText, i);
+      continue;
+    }
+
+    const keyRes = readTomlKeyPath(tomlText, i, '=');
+    if (!keyRes || tomlText[keyRes.next] !== '=') {
+      i = skipTomlToLineEnd(tomlText, i);
+      continue;
+    }
+    const valRes = consumeTomlValue(tomlText, keyRes.next + 1);
+    const keyPath = keyRes.parts;
+
+    if (currentSection.length === 2 && currentSection[0] === 'roles' && currentSection[1] === 'worker') {
+      if (keyPath.length === 1 && keyPath[0] === 'engine' && valRes.stringValue !== undefined) {
+        rawEngine = valRes.stringValue.trim();
+      } else if (keyPath.length === 1 && keyPath[0] === 'model' && valRes.stringValue !== undefined) {
+        rawModel = valRes.stringValue.trim();
+      }
+    } else if (currentSection.length === 1 && currentSection[0] === 'roles') {
+      if (keyPath.length === 1 && keyPath[0] === 'worker' && valRes.inlineTable) {
+        if (valRes.inlineTable.engine !== undefined) {
+          rawEngine = valRes.inlineTable.engine.trim();
+        }
+        if (valRes.inlineTable.model !== undefined) {
+          rawModel = valRes.inlineTable.model.trim();
+        }
+      } else if (keyPath.length === 2 && keyPath[0] === 'worker') {
+        if (keyPath[1] === 'engine' && valRes.stringValue !== undefined) {
+          rawEngine = valRes.stringValue.trim();
+        } else if (keyPath[1] === 'model' && valRes.stringValue !== undefined) {
+          rawModel = valRes.stringValue.trim();
+        }
+      }
+    } else if (currentSection.length === 0) {
+      if (keyPath.length === 1 && keyPath[0] === 'roles' && valRes.inlineTable) {
+        if (valRes.inlineTable['worker.engine'] !== undefined) {
+          rawEngine = valRes.inlineTable['worker.engine'].trim();
+        }
+        if (valRes.inlineTable['worker.model'] !== undefined) {
+          rawModel = valRes.inlineTable['worker.model'].trim();
+        }
+      } else if (keyPath.length === 2 && keyPath[0] === 'roles' && keyPath[1] === 'worker' && valRes.inlineTable) {
+        if (valRes.inlineTable.engine !== undefined) {
+          rawEngine = valRes.inlineTable.engine.trim();
+        }
+        if (valRes.inlineTable.model !== undefined) {
+          rawModel = valRes.inlineTable.model.trim();
+        }
+      } else if (keyPath.length === 3 && keyPath[0] === 'roles' && keyPath[1] === 'worker') {
+        if (keyPath[2] === 'engine' && valRes.stringValue !== undefined) {
+          rawEngine = valRes.stringValue.trim();
+        } else if (keyPath[2] === 'model' && valRes.stringValue !== undefined) {
+          rawModel = valRes.stringValue.trim();
+        }
+      }
+    }
+
+    i = skipTomlToLineEnd(tomlText, valRes.next);
+  }
+
+  let engine: OrchWorkerEngine = 'claude';
+  if (rawEngine !== undefined) {
+    if (rawEngine !== 'claude' && rawEngine !== 'agy') {
+      throw new Error(
+        `Unsupported orch worker engine "${rawEngine}" in ${ORCH_CONFIG_PATH} (expected "claude" or "agy").`,
+      );
+    }
+    engine = rawEngine;
+  }
+
+  const model = rawModel && rawModel.length > 0 ? rawModel : 'sonnet';
+  return { engine, model };
+}
+
+export function orchWorkerRoleToQuotaBucket(role: OrchWorkerRole): QuotaBucketId {
+  if (role.engine === 'claude') {
+    return 'claude';
+  }
+  return role.model.toLowerCase().startsWith('claude') ? 'agy:claude' : 'agy:gemini';
+}
+
+export async function resolveOrchWorkerConfig(
+  cwd: string,
+  options?: { gitRunner?: GitRunner },
+): Promise<OrchWorkerConfigResult> {
+  const check = await checkOrchRepoConfig(cwd, options);
+  if (!check.ok) {
+    return { ok: false, error: check.error };
+  }
+  let role: OrchWorkerRole;
+  try {
+    role = parseOrchWorkerRole(check.configText);
+  } catch (err) {
+    return { ok: false, error: (err as Error).message };
+  }
+  return {
+    ok: true,
+    branch: check.branch,
+    engine: role.engine,
+    model: role.model,
+    bucket: orchWorkerRoleToQuotaBucket(role),
+  };
 }
 
 const SAFE_GH_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
@@ -735,6 +1149,7 @@ export async function runOrchRunnerCli(specPath?: string): Promise<number> {
         wrapperPid: process.pid,
         childPid: child.pid ?? null,
         startedAt,
+        ...(spec.launchMode ? { launchMode: spec.launchMode } : {}),
       } satisfies OrchPidFile);
     } catch {
       // Best-effort pid file; exit.json remains authoritative.
@@ -829,7 +1244,16 @@ export function trySpawnViaSystemd(
       }
       isUnitActiveFn(unitName)
         // Fall back only on a definite 'inactive' unit; never double-spawn on 'active'/'unknown'/error.
-        .then((state) => done(state !== 'inactive'))
+        .then((state) => {
+          if (state !== 'inactive') {
+            done(true);
+            return;
+          }
+          const hasStateAfterProbe =
+            (options?.pidPath ? fs.existsSync(options.pidPath) : false) ||
+            (options?.exitPath ? fs.existsSync(options.exitPath) : false);
+          done(hasStateAfterProbe);
+        })
         .catch(() => done(true));
     }, timeoutMs);
     timer.unref?.();
@@ -868,6 +1292,7 @@ export async function launchPreparedOrchRun(
     outputPath,
     exitPath,
     pidPath,
+    launchMode: record.unitName ? 'systemd' : 'direct',
   };
   writeJsonAtomic(specPath, spec);
 
@@ -886,6 +1311,10 @@ export async function launchPreparedOrchRun(
   }
 
   if (!usedSystemd) {
+    if (spec.launchMode !== 'direct') {
+      spec.launchMode = 'direct';
+      writeJsonAtomic(specPath, spec);
+    }
     const child = spawn(runnerCmd[0], runnerCmd.slice(1), {
       cwd: record.cwd,
       detached: true,
@@ -921,8 +1350,8 @@ function isPidAlive(pid: number | null | undefined): boolean {
   }
 }
 
-const SYSTEMD_ACTIVE_STATES = new Set(['active', 'activating', 'reloading']);
-const SYSTEMD_INACTIVE_STATES = new Set(['inactive', 'failed', 'dead', 'deactivating']);
+const SYSTEMD_ACTIVE_STATES = new Set(['active', 'activating', 'reloading', 'deactivating']);
+const SYSTEMD_INACTIVE_STATES = new Set(['inactive', 'failed', 'dead']);
 const SYSTEMD_PROBE_ERROR_RE =
   /failed to connect to bus|d-?bus|no such file|permission denied|timed? ?out|connection refused/i;
 
@@ -1017,7 +1446,7 @@ export async function pollOrchRunStatus(
   const pidInfo = readJsonSafe<OrchPidFile>(pidPath);
   if (pidInfo) {
     const hasAlivePid = isPidAlive(pidInfo.wrapperPid) || isPidAlive(pidInfo.childPid);
-    if (record.unitName) {
+    if (record.unitName && pidInfo.launchMode !== 'direct') {
       const unitState = await getUnitStateFn(record.unitName);
       if (unitState === 'active') {
         return { done: false };

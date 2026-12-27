@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ScheduleJob, ScheduleJobStatus, ScheduleRun } from '@tillr/shared';
+import type { QuotaBucketId, ScheduleJob, ScheduleJobStatus, ScheduleRun } from '@tillr/shared';
 import { tillrConfigDir } from '../legacy.js';
 
 export const MAX_RUNS_PER_JOB = 25;
@@ -30,6 +30,8 @@ export interface ActiveOrchRunRecord {
   unitName?: string;
   previousStatus?: ScheduleJobStatus;
   triggeredBySchedule?: boolean;
+  quotaPaced?: boolean;
+  selectedBucket?: QuotaBucketId;
 }
 
 export interface PersistedScheduleState {
@@ -202,6 +204,12 @@ export class ScheduleStore {
               : {}),
             ...(typeof entry.triggeredBySchedule === 'boolean'
               ? { triggeredBySchedule: entry.triggeredBySchedule }
+              : {}),
+            ...(typeof entry.quotaPaced === 'boolean'
+              ? { quotaPaced: entry.quotaPaced }
+              : {}),
+            ...(typeof entry.selectedBucket === 'string' && entry.selectedBucket.trim()
+              ? { selectedBucket: entry.selectedBucket as QuotaBucketId }
               : {}),
           };
         }

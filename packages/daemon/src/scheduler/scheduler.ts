@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import type {
@@ -6,6 +7,7 @@ import type {
   CreateScheduleRequest,
   EffortLevel,
   QuotaBucketId,
+  QuotaPacedBucketConfig,
   QuotaPacedDecision,
   QuotaPacedTrigger,
   QuotaResponse,
@@ -22,17 +24,25 @@ import type { NotificationStore } from '../notifications.js';
 import type { QuotaService } from '../quota.js';
 import type { SessionManager } from '../sessions/sessionManager.js';
 import { getNextCronDate } from './cron.js';
-import { createIssueWorkerPreflight, isIssueWorkerEnabled } from './issueWorker.js';
+import {
+  createIssueWorkerPreflight,
+  DEFAULT_NO_ISSUE_RETRY_MS,
+  isIssueWorkerEnabled,
+} from './issueWorker.js';
 import {
   checkOrchRepoConfig,
   cleanupOrchStateDir,
+  getGitHubRepoForCwd,
   launchPreparedOrchRun,
   listOrchRunDirs,
   pollOrchRunStatus,
   prepareOrchRunRecord,
   pruneOrphanedOrchStateDirs,
   resolveOrchBinary,
+  resolveOrchWorkerConfig,
+  type GitHubRepoRef,
   type GitRunner,
+  type OrchWorkerConfigResult,
   type trySpawnViaSystemd,
 } from './orchRunner.js';
 import {
@@ -82,6 +92,13 @@ export const QUOTA_PACED_COMPLETED_COOLDOWN_MS = 60_000;
 export const QUOTA_PACED_SHORT_RUN_THRESHOLD_MS = 2 * 60_000;
 export const QUOTA_PACED_SHORT_RUN_BASE_COOLDOWN_MS = 2 * 60_000;
 export const QUOTA_PACED_MAX_BACKOFF_MS = 60 * 60_000;
+export const ORCH_LOCKED_RETRY_MS = 3 * 60_000;
+const DEFAULT_ORCH_CONFIG_CACHE_TTL_MS = 60_000;
+const OVERLAP_ACTIVE_STATUSES = new Set<ScheduleJobStatus>([
+  'scheduled',
+  'waiting_quota',
+  'running',
+]);
 export const QUOTA_PACED_WRAP_UP_PROMPT =
   'Time budget for this autonomous run has been reached. Please wrap up your current step, commit or summarize any progress cleanly, and stop.';
 
@@ -165,6 +182,8 @@ export interface SchedulerDeps {
   orchRunnerCommand?: (specPath: string) => string[];
   orchGitRunner?: GitRunner;
   orchTrySystemd?: typeof trySpawnViaSystemd;
+  orchConfigCacheTtlMs?: number;
+  resolveRepo?: (cwd: string) => Promise<GitHubRepoRef | null>;
 }
 
 type ScheduleListener = (ev: ScheduleStreamEvent) => void;
@@ -522,6 +541,56 @@ function normalizeCwdKey(cwd: string): string {
   return path.resolve(cwd);
 }
 
+function canonicalizeCwdPath(cwd: string): string {
+  const resolved = path.resolve(cwd);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+function getAutonomousRepoKind(action: ScheduleAction): 'orch' | 'issue_worker' | null {
+  if (action.kind === 'orch') return 'orch';
+  if (isIssueWorkerEnabled(action)) return 'issue_worker';
+  return null;
+}
+
+function buildOrchEffectiveTrigger(
+  trigger: QuotaPacedTrigger,
+  workerBucket: QuotaBucketId,
+): QuotaPacedTrigger {
+  const existing = trigger.buckets.find((b) => b.bucket === workerBucket);
+  const bucketCfg: QuotaPacedBucketConfig = existing
+    ? {
+        bucket: workerBucket,
+        enabled: existing.enabled ?? true,
+        ...(existing.priority !== undefined ? { priority: existing.priority } : {}),
+        maxConcurrent: 1,
+      }
+    : { bucket: workerBucket, enabled: true, maxConcurrent: 1 };
+  return {
+    ...trigger,
+    buckets: [bucketCfg],
+  };
+}
+
+function stripDurationCap(decision: QuotaPacedDecision): QuotaPacedDecision {
+  const { computedMaxDurationMs: _drop, ...rest } = decision;
+  return rest;
+}
+
+function buildOverlapErrorMessage(
+  targetKind: 'orch' | 'issue_worker',
+  repoLabel: string,
+  otherName: string,
+): string {
+  if (targetKind === 'orch') {
+    return `Cannot enable orch schedule for ${repoLabel}: issue-worker schedule "${otherName}" is already active for the same repository. Pause or delete it first.`;
+  }
+  return `Cannot enable issue-worker schedule for ${repoLabel}: orch schedule "${otherName}" is already active for the same repository. Pause or delete it first.`;
+}
+
 export class SchedulerService {
   private readonly store: ScheduleStore;
   private readonly now: () => number;
@@ -539,6 +608,8 @@ export class SchedulerService {
   private readonly orchRunnerCommand?: (specPath: string) => string[];
   private readonly orchGitRunner?: GitRunner;
   private readonly orchTrySystemd?: typeof trySpawnViaSystemd;
+  private readonly orchConfigCacheTtlMs: number;
+  private readonly customResolveRepo?: (cwd: string) => Promise<GitHubRepoRef | null>;
 
   private state: PersistedScheduleState = emptyScheduleState();
   private readonly timers = new Map<string, NodeJS.Timeout>();
@@ -548,6 +619,16 @@ export class SchedulerService {
   private readonly preflightInFlightCwds = new Set<string>();
   private readonly activeQuotaPacedRuns = new Map<string, ActiveQuotaPacedRun>();
   private readonly activeOrchWatchers = new Map<string, ActiveOrchWatcher>();
+  private readonly pendingOrchRuns = new Map<
+    string,
+    { jobId: string; cwd: string; selectedBucket?: QuotaBucketId }
+  >();
+  private readonly orchWorkerConfigCache = new Map<
+    string,
+    { value: OrchWorkerConfigResult; expiresAtMs: number }
+  >();
+  private mutationQueue: Array<() => void> = [];
+  private mutationInFlight = false;
   private readonly quotaPacedCooldownUntilMs = new Map<string, number>();
   private readonly quotaPacedShortRunStreak = new Map<string, number>();
   private readonly quotaPacedFailStreak = new Map<string, number>();
@@ -585,6 +666,11 @@ export class SchedulerService {
     this.orchRunnerCommand = deps.orchRunnerCommand;
     this.orchGitRunner = deps.orchGitRunner;
     this.orchTrySystemd = deps.orchTrySystemd;
+    this.orchConfigCacheTtlMs = Math.max(
+      0,
+      Math.floor(deps.orchConfigCacheTtlMs ?? DEFAULT_ORCH_CONFIG_CACHE_TTL_MS),
+    );
+    this.customResolveRepo = deps.resolveRepo;
   }
 
   start(): void {
@@ -623,13 +709,18 @@ export class SchedulerService {
         }
       }
     }
-    // Prune any activeOrchRuns entries whose run is no longer running.
+    // Prune any activeOrchRuns entries whose run is no longer running,
+    // while keeping detached runs whose job was deleted so they remain tracked until exit.
     if (activeOrchMap) {
-      for (const runId of Object.keys(activeOrchMap)) {
-        if (!reattachRunIds.has(runId)) {
-          delete activeOrchMap[runId];
-          changed = true;
+      for (const [runId, orchRecord] of Object.entries(activeOrchMap)) {
+        if (reattachRunIds.has(runId)) continue;
+        if (!jobsById.has(orchRecord.jobId)) {
+          reattachOrch.push(orchRecord);
+          reattachRunIds.add(runId);
+          continue;
         }
+        delete activeOrchMap[runId];
+        changed = true;
       }
     }
     // Every reattached orch job stays in activeJobs regardless of job.status (e.g. paused),
@@ -649,13 +740,19 @@ export class SchedulerService {
     // 2. Recover job states and evaluate missed runs.
     for (const job of this.state.jobs) {
       try {
-        const triggerCheck = validateTrigger(job.trigger);
-        if (!triggerCheck.ok) {
-          throw new Error(`Invalid persisted trigger: ${triggerCheck.error}`);
-        }
         const actionCheck = validateAction(job.action);
         if (!actionCheck.ok) {
           throw new Error(`Invalid persisted action: ${actionCheck.error}`);
+        }
+        const triggerCheck = validateTrigger(job.trigger, {
+          allowEmptyBuckets: actionCheck.value.kind === 'orch',
+        });
+        if (!triggerCheck.ok) {
+          throw new Error(`Invalid persisted trigger: ${triggerCheck.error}`);
+        }
+        const compatCheck = validateQuotaPacedAction(triggerCheck.value, actionCheck.value);
+        if (!compatCheck.ok) {
+          throw new Error(`Invalid persisted schedule: ${compatCheck.error}`);
         }
 
         if (job.status === 'running') {
@@ -756,7 +853,7 @@ export class SchedulerService {
 
     // 5. Fire missed runs asynchronously.
     for (const entry of toRunNow) {
-      this.launchRun(entry.jobId, entry.reason, true);
+      this.scheduleTrackedLaunchIfNoConflict(entry.jobId, entry.reason);
     }
   }
 
@@ -775,6 +872,7 @@ export class SchedulerService {
       this.activeJobs.delete(active.jobId);
     }
     this.activeQuotaPacedRuns.clear();
+    this.pendingOrchRuns.clear();
     // Stop watching detached orch runs WITHOUT killing them or deleting activeOrchRuns state.
     for (const watcher of [...this.activeOrchWatchers.values()]) {
       watcher.stopped = true;
@@ -826,157 +924,184 @@ export class SchedulerService {
   }
 
   async createJob(rawReq: CreateScheduleRequest): Promise<ScheduleJob> {
-    const validated = validateCreateScheduleRequest(rawReq);
-    if (!validated.ok) {
-      throw new ScheduleValidationError(validated.error);
-    }
-    const req = validated.value;
-    const nowMs = this.now();
-
-    if (req.trigger.kind === 'at' && Date.parse(req.trigger.runAt) <= nowMs) {
-      throw new ScheduleValidationError('trigger.runAt must be in the future');
-    }
-
-    const action = await this.normalizeActionCwd(req.action);
-    const nowIso = new Date(nowMs).toISOString();
-    const isQuota = isQuotaTrigger(req.trigger);
-    const nextRunAt = isQuota ? undefined : this.computeNextRunAt(req.trigger, nowMs);
-
-    const job: ScheduleJob = {
-      id: crypto.randomUUID(),
-      name: req.name,
-      trigger: req.trigger,
-      action,
-      missedPolicy: req.missedPolicy ?? 'skip',
-      status: isQuota ? 'waiting_quota' : 'scheduled',
-      createdAt: nowIso,
-      updatedAt: nowIso,
-      ...(nextRunAt ? { nextRunAt } : {}),
-      runCount: 0,
-    };
-
-    this.state.jobs.unshift(job);
-    this.state.runs[job.id] = [];
-    this.persist();
-    this.broadcast({ type: 'job_updated', job: cloneJob(job) });
-
-    if (this.started) {
-      if (isQuota) {
-        this.ensureQuotaPollScheduled(true);
-      } else {
-        this.armJobTimer(job);
+    return this.withMutationLock(async () => {
+      const validated = validateCreateScheduleRequest(rawReq);
+      if (!validated.ok) {
+        throw new ScheduleValidationError(validated.error);
       }
-    }
+      const req = validated.value;
+      const nowMs = this.now();
 
-    return cloneJob(job);
+      if (req.trigger.kind === 'at' && Date.parse(req.trigger.runAt) <= nowMs) {
+        throw new ScheduleValidationError('trigger.runAt must be in the future');
+      }
+
+      const action = await this.normalizeActionCwd(req.action);
+      await this.assertNoSameRepoOverlap(action);
+      const nowIso = new Date(nowMs).toISOString();
+      const isQuota = isQuotaTrigger(req.trigger);
+      const nextRunAt = isQuota ? undefined : this.computeNextRunAt(req.trigger, nowMs);
+
+      const job: ScheduleJob = {
+        id: crypto.randomUUID(),
+        name: req.name,
+        trigger: req.trigger,
+        action,
+        missedPolicy: req.missedPolicy ?? 'skip',
+        status: isQuota ? 'waiting_quota' : 'scheduled',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        ...(nextRunAt ? { nextRunAt } : {}),
+        runCount: 0,
+      };
+
+      this.state.jobs.unshift(job);
+      this.state.runs[job.id] = [];
+      this.persist();
+      this.broadcast({ type: 'job_updated', job: cloneJob(job) });
+
+      if (this.started) {
+        if (isQuota) {
+          this.ensureQuotaPollScheduled(true);
+        } else {
+          this.armJobTimer(job);
+        }
+      }
+
+      return cloneJob(job);
+    });
   }
 
   async updateJob(id: string, rawReq: UpdateScheduleRequest): Promise<ScheduleJob> {
-    const existing = this.findJob(id);
-    if (!existing) throw new ScheduleNotFoundError(id);
+    return this.withMutationLock(async () => {
+      const existing = this.findJob(id);
+      if (!existing) throw new ScheduleNotFoundError(id);
 
-    const validated = validateUpdateScheduleRequest(rawReq);
-    if (!validated.ok) {
-      throw new ScheduleValidationError(validated.error);
-    }
-    const req = validated.value;
-    const nowMs = this.now();
+      const validated = validateUpdateScheduleRequest(rawReq, {
+        allowEmptyBuckets: existing.action.kind === 'orch',
+      });
+      if (!validated.ok) {
+        throw new ScheduleValidationError(validated.error);
+      }
+      const req = validated.value;
+      const nowMs = this.now();
 
-    if (req.trigger !== undefined && this.activeJobs.has(id)) {
-      throw new ScheduleBusyError(id);
-    }
+      if (req.trigger !== undefined && this.activeJobs.has(id)) {
+        throw new ScheduleBusyError(id);
+      }
 
-    const mergedCompat = validateQuotaPacedAction(
-      req.trigger ?? existing.trigger,
-      req.action ?? existing.action,
-    );
-    if (!mergedCompat.ok) {
-      throw new ScheduleValidationError(mergedCompat.error);
-    }
+      const mergedCompat = validateQuotaPacedAction(
+        req.trigger ?? existing.trigger,
+        req.action ?? existing.action,
+      );
+      if (!mergedCompat.ok) {
+        throw new ScheduleValidationError(mergedCompat.error);
+      }
 
-    if (req.trigger?.kind === 'at' && Date.parse(req.trigger.runAt) <= nowMs) {
-      throw new ScheduleValidationError('trigger.runAt must be in the future');
-    }
+      if (req.trigger?.kind === 'at' && Date.parse(req.trigger.runAt) <= nowMs) {
+        throw new ScheduleValidationError('trigger.runAt must be in the future');
+      }
 
-    const normalizedAction =
-      req.action !== undefined ? await this.normalizeActionCwd(req.action) : undefined;
+      const normalizedAction =
+        req.action !== undefined ? await this.normalizeActionCwd(req.action) : undefined;
 
-    // Re-lookup after awaiting normalizeActionCwd in case the job was deleted or started concurrently.
-    const job = this.findJob(id);
-    if (!job) throw new ScheduleNotFoundError(id);
-    if (req.trigger !== undefined && this.activeJobs.has(id)) {
-      throw new ScheduleBusyError(id);
-    }
-    const postCompat = validateQuotaPacedAction(
-      req.trigger ?? job.trigger,
-      normalizedAction ?? job.action,
-    );
-    if (!postCompat.ok) {
-      throw new ScheduleValidationError(postCompat.error);
-    }
+      // Re-lookup after awaiting normalizeActionCwd in case the job was deleted or started concurrently.
+      const job = this.findJob(id);
+      if (!job) throw new ScheduleNotFoundError(id);
+      if (req.trigger !== undefined && this.activeJobs.has(id)) {
+        throw new ScheduleBusyError(id);
+      }
+      const postCompat = validateQuotaPacedAction(
+        req.trigger ?? job.trigger,
+        normalizedAction ?? job.action,
+      );
+      if (!postCompat.ok) {
+        throw new ScheduleValidationError(postCompat.error);
+      }
 
-    if (normalizedAction !== undefined) {
-      job.action = normalizedAction;
-      this.quotaPacedCooldownUntilMs.delete(job.id);
-      this.quotaPacedShortRunStreak.delete(job.id);
-      this.quotaPacedFailStreak.delete(job.id);
-      if (job.trigger.kind === 'quota_paced' && job.status === 'waiting_quota') {
-        job.nextRunAt = undefined;
-        if (job.quotaStatus) {
-          job.quotaStatus = { ...job.quotaStatus, nextCheckAt: undefined };
+      const willBeActive =
+        OVERLAP_ACTIVE_STATUSES.has(job.status) ||
+        (req.trigger !== undefined && job.status !== 'paused' && job.status !== 'cancelled');
+      if (willBeActive && (req.action !== undefined || req.trigger !== undefined)) {
+        await this.assertNoSameRepoOverlap(normalizedAction ?? job.action, job.id);
+      }
+
+      // Re-lookup again after awaiting repo overlap check in case job was deleted/started concurrently.
+      const liveJob = this.findJob(id);
+      if (!liveJob) throw new ScheduleNotFoundError(id);
+      if (req.trigger !== undefined && this.activeJobs.has(id)) {
+        throw new ScheduleBusyError(id);
+      }
+
+      if (normalizedAction !== undefined) {
+        if (liveJob.action.kind === 'orch') {
+          this.invalidateOrchWorkerConfigCache(liveJob.action.cwd);
+        }
+        if (normalizedAction.kind === 'orch') {
+          this.invalidateOrchWorkerConfigCache(normalizedAction.cwd);
+        }
+        liveJob.action = normalizedAction;
+        this.quotaPacedCooldownUntilMs.delete(liveJob.id);
+        this.quotaPacedShortRunStreak.delete(liveJob.id);
+        this.quotaPacedFailStreak.delete(liveJob.id);
+        if (liveJob.trigger.kind === 'quota_paced' && liveJob.status === 'waiting_quota') {
+          liveJob.nextRunAt = undefined;
+          if (liveJob.quotaStatus) {
+            liveJob.quotaStatus = { ...liveJob.quotaStatus, nextCheckAt: undefined };
+          }
         }
       }
-    }
-    if (req.name !== undefined) {
-      job.name = req.name;
-    }
-    if (req.missedPolicy !== undefined) {
-      job.missedPolicy = req.missedPolicy;
-    }
-
-    let triggerChanged = false;
-    if (req.trigger !== undefined) {
-      job.trigger = req.trigger;
-      triggerChanged = true;
-      delete this.state.quotaWaitMeta[job.id];
-      this.quotaPacedCooldownUntilMs.delete(job.id);
-      this.quotaPacedShortRunStreak.delete(job.id);
-      this.quotaPacedFailStreak.delete(job.id);
-      job.quotaStatus = undefined;
-      if (job.status !== 'paused' && job.status !== 'cancelled' && job.status !== 'running') {
-        if (isQuotaTrigger(req.trigger)) {
-          job.status = 'waiting_quota';
-          job.nextRunAt = undefined;
-        } else {
-          job.status = 'scheduled';
-          job.nextRunAt = this.computeNextRunAt(req.trigger, nowMs);
-        }
-      } else if (job.status === 'paused' || job.status === 'cancelled') {
-        job.nextRunAt = undefined;
+      if (req.name !== undefined) {
+        liveJob.name = req.name;
       }
-    }
-
-    job.updatedAt = new Date(nowMs).toISOString();
-    this.persist();
-    this.broadcast({ type: 'job_updated', job: cloneJob(job) });
-
-    if (this.started) {
-      if (triggerChanged) {
-        this.clearJobTimer(job.id);
-        if (job.status === 'scheduled') {
-          this.armJobTimer(job);
-        }
-        this.ensureQuotaPollScheduled(job.status === 'waiting_quota');
-      } else if (
-        normalizedAction !== undefined &&
-        job.trigger.kind === 'quota_paced' &&
-        job.status === 'waiting_quota'
-      ) {
-        this.ensureQuotaPollScheduled(true);
+      if (req.missedPolicy !== undefined) {
+        liveJob.missedPolicy = req.missedPolicy;
       }
-    }
 
-    return cloneJob(job);
+      let triggerChanged = false;
+      if (req.trigger !== undefined) {
+        liveJob.trigger = req.trigger;
+        triggerChanged = true;
+        delete this.state.quotaWaitMeta[liveJob.id];
+        this.quotaPacedCooldownUntilMs.delete(liveJob.id);
+        this.quotaPacedShortRunStreak.delete(liveJob.id);
+        this.quotaPacedFailStreak.delete(liveJob.id);
+        liveJob.quotaStatus = undefined;
+        if (liveJob.status !== 'paused' && liveJob.status !== 'cancelled' && liveJob.status !== 'running') {
+          if (isQuotaTrigger(req.trigger)) {
+            liveJob.status = 'waiting_quota';
+            liveJob.nextRunAt = undefined;
+          } else {
+            liveJob.status = 'scheduled';
+            liveJob.nextRunAt = this.computeNextRunAt(req.trigger, nowMs);
+          }
+        } else if (liveJob.status === 'paused' || liveJob.status === 'cancelled') {
+          liveJob.nextRunAt = undefined;
+        }
+      }
+
+      liveJob.updatedAt = new Date(nowMs).toISOString();
+      this.persist();
+      this.broadcast({ type: 'job_updated', job: cloneJob(liveJob) });
+
+      if (this.started) {
+        if (triggerChanged) {
+          this.clearJobTimer(liveJob.id);
+          if (liveJob.status === 'scheduled') {
+            this.armJobTimer(liveJob);
+          }
+          this.ensureQuotaPollScheduled(liveJob.status === 'waiting_quota');
+        } else if (
+          normalizedAction !== undefined &&
+          liveJob.trigger.kind === 'quota_paced' &&
+          liveJob.status === 'waiting_quota'
+        ) {
+          this.ensureQuotaPollScheduled(true);
+        }
+      }
+
+      return cloneJob(liveJob);
+    });
   }
 
   deleteJob(id: string): void {
@@ -985,7 +1110,8 @@ export class SchedulerService {
 
     this.clearJobTimer(id);
     const releasedLock = this.cancelActiveQuotaPacedForJob(id, 'Schedule deleted');
-    this.stopOrchWatchersForJob(id);
+    // Keep detached orch watchers, activeOrchRuns, and pendingOrchRuns active until exit.json
+    // arrives so repo/bucket/agy overlap guards remain accurate until the process actually finishes.
     this.quotaPacedCooldownUntilMs.delete(id);
     this.quotaPacedShortRunStreak.delete(id);
     this.quotaPacedFailStreak.delete(id);
@@ -1026,147 +1152,263 @@ export class SchedulerService {
     return cloneJob(job);
   }
 
-  resumeJob(id: string): ScheduleJob {
-    const job = this.findJob(id);
-    if (!job) throw new ScheduleNotFoundError(id);
-    if (this.activeJobs.has(id)) {
-      throw new ScheduleBusyError(id);
-    }
-
-    const nowMs = this.now();
-    if (job.trigger.kind === 'at' && Date.parse(job.trigger.runAt) <= nowMs) {
-      throw new ScheduleValidationError(
-        'Cannot resume an "at" schedule whose time has passed; update trigger.runAt or run manually',
-      );
-    }
-
-    delete this.state.quotaWaitMeta[id];
-    this.quotaPacedCooldownUntilMs.delete(id);
-    this.quotaPacedShortRunStreak.delete(id);
-    this.quotaPacedFailStreak.delete(id);
-    if (isQuotaTrigger(job.trigger)) {
-      job.status = 'waiting_quota';
-      job.nextRunAt = undefined;
-    } else {
-      job.status = 'scheduled';
-      job.nextRunAt = this.computeNextRunAt(job.trigger, nowMs);
-    }
-    job.lastError = undefined;
-    job.updatedAt = new Date(nowMs).toISOString();
-    this.persist();
-    this.broadcast({ type: 'job_updated', job: cloneJob(job) });
-
-    if (this.started) {
-      if (job.status === 'waiting_quota') {
-        this.ensureQuotaPollScheduled(true);
-      } else {
-        this.armJobTimer(job);
+  async resumeJob(id: string): Promise<ScheduleJob> {
+    return this.withMutationLock(async () => {
+      const job = this.findJob(id);
+      if (!job) throw new ScheduleNotFoundError(id);
+      if (this.activeJobs.has(id)) {
+        throw new ScheduleBusyError(id);
       }
-    }
 
-    return cloneJob(job);
-  }
-
-  async runNow(id: string): Promise<ScheduleRun> {
-    const job = this.findJob(id);
-    if (!job) throw new ScheduleNotFoundError(id);
-    if (this.activeJobs.has(id) || this.preflightInFlightJobs.has(id)) {
-      throw new ScheduleBusyError(id);
-    }
-    if (job.trigger.kind === 'quota_paced') {
-      let decision = this.resolveManualQuotaPacedDecision(job, job.trigger);
-      let preflightOk: QuotaPacedPreflightOkResult | undefined;
-      if (this.preflight && isIssueWorkerEnabled(job.action)) {
-        const nowMs = this.now();
-        const nowIso = new Date(nowMs).toISOString();
-        const cwdKey = normalizeCwdKey(job.action.cwd);
-        if (this.preflightInFlightCwds.has(cwdKey)) {
-          throw new ScheduleBusyError(
-            id,
-            'Another autonomous run preflight is already active for this repository',
-          );
-        }
-        const inFlightIssueNumbers = this.getInFlightIssueNumbers(cwdKey);
-        this.preflightInFlightJobs.add(id);
-        this.preflightInFlightCwds.add(cwdKey);
-        let preflightResult: QuotaPacedPreflightResult;
-        try {
-          preflightResult = await this.preflight({
-            job: cloneJob(job),
-            trigger: structuredClone(job.trigger),
-            decision: structuredClone(decision),
-            nowMs,
-            inFlightIssueNumbers,
-          });
-        } catch (err) {
-          const reason = `Preflight check failed: ${(err as Error).message || 'Unknown error'}`;
-          const liveJob = this.findJob(id);
-          if (liveJob) {
-            const deferredDecision: QuotaPacedDecision = {
-              ...decision,
-              shouldRun: false,
-              reason,
-              nextWakeupReason: 'poll_fallback',
-            };
-            liveJob.quotaStatus = buildQuotaStatusFromDecision(deferredDecision, nowIso);
-            liveJob.updatedAt = nowIso;
-            this.persist();
-            this.broadcast({ type: 'job_updated', job: cloneJob(liveJob) });
-          }
-          throw new ScheduleBusyError(id, reason);
-        } finally {
-          this.preflightInFlightJobs.delete(id);
-          this.preflightInFlightCwds.delete(cwdKey);
-        }
-        const postJob = this.findJob(id);
-        if (!postJob) throw new ScheduleNotFoundError(id);
-        if (this.activeJobs.has(id)) throw new ScheduleBusyError(id);
-        if (postJob.trigger.kind !== 'quota_paced' || !isIssueWorkerEnabled(postJob.action)) {
-          throw new ScheduleValidationError(
-            'Schedule trigger or issueWorker configuration changed during preflight',
-          );
-        }
-        if (!preflightResult.ok) {
-          const deferredDecision: QuotaPacedDecision = {
-            ...decision,
-            shouldRun: false,
-            reason: preflightResult.reason,
-            nextWakeupReason: 'poll_fallback',
-          };
-          postJob.quotaStatus = buildQuotaStatusFromDecision(deferredDecision, nowIso);
-          postJob.updatedAt = nowIso;
-          this.persist();
-          this.broadcast({ type: 'job_updated', job: cloneJob(postJob) });
-          throw new ScheduleBusyError(id, preflightResult.reason);
-        }
-        const postCwdKey = normalizeCwdKey(postJob.action.cwd);
-        if (
-          preflightResult.issueNumber !== undefined &&
-          this.getInFlightIssueNumbers(postCwdKey).has(preflightResult.issueNumber)
-        ) {
-          const reason = `Issue #${preflightResult.issueNumber} is already in flight`;
-          throw new ScheduleBusyError(id, reason);
-        }
-        // Re-verify concurrency locks after awaiting preflight and use the refreshed decision.
-        decision = this.resolveManualQuotaPacedDecision(postJob, postJob.trigger);
-        preflightOk = preflightResult;
+      const nowMs = this.now();
+      if (job.trigger.kind === 'at' && Date.parse(job.trigger.runAt) <= nowMs) {
+        throw new ScheduleValidationError(
+          'Cannot resume an "at" schedule whose time has passed; update trigger.runAt or run manually',
+        );
       }
-      // Clear backoff before launchRun so a synchronous failure inside executeQuotaPacedRun
-      // keeps its newly recorded cooldown/streak.
+
+      await this.assertNoSameRepoOverlap(job.action, job.id);
+      const liveJob = this.findJob(id);
+      if (!liveJob) throw new ScheduleNotFoundError(id);
+      if (this.activeJobs.has(id)) {
+        throw new ScheduleBusyError(id);
+      }
+      if (liveJob.action.kind === 'orch') {
+        this.invalidateOrchWorkerConfigCache(liveJob.action.cwd);
+      }
+
+      delete this.state.quotaWaitMeta[id];
       this.quotaPacedCooldownUntilMs.delete(id);
       this.quotaPacedShortRunStreak.delete(id);
       this.quotaPacedFailStreak.delete(id);
-      const run = this.launchRun(id, 'manual', false, decision, preflightOk);
+      if (isQuotaTrigger(liveJob.trigger)) {
+        liveJob.status = 'waiting_quota';
+        liveJob.nextRunAt = undefined;
+      } else {
+        liveJob.status = 'scheduled';
+        liveJob.nextRunAt = this.computeNextRunAt(liveJob.trigger, nowMs);
+      }
+      liveJob.lastError = undefined;
+      liveJob.updatedAt = new Date(nowMs).toISOString();
+      this.persist();
+      this.broadcast({ type: 'job_updated', job: cloneJob(liveJob) });
+
+      if (this.started) {
+        if (liveJob.status === 'waiting_quota') {
+          this.ensureQuotaPollScheduled(true);
+        } else {
+          this.armJobTimer(liveJob);
+        }
+      }
+
+      return cloneJob(liveJob);
+    });
+  }
+
+  async runNow(id: string): Promise<ScheduleRun> {
+    const initial = await this.withMutationLock(async () => {
+      const job = this.findJob(id);
+      if (!job) throw new ScheduleNotFoundError(id);
+      if (this.activeJobs.has(id) || this.preflightInFlightJobs.has(id)) {
+        throw new ScheduleBusyError(id);
+      }
+      await this.assertNoSameRepoOverlap(job.action, job.id);
+      const liveJobAfterOverlap = this.findJob(id);
+      if (!liveJobAfterOverlap) throw new ScheduleNotFoundError(id);
+      if (this.activeJobs.has(id) || this.preflightInFlightJobs.has(id)) {
+        throw new ScheduleBusyError(id);
+      }
+      if (liveJobAfterOverlap.trigger.kind !== 'quota_paced') {
+        const run = this.launchRun(id, 'manual', false);
+        if (!run) {
+          throw new ScheduleBusyError(id);
+        }
+        return { done: true as const, run: cloneRun(run) };
+      }
+      if (liveJobAfterOverlap.action.kind === 'orch') {
+        return {
+          done: false as const,
+          mode: 'orch' as const,
+          expectedCwd: liveJobAfterOverlap.action.cwd,
+        };
+      }
+      const decision = this.resolveManualQuotaPacedDecision(
+        liveJobAfterOverlap,
+        liveJobAfterOverlap.trigger,
+      );
+      if (!(this.preflight && isIssueWorkerEnabled(liveJobAfterOverlap.action))) {
+        this.quotaPacedCooldownUntilMs.delete(id);
+        this.quotaPacedShortRunStreak.delete(id);
+        this.quotaPacedFailStreak.delete(id);
+        const run = this.launchRun(id, 'manual', false, decision);
+        if (!run) {
+          throw new ScheduleBusyError(id);
+        }
+        return { done: true as const, run: cloneRun(run) };
+      }
+      const cwdKey = normalizeCwdKey(liveJobAfterOverlap.action.cwd);
+      if (this.preflightInFlightCwds.has(cwdKey)) {
+        throw new ScheduleBusyError(
+          id,
+          'Another autonomous run preflight is already active for this repository',
+        );
+      }
+      this.preflightInFlightJobs.add(id);
+      this.preflightInFlightCwds.add(cwdKey);
+      return {
+        done: false as const,
+        mode: 'issue_worker' as const,
+        jobSnapshot: cloneJob(liveJobAfterOverlap),
+        triggerSnapshot: structuredClone(liveJobAfterOverlap.trigger),
+        decision,
+        cwdKey,
+      };
+    });
+
+    if (initial.done) {
+      return initial.run;
+    }
+
+    if (initial.mode === 'orch') {
+      // Bypass cache on manual run so previously cached errors can recover immediately.
+      const workerConfig = await resolveOrchWorkerConfig(initial.expectedCwd, {
+        gitRunner: this.orchGitRunner,
+      });
+      if (workerConfig.ok) {
+        if (this.orchConfigCacheTtlMs > 0) {
+          this.orchWorkerConfigCache.set(canonicalizeCwdPath(initial.expectedCwd), {
+            value: workerConfig,
+            expiresAtMs: this.now() + this.orchConfigCacheTtlMs,
+          });
+        }
+      } else {
+        this.invalidateOrchWorkerConfigCache(initial.expectedCwd);
+        throw new ScheduleValidationError(workerConfig.error);
+      }
+      return this.withMutationLock(async () => {
+        const launchOrchJob = this.findJob(id);
+        if (!launchOrchJob) throw new ScheduleNotFoundError(id);
+        if (this.activeJobs.has(id)) throw new ScheduleBusyError(id);
+        if (
+          launchOrchJob.trigger.kind !== 'quota_paced' ||
+          launchOrchJob.action.kind !== 'orch'
+        ) {
+          throw new ScheduleValidationError('Schedule configuration changed during orch config check');
+        }
+        if (launchOrchJob.action.cwd !== initial.expectedCwd) {
+          throw new ScheduleValidationError('Schedule cwd changed during orch config check');
+        }
+        await this.assertNoSameRepoOverlap(launchOrchJob.action, launchOrchJob.id);
+        const finalJob = this.findJob(id);
+        if (!finalJob) throw new ScheduleNotFoundError(id);
+        if (this.activeJobs.has(id)) throw new ScheduleBusyError(id);
+        if (
+          finalJob.trigger.kind !== 'quota_paced' ||
+          finalJob.action.kind !== 'orch' ||
+          finalJob.action.cwd !== initial.expectedCwd
+        ) {
+          throw new ScheduleValidationError('Schedule configuration changed during orch config check');
+        }
+        const effectiveTrigger = buildOrchEffectiveTrigger(
+          finalJob.trigger,
+          workerConfig.bucket,
+        );
+        const decision = stripDurationCap(
+          this.resolveManualQuotaPacedDecision(finalJob, effectiveTrigger),
+        );
+        this.quotaPacedCooldownUntilMs.delete(id);
+        this.quotaPacedShortRunStreak.delete(id);
+        this.quotaPacedFailStreak.delete(id);
+        const run = this.launchRun(id, 'manual', false, decision);
+        if (!run) {
+          throw new ScheduleBusyError(id);
+        }
+        return cloneRun(run);
+      });
+    }
+
+    const nowMs = this.now();
+    const nowIso = new Date(nowMs).toISOString();
+    let preflightResult: QuotaPacedPreflightResult;
+    try {
+      const inFlightIssueNumbers = this.getInFlightIssueNumbers(initial.cwdKey);
+      preflightResult = await this.preflight!({
+        job: initial.jobSnapshot,
+        trigger: initial.triggerSnapshot,
+        decision: structuredClone(initial.decision),
+        nowMs,
+        inFlightIssueNumbers,
+      });
+    } catch (err) {
+      const reason = `Preflight check failed: ${(err as Error).message || 'Unknown error'}`;
+      const liveJob = this.findJob(id);
+      if (liveJob) {
+        const deferredDecision: QuotaPacedDecision = {
+          ...initial.decision,
+          shouldRun: false,
+          reason,
+          nextWakeupReason: 'poll_fallback',
+        };
+        liveJob.quotaStatus = buildQuotaStatusFromDecision(deferredDecision, nowIso);
+        liveJob.updatedAt = nowIso;
+        this.persist();
+        this.broadcast({ type: 'job_updated', job: cloneJob(liveJob) });
+      }
+      throw new ScheduleBusyError(id, reason);
+    } finally {
+      this.preflightInFlightJobs.delete(id);
+      this.preflightInFlightCwds.delete(initial.cwdKey);
+    }
+
+    return this.withMutationLock(async () => {
+      const postJob = this.findJob(id);
+      if (!postJob) throw new ScheduleNotFoundError(id);
+      if (this.activeJobs.has(id)) throw new ScheduleBusyError(id);
+      if (postJob.trigger.kind !== 'quota_paced' || !isIssueWorkerEnabled(postJob.action)) {
+        throw new ScheduleValidationError(
+          'Schedule trigger or issueWorker configuration changed during preflight',
+        );
+      }
+      if (!preflightResult.ok) {
+        const deferredDecision: QuotaPacedDecision = {
+          ...initial.decision,
+          shouldRun: false,
+          reason: preflightResult.reason,
+          nextWakeupReason: 'poll_fallback',
+        };
+        postJob.quotaStatus = buildQuotaStatusFromDecision(deferredDecision, nowIso);
+        postJob.updatedAt = nowIso;
+        this.persist();
+        this.broadcast({ type: 'job_updated', job: cloneJob(postJob) });
+        throw new ScheduleBusyError(id, preflightResult.reason);
+      }
+      const postCwdKey = normalizeCwdKey(postJob.action.cwd);
+      if (
+        preflightResult.issueNumber !== undefined &&
+        this.getInFlightIssueNumbers(postCwdKey).has(preflightResult.issueNumber)
+      ) {
+        const reason = `Issue #${preflightResult.issueNumber} is already in flight`;
+        throw new ScheduleBusyError(id, reason);
+      }
+      await this.assertNoSameRepoOverlap(postJob.action, postJob.id);
+      const finalJob = this.findJob(id);
+      if (!finalJob) throw new ScheduleNotFoundError(id);
+      if (this.activeJobs.has(id)) throw new ScheduleBusyError(id);
+      if (finalJob.trigger.kind !== 'quota_paced' || !isIssueWorkerEnabled(finalJob.action)) {
+        throw new ScheduleValidationError(
+          'Schedule trigger or issueWorker configuration changed during preflight',
+        );
+      }
+      const decision = this.resolveManualQuotaPacedDecision(finalJob, finalJob.trigger);
+      this.quotaPacedCooldownUntilMs.delete(id);
+      this.quotaPacedShortRunStreak.delete(id);
+      this.quotaPacedFailStreak.delete(id);
+      const run = this.launchRun(id, 'manual', false, decision, preflightResult);
       if (!run) {
         throw new ScheduleBusyError(id);
       }
       return cloneRun(run);
-    }
-    const run = this.launchRun(id, 'manual', false);
-    if (!run) {
-      throw new ScheduleBusyError(id);
-    }
-    return cloneRun(run);
+    });
   }
 
   /**
@@ -1267,7 +1509,9 @@ export class SchedulerService {
           }
 
           const cwdKey =
-            liveJob.action.kind === 'new_session' ? normalizeCwdKey(liveJob.action.cwd) : undefined;
+            liveJob.action.kind === 'new_session' || liveJob.action.kind === 'orch'
+              ? normalizeCwdKey(liveJob.action.cwd)
+              : undefined;
           const conc = this.getQuotaPacedConcurrency(liveJob.id);
           const preflightBusy =
             this.preflightInFlightJobs.has(liveJob.id) ||
@@ -1289,6 +1533,199 @@ export class SchedulerService {
             minDelayMs = Math.min(minDelayMs, QUOTA_PACED_CONCURRENCY_WAIT_MS);
             this.broadcast({ type: 'job_updated', job: cloneJob(liveJob) });
             continue;
+          }
+
+          if (liveJob.action.kind === 'orch') {
+            let orchBinOk = true;
+            let orchErr = '';
+            try {
+              resolveOrchBinary({ binary: this.orchBinary });
+            } catch (err) {
+              orchBinOk = false;
+              orchErr = (err as Error).message || 'Failed to resolve orch binary';
+            }
+            if (!orchBinOk) {
+              const wakeupIso = new Date(nowMs + QUOTA_PACED_CONCURRENCY_WAIT_MS).toISOString();
+              liveJob.lastError = orchErr;
+              liveJob.quotaStatus = {
+                ...(liveJob.quotaStatus ?? {}),
+                checkedAt: nowIso,
+                nextCheckAt: wakeupIso,
+                reason: orchErr,
+                note: orchErr,
+              };
+              liveJob.nextRunAt = wakeupIso;
+              liveJob.updatedAt = nowIso;
+              stateChanged = true;
+              minDelayMs = Math.min(minDelayMs, QUOTA_PACED_CONCURRENCY_WAIT_MS);
+              this.broadcast({ type: 'job_updated', job: cloneJob(liveJob) });
+              continue;
+            }
+
+            const expectedCwd = liveJob.action.cwd;
+            const workerConfig = await this.getCachedOrchWorkerConfig(expectedCwd, nowMs);
+            const postJob = this.findJob(liveJob.id);
+            if (
+              !postJob ||
+              postJob.status !== 'waiting_quota' ||
+              postJob.trigger.kind !== 'quota_paced' ||
+              postJob.action.kind !== 'orch' ||
+              this.activeJobs.has(postJob.id)
+            ) {
+              continue;
+            }
+            if (postJob.action.cwd !== expectedCwd) {
+              this.pendingQuotaRepoll = true;
+              continue;
+            }
+            if (!workerConfig.ok) {
+              const wakeupIso = new Date(nowMs + QUOTA_PACED_CONCURRENCY_WAIT_MS).toISOString();
+              postJob.lastError = workerConfig.error;
+              postJob.quotaStatus = {
+                ...(postJob.quotaStatus ?? {}),
+                checkedAt: nowIso,
+                nextCheckAt: wakeupIso,
+                reason: workerConfig.error,
+                note: workerConfig.error,
+              };
+              postJob.nextRunAt = wakeupIso;
+              postJob.updatedAt = nowIso;
+              stateChanged = true;
+              minDelayMs = Math.min(minDelayMs, QUOTA_PACED_CONCURRENCY_WAIT_MS);
+              this.broadcast({ type: 'job_updated', job: cloneJob(postJob) });
+              continue;
+            }
+
+            // Clear any stale binary/config error once checks succeed, even if quota isn't ready yet.
+            if (postJob.lastError !== undefined) {
+              postJob.lastError = undefined;
+              stateChanged = true;
+            }
+
+            const overlapError = await this.findSameRepoOverlapError(postJob.action, postJob.id);
+            const postOverlapJob = this.findJob(liveJob.id);
+            if (
+              !postOverlapJob ||
+              postOverlapJob.status !== 'waiting_quota' ||
+              postOverlapJob.trigger.kind !== 'quota_paced' ||
+              postOverlapJob.action.kind !== 'orch' ||
+              this.activeJobs.has(postOverlapJob.id)
+            ) {
+              continue;
+            }
+            if (postOverlapJob.action.cwd !== expectedCwd) {
+              this.pendingQuotaRepoll = true;
+              continue;
+            }
+            if (overlapError) {
+              const wakeupIso = new Date(nowMs + QUOTA_PACED_CONCURRENCY_WAIT_MS).toISOString();
+              postOverlapJob.lastError = overlapError;
+              postOverlapJob.quotaStatus = {
+                ...(postOverlapJob.quotaStatus ?? {}),
+                checkedAt: nowIso,
+                nextCheckAt: wakeupIso,
+                reason: overlapError,
+                note: overlapError,
+              };
+              postOverlapJob.nextRunAt = wakeupIso;
+              postOverlapJob.updatedAt = nowIso;
+              stateChanged = true;
+              minDelayMs = Math.min(minDelayMs, QUOTA_PACED_CONCURRENCY_WAIT_MS);
+              this.broadcast({ type: 'job_updated', job: cloneJob(postOverlapJob) });
+              continue;
+            }
+
+            const postCwdKey = normalizeCwdKey(postOverlapJob.action.cwd);
+            const postConc = this.getQuotaPacedConcurrency(postOverlapJob.id);
+            if (postConc.activeCwds.has(postCwdKey) || this.preflightInFlightCwds.has(postCwdKey)) {
+              const wakeupIso = new Date(nowMs + QUOTA_PACED_CONCURRENCY_WAIT_MS).toISOString();
+              const repoReason = 'Another autonomous run is already active for this repository';
+              const deferredDecision: QuotaPacedDecision = {
+                shouldRun: false,
+                reason: repoReason,
+                nextWakeupAt: wakeupIso,
+                nextWakeupReason: 'concurrency_wait',
+                candidates: [],
+              };
+              postOverlapJob.quotaStatus = buildQuotaStatusFromDecision(deferredDecision, nowIso);
+              postOverlapJob.nextRunAt = wakeupIso;
+              postOverlapJob.updatedAt = nowIso;
+              stateChanged = true;
+              minDelayMs = Math.min(minDelayMs, QUOTA_PACED_CONCURRENCY_WAIT_MS);
+              this.broadcast({ type: 'job_updated', job: cloneJob(postOverlapJob) });
+              continue;
+            }
+
+            const effectiveTrigger = buildOrchEffectiveTrigger(
+              postOverlapJob.trigger,
+              workerConfig.bucket,
+            );
+            const busyBuckets = new Set<QuotaBucketId>();
+            for (const cfg of effectiveTrigger.buckets) {
+              const activeCount = postConc.bucketCounts.get(cfg.bucket) ?? 0;
+              if (activeCount >= 1) {
+                busyBuckets.add(cfg.bucket);
+              }
+            }
+            const orchDecision = stripDurationCap(
+              evaluateQuotaPacedPlan(effectiveTrigger, quota, {
+                nowMs,
+                busyBuckets,
+                agyBusy: postConc.agyBusy,
+                globalActiveRuns: postConc.globalActiveRuns,
+              }),
+            );
+            if (orchDecision.shouldRun && orchDecision.selectedBucket) {
+              postOverlapJob.lastError = undefined;
+              postOverlapJob.quotaStatus = buildQuotaStatusFromDecision(orchDecision, nowIso);
+              postOverlapJob.nextRunAt = undefined;
+              postOverlapJob.updatedAt = nowIso;
+              stateChanged = false;
+              this.launchRun(postOverlapJob.id, 'quota_paced', true, orchDecision);
+            } else {
+              postOverlapJob.quotaStatus = buildQuotaStatusFromDecision(orchDecision, nowIso);
+              postOverlapJob.nextRunAt = orchDecision.nextWakeupAt;
+              postOverlapJob.updatedAt = nowIso;
+              stateChanged = true;
+              if (orchDecision.nextWakeupAt) {
+                const targetMs = Date.parse(orchDecision.nextWakeupAt);
+                if (Number.isFinite(targetMs)) {
+                  minDelayMs = Math.min(minDelayMs, Math.max(0, targetMs - nowMs));
+                }
+              }
+              this.broadcast({ type: 'job_updated', job: cloneJob(postOverlapJob) });
+            }
+            continue;
+          }
+
+          if (isIssueWorkerEnabled(liveJob.action)) {
+            const overlapError = await this.findSameRepoOverlapError(liveJob.action, liveJob.id);
+            const postOverlapJob = this.findJob(liveJob.id);
+            if (
+              !postOverlapJob ||
+              postOverlapJob.status !== 'waiting_quota' ||
+              postOverlapJob.trigger.kind !== 'quota_paced' ||
+              this.activeJobs.has(postOverlapJob.id)
+            ) {
+              continue;
+            }
+            if (overlapError) {
+              const wakeupIso = new Date(nowMs + QUOTA_PACED_CONCURRENCY_WAIT_MS).toISOString();
+              postOverlapJob.lastError = overlapError;
+              postOverlapJob.quotaStatus = {
+                ...(postOverlapJob.quotaStatus ?? {}),
+                checkedAt: nowIso,
+                nextCheckAt: wakeupIso,
+                reason: overlapError,
+                note: overlapError,
+              };
+              postOverlapJob.nextRunAt = wakeupIso;
+              postOverlapJob.updatedAt = nowIso;
+              stateChanged = true;
+              minDelayMs = Math.min(minDelayMs, QUOTA_PACED_CONCURRENCY_WAIT_MS);
+              this.broadcast({ type: 'job_updated', job: cloneJob(postOverlapJob) });
+              continue;
+            }
           }
 
           const busyBuckets = new Set<QuotaBucketId>();
@@ -1511,7 +1948,7 @@ export class SchedulerService {
       }
 
       for (const entry of toFireQuotaReady) {
-        this.launchRun(entry.jobId, entry.triggerReason, true);
+        this.scheduleTrackedLaunchIfNoConflict(entry.jobId, entry.triggerReason);
       }
 
       if (this.started && Number.isFinite(minDelayMs)) {
@@ -1651,7 +2088,7 @@ export class SchedulerService {
       } else {
         current.nextRunAt = undefined;
       }
-      this.launchRun(current.id, current.trigger.kind, true);
+      this.scheduleTrackedLaunchIfNoConflict(current.id, current.trigger.kind);
     }, chunk);
     timer.unref?.();
     this.timers.set(job.id, timer);
@@ -1705,6 +2142,34 @@ export class SchedulerService {
       }
     }
 
+    const activeOrchMap = this.state.activeOrchRuns;
+    if (activeOrchMap) {
+      for (const rec of Object.values(activeOrchMap)) {
+        if (excludeJobId && rec.jobId === excludeJobId) continue;
+        activeCwds.add(normalizeCwdKey(rec.cwd));
+        if (rec.selectedBucket) {
+          globalActiveRuns += 1;
+          bucketCounts.set(rec.selectedBucket, (bucketCounts.get(rec.selectedBucket) ?? 0) + 1);
+          if (isAgyBucket(rec.selectedBucket)) {
+            agyBusy = true;
+          }
+        }
+      }
+    }
+
+    for (const [runId, pending] of this.pendingOrchRuns.entries()) {
+      if (activeOrchMap?.[runId]) continue;
+      if (excludeJobId && pending.jobId === excludeJobId) continue;
+      activeCwds.add(pending.cwd);
+      if (pending.selectedBucket) {
+        globalActiveRuns += 1;
+        bucketCounts.set(pending.selectedBucket, (bucketCounts.get(pending.selectedBucket) ?? 0) + 1);
+        if (isAgyBucket(pending.selectedBucket)) {
+          agyBusy = true;
+        }
+      }
+    }
+
     return { bucketCounts, agyBusy, globalActiveRuns, activeCwds };
   }
 
@@ -1714,7 +2179,9 @@ export class SchedulerService {
   ): QuotaPacedDecision {
     const nowMs = this.now();
     const cwdKey =
-      job.action.kind === 'new_session' ? normalizeCwdKey(job.action.cwd) : undefined;
+      job.action.kind === 'new_session' || job.action.kind === 'orch'
+        ? normalizeCwdKey(job.action.cwd)
+        : undefined;
     const conc = this.getQuotaPacedConcurrency(job.id);
     if (cwdKey && conc.activeCwds.has(cwdKey)) {
       throw new ScheduleBusyError(job.id);
@@ -1910,6 +2377,15 @@ export class SchedulerService {
     this.emitNotification(job, run, 'schedule_started');
 
     const isOrch = job.action.kind === 'orch';
+    if (job.action.kind === 'orch') {
+      this.pendingOrchRuns.set(run.id, {
+        jobId: job.id,
+        cwd: normalizeCwdKey(job.action.cwd),
+        ...(quotaPacedDecision?.selectedBucket
+          ? { selectedBucket: quotaPacedDecision.selectedBucket }
+          : {}),
+      });
+    }
     const promise = (
       activeQuotaPaced && quotaPacedDecision && job.trigger.kind === 'quota_paced'
         ? this.executeQuotaPacedRun(job, run, activeQuotaPaced, quotaPacedDecision, preflightResult)
@@ -2425,9 +2901,11 @@ export class SchedulerService {
     triggeredBySchedule: boolean,
   ): Promise<void> {
     if (job.action.kind !== 'orch') {
+      this.pendingOrchRuns.delete(run.id);
       this.activeJobs.delete(job.id);
       return;
     }
+    const isQuotaPaced = job.trigger.kind === 'quota_paced';
     let persistedRecord: ActiveOrchRunRecord | undefined;
     let activeRecord: ActiveOrchRunRecord | undefined;
     let launched = false;
@@ -2445,6 +2923,7 @@ export class SchedulerService {
         throw new Error('Cancelled: scheduler stopped');
       }
       if (!this.findJob(job.id)) {
+        this.pendingOrchRuns.delete(run.id);
         this.activeJobs.delete(job.id);
         return;
       }
@@ -2462,6 +2941,8 @@ export class SchedulerService {
         existingRunDirs,
         previousStatus,
         triggeredBySchedule,
+        ...(isQuotaPaced ? { quotaPaced: true } : {}),
+        ...(run.selectedBucket ? { selectedBucket: run.selectedBucket } : {}),
       });
       // Persist the active record BEFORE spawning so a crash right after spawn still reattaches.
       const map = (this.state.activeOrchRuns ??= Object.create(null) as Record<
@@ -2475,6 +2956,7 @@ export class SchedulerService {
         delete map[prepared.runId];
         throw persistErr;
       }
+      this.pendingOrchRuns.delete(run.id);
       persistedRecord = prepared;
       activeRecord = prepared;
 
@@ -2516,6 +2998,7 @@ export class SchedulerService {
         this.activeJobs.delete(job.id);
       }
     } catch (err) {
+      this.pendingOrchRuns.delete(run.id);
       if (launched && activeRecord) {
         console.warn(
           `[scheduler] Post-launch error for orch run "${activeRecord.runId}"; keeping watcher active:`,
@@ -2529,6 +3012,7 @@ export class SchedulerService {
         return;
       }
       this.activeJobs.delete(job.id);
+      this.invalidateOrchWorkerConfigCache(job.action.cwd);
       if (persistedRecord) {
         if (this.state.activeOrchRuns) {
           delete this.state.activeOrchRuns[persistedRecord.runId];
@@ -2544,26 +3028,17 @@ export class SchedulerService {
       const doneMs = this.now();
       const doneIso = new Date(doneMs).toISOString();
       run.completedAt = doneIso;
-      this.finalizeStandardRun(job, run, previousStatus, triggeredBySchedule, doneMs, doneIso);
-    }
-  }
-
-  private stopOrchWatchersForJob(jobId: string): void {
-    for (const [runId, watcher] of [...this.activeOrchWatchers.entries()]) {
-      if (watcher.jobId !== jobId) continue;
-      watcher.stopped = true;
-      if (watcher.timer) {
-        clearTimeout(watcher.timer);
-        watcher.timer = undefined;
-      }
-      this.activeOrchWatchers.delete(runId);
-      this.activeJobs.delete(jobId);
-    }
-    if (this.state.activeOrchRuns) {
-      for (const [runId, record] of Object.entries(this.state.activeOrchRuns)) {
-        if (record.jobId === jobId) {
-          delete this.state.activeOrchRuns[runId];
-        }
+      if (isQuotaPaced) {
+        this.finalizeQuotaPacedOrchRun(
+          job,
+          run,
+          previousStatus,
+          triggeredBySchedule,
+          doneMs,
+          doneIso,
+        );
+      } else {
+        this.finalizeStandardRun(job, run, previousStatus, triggeredBySchedule, doneMs, doneIso);
       }
     }
   }
@@ -2634,7 +3109,9 @@ export class SchedulerService {
       watcher.timer = undefined;
     }
     this.activeOrchWatchers.delete(record.runId);
+    this.pendingOrchRuns.delete(record.runId);
     this.activeJobs.delete(record.jobId);
+    this.invalidateOrchWorkerConfigCache(record.cwd);
     if (this.state.activeOrchRuns) {
       delete this.state.activeOrchRuns[record.runId];
     }
@@ -2671,16 +3148,329 @@ export class SchedulerService {
       return true;
     }
 
-    this.finalizeStandardRun(
-      job,
-      run,
-      watcher.previousStatus,
-      watcher.triggeredBySchedule,
-      doneMs,
-      doneIso,
-    );
+    if (record.quotaPaced || job.trigger.kind === 'quota_paced') {
+      this.finalizeQuotaPacedOrchRun(
+        job,
+        run,
+        watcher.previousStatus,
+        watcher.triggeredBySchedule,
+        doneMs,
+        doneIso,
+      );
+    } else {
+      this.finalizeStandardRun(
+        job,
+        run,
+        watcher.previousStatus,
+        watcher.triggeredBySchedule,
+        doneMs,
+        doneIso,
+      );
+    }
     cleanupOrchStateDir(record.stateDir);
     return true;
+  }
+
+  private finalizeQuotaPacedOrchRun(
+    jobSnapshot: ScheduleJob,
+    run: ScheduleRun,
+    previousStatus: ScheduleJobStatus,
+    triggeredBySchedule: boolean,
+    doneMs: number,
+    doneIso: string,
+  ): void {
+    const current = this.findJob(jobSnapshot.id);
+    if (!current) {
+      this.quotaPacedCooldownUntilMs.delete(jobSnapshot.id);
+      this.quotaPacedShortRunStreak.delete(jobSnapshot.id);
+      this.quotaPacedFailStreak.delete(jobSnapshot.id);
+      this.persist();
+      this.broadcast({ type: 'run_updated', run: cloneRun(run) });
+      this.emitNotification(
+        jobSnapshot,
+        run,
+        run.status === 'failed' ? 'schedule_failed' : 'schedule_completed',
+      );
+      if (this.started) {
+        this.ensureQuotaPollScheduled(true);
+      }
+      return;
+    }
+
+    current.lastError = run.status === 'failed' ? run.error : undefined;
+    current.updatedAt = doneIso;
+
+    const willWaitAgain =
+      current.status !== 'paused' &&
+      current.status !== 'cancelled' &&
+      (triggeredBySchedule ||
+        previousStatus === 'waiting_quota' ||
+        previousStatus === 'running');
+
+    let cooldownMs: number | undefined;
+    let cooldownReason: string | undefined;
+
+    if (!willWaitAgain) {
+      this.quotaPacedCooldownUntilMs.delete(current.id);
+    } else if (run.orchOutcome === 'no_ready_issues') {
+      this.quotaPacedFailStreak.delete(current.id);
+      this.quotaPacedShortRunStreak.delete(current.id);
+      cooldownMs = DEFAULT_NO_ISSUE_RETRY_MS;
+      cooldownReason = `No ready issues found; retrying in ${formatDurationCompact(cooldownMs)}`;
+      this.quotaPacedCooldownUntilMs.set(current.id, doneMs + cooldownMs);
+    } else if (run.orchOutcome === 'deferred_locked') {
+      this.quotaPacedFailStreak.delete(current.id);
+      this.quotaPacedShortRunStreak.delete(current.id);
+      cooldownMs = ORCH_LOCKED_RETRY_MS;
+      cooldownReason = `Another orch run is active; retrying in ${formatDurationCompact(cooldownMs)}`;
+      this.quotaPacedCooldownUntilMs.set(current.id, doneMs + cooldownMs);
+    } else if (
+      run.status === 'failed' ||
+      run.orchOutcome === 'error' ||
+      run.orchOutcome === 'review_error'
+    ) {
+      const streak = (this.quotaPacedFailStreak.get(current.id) ?? 0) + 1;
+      this.quotaPacedFailStreak.set(current.id, streak);
+      cooldownMs = Math.min(
+        QUOTA_PACED_MAX_BACKOFF_MS,
+        QUOTA_PACED_CONCURRENCY_WAIT_MS * 2 ** (streak - 1),
+      );
+      cooldownReason = run.error ?? 'orch run failed; cooling down before retry';
+      this.quotaPacedCooldownUntilMs.set(current.id, doneMs + cooldownMs);
+    } else {
+      this.quotaPacedFailStreak.delete(current.id);
+      this.quotaPacedShortRunStreak.delete(current.id);
+      cooldownMs = QUOTA_PACED_COMPLETED_COOLDOWN_MS;
+      cooldownReason = `orch run completed (${run.orchOutcome ?? 'done'}); cooling down ${formatDurationCompact(cooldownMs)} before next run`;
+      this.quotaPacedCooldownUntilMs.set(current.id, doneMs + cooldownMs);
+    }
+
+    if (current.status === 'paused' || current.status === 'cancelled') {
+      // Respect pause/cancel requested mid-run.
+    } else if (!willWaitAgain) {
+      current.status = previousStatus === 'running' ? 'completed' : previousStatus;
+      current.nextRunAt = undefined;
+    } else {
+      current.status = 'waiting_quota';
+      if (cooldownMs !== undefined && cooldownReason !== undefined) {
+        const cooldownIso = new Date(doneMs + cooldownMs).toISOString();
+        current.nextRunAt = cooldownIso;
+        current.quotaStatus = {
+          ...(current.quotaStatus ?? {}),
+          nextCheckAt: cooldownIso,
+          checkedAt: doneIso,
+          reason: cooldownReason,
+          note: cooldownReason,
+        };
+      } else {
+        current.nextRunAt = undefined;
+      }
+    }
+
+    this.persist();
+    this.broadcast({ type: 'run_updated', run: cloneRun(run) });
+    this.broadcast({ type: 'job_updated', job: cloneJob(current) });
+    this.emitNotification(
+      current,
+      run,
+      run.status === 'failed' ? 'schedule_failed' : 'schedule_completed',
+    );
+
+    if (this.started) {
+      this.ensureQuotaPollScheduled(true);
+    }
+  }
+
+  private async getCachedOrchWorkerConfig(
+    cwd: string,
+    nowMs: number,
+  ): Promise<OrchWorkerConfigResult> {
+    const key = canonicalizeCwdPath(cwd);
+    if (this.orchConfigCacheTtlMs > 0) {
+      const cached = this.orchWorkerConfigCache.get(key);
+      if (cached && cached.expiresAtMs > nowMs) {
+        return cached.value;
+      }
+    }
+    const result = await resolveOrchWorkerConfig(cwd, { gitRunner: this.orchGitRunner });
+    if (this.orchConfigCacheTtlMs > 0) {
+      this.orchWorkerConfigCache.set(key, {
+        value: result,
+        expiresAtMs: nowMs + this.orchConfigCacheTtlMs,
+      });
+    }
+    return result;
+  }
+
+  private invalidateOrchWorkerConfigCache(cwd?: string): void {
+    if (!cwd) {
+      this.orchWorkerConfigCache.clear();
+      return;
+    }
+    this.orchWorkerConfigCache.delete(canonicalizeCwdPath(cwd));
+  }
+
+  private async launchScheduledJobIfNoConflict(jobId: string, reason: string): Promise<void> {
+    await this.withMutationLock(async () => {
+      if (!this.started) return;
+      const job = this.findJob(jobId);
+      if (!job || this.activeJobs.has(jobId)) return;
+      if (job.status === 'paused' || job.status === 'cancelled') return;
+      const conflictErr = await this.findSameRepoOverlapError(job.action, job.id);
+      const liveJob = this.findJob(jobId);
+      if (!this.started || !liveJob || this.activeJobs.has(jobId)) return;
+      if (liveJob.status === 'paused' || liveJob.status === 'cancelled') return;
+      if (conflictErr) {
+        const nowIso = new Date(this.now()).toISOString();
+        liveJob.lastError = conflictErr;
+        liveJob.updatedAt = nowIso;
+        this.persist();
+        this.broadcast({ type: 'job_updated', job: cloneJob(liveJob) });
+        if (liveJob.status === 'scheduled') {
+          this.armJobTimer(liveJob);
+        }
+        return;
+      }
+      this.launchRun(liveJob.id, reason, true);
+    });
+  }
+
+  private scheduleTrackedLaunchIfNoConflict(jobId: string, reason: string): void {
+    const job = this.findJob(jobId);
+    if (!job || this.activeJobs.has(jobId)) return;
+    if (getAutonomousRepoKind(job.action) === null) {
+      this.launchRun(jobId, reason, true);
+      return;
+    }
+    const promise = this.launchScheduledJobIfNoConflict(jobId, reason).finally(() => {
+      this.activePromises.delete(promise);
+    });
+    this.activePromises.add(promise);
+  }
+
+  private async withMutationLock<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.mutationInFlight) {
+      await new Promise<void>((resolve) => {
+        this.mutationQueue.push(resolve);
+      });
+    }
+    this.mutationInFlight = true;
+    try {
+      return await fn();
+    } finally {
+      const next = this.mutationQueue.shift();
+      if (next) {
+        next();
+      } else {
+        this.mutationInFlight = false;
+      }
+    }
+  }
+
+  private async resolveRepoKeyForCwd(cwd: string): Promise<string | null> {
+    const ref = this.customResolveRepo
+      ? await this.customResolveRepo(cwd)
+      : await getGitHubRepoForCwd(cwd, this.orchGitRunner);
+    return ref ? `${ref.owner}/${ref.repo}`.toLowerCase() : null;
+  }
+
+  private async resolveRepoKeyForAction(action: ScheduleAction): Promise<string | null> {
+    if (action.kind === 'new_session' && action.issueWorker?.repo) {
+      return action.issueWorker.repo.toLowerCase();
+    }
+    if (action.kind !== 'orch' && action.kind !== 'new_session') {
+      return null;
+    }
+    return this.resolveRepoKeyForCwd(action.cwd);
+  }
+
+  private async findSameRepoOverlapError(
+    targetAction: ScheduleAction,
+    excludeJobId?: string,
+  ): Promise<string | null> {
+    const targetKind = getAutonomousRepoKind(targetAction);
+    if (!targetKind) return null;
+    const oppositeKind = targetKind === 'orch' ? 'issue_worker' : 'orch';
+    const targetCwd =
+      targetAction.kind === 'orch' || targetAction.kind === 'new_session'
+        ? canonicalizeCwdPath(targetAction.cwd)
+        : null;
+    let targetRepoKey: string | null | undefined;
+    const getTargetRepoKey = async (): Promise<string | null> => {
+      if (targetRepoKey === undefined) {
+        targetRepoKey = await this.resolveRepoKeyForAction(targetAction);
+      }
+      return targetRepoKey;
+    };
+
+    const candidates = this.state.jobs.filter(
+      (j) =>
+        j.id !== excludeJobId &&
+        OVERLAP_ACTIVE_STATUSES.has(j.status) &&
+        getAutonomousRepoKind(j.action) === oppositeKind,
+    );
+    for (const other of candidates) {
+      const otherCwd =
+        other.action.kind === 'orch' || other.action.kind === 'new_session'
+          ? canonicalizeCwdPath(other.action.cwd)
+          : null;
+      if (targetCwd && otherCwd && targetCwd === otherCwd) {
+        const repoLabel = (await getTargetRepoKey()) ?? targetCwd;
+        return buildOverlapErrorMessage(targetKind, repoLabel, other.name);
+      }
+      const resolvedTargetRepo = await getTargetRepoKey();
+      if (resolvedTargetRepo) {
+        const otherRepoKey = await this.resolveRepoKeyForAction(other.action);
+        if (otherRepoKey && otherRepoKey === resolvedTargetRepo) {
+          return buildOverlapErrorMessage(targetKind, resolvedTargetRepo, other.name);
+        }
+      }
+    }
+
+    // Also guard against live detached orch runs whose job may be paused or deleted.
+    if (targetKind === 'issue_worker') {
+      const liveOrchEntries: Array<{ jobId: string; cwd: string }> = [];
+      const seenRunIds = new Set<string>();
+      if (this.state.activeOrchRuns) {
+        for (const [runId, rec] of Object.entries(this.state.activeOrchRuns)) {
+          if (excludeJobId && rec.jobId === excludeJobId) continue;
+          seenRunIds.add(runId);
+          liveOrchEntries.push({ jobId: rec.jobId, cwd: rec.cwd });
+        }
+      }
+      for (const [runId, pending] of this.pendingOrchRuns.entries()) {
+        if (seenRunIds.has(runId)) continue;
+        if (excludeJobId && pending.jobId === excludeJobId) continue;
+        liveOrchEntries.push({ jobId: pending.jobId, cwd: pending.cwd });
+      }
+      for (const entry of liveOrchEntries) {
+        const otherCwd = canonicalizeCwdPath(entry.cwd);
+        const otherName = this.findJob(entry.jobId)?.name ?? 'active orch run';
+        if (targetCwd && targetCwd === otherCwd) {
+          const repoLabel = (await getTargetRepoKey()) ?? targetCwd;
+          return buildOverlapErrorMessage(targetKind, repoLabel, otherName);
+        }
+        const resolvedTargetRepo = await getTargetRepoKey();
+        if (resolvedTargetRepo) {
+          const otherRepoKey = await this.resolveRepoKeyForCwd(entry.cwd);
+          if (otherRepoKey && otherRepoKey === resolvedTargetRepo) {
+            return buildOverlapErrorMessage(targetKind, resolvedTargetRepo, otherName);
+          }
+        }
+      }
+    }
+
+    return null;
+  }
+
+  private async assertNoSameRepoOverlap(
+    targetAction: ScheduleAction,
+    excludeJobId?: string,
+  ): Promise<void> {
+    const err = await this.findSameRepoOverlapError(targetAction, excludeJobId);
+    if (err) {
+      throw new ScheduleValidationError(err);
+    }
   }
 
   private emitNotification(

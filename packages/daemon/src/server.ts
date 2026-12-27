@@ -2162,7 +2162,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   app.post('/api/schedules/:id/resume', async (request, reply) => {
     const { id } = request.params as { id: string };
     try {
-      return schedulerService.resumeJob(id);
+      return await schedulerService.resumeJob(id);
     } catch (err) {
       return handleScheduleError(err, reply);
     }
