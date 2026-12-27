@@ -1,8 +1,14 @@
 import crypto from 'node:crypto';
+import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import type {
   AgentType,
   CreateScheduleRequest,
+  EffortLevel,
+  QuotaBucketId,
+  QuotaPacedDecision,
+  QuotaPacedTrigger,
+  QuotaResponse,
   ScheduleAction,
   ScheduleJob,
   ScheduleJobStatus,
@@ -16,6 +22,13 @@ import type { NotificationStore } from '../notifications.js';
 import type { QuotaService } from '../quota.js';
 import type { SessionManager } from '../sessions/sessionManager.js';
 import { getNextCronDate } from './cron.js';
+import {
+  DEFAULT_GRACE_PERIOD_MS,
+  DEFAULT_MAX_DURATION_MS,
+  evaluateQuotaPacedPlan,
+  isAgyBucket,
+  resolveActiveTimeWindow,
+} from './quotaPacing.js';
 import {
   computeNextQuotaPollMs,
   evaluateQuotaReady,
@@ -45,6 +58,20 @@ const MAX_TIMEOUT_MS = 2_147_483_647;
 const DEFAULT_MAX_CONCURRENT_SHELL = 4;
 const SHELL_KILL_GRACE_MS = 2_000;
 const TRUNCATION_PREFIX = '... [output truncated]\n';
+export const QUOTA_PACED_CONCURRENCY_WAIT_MS = 60_000;
+export const QUOTA_PACED_WRAP_UP_PROMPT =
+  'Time budget for this autonomous run has been reached. Please wrap up your current step, commit or summarize any progress cleanly, and stop.';
+
+export type QuotaPacedPreflightResult =
+  | { ok: true }
+  | { ok: false; reason: string; nextWakeupMs?: number };
+
+export type QuotaPacedPreflightHook = (ctx: {
+  job: ScheduleJob;
+  trigger: QuotaPacedTrigger;
+  decision: QuotaPacedDecision;
+  nowMs: number;
+}) => Promise<QuotaPacedPreflightResult> | QuotaPacedPreflightResult;
 
 export class ScheduleNotFoundError extends Error {
   constructor(id: string) {
@@ -83,17 +110,40 @@ export interface SchedulerDeps {
   now?: () => number;
   quotaService?: Pick<QuotaService, 'getQuota'>;
   sessionManager?: Pick<SessionManager, 'createSession' | 'sendMessage' | 'queueOrSend'> &
-    Partial<Pick<SessionManager, 'getSessionCwd'>>;
+    Partial<
+      Pick<
+        SessionManager,
+        'getSessionCwd' | 'addEventHook' | 'addSessionRemovedHook' | 'cancelTurn' | 'hasRunningAgent'
+      >
+    >;
   notificationStore?: Pick<NotificationStore, 'push'>;
   shellRunner?: ShellRunner;
   validateCwd?: (cwd: string) => Promise<string>;
   maxConcurrentShell?: number;
+  preflight?: QuotaPacedPreflightHook;
 }
 
 type ScheduleListener = (ev: ScheduleStreamEvent) => void;
 
 interface ActiveShellHandle {
   terminate: () => void;
+}
+
+interface ActiveQuotaPacedRun {
+  jobId: string;
+  runId: string;
+  sessionId?: string;
+  bucket: QuotaBucketId;
+  cwd?: string;
+  startedAtMs: number;
+  computedMaxDurationMs?: number;
+  wrapUpTimer?: NodeJS.Timeout;
+  stopTimer?: NodeJS.Timeout;
+  wrapUpSent: boolean;
+  wrapUpPendingDispatch: boolean;
+  settled: boolean;
+  unsubEvent?: () => void;
+  unsubRemoved?: () => void;
 }
 
 class RollingTailBuffer {
@@ -316,18 +366,94 @@ export function defaultShellRunner(
 function cloneJob(job: ScheduleJob): ScheduleJob {
   return {
     ...job,
-    trigger: { ...job.trigger },
+    trigger: structuredClone(job.trigger),
     action: { ...job.action },
-    ...(job.quotaStatus ? { quotaStatus: { ...job.quotaStatus } } : {}),
+    ...(job.quotaStatus ? { quotaStatus: structuredClone(job.quotaStatus) } : {}),
   };
 }
 
 function cloneRun(run: ScheduleRun): ScheduleRun {
-  return { ...run };
+  return {
+    ...run,
+    ...(run.decision ? { decision: structuredClone(run.decision) } : {}),
+  };
+}
+
+function isQuotaTrigger(
+  trigger: ScheduleTrigger,
+): trigger is Extract<ScheduleTrigger, { kind: 'quota_ready' | 'quota_paced' }> {
+  return trigger.kind === 'quota_ready' || trigger.kind === 'quota_paced';
 }
 
 function isRecurringTrigger(trigger: ScheduleTrigger): boolean {
-  return trigger.kind === 'interval' || trigger.kind === 'cron';
+  return trigger.kind === 'interval' || trigger.kind === 'cron' || trigger.kind === 'quota_paced';
+}
+
+function bucketToAgent(bucket: QuotaBucketId): AgentType {
+  if (bucket === 'claude') return 'claude';
+  if (bucket === 'agy:gemini' || bucket === 'agy:claude') return 'agy';
+  throw new Error(`Unsupported quota bucket "${bucket}"`);
+}
+
+function formatDurationCompact(ms: number): string {
+  const totalSec = Math.round(ms / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
+  const totalMin = Math.round(ms / 60_000);
+  if (totalMin < 60) return `${totalMin}m`;
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  return m > 0 ? `${h}h${m}m` : `${h}h`;
+}
+
+function formatDecisionSummary(decision: QuotaPacedDecision, manual = false): string {
+  const bucket = decision.selectedBucket ?? 'none';
+  const cand = decision.candidates.find((c) => c.bucket === decision.selectedBucket);
+  const parts: string[] = [];
+  if (cand?.fiveHourRemaining !== undefined) {
+    parts.push(`5h ${Math.round(cand.fiveHourRemaining)}%`);
+  }
+  if (cand?.weeklyRemaining !== undefined) {
+    parts.push(`wk ${Math.round(cand.weeklyRemaining)}%`);
+  }
+  if (decision.activeWindowName) {
+    parts.push(decision.activeWindowName);
+  }
+  if (decision.computedMaxDurationMs !== undefined) {
+    parts.push(`cap ${formatDurationCompact(decision.computedMaxDurationMs)}`);
+  }
+  const base = parts.length > 0 ? `${bucket} (${parts.join(', ')})` : `${bucket}`;
+  return manual ? `manual: ${base}` : base;
+}
+
+function buildQuotaStatusFromDecision(
+  decision: QuotaPacedDecision,
+  nowIso: string,
+): ScheduleQuotaStatus {
+  const primary =
+    (decision.selectedBucket
+      ? decision.candidates.find((c) => c.bucket === decision.selectedBucket)
+      : undefined) ??
+    decision.candidates.find(
+      (c) => c.fiveHourRemaining !== undefined || c.weeklyRemaining !== undefined,
+    );
+  return {
+    ...(primary?.fiveHourRemaining !== undefined
+      ? { remainingFiveHourPct: primary.fiveHourRemaining }
+      : {}),
+    ...(primary?.weeklyRemaining !== undefined
+      ? { remainingWeeklyPct: primary.weeklyRemaining }
+      : {}),
+    ...(primary?.fiveHourResetsAt ? { resetsAt: primary.fiveHourResetsAt } : {}),
+    ...(!decision.shouldRun && decision.nextWakeupAt ? { nextCheckAt: decision.nextWakeupAt } : {}),
+    checkedAt: nowIso,
+    reason: decision.reason,
+    note: decision.reason,
+    decision: structuredClone(decision),
+  };
+}
+
+function normalizeCwdKey(cwd: string): string {
+  return path.resolve(cwd);
 }
 
 export class SchedulerService {
@@ -339,11 +465,13 @@ export class SchedulerService {
   private readonly shellRunner: ShellRunner;
   private readonly validateCwd?: (cwd: string) => Promise<string>;
   private readonly maxConcurrentShell: number;
+  private readonly preflight?: QuotaPacedPreflightHook;
 
   private state: PersistedScheduleState = emptyScheduleState();
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private quotaPollTimer: NodeJS.Timeout | null = null;
   private readonly activeJobs = new Set<string>();
+  private readonly activeQuotaPacedRuns = new Map<string, ActiveQuotaPacedRun>();
   private readonly activePromises = new Set<Promise<void>>();
   private readonly activeShellHandles = new Set<ActiveShellHandle>();
   private readonly listeners = new Set<ScheduleListener>();
@@ -352,6 +480,7 @@ export class SchedulerService {
   private started = false;
   private quotaPollInFlight = false;
   private pendingQuotaRepoll = false;
+  private lastQuotaSnapshot: QuotaResponse | null = null;
 
   constructor(deps: SchedulerDeps = {}) {
     this.store = new ScheduleStore(deps.storePath ?? defaultSchedulesPath());
@@ -365,6 +494,7 @@ export class SchedulerService {
       1,
       Math.floor(deps.maxConcurrentShell ?? DEFAULT_MAX_CONCURRENT_SHELL),
     );
+    this.preflight = deps.preflight;
   }
 
   start(): void {
@@ -402,7 +532,11 @@ export class SchedulerService {
         }
 
         if (job.status === 'running') {
-          if (isRecurringTrigger(job.trigger)) {
+          if (job.trigger.kind === 'quota_paced') {
+            job.status = 'waiting_quota';
+            job.nextRunAt = undefined;
+            job.lastError = 'Interrupted by daemon restart';
+          } else if (isRecurringTrigger(job.trigger)) {
             job.status = 'scheduled';
             job.nextRunAt = this.computeNextRunAt(job.trigger, nowMs);
             job.lastError = 'Interrupted by daemon restart';
@@ -416,7 +550,7 @@ export class SchedulerService {
           continue;
         }
 
-        if (job.status === 'scheduled' && job.trigger.kind !== 'quota_ready') {
+        if (job.status === 'scheduled' && !isQuotaTrigger(job.trigger)) {
           if (!job.nextRunAt) {
             job.nextRunAt = this.computeNextRunAt(job.trigger, nowMs);
             job.updatedAt = nowIso;
@@ -501,6 +635,11 @@ export class SchedulerService {
       clearTimeout(this.quotaPollTimer);
       this.quotaPollTimer = null;
     }
+    for (const active of [...this.activeQuotaPacedRuns.values()]) {
+      this.cleanupActiveQuotaPacedRun(active);
+      this.activeJobs.delete(active.jobId);
+    }
+    this.activeQuotaPacedRuns.clear();
     for (const handle of this.activeShellHandles) {
       handle.terminate();
     }
@@ -555,7 +694,7 @@ export class SchedulerService {
 
     const action = await this.normalizeActionCwd(req.action);
     const nowIso = new Date(nowMs).toISOString();
-    const isQuota = req.trigger.kind === 'quota_ready';
+    const isQuota = isQuotaTrigger(req.trigger);
     const nextRunAt = isQuota ? undefined : this.computeNextRunAt(req.trigger, nowMs);
 
     const job: ScheduleJob = {
@@ -632,7 +771,7 @@ export class SchedulerService {
       delete this.state.quotaWaitMeta[job.id];
       job.quotaStatus = undefined;
       if (job.status !== 'paused' && job.status !== 'cancelled' && job.status !== 'running') {
-        if (req.trigger.kind === 'quota_ready') {
+        if (isQuotaTrigger(req.trigger)) {
           job.status = 'waiting_quota';
           job.nextRunAt = undefined;
         } else {
@@ -664,6 +803,7 @@ export class SchedulerService {
     if (idx === -1) throw new ScheduleNotFoundError(id);
 
     this.clearJobTimer(id);
+    const releasedLock = this.cancelActiveQuotaPacedForJob(id, 'Schedule deleted');
     this.state.jobs.splice(idx, 1);
     delete this.state.runs[id];
     delete this.state.quotaWaitMeta[id];
@@ -671,7 +811,7 @@ export class SchedulerService {
     this.broadcast({ type: 'job_deleted', id });
 
     if (this.started) {
-      this.ensureQuotaPollScheduled(false);
+      this.ensureQuotaPollScheduled(releasedLock);
     }
   }
 
@@ -680,6 +820,7 @@ export class SchedulerService {
     if (!job) throw new ScheduleNotFoundError(id);
 
     this.clearJobTimer(id);
+    const releasedLock = this.cancelActiveQuotaPacedForJob(id, 'Schedule paused');
     delete this.state.quotaWaitMeta[id];
     if (job.quotaStatus) {
       job.quotaStatus = { ...job.quotaStatus, nextCheckAt: undefined };
@@ -691,7 +832,7 @@ export class SchedulerService {
     this.broadcast({ type: 'job_updated', job: cloneJob(job) });
 
     if (this.started) {
-      this.ensureQuotaPollScheduled(false);
+      this.ensureQuotaPollScheduled(releasedLock);
     }
 
     return cloneJob(job);
@@ -712,7 +853,7 @@ export class SchedulerService {
     }
 
     delete this.state.quotaWaitMeta[id];
-    if (job.trigger.kind === 'quota_ready') {
+    if (isQuotaTrigger(job.trigger)) {
       job.status = 'waiting_quota';
       job.nextRunAt = undefined;
     } else {
@@ -741,6 +882,14 @@ export class SchedulerService {
     if (this.activeJobs.has(id)) {
       throw new ScheduleBusyError(id);
     }
+    if (job.trigger.kind === 'quota_paced') {
+      const decision = this.resolveManualQuotaPacedDecision(job, job.trigger);
+      const run = this.launchRun(id, 'manual', false, decision);
+      if (!run) {
+        throw new ScheduleBusyError(id);
+      }
+      return cloneRun(run);
+    }
     const run = this.launchRun(id, 'manual', false);
     if (!run) {
       throw new ScheduleBusyError(id);
@@ -759,7 +908,7 @@ export class SchedulerService {
     }
 
     const waiting = this.state.jobs.filter(
-      (j) => j.status === 'waiting_quota' && j.trigger.kind === 'quota_ready' && !this.activeJobs.has(j.id),
+      (j) => j.status === 'waiting_quota' && isQuotaTrigger(j.trigger) && !this.activeJobs.has(j.id),
     );
     if (waiting.length === 0) {
       this.clearQuotaPollTimer();
@@ -774,16 +923,145 @@ export class SchedulerService {
     this.clearQuotaPollTimer();
     try {
       const quota = await this.quotaService.getQuota(true);
+      this.lastQuotaSnapshot = quota;
       const nowMs = this.now();
+      const nowIso = new Date(nowMs).toISOString();
       let minDelayMs = Infinity;
       let stateChanged = false;
-      const toFire: string[] = [];
+      const toFire: Array<{
+        jobId: string;
+        triggerReason: string;
+        quotaPacedDecision?: QuotaPacedDecision;
+      }> = [];
+
+      // Intra-poll reservations prevent launching conflicting quota_paced runs in the same tick.
+      const pendingCwds = new Set<string>();
+      const pendingBucketCounts = new Map<QuotaBucketId, number>();
+      let pendingAgyBusy = false;
+      let pendingGlobalCount = 0;
 
       for (const job of waiting) {
-        // Re-check in case the job was paused/deleted while getQuota() was awaiting.
-        if (job.status !== 'waiting_quota' || job.trigger.kind !== 'quota_ready' || this.activeJobs.has(job.id)) {
+        // Re-check in case the job was paused/deleted/started while awaiting.
+        if (job.status !== 'waiting_quota' || !isQuotaTrigger(job.trigger) || this.activeJobs.has(job.id)) {
           continue;
         }
+
+        if (job.trigger.kind === 'quota_paced') {
+          const trigger = job.trigger;
+          const cwdKey =
+            job.action.kind === 'new_session' ? normalizeCwdKey(job.action.cwd) : undefined;
+          const conc = this.getQuotaPacedConcurrency(job.id);
+          if (cwdKey && (conc.activeCwds.has(cwdKey) || pendingCwds.has(cwdKey))) {
+            const wakeupIso = new Date(nowMs + QUOTA_PACED_CONCURRENCY_WAIT_MS).toISOString();
+            const repoReason = 'Another autonomous run is already active for this repository';
+            const decision: QuotaPacedDecision = {
+              shouldRun: false,
+              reason: repoReason,
+              nextWakeupAt: wakeupIso,
+              nextWakeupReason: 'concurrency_wait',
+              candidates: [],
+            };
+            job.quotaStatus = buildQuotaStatusFromDecision(decision, nowIso);
+            job.nextRunAt = wakeupIso;
+            job.updatedAt = nowIso;
+            stateChanged = true;
+            minDelayMs = Math.min(minDelayMs, QUOTA_PACED_CONCURRENCY_WAIT_MS);
+            this.broadcast({ type: 'job_updated', job: cloneJob(job) });
+            continue;
+          }
+
+          const busyBuckets = new Set<QuotaBucketId>();
+          for (const cfg of trigger.buckets) {
+            const activeCount =
+              (conc.bucketCounts.get(cfg.bucket) ?? 0) + (pendingBucketCounts.get(cfg.bucket) ?? 0);
+            const limit = isAgyBucket(cfg.bucket) ? 1 : (cfg.maxConcurrent ?? 1);
+            if (activeCount >= limit) {
+              busyBuckets.add(cfg.bucket);
+            }
+          }
+          const agyBusy = conc.agyBusy || pendingAgyBusy;
+          const globalActiveRuns = conc.globalActiveRuns + pendingGlobalCount;
+
+          const decision = evaluateQuotaPacedPlan(trigger, quota, {
+            nowMs,
+            busyBuckets,
+            agyBusy,
+            globalActiveRuns,
+          });
+
+          if (decision.shouldRun && decision.selectedBucket) {
+            if (this.preflight) {
+              const preflightResult = await this.preflight({
+                job: cloneJob(job),
+                trigger: structuredClone(trigger),
+                decision: structuredClone(decision),
+                nowMs,
+              });
+              // Re-check in case job was paused/deleted/started while awaiting preflight.
+              if (
+                job.status !== 'waiting_quota' ||
+                job.trigger.kind !== 'quota_paced' ||
+                this.activeJobs.has(job.id)
+              ) {
+                continue;
+              }
+              if (!preflightResult.ok) {
+                const delayMs = Math.max(
+                  0,
+                  preflightResult.nextWakeupMs ?? QUOTA_PACED_CONCURRENCY_WAIT_MS,
+                );
+                const wakeupIso = new Date(nowMs + delayMs).toISOString();
+                const deferredDecision: QuotaPacedDecision = {
+                  ...decision,
+                  shouldRun: false,
+                  reason: preflightResult.reason,
+                  nextWakeupAt: wakeupIso,
+                  nextWakeupReason: 'poll_fallback',
+                };
+                job.quotaStatus = buildQuotaStatusFromDecision(deferredDecision, nowIso);
+                job.nextRunAt = wakeupIso;
+                job.updatedAt = nowIso;
+                stateChanged = true;
+                minDelayMs = Math.min(minDelayMs, delayMs);
+                this.broadcast({ type: 'job_updated', job: cloneJob(job) });
+                continue;
+              }
+            }
+
+            if (cwdKey) pendingCwds.add(cwdKey);
+            pendingBucketCounts.set(
+              decision.selectedBucket,
+              (pendingBucketCounts.get(decision.selectedBucket) ?? 0) + 1,
+            );
+            if (isAgyBucket(decision.selectedBucket)) pendingAgyBusy = true;
+            pendingGlobalCount += 1;
+
+            job.quotaStatus = buildQuotaStatusFromDecision(decision, nowIso);
+            job.nextRunAt = undefined;
+            job.updatedAt = nowIso;
+            stateChanged = true;
+            this.broadcast({ type: 'job_updated', job: cloneJob(job) });
+            toFire.push({
+              jobId: job.id,
+              triggerReason: 'quota_paced',
+              quotaPacedDecision: decision,
+            });
+          } else {
+            job.quotaStatus = buildQuotaStatusFromDecision(decision, nowIso);
+            job.nextRunAt = decision.nextWakeupAt;
+            job.updatedAt = nowIso;
+            stateChanged = true;
+            if (decision.nextWakeupAt) {
+              const targetMs = Date.parse(decision.nextWakeupAt);
+              if (Number.isFinite(targetMs)) {
+                minDelayMs = Math.min(minDelayMs, Math.max(0, targetMs - nowMs));
+              }
+            }
+            this.broadcast({ type: 'job_updated', job: cloneJob(job) });
+          }
+          continue;
+        }
+
         const evaluation = evaluateQuotaReady(quota, job.trigger, nowMs);
         const decision = this.evaluateQuotaWaitPolicy(job, job.trigger, evaluation, nowMs);
 
@@ -796,12 +1074,14 @@ export class SchedulerService {
               ? { remainingWeeklyPct: evaluation.remainingWeeklyPct }
               : {}),
             ...(evaluation.resetsAt ? { resetsAt: evaluation.resetsAt } : {}),
+            checkedAt: nowIso,
+            reason: 'Quota ready — starting run',
             note: 'Quota ready — starting run',
           };
-          job.updatedAt = new Date(nowMs).toISOString();
+          job.updatedAt = nowIso;
           stateChanged = true;
           this.broadcast({ type: 'job_updated', job: cloneJob(job) });
-          toFire.push(job.id);
+          toFire.push({ jobId: job.id, triggerReason: 'quota_ready' });
         } else {
           const delayMs = computeNextQuotaPollMs(evaluation, nowMs, decision.targetResetMs);
           minDelayMs = Math.min(minDelayMs, delayMs);
@@ -818,10 +1098,12 @@ export class SchedulerService {
                 ? { resetsAt: evaluation.resetsAt }
                 : {}),
             nextCheckAt: new Date(nowMs + delayMs).toISOString(),
+            checkedAt: nowIso,
+            reason: decision.note,
             note: decision.note,
           };
           job.quotaStatus = nextStatus;
-          job.updatedAt = new Date(nowMs).toISOString();
+          job.updatedAt = nowIso;
           stateChanged = true;
           this.broadcast({ type: 'job_updated', job: cloneJob(job) });
         }
@@ -831,8 +1113,8 @@ export class SchedulerService {
         this.persist();
       }
 
-      for (const jobId of toFire) {
-        this.launchRun(jobId, 'quota_ready', true);
+      for (const entry of toFire) {
+        this.launchRun(entry.jobId, entry.triggerReason, true, entry.quotaPacedDecision);
       }
 
       if (this.started && Number.isFinite(minDelayMs)) {
@@ -985,8 +1267,109 @@ export class SchedulerService {
 
   private hasWaitingQuotaJobs(): boolean {
     return this.state.jobs.some(
-      (j) => j.status === 'waiting_quota' && j.trigger.kind === 'quota_ready',
+      (j) => j.status === 'waiting_quota' && isQuotaTrigger(j.trigger),
     );
+  }
+
+  private getQuotaPacedConcurrency(excludeJobId?: string): {
+    bucketCounts: Map<QuotaBucketId, number>;
+    agyBusy: boolean;
+    globalActiveRuns: number;
+    activeCwds: Set<string>;
+  } {
+    const bucketCounts = new Map<QuotaBucketId, number>();
+    const activeCwds = new Set<string>();
+    let agyBusy = this.sessionManager?.hasRunningAgent?.('agy') ?? false;
+    let globalActiveRuns = 0;
+
+    for (const run of this.activeQuotaPacedRuns.values()) {
+      if (excludeJobId && run.jobId === excludeJobId) continue;
+      globalActiveRuns += 1;
+      bucketCounts.set(run.bucket, (bucketCounts.get(run.bucket) ?? 0) + 1);
+      if (isAgyBucket(run.bucket)) {
+        agyBusy = true;
+      }
+      if (run.cwd) {
+        activeCwds.add(run.cwd);
+      }
+    }
+
+    return { bucketCounts, agyBusy, globalActiveRuns, activeCwds };
+  }
+
+  private resolveManualQuotaPacedDecision(
+    job: ScheduleJob,
+    trigger: QuotaPacedTrigger,
+  ): QuotaPacedDecision {
+    const nowMs = this.now();
+    const cwdKey =
+      job.action.kind === 'new_session' ? normalizeCwdKey(job.action.cwd) : undefined;
+    const conc = this.getQuotaPacedConcurrency(job.id);
+    if (cwdKey && conc.activeCwds.has(cwdKey)) {
+      throw new ScheduleBusyError(job.id);
+    }
+
+    const busyBuckets = new Set<QuotaBucketId>();
+    for (const cfg of trigger.buckets) {
+      const activeCount = conc.bucketCounts.get(cfg.bucket) ?? 0;
+      const limit = isAgyBucket(cfg.bucket) ? 1 : (cfg.maxConcurrent ?? 1);
+      if (activeCount >= limit) {
+        busyBuckets.add(cfg.bucket);
+      }
+    }
+
+    if (this.lastQuotaSnapshot) {
+      const planned = evaluateQuotaPacedPlan(trigger, this.lastQuotaSnapshot, {
+        nowMs,
+        busyBuckets,
+        agyBusy: conc.agyBusy,
+        globalActiveRuns: conc.globalActiveRuns,
+      });
+      if (planned.shouldRun && planned.selectedBucket) {
+        return planned;
+      }
+    }
+
+    const fallbackBucket = trigger.buckets.find(
+      (cfg) =>
+        cfg.enabled !== false &&
+        !busyBuckets.has(cfg.bucket) &&
+        !(isAgyBucket(cfg.bucket) && conc.agyBusy),
+    );
+    if (!fallbackBucket) {
+      throw new ScheduleBusyError(job.id);
+    }
+
+    const resolved = resolveActiveTimeWindow(trigger.windows, trigger.timezone, nowMs);
+    const computedMaxDurationMs = Math.min(
+      trigger.maxDurationMs ?? DEFAULT_MAX_DURATION_MS,
+      resolved.activeWindow?.maxDurationMs ?? Infinity,
+    );
+    return {
+      shouldRun: true,
+      selectedBucket: fallbackBucket.bucket,
+      ...(fallbackBucket.model !== undefined ? { selectedModel: fallbackBucket.model } : {}),
+      ...(fallbackBucket.effort !== undefined ? { selectedEffort: fallbackBucket.effort } : {}),
+      reason: 'Manual run triggered',
+      ...(resolved.activeWindow?.name !== undefined
+        ? { activeWindowName: resolved.activeWindow.name }
+        : {}),
+      computedMaxDurationMs,
+      candidates: trigger.buckets.map((cfg) => ({
+        bucket: cfg.bucket,
+        eligible: cfg.bucket === fallbackBucket.bucket,
+        reason:
+          cfg.bucket === fallbackBucket.bucket
+            ? 'Selected for manual run'
+            : cfg.enabled === false
+              ? 'Bucket disabled'
+              : busyBuckets.has(cfg.bucket)
+                ? 'Bucket already running'
+                : isAgyBucket(cfg.bucket) && conc.agyBusy
+                  ? 'Another agy run is already active'
+                  : 'Not selected',
+      })),
+    };
   }
 
   private clearQuotaPollTimer(): void {
@@ -1029,13 +1412,21 @@ export class SchedulerService {
     jobId: string,
     triggerReason: string,
     triggeredBySchedule: boolean,
+    quotaPacedDecision?: QuotaPacedDecision,
   ): ScheduleRun | null {
     const job = this.findJob(jobId);
     if (!job || this.activeJobs.has(jobId)) return null;
 
     this.activeJobs.add(jobId);
     const previousStatus: ScheduleJobStatus = job.status;
-    const nowIso = new Date(this.now()).toISOString();
+    const nowMs = this.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    const isManual = triggerReason === 'manual';
+    const isQuotaPacedNewSession =
+      job.trigger.kind === 'quota_paced' &&
+      job.action.kind === 'new_session' &&
+      Boolean(quotaPacedDecision?.selectedBucket);
 
     const run: ScheduleRun = {
       id: crypto.randomUUID(),
@@ -1043,7 +1434,33 @@ export class SchedulerService {
       status: 'running',
       triggeredAt: nowIso,
       triggerReason,
+      ...(quotaPacedDecision?.selectedBucket
+        ? {
+            selectedBucket: quotaPacedDecision.selectedBucket,
+            ...(quotaPacedDecision.computedMaxDurationMs !== undefined
+              ? { computedMaxDurationMs: quotaPacedDecision.computedMaxDurationMs }
+              : {}),
+            decisionSummary: formatDecisionSummary(quotaPacedDecision, isManual),
+            decision: structuredClone(quotaPacedDecision),
+          }
+        : {}),
     };
+
+    let activeQuotaPaced: ActiveQuotaPacedRun | undefined;
+    if (isQuotaPacedNewSession && quotaPacedDecision?.selectedBucket && job.action.kind === 'new_session') {
+      activeQuotaPaced = {
+        jobId: job.id,
+        runId: run.id,
+        bucket: quotaPacedDecision.selectedBucket,
+        cwd: normalizeCwdKey(job.action.cwd),
+        startedAtMs: nowMs,
+        computedMaxDurationMs: quotaPacedDecision.computedMaxDurationMs,
+        wrapUpSent: false,
+        wrapUpPendingDispatch: false,
+        settled: false,
+      };
+      this.activeQuotaPacedRuns.set(run.id, activeQuotaPaced);
+    }
 
     job.status = 'running';
     job.lastRunAt = nowIso;
@@ -1062,12 +1479,264 @@ export class SchedulerService {
     this.broadcast({ type: 'job_updated', job: cloneJob(job) });
     this.emitNotification(job, run, 'schedule_started');
 
-    const promise = this.executeRunBody(job, run, previousStatus, triggeredBySchedule).finally(() => {
-      this.activeJobs.delete(jobId);
+    const promise = (
+      activeQuotaPaced && quotaPacedDecision && job.trigger.kind === 'quota_paced'
+        ? this.executeQuotaPacedRun(job, run, activeQuotaPaced, quotaPacedDecision)
+        : this.executeRunBody(job, run, previousStatus, triggeredBySchedule)
+    ).finally(() => {
+      if (!activeQuotaPaced) {
+        this.activeJobs.delete(jobId);
+      }
       this.activePromises.delete(promise);
     });
     this.activePromises.add(promise);
     return run;
+  }
+
+  private async executeQuotaPacedRun(
+    job: ScheduleJob,
+    run: ScheduleRun,
+    active: ActiveQuotaPacedRun,
+    decision: QuotaPacedDecision,
+  ): Promise<void> {
+    if (job.action.kind !== 'new_session' || !decision.selectedBucket) {
+      this.finalizeActiveQuotaPacedRun(active, run, job, 'failed', 'Invalid quota_paced action');
+      return;
+    }
+    if (!this.sessionManager) {
+      this.finalizeActiveQuotaPacedRun(active, run, job, 'failed', 'SessionManager is unavailable');
+      return;
+    }
+
+    const action = job.action;
+    const trigger = job.trigger as QuotaPacedTrigger;
+    const agent = bucketToAgent(decision.selectedBucket);
+    const model = decision.selectedModel ?? action.model;
+    const effort = (decision.selectedEffort ?? action.effort) as EffortLevel | undefined;
+
+    // Register hooks before sendMessage so immediate completions cannot be missed.
+    if (typeof this.sessionManager.addEventHook === 'function') {
+      active.unsubEvent = this.sessionManager.addEventHook((ctx, ev) => {
+        if (active.settled || !active.sessionId || ctx.sessionId !== active.sessionId) return;
+        if (ev.type === 'status_change' && ev.status === 'running') {
+          active.wrapUpPendingDispatch = false;
+          return;
+        }
+        if (ev.type === 'status_change' && ev.status === 'idle') {
+          if (active.wrapUpPendingDispatch) return;
+          this.finalizeActiveQuotaPacedRun(active, run, job, 'completed');
+          return;
+        }
+        if (ev.type === 'turn_interrupted') {
+          this.finalizeActiveQuotaPacedRun(active, run, job, 'failed', 'Session turn interrupted');
+        }
+      });
+    }
+    if (typeof this.sessionManager.addSessionRemovedHook === 'function') {
+      active.unsubRemoved = this.sessionManager.addSessionRemovedHook((removedId) => {
+        if (active.settled || !active.sessionId || removedId !== active.sessionId) return;
+        this.finalizeActiveQuotaPacedRun(active, run, job, 'failed', 'Session removed while running');
+      });
+    }
+
+    try {
+      const created = await this.sessionManager.createSession({
+        agent,
+        cwd: action.cwd,
+        permissionMode: action.permissionMode ?? 'auto',
+        ...(model ? { model } : {}),
+        ...(effort ? { effort } : {}),
+        ...(action.safeMode !== undefined ? { safeMode: action.safeMode } : {}),
+        ...(action.worktree !== undefined ? { worktree: action.worktree } : {}),
+        ...(action.browserTools !== undefined ? { browserTools: action.browserTools } : {}),
+        ...(action.disableSkills !== undefined ? { disableSkills: action.disableSkills } : {}),
+        ...(action.billingMode ? { billingMode: action.billingMode } : {}),
+      });
+      if (active.settled) {
+        return;
+      }
+      run.sessionId = created.sessionId;
+      active.sessionId = created.sessionId;
+      this.persist();
+      this.broadcast({ type: 'run_updated', run: cloneRun(run) });
+
+      this.sessionManager.sendMessage(created.sessionId, action.prompt, undefined, 'scheduler');
+      if (active.settled) {
+        return;
+      }
+
+      // If the sessionManager doesn't expose event hooks (e.g. minimal test mocks), finalize now.
+      if (!active.unsubEvent) {
+        this.finalizeActiveQuotaPacedRun(active, run, job, 'completed');
+        return;
+      }
+
+      const maxDurationMs = decision.computedMaxDurationMs;
+      if (maxDurationMs !== undefined && Number.isFinite(maxDurationMs) && maxDurationMs > 0 && this.started) {
+        const clampedWrap = Math.min(Math.max(0, Math.round(maxDurationMs)), MAX_TIMEOUT_MS);
+        const wrapUpTimer = setTimeout(() => {
+          active.wrapUpTimer = undefined;
+          if (active.settled || !this.started || !active.sessionId) return;
+          this.sendQuotaPacedWrapUp(active, run, job, trigger);
+        }, clampedWrap);
+        wrapUpTimer.unref?.();
+        active.wrapUpTimer = wrapUpTimer;
+      }
+    } catch (err) {
+      if (!active.settled) {
+        this.finalizeActiveQuotaPacedRun(
+          active,
+          run,
+          job,
+          'failed',
+          (err as Error).message || 'Scheduled action failed',
+        );
+      }
+    }
+  }
+
+  private sendQuotaPacedWrapUp(
+    active: ActiveQuotaPacedRun,
+    run: ScheduleRun,
+    job: ScheduleJob,
+    trigger: QuotaPacedTrigger,
+  ): void {
+    if (active.settled || !active.sessionId || !this.sessionManager) return;
+    active.wrapUpSent = true;
+    const nowIso = new Date(this.now()).toISOString();
+    run.wrapUpSentAt = nowIso;
+    try {
+      const res = this.sessionManager.queueOrSend(
+        active.sessionId,
+        QUOTA_PACED_WRAP_UP_PROMPT,
+        undefined,
+        'scheduler',
+      );
+      if (res && res.outcome === 'queued') {
+        active.wrapUpPendingDispatch = true;
+      }
+    } catch (err) {
+      console.warn('[scheduler] Failed to send quota_paced wrap-up message:', (err as Error).message);
+    }
+
+    this.persist();
+    this.broadcast({ type: 'run_updated', run: cloneRun(run) });
+
+    const graceMs = Math.min(
+      Math.max(0, Math.round(trigger.gracePeriodMs ?? DEFAULT_GRACE_PERIOD_MS)),
+      MAX_TIMEOUT_MS,
+    );
+    const stopTimer = setTimeout(() => {
+      active.stopTimer = undefined;
+      if (active.settled || !this.started || !active.sessionId) return;
+      try {
+        this.sessionManager?.cancelTurn?.(active.sessionId);
+      } catch (err) {
+        console.warn('[scheduler] Failed to stop timed-out quota_paced turn:', (err as Error).message);
+      }
+      this.finalizeActiveQuotaPacedRun(
+        active,
+        run,
+        job,
+        'failed',
+        'Run exceeded time budget and grace period',
+        true,
+      );
+    }, graceMs);
+    stopTimer.unref?.();
+    active.stopTimer = stopTimer;
+  }
+
+  private cleanupActiveQuotaPacedRun(active: ActiveQuotaPacedRun): void {
+    active.settled = true;
+    if (active.wrapUpTimer) {
+      clearTimeout(active.wrapUpTimer);
+      active.wrapUpTimer = undefined;
+    }
+    if (active.stopTimer) {
+      clearTimeout(active.stopTimer);
+      active.stopTimer = undefined;
+    }
+    active.unsubEvent?.();
+    active.unsubEvent = undefined;
+    active.unsubRemoved?.();
+    active.unsubRemoved = undefined;
+  }
+
+  private cancelActiveQuotaPacedForJob(jobId: string, reason: string): boolean {
+    let released = false;
+    const nowIso = new Date(this.now()).toISOString();
+    for (const [runId, active] of this.activeQuotaPacedRuns.entries()) {
+      if (active.jobId !== jobId) continue;
+      this.cleanupActiveQuotaPacedRun(active);
+      this.activeQuotaPacedRuns.delete(runId);
+      this.activeJobs.delete(jobId);
+      released = true;
+      const run = this.state.runs[jobId]?.find((r) => r.id === runId);
+      if (run && run.status === 'running') {
+        run.status = 'cancelled';
+        run.completedAt = nowIso;
+        run.error = reason;
+        this.broadcast({ type: 'run_updated', run: cloneRun(run) });
+      }
+    }
+    return released;
+  }
+
+  private finalizeActiveQuotaPacedRun(
+    active: ActiveQuotaPacedRun,
+    run: ScheduleRun,
+    jobSnapshot: ScheduleJob,
+    status: 'completed' | 'failed' | 'cancelled',
+    error?: string,
+    timedOut?: boolean,
+  ): void {
+    if (active.settled) return;
+    this.cleanupActiveQuotaPacedRun(active);
+    this.activeQuotaPacedRuns.delete(active.runId);
+    this.activeJobs.delete(active.jobId);
+
+    const doneMs = this.now();
+    const doneIso = new Date(doneMs).toISOString();
+    run.status = status;
+    run.completedAt = doneIso;
+    if (error !== undefined) run.error = error;
+    if (timedOut) run.timedOut = true;
+
+    const current = this.findJob(active.jobId);
+    if (!current) {
+      this.persist();
+      this.broadcast({ type: 'run_updated', run: cloneRun(run) });
+      this.emitNotification(
+        jobSnapshot,
+        run,
+        status === 'failed' ? 'schedule_failed' : 'schedule_completed',
+      );
+      if (this.started) {
+        this.ensureQuotaPollScheduled(true);
+      }
+      return;
+    }
+
+    current.lastError = status === 'failed' ? run.error : undefined;
+    current.updatedAt = doneIso;
+    if (current.status !== 'paused' && current.status !== 'cancelled') {
+      current.status = 'waiting_quota';
+      current.nextRunAt = undefined;
+    }
+
+    this.persist();
+    this.broadcast({ type: 'run_updated', run: cloneRun(run) });
+    this.broadcast({ type: 'job_updated', job: cloneJob(current) });
+    this.emitNotification(
+      current,
+      run,
+      status === 'failed' ? 'schedule_failed' : 'schedule_completed',
+    );
+
+    if (this.started) {
+      this.ensureQuotaPollScheduled(true);
+    }
   }
 
   private async executeRunBody(
@@ -1166,6 +1835,9 @@ export class SchedulerService {
       // Respect pause/cancel requested mid-run.
     } else if (!triggeredBySchedule) {
       current.status = previousStatus === 'running' ? 'completed' : previousStatus;
+    } else if (current.trigger.kind === 'quota_paced') {
+      current.status = 'waiting_quota';
+      current.nextRunAt = undefined;
     } else if (isRecurringTrigger(current.trigger)) {
       current.status = 'scheduled';
       if (!current.nextRunAt || Date.parse(current.nextRunAt) <= doneMs) {
@@ -1201,11 +1873,11 @@ export class SchedulerService {
   ): void {
     if (!this.notificationStore) return;
     // The prompt was only delivered: the chat reports its own completion when it is really finished.
-    if (kind === 'schedule_completed' && job.action.kind !== 'shell') return;
+    if (kind === 'schedule_completed' && job.action.kind !== 'shell' && job.trigger.kind !== 'quota_paced') return;
     let agent: AgentType = 'native';
     let cwd = process.cwd();
     if (job.action.kind === 'new_session') {
-      agent = job.action.agent;
+      agent = run.selectedBucket ? bucketToAgent(run.selectedBucket) : job.action.agent;
       cwd = job.action.cwd;
     } else if (job.action.kind === 'shell') {
       cwd = job.action.cwd;

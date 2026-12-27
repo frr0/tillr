@@ -1,0 +1,807 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  AgentType,
+  CreateSessionResponse,
+  QuotaResponse,
+  StreamEventPayload,
+} from '@tillr/shared';
+import { NotificationStore } from '../src/notifications.js';
+import type { SessionEventHook } from '../src/sessions/sessionManager.js';
+import {
+  QUOTA_PACED_WRAP_UP_PROMPT,
+  ScheduleBusyError,
+  SchedulerService,
+  ScheduleStore,
+  validateTrigger,
+  type QuotaPacedPreflightHook,
+} from '../src/scheduler/index.js';
+
+function makeQuota(overrides?: Partial<{
+  agyGeminiFive: number | null;
+  agyGeminiWeek: number | null;
+  agyGeminiFiveResets?: string;
+  agyClaudeFive: number | null;
+  agyClaudeWeek: number | null;
+  agyClaudeFiveResets?: string;
+  claudeFive: number | null;
+  claudeWeek: number | null;
+  claudeFiveResets?: string;
+}>): QuotaResponse {
+  const updatedAt = '2026-12-14T10:00:00Z';
+  return {
+    agy: {
+      fiveHourRemaining: overrides?.agyGeminiFive ?? 0,
+      weeklyRemaining: overrides?.agyGeminiWeek ?? 0,
+      ...(overrides?.agyGeminiFiveResets ? { fiveHourResets: overrides.agyGeminiFiveResets } : {}),
+      secondary: {
+        label: 'Claude',
+        fiveHourRemaining: overrides?.agyClaudeFive ?? 0,
+        weeklyRemaining: overrides?.agyClaudeWeek ?? 0,
+        ...(overrides?.agyClaudeFiveResets ? { fiveHourResets: overrides.agyClaudeFiveResets } : {}),
+      },
+      updatedAt,
+    },
+    claude: {
+      fiveHourRemaining: overrides?.claudeFive ?? 80,
+      weeklyRemaining: overrides?.claudeWeek ?? 90,
+      ...(overrides?.claudeFiveResets ? { fiveHourResets: overrides.claudeFiveResets } : {}),
+      updatedAt,
+    },
+  };
+}
+
+describe('quota_paced validation', () => {
+  it('accepts valid minimal and full configurations', () => {
+    expect(
+      validateTrigger({
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude' }],
+      }).ok,
+    ).toBe(true);
+
+    const full = validateTrigger({
+      kind: 'quota_paced',
+      buckets: [
+        { bucket: 'claude', enabled: true, priority: 2, maxConcurrent: 2, model: 'claude-sonnet-4', effort: 'high' },
+        { bucket: 'agy:gemini', enabled: true, priority: 1, maxConcurrent: 1, model: 'gemini-2.5-pro' },
+        { bucket: 'agy:claude', enabled: false },
+      ],
+      timezone: 'Europe/Rome',
+      windows: [
+        {
+          name: 'Off-peak',
+          days: [1, 2, 3, 4, 5],
+          startTime: '22:00',
+          endTime: '08:00',
+          minFiveHourPct: 10,
+          minWeeklyPct: 5,
+          allowRun: true,
+          allowExpiringSurplus: true,
+          expiringThresholdMs: 3_600_000,
+          maxDurationMs: 2_700_000,
+        },
+      ],
+      minDurationMs: 5 * 60_000,
+      maxDurationMs: 60 * 60_000,
+      gracePeriodMs: 3 * 60_000,
+      maxConcurrentGlobal: 2,
+    });
+    expect(full.ok).toBe(true);
+  });
+
+  it('rejects invalid buckets, duplicates, and agy concurrency > 1', () => {
+    expect(validateTrigger({ kind: 'quota_paced', buckets: [] }).ok).toBe(false);
+    expect(
+      validateTrigger({
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'unknown' }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateTrigger({
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude' }, { bucket: 'claude' }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateTrigger({
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'agy:gemini', maxConcurrent: 2 }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateTrigger({
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'agy:claude', maxConcurrent: 2 }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateTrigger({
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude', priority: 0 }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateTrigger({
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude', priority: 101 }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateTrigger({
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude', model: '--bad' }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateTrigger({
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude', effort: '   ' }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateTrigger({
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude', enabled: 'yes' }],
+      }).ok,
+    ).toBe(false);
+  });
+
+  it('rejects invalid timezone, windows, durations, gracePeriodMs, and maxConcurrentGlobal', () => {
+    expect(
+      validateTrigger({
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude' }],
+        timezone: 'Mars/Phobos',
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      validateTrigger({
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude' }],
+        windows: [{ startTime: '25:00', endTime: '08:00', minFiveHourPct: 10 }],
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      validateTrigger({
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude' }],
+        windows: [{ startTime: '09:00', endTime: '17:00', minFiveHourPct: 10, days: [1, 1] }],
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      validateTrigger({
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude' }],
+        windows: [{ startTime: '09:00', endTime: '17:00', minFiveHourPct: 10, expiringThresholdMs: 30_000 }],
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      validateTrigger({
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude' }],
+        windows: [{ startTime: '09:00', endTime: '17:00', minFiveHourPct: 10, name: 'x'.repeat(81) }],
+      }).ok,
+    ).toBe(false);
+
+    // Default minDurationMs is 10m; maxDurationMs 5m must be rejected.
+    expect(
+      validateTrigger({
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude' }],
+        maxDurationMs: 5 * 60_000,
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      validateTrigger({
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude' }],
+        minDurationMs: 20 * 60_000,
+        maxDurationMs: 15 * 60_000,
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      validateTrigger({
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude' }],
+        gracePeriodMs: 5_000,
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      validateTrigger({
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude' }],
+        maxConcurrentGlobal: 0,
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      validateTrigger({
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude' }],
+        maxConcurrentGlobal: 11,
+      }).ok,
+    ).toBe(false);
+  });
+});
+
+describe('SchedulerService quota_paced integration', () => {
+  let tmpDir: string;
+  let repoA: string;
+  let repoB: string;
+  let storePath: string;
+  let currentTimeMs: number;
+  let notifications: NotificationStore;
+  let eventHooks: Set<SessionEventHook>;
+  let removedHooks: Set<(id: string) => void>;
+  let sessionCounter: number;
+  let runningAgents: Set<AgentType>;
+  let sessionManager: {
+    createSession: ReturnType<typeof vi.fn>;
+    sendMessage: ReturnType<typeof vi.fn>;
+    queueOrSend: ReturnType<typeof vi.fn>;
+    getSessionCwd: ReturnType<typeof vi.fn>;
+    addEventHook: ReturnType<typeof vi.fn>;
+    addSessionRemovedHook: ReturnType<typeof vi.fn>;
+    cancelTurn: ReturnType<typeof vi.fn>;
+    hasRunningAgent: ReturnType<typeof vi.fn>;
+  };
+  let quotaState: QuotaResponse;
+  let getQuota: ReturnType<typeof vi.fn>;
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    currentTimeMs = Date.parse('2026-12-14T10:00:00Z');
+    vi.setSystemTime(currentTimeMs);
+
+    tmpDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'tillr-paced-')));
+    repoA = path.join(tmpDir, 'repo-a');
+    repoB = path.join(tmpDir, 'repo-b');
+    await fs.mkdir(repoA, { recursive: true });
+    await fs.mkdir(repoB, { recursive: true });
+    storePath = path.join(tmpDir, 'schedules.json');
+    notifications = new NotificationStore();
+    eventHooks = new Set();
+    removedHooks = new Set();
+    sessionCounter = 0;
+    runningAgents = new Set();
+
+    sessionManager = {
+      createSession: vi.fn(async () => {
+        sessionCounter += 1;
+        return { sessionId: `sess-${sessionCounter}` } as CreateSessionResponse;
+      }),
+      sendMessage: vi.fn(),
+      queueOrSend: vi.fn(() => ({ outcome: 'sent' as const, queue: [] })),
+      getSessionCwd: vi.fn(() => repoA),
+      addEventHook: vi.fn((hook: SessionEventHook) => {
+        eventHooks.add(hook);
+        return () => eventHooks.delete(hook);
+      }),
+      addSessionRemovedHook: vi.fn((hook: (id: string) => void) => {
+        removedHooks.add(hook);
+        return () => removedHooks.delete(hook);
+      }),
+      cancelTurn: vi.fn(() => true),
+      hasRunningAgent: vi.fn((agent: AgentType) => runningAgents.has(agent)),
+    };
+
+    quotaState = makeQuota();
+    getQuota = vi.fn(async () => quotaState);
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  function emitSessionEvent(sessionId: string, agent: AgentType, event: StreamEventPayload) {
+    for (const hook of [...eventHooks]) {
+      hook({ sessionId, agent, cwd: repoA, lastAssistantText: '', rewinding: false }, event);
+    }
+  }
+
+  function createService(opts?: { preflight?: QuotaPacedPreflightHook }) {
+    return new SchedulerService({
+      storePath,
+      now: () => currentTimeMs,
+      quotaService: { getQuota },
+      sessionManager,
+      notificationStore: notifications,
+      preflight: opts?.preflight,
+    });
+  }
+
+  it('dispatches winning bucket with overridden agent/model/effort, persists telemetry, and stays recurring', async () => {
+    quotaState = makeQuota({
+      agyGeminiFive: 90,
+      agyGeminiWeek: 95,
+      claudeFive: 40,
+      claudeWeek: 50,
+    });
+
+    const svc = createService();
+    svc.start();
+
+    const job = await svc.createJob({
+      name: 'Auto PR worker',
+      trigger: {
+        kind: 'quota_paced',
+        buckets: [
+          { bucket: 'claude', model: 'claude-sonnet-4', effort: 'medium' },
+          { bucket: 'agy:gemini', model: 'gemini-2.5-pro', effort: 'high' },
+        ],
+        maxDurationMs: 30 * 60_000,
+      },
+      action: {
+        kind: 'new_session',
+        cwd: repoA,
+        agent: 'claude',
+        prompt: 'Work on next issue',
+        permissionMode: 'auto',
+      },
+    });
+
+    expect(job.status).toBe('waiting_quota');
+
+    await svc.pollQuotaNow();
+    await svc.waitForIdle();
+
+    expect(sessionManager.createSession).toHaveBeenCalledTimes(1);
+    expect(sessionManager.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agent: 'agy',
+        model: 'gemini-2.5-pro',
+        effort: 'high',
+        cwd: repoA,
+      }),
+    );
+
+    const runs = svc.getRuns(job.id);
+    expect(runs).toHaveLength(1);
+    expect(runs[0].status).toBe('running');
+    expect(runs[0].selectedBucket).toBe('agy:gemini');
+    expect(runs[0].computedMaxDurationMs).toBe(30 * 60_000);
+    expect(runs[0].decisionSummary).toContain('agy:gemini');
+    expect(runs[0].decisionSummary).toContain('5h 90%');
+    expect(runs[0].decisionSummary).toContain('wk 95%');
+    expect(runs[0].decision?.selectedBucket).toBe('agy:gemini');
+
+    // Verify persistence preserves decision and quota_paced fields.
+    const reloaded = new ScheduleStore(storePath).load();
+    expect(reloaded.runs[job.id][0].selectedBucket).toBe('agy:gemini');
+    expect(reloaded.jobs[0].quotaStatus?.decision?.selectedBucket).toBe('agy:gemini');
+    expect(reloaded.jobs[0].quotaStatus?.checkedAt).toBeDefined();
+    expect(reloaded.jobs[0].quotaStatus?.reason).toBeTruthy();
+
+    // Finish session -> returns to waiting_quota (recurring).
+    emitSessionEvent('sess-1', 'agy', { type: 'status_change', status: 'idle' });
+
+    const after = svc.getJob(job.id)!;
+    expect(after.status).toBe('waiting_quota');
+    expect(svc.getRuns(job.id)[0].status).toBe('completed');
+    expect(svc.getRuns(job.id)[0].completedAt).toBeDefined();
+    expect(eventHooks.size).toBe(0);
+
+    svc.stop();
+  });
+
+  it('enforces same-repo cwd lock, cross-bucket agy exclusion, and wakes waiting job on finish', async () => {
+    quotaState = makeQuota({
+      agyGeminiFive: 85,
+      agyGeminiWeek: 90,
+      agyClaudeFive: 80,
+      agyClaudeWeek: 90,
+      claudeFive: 70,
+      claudeWeek: 80,
+    });
+
+    const svc = createService();
+    svc.start();
+
+    // createJob unshifts, so create in reverse order so jobAgy is evaluated first.
+    const jobClaudeOtherRepo = await svc.createJob({
+      name: 'Claude repo B',
+      trigger: {
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude' }],
+        maxConcurrentGlobal: 2,
+      },
+      action: { kind: 'new_session', cwd: repoB, agent: 'claude', prompt: 'task 4' },
+    });
+
+    const jobAgyClaudeOtherRepo = await svc.createJob({
+      name: 'AGY Claude repo B',
+      trigger: {
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'agy:claude' }],
+        maxConcurrentGlobal: 2,
+      },
+      action: { kind: 'new_session', cwd: repoB, agent: 'agy', prompt: 'task 3' },
+    });
+
+    const jobSameRepo = await svc.createJob({
+      name: 'Claude same repo A',
+      trigger: {
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude' }],
+        maxConcurrentGlobal: 2,
+      },
+      action: { kind: 'new_session', cwd: repoA, agent: 'claude', prompt: 'task 2' },
+    });
+
+    const jobAgy = await svc.createJob({
+      name: 'AGY repo A',
+      trigger: {
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'agy:gemini' }],
+        maxConcurrentGlobal: 2,
+      },
+      action: { kind: 'new_session', cwd: repoA, agent: 'agy', prompt: 'task 1' },
+    });
+
+    await svc.pollQuotaNow();
+    await svc.waitForIdle();
+
+    // Verify jobAgy runs, jobSameRepo blocked by cwd, jobAgyClaudeOtherRepo blocked by agyBusy,
+    // and jobClaudeOtherRepo allowed in parallel with agy:gemini!
+    expect(svc.getJob(jobAgy.id)!.status).toBe('running');
+    expect(svc.getJob(jobSameRepo.id)!.status).toBe('waiting_quota');
+    expect(svc.getJob(jobSameRepo.id)!.quotaStatus?.reason).toContain('this repository');
+    expect(svc.getJob(jobSameRepo.id)!.quotaStatus?.decision?.nextWakeupReason).toBe('concurrency_wait');
+    expect(svc.getJob(jobAgyClaudeOtherRepo.id)!.status).toBe('waiting_quota');
+    expect(svc.getJob(jobClaudeOtherRepo.id)!.status).toBe('running');
+    expect(sessionManager.createSession).toHaveBeenCalledTimes(2);
+
+    // Deplete agy:gemini so jobAgy won't immediately starve jobSameRepo when recurring wakeup fires.
+    // Finish both active sessions -> automatic wakeup immediately launches waiting jobs!
+    quotaState = makeQuota({
+      agyGeminiFive: 0,
+      agyGeminiWeek: 0,
+      agyClaudeFive: 80,
+      agyClaudeWeek: 90,
+      claudeFive: 70,
+      claudeWeek: 80,
+    });
+    // Pause jobClaudeOtherRepo so jobSameRepo (claude, repoA) gets the claude slot without starvation.
+    emitSessionEvent('sess-1', 'agy', { type: 'status_change', status: 'idle' });
+    emitSessionEvent('sess-2', 'claude', { type: 'status_change', status: 'idle' });
+    svc.pauseJob(jobClaudeOtherRepo.id);
+
+    // Immediate re-poll timer is scheduled at 0ms -> advancing 0ms triggers wakeup.
+    await vi.advanceTimersByTimeAsync(0);
+    await svc.waitForIdle();
+
+    expect(sessionManager.createSession).toHaveBeenCalledTimes(4);
+    expect(svc.getJob(jobSameRepo.id)!.status).toBe('running');
+    expect(svc.getJob(jobAgyClaudeOtherRepo.id)!.status).toBe('running');
+
+    svc.stop();
+  });
+
+  it('sends wrap-up at computedMaxDurationMs and hard stops after gracePeriodMs', async () => {
+    const svc = createService();
+    svc.start();
+
+    const job = await svc.createJob({
+      name: 'Timed job',
+      trigger: {
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude' }],
+        minDurationMs: 10 * 60_000,
+        maxDurationMs: 10 * 60_000,
+        gracePeriodMs: 60_000,
+      },
+      action: { kind: 'new_session', cwd: repoA, agent: 'claude', prompt: 'run' },
+    });
+
+    await svc.pollQuotaNow();
+    await svc.waitForIdle();
+
+    expect(svc.getJob(job.id)!.status).toBe('running');
+
+    // Advance to duration cap -> wrap-up sent, not stopped yet.
+    currentTimeMs += 10 * 60_000;
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+
+    expect(sessionManager.queueOrSend).toHaveBeenCalledWith(
+      'sess-1',
+      QUOTA_PACED_WRAP_UP_PROMPT,
+      undefined,
+      'scheduler',
+    );
+    expect(sessionManager.cancelTurn).not.toHaveBeenCalled();
+    expect(svc.getRuns(job.id)[0].wrapUpSentAt).toBeDefined();
+
+    // Advance past gracePeriodMs -> hard stop triggered.
+    currentTimeMs += 60_000;
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(sessionManager.cancelTurn).toHaveBeenCalledWith('sess-1');
+    const finishedRun = svc.getRuns(job.id)[0];
+    expect(finishedRun.status).toBe('failed');
+    expect(finishedRun.timedOut).toBe(true);
+    expect(svc.getJob(job.id)!.status).toBe('waiting_quota');
+
+    svc.stop();
+  });
+
+  it('skips hard stop if session finishes during grace period', async () => {
+    const svc = createService();
+    svc.start();
+
+    const job = await svc.createJob({
+      name: 'Graceful job',
+      trigger: {
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude' }],
+        minDurationMs: 10 * 60_000,
+        maxDurationMs: 10 * 60_000,
+        gracePeriodMs: 60_000,
+      },
+      action: { kind: 'new_session', cwd: repoA, agent: 'claude', prompt: 'run' },
+    });
+
+    await svc.pollQuotaNow();
+    await svc.waitForIdle();
+
+    currentTimeMs += 10 * 60_000;
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(sessionManager.queueOrSend).toHaveBeenCalledTimes(1);
+
+    // Finish cleanly during grace period.
+    emitSessionEvent('sess-1', 'claude', { type: 'status_change', status: 'idle' });
+    expect(svc.getRuns(job.id)[0].status).toBe('completed');
+    expect(svc.getRuns(job.id)[0].timedOut).toBeUndefined();
+
+    // Advancing past gracePeriodMs must NOT call cancelTurn.
+    currentTimeMs += 120_000;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(sessionManager.cancelTurn).not.toHaveBeenCalled();
+
+    svc.stop();
+  });
+
+  it('defers without launching session when preflight hook returns ok: false', async () => {
+    const preflight = vi.fn(async () => ({
+      ok: false as const,
+      reason: 'No open eligible issues',
+      nextWakeupMs: 120_000,
+    }));
+    const svc = createService({ preflight });
+    svc.start();
+
+    const job = await svc.createJob({
+      name: 'Preflight gated',
+      trigger: {
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude' }],
+      },
+      action: { kind: 'new_session', cwd: repoA, agent: 'claude', prompt: 'work' },
+    });
+
+    await svc.pollQuotaNow();
+    await svc.waitForIdle();
+
+    expect(preflight).toHaveBeenCalledTimes(1);
+    expect(sessionManager.createSession).not.toHaveBeenCalled();
+    const after = svc.getJob(job.id)!;
+    expect(after.status).toBe('waiting_quota');
+    expect(after.quotaStatus?.reason).toBe('No open eligible issues');
+    expect(after.nextRunAt).toBe(new Date(currentTimeMs + 120_000).toISOString());
+
+    svc.stop();
+  });
+
+  it('waits for queued wrap-up turn before marking run completed', async () => {
+    sessionManager.queueOrSend.mockReturnValue({ outcome: 'queued', queue: [] });
+    const svc = createService();
+    svc.start();
+
+    const job = await svc.createJob({
+      name: 'Queued wrap-up job',
+      trigger: {
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude' }],
+        minDurationMs: 10 * 60_000,
+        maxDurationMs: 10 * 60_000,
+        gracePeriodMs: 60_000,
+      },
+      action: { kind: 'new_session', cwd: repoA, agent: 'claude', prompt: 'run' },
+    });
+
+    await svc.pollQuotaNow();
+    await svc.waitForIdle();
+
+    currentTimeMs += 10 * 60_000;
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(sessionManager.queueOrSend).toHaveBeenCalledTimes(1);
+
+    // Intermediate idle before queued wrap-up dispatches must not finalize run.
+    emitSessionEvent('sess-1', 'claude', { type: 'status_change', status: 'idle' });
+    expect(svc.getRuns(job.id)[0].status).toBe('running');
+
+    // Wrap-up starts running, then finishes idle -> completes cleanly.
+    emitSessionEvent('sess-1', 'claude', { type: 'status_change', status: 'running' });
+    emitSessionEvent('sess-1', 'claude', { type: 'status_change', status: 'idle' });
+    expect(svc.getRuns(job.id)[0].status).toBe('completed');
+    expect(sessionManager.cancelTurn).not.toHaveBeenCalled();
+
+    svc.stop();
+  });
+
+  it('respects external running agy session via hasRunningAgent', async () => {
+    runningAgents.add('agy');
+    quotaState = makeQuota({ agyGeminiFive: 90, agyGeminiWeek: 90, claudeFive: 0, claudeWeek: 0 });
+    const svc = createService();
+    svc.start();
+
+    const job = await svc.createJob({
+      name: 'AGY blocked by user session',
+      trigger: {
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'agy:gemini' }],
+      },
+      action: { kind: 'new_session', cwd: repoA, agent: 'agy', prompt: 'work' },
+    });
+
+    await svc.pollQuotaNow();
+    await svc.waitForIdle();
+
+    expect(sessionManager.createSession).not.toHaveBeenCalled();
+    expect(svc.getJob(job.id)!.status).toBe('waiting_quota');
+    expect(svc.getJob(job.id)!.quotaStatus?.decision?.nextWakeupReason).toBe('concurrency_wait');
+
+    svc.stop();
+  });
+
+  it('clears timers and hooks cleanly on pauseJob, deleteJob, and stop', async () => {
+    const svc = createService();
+    svc.start();
+
+    const jobPause = await svc.createJob({
+      name: 'Pause test',
+      trigger: {
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude', maxConcurrent: 2 }],
+        minDurationMs: 10 * 60_000,
+        maxDurationMs: 10 * 60_000,
+        gracePeriodMs: 60_000,
+        maxConcurrentGlobal: 2,
+      },
+      action: { kind: 'new_session', cwd: repoA, agent: 'claude', prompt: 'run' },
+    });
+    const jobDelete = await svc.createJob({
+      name: 'Delete test',
+      trigger: {
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude', maxConcurrent: 2 }],
+        minDurationMs: 10 * 60_000,
+        maxDurationMs: 10 * 60_000,
+        gracePeriodMs: 60_000,
+        maxConcurrentGlobal: 2,
+      },
+      action: { kind: 'new_session', cwd: repoB, agent: 'claude', prompt: 'run' },
+    });
+
+    await svc.pollQuotaNow();
+    await svc.waitForIdle();
+    // jobDelete was unshifted ahead of jobPause so it launched first; launch jobPause manually.
+    if (svc.getJob(jobPause.id)!.status !== 'running') {
+      svc.runNow(jobPause.id);
+      await svc.waitForIdle();
+    } else if (svc.getJob(jobDelete.id)!.status !== 'running') {
+      svc.runNow(jobDelete.id);
+      await svc.waitForIdle();
+    }
+
+    expect(eventHooks.size).toBe(2);
+    svc.pauseJob(jobPause.id);
+    expect(eventHooks.size).toBe(1);
+    expect(svc.getJob(jobPause.id)!.status).toBe('paused');
+    expect(svc.getRuns(jobPause.id)[0].status).toBe('cancelled');
+
+    svc.deleteJob(jobDelete.id);
+    expect(eventHooks.size).toBe(0);
+
+    currentTimeMs += 20 * 60_000;
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    expect(sessionManager.queueOrSend).not.toHaveBeenCalled();
+    expect(sessionManager.cancelTurn).not.toHaveBeenCalled();
+
+    svc.stop();
+  });
+
+  it('runNow respects repo and agy locks and runs on demand with manual summary', async () => {
+    quotaState = makeQuota({ agyGeminiFive: 0, agyGeminiWeek: 0, claudeFive: 0, claudeWeek: 0 });
+    const svc = createService();
+    svc.start();
+
+    const jobA = await svc.createJob({
+      name: 'Manual AGY A',
+      trigger: {
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'agy:gemini' }],
+      },
+      action: { kind: 'new_session', cwd: repoA, agent: 'agy', prompt: 'a' },
+    });
+    const jobSameRepo = await svc.createJob({
+      name: 'Same repo',
+      trigger: {
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude' }],
+      },
+      action: { kind: 'new_session', cwd: repoA, agent: 'claude', prompt: 'b' },
+    });
+    const jobOtherAgy = await svc.createJob({
+      name: 'Other AGY',
+      trigger: {
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'agy:claude' }],
+      },
+      action: { kind: 'new_session', cwd: repoB, agent: 'agy', prompt: 'c' },
+    });
+
+    const run = svc.runNow(jobA.id);
+    await svc.waitForIdle();
+    expect(run.selectedBucket).toBe('agy:gemini');
+    expect(run.decisionSummary).toMatch(/^manual:/);
+
+    expect(() => svc.runNow(jobA.id)).toThrow(ScheduleBusyError);
+    expect(() => svc.runNow(jobSameRepo.id)).toThrow(ScheduleBusyError);
+    expect(() => svc.runNow(jobOtherAgy.id)).toThrow(ScheduleBusyError);
+
+    svc.stop();
+  });
+
+  it('recovers persisted running quota_paced job back to waiting_quota on start', async () => {
+    const store = new ScheduleStore(storePath);
+    store.save({
+      version: 1,
+      jobs: [
+        {
+          id: 'job-stale',
+          name: 'Stale paced',
+          trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }] },
+          action: { kind: 'new_session', cwd: repoA, agent: 'claude', prompt: 'go' },
+          missedPolicy: 'skip',
+          status: 'running',
+          createdAt: '2026-12-14T09:00:00Z',
+          updatedAt: '2026-12-14T09:00:00Z',
+          runCount: 1,
+        },
+      ],
+      runs: {
+        'job-stale': [
+          {
+            id: 'run-stale',
+            jobId: 'job-stale',
+            status: 'running',
+            triggeredAt: '2026-12-14T09:00:00Z',
+            triggerReason: 'quota_paced',
+          },
+        ],
+      },
+      quotaWaitMeta: {},
+    });
+
+    const svc = createService();
+    svc.start();
+
+    expect(svc.getJob('job-stale')!.status).toBe('waiting_quota');
+    expect(svc.getRuns('job-stale')[0].status).toBe('failed');
+    expect(svc.getRuns('job-stale')[0].error).toBe('Interrupted by daemon restart');
+
+    svc.stop();
+  });
+});
