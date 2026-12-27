@@ -579,7 +579,7 @@ export function Composer({
             </button>
           ) : voiceBusy ? (
             voice.phase === 'recording' && willAutoSend ? (
-              running ? (
+              running || (queuedMessages?.length ?? 0) > 0 ? (
                 <button
                   type="button"
                   onClick={() => void voice.stop('manual')}

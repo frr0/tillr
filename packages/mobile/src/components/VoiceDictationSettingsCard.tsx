@@ -242,7 +242,7 @@ export function VoiceDictationSettingsCard({ config, client: injected }: VoiceDi
               <ToggleSwitch
                 checked={info.autoSend === true}
                 label="Send immediately after dictation"
-                disabled={locked}
+                disabled={busy}
                 onClick={() =>
                   void run(() =>
                     client.updateTranscriptionConfig({ autoSend: !(info.autoSend === true) }),

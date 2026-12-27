@@ -948,8 +948,7 @@ async fn recording_confirm_button_reflects_auto_send_mode() {
     });
     h.record_with(AUDIO, info_auto_send(true));
     let out = h.frame(vec![]);
-    let (queue_btn, queue_fill) =
-        find_rightmost_square_button(&out.shapes).expect("queue button");
+    let (queue_btn, queue_fill) = find_rightmost_square_button(&out.shapes).expect("queue button");
     assert_eq!(queue_fill, crate::theme::BG_ELEVATED);
     let mut text = String::new();
     for _ in 0..3 {
@@ -987,8 +986,9 @@ async fn settings_card_auto_send_toggle_sends_update_request() {
                         })
                         .unwrap_or(0);
                     if req.len() >= pos + 4 + content_len {
-                        let req_body = String::from_utf8_lossy(&req[pos + 4..pos + 4 + content_len])
-                            .to_string();
+                        let req_body =
+                            String::from_utf8_lossy(&req[pos + 4..pos + 4 + content_len])
+                                .to_string();
                         if headers.starts_with("PUT /api/transcription/config")
                             && let Some(tx) = body_tx.take()
                         {
