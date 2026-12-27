@@ -3,7 +3,7 @@ import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
 import type { SideAgentInfo, StreamEventPayload, ImageAttachment } from '@tillr/shared';
 import type { TillrClient, StreamHandlers } from '../src/api/client';
 import { ChatScreen } from '../src/screens/ChatScreen';
-import { SideAgentCard, applySideEvent, initSideState, type SideEntry } from '../src/components/SideAgentCard';
+import { SideAgentCard, applySideEvent, initSideState, toggleSide, type SideEntry } from '../src/components/SideAgentCard';
 
 const info = (over: Partial<SideAgentInfo> = {}): SideAgentInfo => ({
   id: 's1', sessionId: 'sess-1', agent: 'claude', text: 'also check the login', status: 'running',
@@ -37,9 +37,11 @@ function setup(props: Partial<React.ComponentProps<typeof ChatScreen>> = {}) {
     <ChatScreen client={client} sessionId="sess-1" agent="claude" projectName="p" title="t" initialMessages={[]} onBack={() => {}} {...props} />,
   );
   const emit = (event: StreamEventPayload) => act(() => handlers?.onEvent({ seq: ++seq, timestamp: AT, event }));
-  return { ...mocks, view, emit, run: () => emit({ type: 'status_change', status: 'running' }) };
+  return { ...mocks, client, view, emit, run: () => emit({ type: 'status_change', status: 'running' }) };
 }
 
+const header = () => screen.getByRole('button', { name: /^Parallel message,/ });
+const toggle = () => fireEvent.click(header());
 const type = (value: string) => fireEvent.change(screen.getByRole('textbox'), { target: { value } });
 const sendNow = () => fireEvent.click(screen.getByRole('button', { name: 'Send now' }));
 const stopAndSend = () => {
@@ -219,7 +221,31 @@ describe('side cards in the chat', () => {
     t.emit({ type: 'side_finished', side: info({ status: 'done', output: 'final answer', endedAt: AT }) });
     expect(screen.getAllByTestId('side-card')).toHaveLength(1);
     expect(screen.getByTestId('side-card')).toHaveAttribute('data-phase', 'done');
+    expect(header()).toHaveAttribute('aria-expanded', 'false');
+    toggle();
     expect(screen.getByText('final answer')).toBeInTheDocument();
+  });
+
+  it('keeps a manual expand across replayed events, new messages and a lost session', () => {
+    const t = setup({ initialSideAgents: [info({ status: 'done', output: 'final answer', endedAt: AT })] });
+    const connect = vi.mocked((t.client as TillrClient).connectStream);
+    const lost = () => act(() => connect.mock.calls[0][2].onSessionLost?.());
+    toggle();
+    t.emit({ type: 'side_started', side: info() });
+    t.emit({ type: 'side_finished', side: info({ status: 'done', output: 'final answer', endedAt: AT }) });
+    t.emit({ type: 'user_message', text: 'next' });
+    lost();
+    expect(header()).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText('final answer')).toBeInTheDocument();
+  });
+
+  it('expands while running and collapses when the agent finishes', () => {
+    const t = setup();
+    t.emit({ type: 'side_started', side: info() });
+    expect(header()).toHaveAttribute('aria-expanded', 'true');
+    t.emit({ type: 'side_finished', side: info({ status: 'done', output: 'final answer', endedAt: AT }) });
+    expect(header()).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('final answer')).not.toBeInTheDocument();
   });
 
   it('handles progress and finish arriving before the start event', () => {
@@ -247,7 +273,10 @@ describe('SideAgentCard', () => {
     const c = client();
     const onDiscarded = vi.fn();
     render(<SideAgentCard entry={entry()} sessionId="sess-1" client={c} onDiscarded={onDiscarded} />);
-    expect(screen.getByText('✓ done 00:08')).toBeInTheDocument();
+    expect(header()).toHaveAccessibleName(/done, 00:08, 2 files/);
+    expect(screen.getByText('00:08')).toBeInTheDocument();
+    expect(screen.getByText('· 2 files')).toBeInTheDocument();
+    toggle();
     expect(screen.getByText('2 files changed · helm/side-s1')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'View diff' }));
     await waitFor(() => expect(screen.getByText('diff --git a/x b/x')).toBeInTheDocument());
@@ -261,8 +290,72 @@ describe('SideAgentCard', () => {
 
   it('shows the error of a failed agent and no file actions without changes', () => {
     render(<SideAgentCard entry={entry({ status: 'failed', error: 'quota', filesChanged: 0, branch: undefined })} sessionId="sess-1" client={client()} />);
-    expect(screen.getByText('✕ failed 00:08')).toBeInTheDocument();
+    expect(header()).toHaveAccessibleName(/failed, 00:08, quota/);
+    expect(screen.getByText('· quota')).toBeInTheDocument();
+    toggle();
     expect(screen.getByText('quota')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'View diff' })).not.toBeInTheDocument();
+  });
+
+  const running = () => entry({ status: 'running', endedAt: undefined, output: 'working on it' });
+  const card = (e: SideEntry, c = client(), onToggle?: React.ComponentProps<typeof SideAgentCard>['onToggle']) => (
+    <SideAgentCard entry={e} sessionId="sess-1" client={c} onToggle={onToggle} />
+  );
+  const expanded = () => header().getAttribute('aria-expanded');
+
+  it.each(['done', 'failed', 'cancelled'] as const)('collapses once when it settles as %s', (status) => {
+    const view = render(card(running()));
+    expect(expanded()).toBe('true');
+    view.rerender(card(entry({ status })));
+    expect(expanded()).toBe('false');
+    expect(header()).toHaveAccessibleName(new RegExp(status));
+    toggle();
+    view.rerender(card(entry({ status })));
+    expect(expanded()).toBe('true');
+  });
+
+  it('shows a cancelled snippet when collapsed', () => {
+    render(card(entry({ status: 'cancelled' })));
+    expect(screen.getByText('· Cancelled')).toBeInTheDocument();
+  });
+
+  it('keeps a card collapsed by hand while running collapsed', () => {
+    const view = render(card(running()));
+    toggle();
+    expect(screen.queryByText('working on it')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Stop parallel message' })).not.toBeInTheDocument();
+    view.rerender(card({ ...running(), output: 'more' }));
+    expect(expanded()).toBe('false');
+    view.rerender(card(entry()));
+    expect(expanded()).toBe('false');
+  });
+
+  it('still collapses on settle after being reopened while running', () => {
+    const view = render(card(running()));
+    toggle();
+    toggle();
+    view.rerender(card(entry()));
+    expect(expanded()).toBe('false');
+  });
+
+  it('keeps the manual choice when remounted', () => {
+    let state = initSideState([info({ status: 'done', endedAt: AT })]);
+    const onToggle = (id: string, toggled: NonNullable<SideEntry['toggled']>) => { state = toggleSide(state, id, toggled); };
+    const first = render(card(state.entries[0], client(), onToggle));
+    toggle();
+    first.unmount();
+    render(card(state.entries[0], client(), onToggle));
+    expect(expanded()).toBe('true');
+  });
+
+  it('keeps an action error visible after collapsing', async () => {
+    const c = client();
+    c.cancelSide.mockRejectedValue(new Error('cannot stop'));
+    const view = render(card(running(), c));
+    fireEvent.click(screen.getByRole('button', { name: 'Stop parallel message' }));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('cannot stop'));
+    view.rerender(card(entry(), c));
+    expect(expanded()).toBe('false');
+    expect(screen.getByRole('alert')).toHaveTextContent('cannot stop');
   });
 });
