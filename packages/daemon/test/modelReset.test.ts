@@ -61,6 +61,22 @@ describe('claude args after a reset to the default model', () => {
     expect(modelArg({ ANTHROPIC_MODEL: 'env' })).toBe('env');
   });
 
+  it('prefers ANTHROPIC_MODEL of the settings env block, then of the environment', async () => {
+    const user = path.join(home, '.claude');
+    await writeSettings(user, 'settings.json', { model: 'user' });
+    expect(modelArg({ ANTHROPIC_MODEL: 'inherited' })).toBe('inherited');
+    await writeSettings(user, 'settings.json', { model: 'user', env: { ANTHROPIC_MODEL: 'block' } });
+    expect(modelArg({ ANTHROPIC_MODEL: 'inherited' })).toBe('block');
+  });
+
+  it('trims values before validating them', async () => {
+    const user = path.join(home, '.claude');
+    await writeSettings(user, 'settings.json', { model: ' sonnet ' });
+    expect(modelArg()).toBe('sonnet');
+    await writeSettings(user, 'settings.json', { model: ' -x' });
+    expect(modelArg()).toBe('default');
+  });
+
   it('reads the user settings from CLAUDE_CONFIG_DIR', async () => {
     const custom = path.join(tmp, 'config');
     await writeSettings(path.join(home, '.claude'), 'settings.json', { model: 'user' });

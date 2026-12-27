@@ -61,37 +61,48 @@ export class ModelResetStore {
   }
 }
 
-function usableModel(value: unknown): value is string {
-  return typeof value === 'string' && value.trim() !== '' && !value.startsWith('-');
+function usableModel(value: unknown): string | undefined {
+  const model = typeof value === 'string' ? value.trim() : '';
+  return model && !model.startsWith('-') ? model : undefined;
 }
 
-function settingsModel(file: string): unknown {
+interface ClaudeSettings {
+  model?: unknown;
+  env?: { ANTHROPIC_MODEL?: unknown } | null;
+}
+
+function readSettings(file: string): ClaudeSettings | null {
   try {
-    return (JSON.parse(fs.readFileSync(file, 'utf8')) as { model?: unknown } | null)?.model;
+    return JSON.parse(fs.readFileSync(file, 'utf8')) as ClaudeSettings | null;
   } catch {
-    return undefined;
+    return null;
   }
 }
 
 /**
  * The model claude would start a new conversation with. `--model default` selects the account
- * default but ignores the `model` setting, so a configured one has to be resolved here.
+ * default but ignores the configured one, so that has to be resolved here. The `env` block of the
+ * settings wins over the inherited environment, which wins over the `model` setting.
  */
 export function claudeDefaultModel(
   env: Record<string, string | undefined>,
   cwd: string,
   homeDir: string = os.homedir(),
 ): string {
-  if (usableModel(env.ANTHROPIC_MODEL)) return env.ANTHROPIC_MODEL;
   const userDir = env.CLAUDE_CONFIG_DIR || path.join(homeDir, '.claude');
-  const files = [
+  const settings = [
     path.join(cwd, '.claude', 'settings.local.json'),
     path.join(cwd, '.claude', 'settings.json'),
     path.join(userDir, 'settings.json'),
+  ].map(readSettings);
+  const candidates = [
+    ...settings.map((s) => s?.env?.ANTHROPIC_MODEL),
+    env.ANTHROPIC_MODEL,
+    ...settings.map((s) => s?.model),
   ];
-  for (const file of files) {
-    const model = settingsModel(file);
-    if (usableModel(model)) return model;
+  for (const candidate of candidates) {
+    const model = usableModel(candidate);
+    if (model) return model;
   }
   return 'default';
 }

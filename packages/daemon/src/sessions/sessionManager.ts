@@ -2077,6 +2077,7 @@ export class SessionManager {
       );
       if (resumePoint?.firstPrompt) {
         session.conversationId = undefined;
+        session.modelReset = false;
         conversationRewound = true;
       } else if (resumePoint?.messageId) {
         session.resumeAtMessageId = resumePoint.messageId;
