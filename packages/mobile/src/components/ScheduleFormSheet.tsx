@@ -129,6 +129,7 @@ interface ActionSnapshot {
   followUpSessionId: string;
   shellCommand: string;
   shellTimeoutSec: string;
+  maxIssues: number;
   hiddenFields: HiddenActionFields;
   issueWorkerEnabled: boolean;
   iwRepo: string;
@@ -143,7 +144,10 @@ interface ActionSnapshot {
 
 type TriggerTab = 'quota_ready' | 'at' | 'recurring' | 'quota_paced';
 type RecurringMode = 'interval' | 'cron';
-type ActionTab = 'new_session' | 'follow_up' | 'shell';
+type ActionTab = 'new_session' | 'follow_up' | 'shell' | 'orch';
+
+const MIN_ORCH_ISSUES = 1;
+const MAX_ORCH_ISSUES = 20;
 
 const PACED_BUCKET_ORDER: readonly QuotaBucketId[] = ['claude', 'agy:gemini', 'agy:claude'];
 const PACED_EFFORT_OPTIONS: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -286,6 +290,7 @@ function actionSnapshotsEqual(a: ActionSnapshot, b: ActionSnapshot): boolean {
     a.followUpSessionId.trim() === b.followUpSessionId.trim() &&
     a.shellCommand.trim() === b.shellCommand.trim() &&
     a.shellTimeoutSec.trim() === b.shellTimeoutSec.trim() &&
+    a.maxIssues === b.maxIssues &&
     hiddenFieldsEqual(a.hiddenFields, b.hiddenFields) &&
     a.issueWorkerEnabled === b.issueWorkerEnabled &&
     a.iwRepo.trim() === b.iwRepo.trim() &&
@@ -363,11 +368,18 @@ export function ScheduleFormSheet({
   const [followUpSessionId, setFollowUpSessionId] = useState('');
   const [shellCommand, setShellCommand] = useState('');
   const [shellTimeoutSec, setShellTimeoutSec] = useState('300');
+  const [maxIssues, setMaxIssues] = useState(MIN_ORCH_ISSUES);
 
   const [missedPolicy, setMissedPolicy] = useState<ScheduleMissedPolicy>('skip');
   const [modelsByAgent, setModelsByAgent] = useState<Record<string, ModelsResponse>>({});
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const errorRef = useRef<HTMLDivElement>(null);
+
+  // The submit button sits in the footer: bring a new error into view.
+  useEffect(() => {
+    if (error) errorRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [error]);
 
   useEffect(() => {
     if (!open) return;
@@ -499,6 +511,7 @@ export function ScheduleFormSheet({
       followUpSessionId: '',
       shellCommand: '',
       shellTimeoutSec: '300',
+      maxIssues: MIN_ORCH_ISSUES,
       hiddenFields: {},
       issueWorkerEnabled: false,
       iwRepo: '',
@@ -540,6 +553,10 @@ export function ScheduleFormSheet({
           };
         }
       }
+    } else if (sourceAction.kind === 'orch') {
+      actionSnap.actionTab = 'orch';
+      actionSnap.cwd = sourceAction.cwd || fallbackCwd;
+      actionSnap.maxIssues = sourceAction.maxIssues ?? MIN_ORCH_ISSUES;
     } else if (sourceAction.kind === 'follow_up' && triggerSnap.triggerTab !== 'quota_paced') {
       actionSnap.actionTab = 'follow_up';
       actionSnap.followUpSessionId = sourceAction.sessionId ?? '';
@@ -597,12 +614,15 @@ export function ScheduleFormSheet({
     setFollowUpSessionId(actionSnap.followUpSessionId);
     setShellCommand(actionSnap.shellCommand);
     setShellTimeoutSec(actionSnap.shellTimeoutSec);
+    setMaxIssues(actionSnap.maxIssues);
   }, [open, editingJob, initial]);
 
   useEffect(() => {
     if (!open || !onListModels) return;
     const targets: AgentType[] =
-      triggerTab === 'quota_paced'
+      actionTab === 'orch'
+        ? []
+        : triggerTab === 'quota_paced'
         ? ['claude', 'agy']
         : actionTab === 'new_session'
           ? [agent]
@@ -631,12 +651,13 @@ export function ScheduleFormSheet({
       : effortsFor(modelOptions, model || undefined);
 
   const isQuotaPaced = triggerTab === 'quota_paced';
+  const isOrch = actionTab === 'orch';
   const showPermissionWarning = permissionMode === 'auto';
 
   const handleSelectTriggerTab = (tab: TriggerTab) => {
     setTriggerTab(tab);
     if (tab === 'quota_paced') {
-      setActionTab('new_session');
+      setActionTab((prev) => (prev === 'orch' ? prev : 'new_session'));
       if (!editingJob) {
         setWorktree((prev) => (prev === undefined ? true : prev));
       }
@@ -674,6 +695,23 @@ export function ScheduleFormSheet({
     ]);
   };
 
+  const renderProjectChips = () =>
+    projects.length > 0 && (
+      <div className="flex flex-wrap gap-1.5 pb-0.5">
+        {projects.slice(0, 6).map((p) => (
+          <button
+            key={p.path}
+            type="button"
+            onClick={() => setCwd(p.path)}
+            className={`${chipClass(cwd === p.path)} gap-1`}
+          >
+            <Folder className="w-3 h-3 text-amber-300/80" />
+            <span>{p.name}</span>
+          </button>
+        ))}
+      </div>
+    );
+
   const currentTriggerSnapshot: TriggerSnapshot = {
     triggerTab,
     bucket,
@@ -706,6 +744,7 @@ export function ScheduleFormSheet({
     followUpSessionId,
     shellCommand,
     shellTimeoutSec,
+    maxIssues,
     hiddenFields: hiddenActionFields,
     issueWorkerEnabled: isQuotaPaced && issueWorkerEnabled,
     iwRepo,
@@ -721,7 +760,8 @@ export function ScheduleFormSheet({
   const buildTrigger = (): ScheduleTrigger | string => {
     if (triggerTab === 'quota_paced') {
       const enabledDrafts = pacedBuckets.filter((b) => b.enabled);
-      if (enabledDrafts.length === 0) {
+      // Orch uses the worker configured in the repository, so it takes no buckets.
+      if (!isOrch && enabledDrafts.length === 0) {
         return 'Enable at least one quota bucket.';
       }
       const existingBucketIds = new Set<string>(
@@ -729,7 +769,7 @@ export function ScheduleFormSheet({
           ? editingJob.trigger.buckets.map((b) => b.bucket)
           : [],
       );
-      const bucketsToInclude = pacedBuckets.filter(
+      const bucketsToInclude = (isOrch ? [] : pacedBuckets).filter(
         (b) =>
           b.enabled ||
           existingBucketIds.has(b.bucket) ||
@@ -858,6 +898,10 @@ export function ScheduleFormSheet({
   };
 
   const buildAction = (): ScheduleAction | string => {
+    if (actionTab === 'orch') {
+      if (!cwd.trim()) return 'Choose or enter a repository path.';
+      return { kind: 'orch', cwd: cwd.trim(), maxIssues };
+    }
     if (actionTab === 'new_session' || isQuotaPaced) {
       if (!cwd.trim()) return 'Choose or enter a project folder path.';
       const useIssueWorker = isQuotaPaced && issueWorkerEnabled;
@@ -969,7 +1013,9 @@ export function ScheduleFormSheet({
     const triggerChanged =
       !editingJob ||
       !initialTriggerRef.current ||
-      !triggerSnapshotsEqual(currentTriggerSnapshot, initialTriggerRef.current);
+      !triggerSnapshotsEqual(currentTriggerSnapshot, initialTriggerRef.current) ||
+      // Paced buckets depend on the action: switching to or from orch rewrites the trigger.
+      (isQuotaPaced && isOrch !== (editingJob.action.kind === 'orch'));
     const actionChanged =
       !editingJob ||
       !initialActionRef.current ||
@@ -1033,7 +1079,7 @@ export function ScheduleFormSheet({
       open={open}
       onClose={onClose}
       title={editingJob ? 'Edit Schedule' : 'New Schedule'}
-      subtitle="Run an agent prompt or shell command automatically"
+      subtitle="Run an agent prompt, shell command or orch automatically"
       bodyClassName="space-y-4"
       footer={
         <div className="flex items-center justify-end gap-2">
@@ -1057,6 +1103,7 @@ export function ScheduleFormSheet({
     >
       {error && (
         <div
+          ref={errorRef}
           role="alert"
           className="rounded-xl bg-red-500/15 border border-red-500/30 px-3 py-2.5 text-xs text-red-200"
         >
@@ -1110,125 +1157,132 @@ export function ScheduleFormSheet({
         {triggerTab === 'quota_paced' && (
           <div className="space-y-4 pt-1">
             {/* Buckets pool */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <p className={LABEL_CLASS}>Quota buckets pool</p>
-                <span className="text-[11px] text-zinc-500">Lower priority number = preferred</span>
-              </div>
+            {isOrch ? (
+              <p className="rounded-xl bg-[#0a0a0b] border border-white/[0.08] px-3 py-2 text-[11px] text-zinc-400">
+                Orch uses the worker configured in the repository. Quota pacing only decides when
+                to start it.
+              </p>
+            ) : (
               <div className="space-y-2">
-                {pacedBuckets.map((entry) => {
-                  const bucketAgent = agentForQuotaBucket(entry.bucket);
-                  const bucketModelOptions = visibleModels(modelsByAgent[bucketAgent], entry.model);
-                  const datalistId = `paced-model-${entry.bucket.replace(/[^a-z0-9]/gi, '-')}`;
-                  return (
-                    <div
-                      key={entry.bucket}
-                      className={`rounded-xl border p-2.5 space-y-2 transition-colors ${
-                        entry.enabled
-                          ? 'bg-[#0a0a0b] border-white/[0.12]'
-                          : 'bg-[#0a0a0b]/50 border-white/[0.05] opacity-75'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <label className="inline-flex items-center gap-2 text-xs font-mono font-medium text-zinc-100 cursor-pointer min-h-9">
-                          <input
-                            type="checkbox"
-                            checked={entry.enabled}
-                            aria-label={`Enable ${entry.bucket} bucket`}
-                            onChange={(e) =>
-                              updatePacedBucket(entry.bucket, { enabled: e.target.checked })
-                            }
-                            className="h-4 w-4 rounded accent-accent"
-                          />
-                          <span>{entry.bucket}</span>
-                        </label>
-                        <div className="flex items-center gap-1.5">
-                          <label
-                            htmlFor={`paced-prio-${entry.bucket}`}
-                            className="text-[11px] text-zinc-400"
-                          >
-                            Priority
+                <div className="flex items-center justify-between gap-2">
+                  <p className={LABEL_CLASS}>Quota buckets pool</p>
+                  <span className="text-[11px] text-zinc-500">Lower priority number = preferred</span>
+                </div>
+                <div className="space-y-2">
+                  {pacedBuckets.map((entry) => {
+                    const bucketAgent = agentForQuotaBucket(entry.bucket);
+                    const bucketModelOptions = visibleModels(modelsByAgent[bucketAgent], entry.model);
+                    const datalistId = `paced-model-${entry.bucket.replace(/[^a-z0-9]/gi, '-')}`;
+                    return (
+                      <div
+                        key={entry.bucket}
+                        className={`rounded-xl border p-2.5 space-y-2 transition-colors ${
+                          entry.enabled
+                            ? 'bg-[#0a0a0b] border-white/[0.12]'
+                            : 'bg-[#0a0a0b]/50 border-white/[0.05] opacity-75'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <label className="inline-flex items-center gap-2 text-xs font-mono font-medium text-zinc-100 cursor-pointer min-h-9">
+                            <input
+                              type="checkbox"
+                              checked={entry.enabled}
+                              aria-label={`Enable ${entry.bucket} bucket`}
+                              onChange={(e) =>
+                                updatePacedBucket(entry.bucket, { enabled: e.target.checked })
+                              }
+                              className="h-4 w-4 rounded accent-accent"
+                            />
+                            <span>{entry.bucket}</span>
                           </label>
-                          <input
-                            id={`paced-prio-${entry.bucket}`}
-                            type="number"
-                            min={1}
-                            max={100}
-                            disabled={!entry.enabled}
-                            value={entry.priority}
-                            aria-label={`${entry.bucket} priority`}
-                            onChange={(e) =>
-                              updatePacedBucket(entry.bucket, { priority: e.target.value })
-                            }
-                            className="w-16 min-h-9 rounded-lg bg-[#111113] border border-white/[0.1] px-2 text-xs text-zinc-100 tabular-nums disabled:opacity-50"
-                          />
-                        </div>
-                      </div>
-
-                      {entry.enabled && (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                          <div className="space-y-1">
+                          <div className="flex items-center gap-1.5">
                             <label
-                              htmlFor={`paced-model-input-${entry.bucket}`}
+                              htmlFor={`paced-prio-${entry.bucket}`}
                               className="text-[11px] text-zinc-400"
                             >
-                              Model (optional)
+                              Priority
                             </label>
                             <input
-                              id={`paced-model-input-${entry.bucket}`}
-                              type="text"
-                              list={bucketModelOptions.length > 0 ? datalistId : undefined}
-                              value={entry.model}
-                              aria-label={`${entry.bucket} model`}
+                              id={`paced-prio-${entry.bucket}`}
+                              type="number"
+                              min={1}
+                              max={100}
+                              disabled={!entry.enabled}
+                              value={entry.priority}
+                              aria-label={`${entry.bucket} priority`}
                               onChange={(e) =>
-                                updatePacedBucket(entry.bucket, { model: e.target.value })
+                                updatePacedBucket(entry.bucket, { priority: e.target.value })
                               }
-                              placeholder={DEFAULT_MODEL_TITLE}
-                              className="w-full min-h-10 rounded-lg bg-[#111113] border border-white/[0.1] px-2.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-white/[0.25]"
+                              className="w-16 min-h-9 rounded-lg bg-[#111113] border border-white/[0.1] px-2 text-xs text-zinc-100 tabular-nums disabled:opacity-50"
                             />
-                            {bucketModelOptions.length > 0 && (
-                              <datalist id={datalistId}>
-                                {bucketModelOptions.map((m) => (
-                                  <option key={m.value} value={m.value}>
-                                    {m.label}
-                                  </option>
-                                ))}
-                              </datalist>
-                            )}
-                          </div>
-                          <div className="space-y-1">
-                            <label
-                              htmlFor={`paced-effort-${entry.bucket}`}
-                              className="text-[11px] text-zinc-400"
-                            >
-                              Effort
-                            </label>
-                            <select
-                              id={`paced-effort-${entry.bucket}`}
-                              value={entry.effort}
-                              aria-label={`${entry.bucket} effort`}
-                              onChange={(e) =>
-                                updatePacedBucket(entry.bucket, {
-                                  effort: e.target.value as EffortLevel | '',
-                                })
-                              }
-                              className="w-full min-h-10 rounded-lg bg-[#111113] border border-white/[0.1] px-2.5 text-xs text-zinc-100 focus:outline-none focus:border-white/[0.25]"
-                            >
-                              <option value="">auto</option>
-                              {PACED_EFFORT_OPTIONS.map((lv) => (
-                                <option key={lv} value={lv}>
-                                  {lv}
-                                </option>
-                              ))}
-                            </select>
                           </div>
                         </div>
-                      )}
-                    </div>
-                  );
-                })}
+
+                        {entry.enabled && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div className="space-y-1">
+                              <label
+                                htmlFor={`paced-model-input-${entry.bucket}`}
+                                className="text-[11px] text-zinc-400"
+                              >
+                                Model (optional)
+                              </label>
+                              <input
+                                id={`paced-model-input-${entry.bucket}`}
+                                type="text"
+                                list={bucketModelOptions.length > 0 ? datalistId : undefined}
+                                value={entry.model}
+                                aria-label={`${entry.bucket} model`}
+                                onChange={(e) =>
+                                  updatePacedBucket(entry.bucket, { model: e.target.value })
+                                }
+                                placeholder={DEFAULT_MODEL_TITLE}
+                                className="w-full min-h-10 rounded-lg bg-[#111113] border border-white/[0.1] px-2.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-white/[0.25]"
+                              />
+                              {bucketModelOptions.length > 0 && (
+                                <datalist id={datalistId}>
+                                  {bucketModelOptions.map((m) => (
+                                    <option key={m.value} value={m.value}>
+                                      {m.label}
+                                    </option>
+                                  ))}
+                                </datalist>
+                              )}
+                            </div>
+                            <div className="space-y-1">
+                              <label
+                                htmlFor={`paced-effort-${entry.bucket}`}
+                                className="text-[11px] text-zinc-400"
+                              >
+                                Effort
+                              </label>
+                              <select
+                                id={`paced-effort-${entry.bucket}`}
+                                value={entry.effort}
+                                aria-label={`${entry.bucket} effort`}
+                                onChange={(e) =>
+                                  updatePacedBucket(entry.bucket, {
+                                    effort: e.target.value as EffortLevel | '',
+                                  })
+                                }
+                                className="w-full min-h-10 rounded-lg bg-[#111113] border border-white/[0.1] px-2.5 text-xs text-zinc-100 focus:outline-none focus:border-white/[0.25]"
+                              >
+                                <option value="">auto</option>
+                                {PACED_EFFORT_OPTIONS.map((lv) => (
+                                  <option key={lv} value={lv}>
+                                    {lv}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
+            )}
 
             {/* Time windows */}
             <div className="space-y-2 pt-2 border-t border-white/[0.06]">
@@ -1631,55 +1685,94 @@ export function ScheduleFormSheet({
           <span>Action</span>
         </div>
 
-        {!isQuotaPaced ? (
-          <div role="tablist" aria-label="Action type" className="grid grid-cols-3 gap-1.5">
-            {(
-              [
-                { id: 'new_session', label: 'New session', icon: Play },
-                { id: 'follow_up', label: 'Follow-up', icon: CalendarClock },
-                { id: 'shell', label: 'Shell', icon: Terminal },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={actionTab === tab.id}
-                onClick={() => setActionTab(tab.id)}
-                className={chipClass(actionTab === tab.id)}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-        ) : (
-          <div className="flex items-center gap-2 rounded-xl bg-[#0a0a0b] border border-white/[0.08] px-3 py-2 text-xs text-zinc-300">
-            <Play className="w-3.5 h-3.5 text-accent-soft shrink-0" />
-            <span>New session (quota paced only supports new sessions)</span>
+        <div role="tablist" aria-label="Action type" className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+          {(
+            [
+              { id: 'new_session', label: 'New session' },
+              { id: 'follow_up', label: 'Follow-up' },
+              { id: 'shell', label: 'Shell' },
+              { id: 'orch', label: 'Orch' },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={actionTab === tab.id}
+              disabled={isQuotaPaced && (tab.id === 'follow_up' || tab.id === 'shell')}
+              onClick={() => setActionTab(tab.id)}
+              className={`${chipClass(actionTab === tab.id)} disabled:opacity-40 disabled:cursor-not-allowed`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+        {isQuotaPaced && (
+          <p className="text-[11px] text-zinc-500">
+            Quota paced only supports New session and Orch.
+          </p>
+        )}
+
+        {isOrch && (
+          <div className="space-y-3 pt-1">
+            <div className="space-y-1.5">
+              <label htmlFor="schedule-orch-cwd" className={LABEL_CLASS}>
+                Repository *
+              </label>
+              {renderProjectChips()}
+              <input
+                id="schedule-orch-cwd"
+                type="text"
+                required
+                value={cwd}
+                onChange={(e) => setCwd(e.target.value)}
+                placeholder="/path/to/project"
+                className={INPUT_CLASS}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <p className={LABEL_CLASS}>Max issues / run</p>
+              <div role="group" aria-label="Max issues / run" className="flex items-center gap-2">
+                <button
+                  type="button"
+                  aria-label="Decrease max issues"
+                  disabled={maxIssues <= MIN_ORCH_ISSUES}
+                  onClick={() => setMaxIssues((n) => Math.max(MIN_ORCH_ISSUES, n - 1))}
+                  className={`${chipClass(false)} min-h-11 min-w-11 disabled:opacity-40`}
+                >
+                  −
+                </button>
+                <output
+                  aria-label="Max issues value"
+                  className="min-w-10 text-center text-sm tabular-nums text-zinc-100"
+                >
+                  {maxIssues}
+                </output>
+                <button
+                  type="button"
+                  aria-label="Increase max issues"
+                  disabled={maxIssues >= MAX_ORCH_ISSUES}
+                  onClick={() => setMaxIssues((n) => Math.min(MAX_ORCH_ISSUES, n + 1))}
+                  className={`${chipClass(false)} min-h-11 min-w-11 disabled:opacity-40`}
+                >
+                  +
+                </button>
+              </div>
+              <p className="text-[11px] text-zinc-500">
+                {`Runs \`orch run --max ${maxIssues}\` using .agents/orchestrator.toml from origin's default branch.`}
+              </p>
+            </div>
           </div>
         )}
 
-        {(actionTab === 'new_session' || isQuotaPaced) && (
+        {!isOrch && (actionTab === 'new_session' || isQuotaPaced) && (
           <div className="space-y-3 pt-1">
             <div className="space-y-1.5">
               <label htmlFor="schedule-cwd" className={LABEL_CLASS}>
                 Project folder
               </label>
-              {projects.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pb-0.5">
-                  {projects.slice(0, 6).map((p) => (
-                    <button
-                      key={p.path}
-                      type="button"
-                      onClick={() => setCwd(p.path)}
-                      className={`${chipClass(cwd === p.path)} gap-1`}
-                    >
-                      <Folder className="w-3 h-3 text-amber-300/80" />
-                      <span>{p.name}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
+              {renderProjectChips()}
               <input
                 id="schedule-cwd"
                 type="text"

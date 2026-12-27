@@ -7,7 +7,7 @@ use crate::state::{AppAction, Modal, TillrApp};
 use chrono::{DateTime, Duration, Local, NaiveDateTime, TimeZone, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 static NEXT_WINDOW_ROW_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -27,6 +27,7 @@ pub const QUOTA_PACED_EFFORT_OPTIONS: [(&str, &str); 5] = [
 
 pub const MAX_NAME_LEN: usize = 120;
 pub const MAX_INTERVAL_MS: u64 = 365 * 24 * 60 * 60_000;
+pub const MAX_ORCH_MAX_ISSUES: u32 = 20;
 pub const MIN_SHELL_TIMEOUT_MS: u64 = 1_000;
 pub const MAX_SHELL_TIMEOUT_MS: u64 = 1_800_000;
 pub const MIN_PACED_DURATION_MS: u64 = 60_000;
@@ -322,6 +323,69 @@ pub enum ScheduleAction {
         #[serde(skip_serializing_if = "Option::is_none")]
         timeout_ms: Option<u64>,
     },
+    #[serde(rename_all = "camelCase")]
+    Orch {
+        cwd: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_issues: Option<u32>,
+    },
+}
+
+/// One issue processed by an `orch` run. Every field is optional and `outcome`
+/// stays a string so newer daemon values never break the run list.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrchRunItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_number: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_number: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrchTone {
+    Green,
+    Amber,
+    Neutral,
+    Red,
+}
+
+/// Badge label and tone for an orch run or item outcome.
+pub fn orch_outcome_style(outcome: &str) -> (&str, OrchTone) {
+    match outcome {
+        "merged" => ("Merged", OrchTone::Green),
+        "auto_merge" => ("Auto-merge", OrchTone::Green),
+        "needs_human" => ("Needs human", OrchTone::Amber),
+        "parked" => ("Parked", OrchTone::Amber),
+        "ci_timeout" => ("CI timeout", OrchTone::Amber),
+        "no_ready_issues" => ("No ready issues", OrchTone::Neutral),
+        "deferred_locked" => ("Deferred (locked)", OrchTone::Neutral),
+        "mixed" => ("Mixed", OrchTone::Neutral),
+        "error" => ("Error", OrchTone::Red),
+        "review_error" => ("Review error", OrchTone::Red),
+        other => (other, OrchTone::Neutral),
+    }
+}
+
+/// Returns the URL only when it is safe to hand to the system browser.
+pub fn web_url(url: Option<&str>) -> Option<&str> {
+    let url = url?.trim();
+    let lower = url.to_ascii_lowercase();
+    (lower.starts_with("http://") || lower.starts_with("https://")).then_some(url)
+}
+
+fn folder_basename(cwd: &str) -> &str {
+    cwd.split(['/', '\\'])
+        .rfind(|s| !s.is_empty())
+        .unwrap_or(cwd)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -379,6 +443,10 @@ pub struct ScheduleRun {
     pub wrap_up_sent_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timed_out: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orch_outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orch_items: Option<Vec<OrchRunItem>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -741,6 +809,9 @@ pub fn format_trigger_summary(trigger: &ScheduleTrigger) -> String {
             let pct = min_five_hour_pct.unwrap_or(20.0).round() as i64;
             format!("Quota {bucket} >= {pct}%")
         }
+        ScheduleTrigger::QuotaPaced { buckets, .. } if buckets.is_empty() => {
+            "Quota paced".to_string()
+        }
         ScheduleTrigger::QuotaPaced { buckets, .. } => {
             let enabled = buckets.iter().filter(|b| b.enabled.unwrap_or(true)).count();
             let noun = if enabled == 1 { "bucket" } else { "buckets" };
@@ -756,7 +827,11 @@ pub fn format_schedule_subtitle(job: &ScheduleJob, now: DateTime<Utc>) -> String
     if let ScheduleTrigger::QuotaPaced { buckets, .. } = &job.trigger {
         let enabled = buckets.iter().filter(|b| b.enabled.unwrap_or(true)).count();
         let noun = if enabled == 1 { "bucket" } else { "buckets" };
-        let mut parts = vec![format!("{enabled} {noun}")];
+        let mut parts = Vec::new();
+        // Orch schedules carry no buckets.
+        if !buckets.is_empty() {
+            parts.push(format!("{enabled} {noun}"));
+        }
         if is_issue_worker_enabled(&job.action) {
             parts.push("Issue worker".to_string());
         }
@@ -880,6 +955,11 @@ pub fn format_action_summary(action: &ScheduleAction) -> String {
             let short: String = command.trim().chars().take(48).collect();
             format!("Shell · {short}")
         }
+        ScheduleAction::Orch { cwd, max_issues } => format!(
+            "Orch · {} (max {})",
+            folder_basename(cwd),
+            max_issues.unwrap_or(1)
+        ),
     }
 }
 
@@ -993,16 +1073,20 @@ pub enum ActionKind {
     NewSession,
     FollowUp,
     Shell,
+    Orch,
 }
 
 impl ActionKind {
-    pub const ALL: [Self; 3] = [Self::NewSession, Self::FollowUp, Self::Shell];
+    pub const ALL: [Self; 4] = [Self::NewSession, Self::FollowUp, Self::Shell, Self::Orch];
+    /// Actions selectable with the quota paced trigger.
+    pub const PACED: [Self; 2] = [Self::NewSession, Self::Orch];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::NewSession => "New chat",
             Self::FollowUp => "Follow-up",
             Self::Shell => "Shell",
+            Self::Orch => "Orch",
         }
     }
 }
@@ -1215,6 +1299,7 @@ struct ActionSnapshot {
     session_id: String,
     shell_command: String,
     shell_timeout_ms: String,
+    max_issues: String,
 }
 
 #[derive(Debug, Clone)]
@@ -1284,6 +1369,8 @@ pub struct ScheduleForm {
     // Action: shell
     pub shell_command: String,
     pub shell_timeout_ms: String,
+    // Action: orch
+    pub max_issues: String,
     // Original values captured by `from_job` so PATCH only sends modified fields.
     original: Option<FormSnapshot>,
 }
@@ -1343,6 +1430,7 @@ impl ScheduleForm {
             session_id: String::new(),
             shell_command: String::new(),
             shell_timeout_ms: String::new(),
+            max_issues: "1".to_string(),
             original: None,
         }
     }
@@ -1507,6 +1595,11 @@ impl ScheduleForm {
                 form.shell_command = command.clone();
                 form.shell_timeout_ms = timeout_ms.map(|v| v.to_string()).unwrap_or_default();
             }
+            ScheduleAction::Orch { cwd, max_issues } => {
+                form.action_kind = ActionKind::Orch;
+                form.cwd = cwd.clone();
+                form.max_issues = max_issues.unwrap_or(1).to_string();
+            }
         }
         form.original = Some(FormSnapshot {
             name: form.name.trim().to_string(),
@@ -1634,6 +1727,7 @@ impl ScheduleForm {
                 session_id: String::new(),
                 shell_command: String::new(),
                 shell_timeout_ms: String::new(),
+                max_issues: String::new(),
             },
             ActionKind::FollowUp => ActionSnapshot {
                 kind: ActionKind::FollowUp,
@@ -1652,6 +1746,7 @@ impl ScheduleForm {
                 session_id: self.session_id.trim().to_string(),
                 shell_command: String::new(),
                 shell_timeout_ms: String::new(),
+                max_issues: String::new(),
             },
             ActionKind::Shell => ActionSnapshot {
                 kind: ActionKind::Shell,
@@ -1670,6 +1765,26 @@ impl ScheduleForm {
                 session_id: String::new(),
                 shell_command: self.shell_command.trim().to_string(),
                 shell_timeout_ms: self.shell_timeout_ms.trim().to_string(),
+                max_issues: String::new(),
+            },
+            ActionKind::Orch => ActionSnapshot {
+                kind: ActionKind::Orch,
+                cwd: self.cwd.trim().to_string(),
+                agent: AgentType::Agy,
+                prompt: String::new(),
+                model: String::new(),
+                effort: None,
+                permission_mode: ClaudePermissionMode::Auto,
+                safe_mode: false,
+                worktree: false,
+                browser_tools: false,
+                disable_skills: false,
+                billing_mode: None,
+                issue_worker: None,
+                session_id: String::new(),
+                shell_command: String::new(),
+                shell_timeout_ms: String::new(),
+                max_issues: self.max_issues.trim().to_string(),
             },
         }
     }
@@ -1693,7 +1808,9 @@ impl ScheduleForm {
             self.missed_policy = kind.default_missed_policy();
         }
         if kind == TriggerKind::QuotaPaced {
-            self.action_kind = ActionKind::NewSession;
+            if !ActionKind::PACED.contains(&self.action_kind) {
+                self.action_kind = ActionKind::NewSession;
+            }
             if entering_paced && self.original.is_none() {
                 self.worktree = true;
             }
@@ -1745,7 +1862,11 @@ impl ScheduleForm {
             });
         };
         let name_field = (name != orig.name).then(|| name.to_string());
-        let trigger_field = if self.trigger_snapshot() != orig.trigger {
+        // Orch is the only paced action without buckets: resend the trigger when
+        // switching to or from it so the daemon never keeps a stale bucket list.
+        let paced_orch_switched = self.trigger_kind == TriggerKind::QuotaPaced
+            && (self.action_kind == ActionKind::Orch) != (orig.action.kind == ActionKind::Orch);
+        let trigger_field = if self.trigger_snapshot() != orig.trigger || paced_orch_switched {
             Some(self.build_trigger()?)
         } else {
             None
@@ -1828,14 +1949,20 @@ impl ScheduleForm {
                 })
             }
             TriggerKind::QuotaPaced => {
-                if self.paced_buckets.is_empty() {
-                    return Err("Configure at least one quota bucket.".to_string());
-                }
-                if !self.paced_buckets.iter().any(|b| b.enabled) {
-                    return Err("Enable at least one quota bucket.".to_string());
-                }
-                let mut buckets = Vec::with_capacity(self.paced_buckets.len());
-                for row in &self.paced_buckets {
+                // Orch uses the worker configured in the repo, so it sends no buckets.
+                let rows: &[QuotaPacedBucketRow] = if self.action_kind == ActionKind::Orch {
+                    &[]
+                } else {
+                    if self.paced_buckets.is_empty() {
+                        return Err("Configure at least one quota bucket.".to_string());
+                    }
+                    if !self.paced_buckets.iter().any(|b| b.enabled) {
+                        return Err("Enable at least one quota bucket.".to_string());
+                    }
+                    &self.paced_buckets
+                };
+                let mut buckets = Vec::with_capacity(rows.len());
+                for row in rows {
                     let bucket = row.bucket.trim();
                     if bucket.is_empty() {
                         return Err("Bucket ID cannot be empty.".to_string());
@@ -2121,6 +2248,25 @@ impl ScheduleForm {
                     timeout_ms,
                 })
             }
+            ActionKind::Orch => {
+                let cwd = self.cwd.trim();
+                if cwd.is_empty() {
+                    return Err("Repository is required.".to_string());
+                }
+                let max_issues = self
+                    .max_issues
+                    .trim()
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|v| (1..=MAX_ORCH_MAX_ISSUES).contains(v))
+                    .ok_or_else(|| {
+                        format!("Max issues must be between 1 and {MAX_ORCH_MAX_ISSUES}.")
+                    })?;
+                Ok(ScheduleAction::Orch {
+                    cwd: cwd.to_string(),
+                    max_issues: Some(max_issues),
+                })
+            }
         }
     }
 }
@@ -2191,6 +2337,12 @@ fn derive_default_name(action: &ScheduleAction) -> String {
         ScheduleAction::Shell { command, .. } => {
             command.lines().next().unwrap_or("Scheduled command").trim()
         }
+        ScheduleAction::Orch { cwd, .. } => {
+            return format!("Orch · {}", folder_basename(cwd))
+                .chars()
+                .take(48)
+                .collect();
+        }
     };
     let clipped: String = raw.chars().take(48).collect();
     if clipped.is_empty() {
@@ -2225,6 +2377,10 @@ pub enum ScheduleAppAction {
     RanNow {
         id: String,
         result: Result<ScheduleRun, String>,
+    },
+    RepoPicked {
+        req_id: u64,
+        path: String,
     },
 }
 
@@ -2596,6 +2752,32 @@ impl TillrApp {
         });
     }
 
+    /// Opens the native folder picker for the schedule form's repository field.
+    pub fn pick_schedule_repo(&mut self) {
+        static DIALOG_OPEN: AtomicBool = AtomicBool::new(false);
+        if DIALOG_OPEN.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let req_id = self.schedules.submit_req_id;
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let folder = rfd::AsyncFileDialog::new()
+                .set_title("Select repository")
+                .pick_folder()
+                .await;
+            DIALOG_OPEN.store(false, Ordering::SeqCst);
+            if let Some(folder) = folder {
+                let path = folder.path().to_string_lossy().into_owned();
+                Self::send_action(
+                    &tx,
+                    &repaint,
+                    AppAction::Schedule(ScheduleAppAction::RepoPicked { req_id, path }),
+                );
+            }
+        });
+    }
+
     pub fn pause_schedule(&mut self, id: String) {
         self.spawn_schedule_op(move |client| async move {
             let result = client.pause_schedule(&id).await.map_err(|e| e.to_string());
@@ -2825,6 +3007,8 @@ impl TillrApp {
             }
             ScheduleAppAction::Toggled(result) => {
                 self.schedules.busy = false;
+                // A stale form error would hide the daemon's resume/pause rejection.
+                self.schedules.form_error = None;
                 match result {
                     Ok(job) => {
                         let status = job.status.label();
@@ -2834,6 +3018,12 @@ impl TillrApp {
                     Err(e) => {
                         self.schedules.error = Some(e);
                     }
+                }
+            }
+            ScheduleAppAction::RepoPicked { req_id, path } => {
+                // Ignore a pick that outlived the form it was opened from.
+                if req_id == self.schedules.submit_req_id {
+                    self.schedules.form.cwd = path;
                 }
             }
             ScheduleAppAction::RanNow { id, result } => {
@@ -3494,6 +3684,8 @@ mod tests {
                     issue_title: None,
                     wrap_up_sent_at: None,
                     timed_out: None,
+                    orch_outcome: None,
+                    orch_items: None,
                 }),
             },
         ));
@@ -4099,5 +4291,169 @@ mod tests {
         let mut same = rows[0].clone();
         same.id = inserted.id;
         assert_eq!(rows[0].normalized(), same.normalized());
+    }
+
+    fn orch_form(cwd: &str) -> ScheduleForm {
+        let mut form = ScheduleForm::new_default(cwd.to_string(), AgentType::Claude);
+        form.action_kind = ActionKind::Orch;
+        form
+    }
+
+    #[test]
+    fn orch_action_and_run_serde_roundtrip_tolerates_unknown_values() {
+        let value = serde_json::json!({"kind": "orch", "cwd": "/r/app", "maxIssues": 3});
+        let action: ScheduleAction = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&action).unwrap(), value);
+        let bare: ScheduleAction =
+            serde_json::from_str(r#"{"kind":"orch","cwd":"/r/app"}"#).unwrap();
+        assert_eq!(
+            bare,
+            ScheduleAction::Orch {
+                cwd: "/r/app".into(),
+                max_issues: None
+            }
+        );
+
+        let run = serde_json::json!({
+            "id": "r1",
+            "jobId": "j1",
+            "status": "completed",
+            "triggeredAt": "2026-01-01T00:00:00Z",
+            "triggerReason": "manual",
+            "orchOutcome": "brand_new",
+            "orchItems": [
+                {"issueNumber": 4, "prNumber": 9, "prUrl": "https://x/pr/9", "outcome": "later"},
+                {}
+            ]
+        });
+        let parsed: ScheduleRunsResponse =
+            serde_json::from_value(serde_json::json!({ "runs": [run.clone()] })).unwrap();
+        assert_eq!(parsed.runs[0].orch_outcome.as_deref(), Some("brand_new"));
+        assert_eq!(serde_json::to_value(&parsed.runs[0]).unwrap(), run);
+    }
+
+    #[test]
+    fn orch_draft_validation_and_payload() {
+        let mut form = orch_form(" /r/app ");
+        let req = form.build_create_request().unwrap();
+        assert_eq!(req.name, "Orch · app");
+        assert_eq!(
+            req.action,
+            ScheduleAction::Orch {
+                cwd: "/r/app".into(),
+                max_issues: Some(1)
+            }
+        );
+        for bad in ["0", "21", "x", ""] {
+            form.max_issues = bad.into();
+            assert!(form.build_create_request().is_err(), "{bad}");
+        }
+        form.max_issues = "20".into();
+        assert!(form.build_create_request().is_ok());
+        form.cwd.clear();
+        assert!(form.build_create_request().is_err());
+    }
+
+    #[test]
+    fn orch_quota_paced_sends_empty_buckets_and_new_session_requires_them() {
+        let mut form = orch_form("/r/app");
+        form.set_trigger_kind(TriggerKind::QuotaPaced);
+        assert_eq!(form.action_kind, ActionKind::Orch);
+        for row in &mut form.paced_buckets {
+            row.enabled = false;
+        }
+        let req = form.build_create_request().unwrap();
+        let ScheduleTrigger::QuotaPaced {
+            buckets, windows, ..
+        } = &req.trigger
+        else {
+            panic!("expected quota paced");
+        };
+        assert!(buckets.is_empty() && windows.is_some());
+        form.action_kind = ActionKind::NewSession;
+        form.prompt = "go".into();
+        assert!(form.build_create_request().is_err());
+
+        let mut shell = ScheduleForm::new_default("/r".into(), AgentType::Claude);
+        shell.action_kind = ActionKind::Shell;
+        shell.set_trigger_kind(TriggerKind::QuotaPaced);
+        assert_eq!(shell.action_kind, ActionKind::NewSession);
+    }
+
+    #[test]
+    fn orch_edit_prefill_preserves_fields_and_resends_trigger_on_switch() {
+        let mut create = orch_form("/r/app");
+        create.max_issues = "5".into();
+        create.set_trigger_kind(TriggerKind::QuotaPaced);
+        create.paced_timezone = "UTC".into();
+        let req = create.build_create_request().unwrap();
+        let job: ScheduleJob = serde_json::from_value(serde_json::json!({
+            "id": "j1",
+            "name": req.name,
+            "trigger": req.trigger,
+            "action": req.action,
+            "missedPolicy": "skip",
+            "status": "scheduled",
+            "createdAt": "2026-01-01T00:00:00Z",
+            "updatedAt": "2026-01-01T00:00:00Z"
+        }))
+        .unwrap();
+
+        let mut form = ScheduleForm::from_job(&job);
+        assert_eq!(form.action_kind, ActionKind::Orch);
+        assert_eq!(
+            (form.cwd.as_str(), form.max_issues.as_str()),
+            ("/r/app", "5")
+        );
+        assert_eq!(form.paced_timezone, "UTC");
+        assert_eq!(
+            form.build_update_request().unwrap(),
+            UpdateScheduleRequest::default()
+        );
+
+        form.max_issues = "2".into();
+        let patch = form.build_update_request().unwrap();
+        assert!(patch.trigger.is_none() && patch.action.is_some());
+
+        form.action_kind = ActionKind::NewSession;
+        form.prompt = "go".into();
+        assert!(form.build_update_request().is_err());
+        form.paced_buckets[0].enabled = true;
+        let patch = form.build_update_request().unwrap();
+        assert!(patch.trigger.is_some() && patch.action.is_some());
+
+        assert_eq!(format_action_summary(&job.action), "Orch · app (max 5)");
+        assert_eq!(format_trigger_summary(&job.trigger), "Quota paced");
+        // The timing part keeps showing the next run and never "0 buckets".
+        let now = Utc::now();
+        let mut job = job;
+        job.quota_status = None;
+        job.next_run_at = None;
+        assert_eq!(format_schedule_subtitle(&job, now), "");
+        job.next_run_at = Some((now + chrono::Duration::hours(2)).to_rfc3339());
+        assert!(format_schedule_subtitle(&job, now).starts_with("next "));
+    }
+
+    #[test]
+    fn orch_outcome_styles_and_links() {
+        for (raw, label, tone) in [
+            ("merged", "Merged", OrchTone::Green),
+            ("auto_merge", "Auto-merge", OrchTone::Green),
+            ("needs_human", "Needs human", OrchTone::Amber),
+            ("parked", "Parked", OrchTone::Amber),
+            ("ci_timeout", "CI timeout", OrchTone::Amber),
+            ("no_ready_issues", "No ready issues", OrchTone::Neutral),
+            ("deferred_locked", "Deferred (locked)", OrchTone::Neutral),
+            ("mixed", "Mixed", OrchTone::Neutral),
+            ("error", "Error", OrchTone::Red),
+            ("review_error", "Review error", OrchTone::Red),
+            ("future", "future", OrchTone::Neutral),
+        ] {
+            assert_eq!(orch_outcome_style(raw), (label, tone));
+        }
+        assert_eq!(web_url(Some("HTTPS://a/b")), Some("HTTPS://a/b"));
+        for bad in [Some("file:///etc"), Some("obsidian://x"), Some(""), None] {
+            assert_eq!(web_url(bad), None);
+        }
     }
 }

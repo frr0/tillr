@@ -5,14 +5,15 @@ use crate::protocol::{
 };
 use crate::schedules::{
     ActionKind, CRON_PRESETS, DetailTab, INTERVAL_PRESETS, IntervalUnit, KNOWN_QUOTA_BUCKETS,
-    MAX_SHELL_TIMEOUT_MS, MIN_SHELL_TIMEOUT_MS, QUOTA_PACED_EFFORT_OPTIONS, QuotaPacedWindowRow,
-    ScheduleJob, ScheduleJobStatus, ScheduleMissedPolicy, ScheduleModalView, ScheduleRun,
-    ScheduleRunStatus, ScheduleTrigger, SchedulesTab, TriggerKind,
-    UNATTENDED_AUTO_PERMISSION_WARNING, add_minutes_local_input, agent_supports_effort,
-    format_action_summary, format_clock_time, format_duration_ms, format_pct_compact,
-    format_relative_time_from_now, format_schedule_subtitle, format_timestamp,
-    format_trigger_summary, format_wakeup_reason, is_agy_bucket, permission_mode_warns_unattended,
-    quota_bucket_label, tomorrow_at_local_input,
+    MAX_ORCH_MAX_ISSUES, MAX_SHELL_TIMEOUT_MS, MIN_SHELL_TIMEOUT_MS, OrchRunItem, OrchTone,
+    QUOTA_PACED_EFFORT_OPTIONS, QuotaPacedWindowRow, ScheduleAction, ScheduleJob,
+    ScheduleJobStatus, ScheduleMissedPolicy, ScheduleModalView, ScheduleRun, ScheduleRunStatus,
+    ScheduleTrigger, SchedulesTab, TriggerKind, UNATTENDED_AUTO_PERMISSION_WARNING,
+    add_minutes_local_input, agent_supports_effort, format_action_summary, format_clock_time,
+    format_duration_ms, format_pct_compact, format_relative_time_from_now,
+    format_schedule_subtitle, format_timestamp, format_trigger_summary, format_wakeup_reason,
+    is_agy_bucket, orch_outcome_style, permission_mode_warns_unattended, quota_bucket_label,
+    tomorrow_at_local_input, web_url,
 };
 use crate::state::TillrApp;
 use crate::ui::{
@@ -55,6 +56,8 @@ fn run_status_color(status: ScheduleRunStatus) -> Color32 {
         ScheduleRunStatus::Cancelled => theme::TEXT_DIM,
     }
 }
+
+const ORCH_PACED_NOTE: &str = "Orch uses the worker configured in the repository; quota pacing only decides when to start it.";
 
 /// Shared modal control height (balanced for 12.5px input typography).
 const SCHEDULE_CONTROL_HEIGHT: f32 = 26.0;
@@ -787,7 +790,10 @@ pub(crate) fn draw_sidebar_section(app: &mut TillrApp, ui: &mut Ui) {
             });
         } else {
             for job in sidebar_jobs.iter().take(6) {
-                let subtitle = format_schedule_subtitle(job, now);
+                let mut subtitle = format_schedule_subtitle(job, now);
+                if subtitle.is_empty() {
+                    subtitle = format_trigger_summary(&job.trigger);
+                }
                 let dot_color = job_status_color(job.status);
                 let (rect, resp) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
@@ -979,6 +985,75 @@ pub(crate) fn draw_modal(app: &mut TillrApp, ctx: &egui::Context, backdrop_click
     }
 }
 
+fn job_list_line(job: &ScheduleJob, now: chrono::DateTime<Utc>) -> String {
+    let subtitle = format_schedule_subtitle(job, now);
+    if matches!(job.action, ScheduleAction::Orch { .. }) {
+        let mut line = format!(
+            "{} · {}",
+            format_action_summary(&job.action),
+            format_trigger_summary(&job.trigger)
+        );
+        if !subtitle.is_empty() {
+            line.push_str(" · ");
+            line.push_str(&subtitle);
+        }
+        return line;
+    }
+    format!(
+        "{subtitle} · {} · {}",
+        format_trigger_summary(&job.trigger),
+        format_action_summary(&job.action)
+    )
+}
+
+fn orch_tone_color(tone: OrchTone) -> Color32 {
+    match tone {
+        OrchTone::Green => theme::EMERALD_SOFT,
+        OrchTone::Amber => theme::AMBER_SOFT,
+        OrchTone::Neutral => theme::TEXT_MUTED,
+        OrchTone::Red => theme::RED,
+    }
+}
+
+fn orch_badge(ui: &mut Ui, outcome: &str) {
+    let (label, tone) = orch_outcome_style(outcome);
+    status_badge(ui, label, orch_tone_color(tone));
+}
+
+/// `#123` as a link when `url` is a web URL, plain text otherwise.
+fn orch_ref(ui: &mut Ui, text: String, url: Option<&str>, clicked: &mut Option<String>) {
+    match web_url(url) {
+        Some(url) => {
+            let resp = ui.link(RichText::new(text).size(11.0));
+            if pointer_on_hover(ui, resp).clicked() {
+                *clicked = Some(url.to_string());
+            }
+        }
+        None => {
+            ui.label(RichText::new(text).size(11.0).color(theme::TEXT_BODY));
+        }
+    }
+}
+
+fn draw_orch_item(ui: &mut Ui, item: &OrchRunItem, clicked: &mut Option<String>) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if let Some(num) = item.issue_number {
+            orch_ref(ui, format!("#{num}"), item.issue_url.as_deref(), clicked);
+        }
+        if let Some(num) = item.pr_number {
+            ui.label(RichText::new("→").size(11.0).color(theme::TEXT_DIM));
+            orch_ref(ui, format!("PR #{num}"), item.pr_url.as_deref(), clicked);
+        }
+        if let Some(outcome) = item.outcome.as_deref() {
+            orch_badge(ui, outcome);
+        }
+        if let Some(reason) = item.reason.as_deref().filter(|r| !r.trim().is_empty()) {
+            ui.label(RichText::new(reason).size(11.0).color(theme::TEXT_MUTED));
+        }
+    });
+}
+
 fn draw_manager_view(app: &mut TillrApp, ui: &mut Ui, close: &mut bool) {
     let (active_n, paused_n, history_n) = app.schedules.tab_counts();
     let busy = app.schedules.busy;
@@ -1083,14 +1158,9 @@ fn draw_manager_view(app: &mut TillrApp, ui: &mut Ui, close: &mut bool) {
                     });
                     ui.add_space(3.0);
                     ui.label(
-                        RichText::new(format!(
-                            "{} · {} · {}",
-                            format_schedule_subtitle(&job, now),
-                            format_trigger_summary(&job.trigger),
-                            format_action_summary(&job.action)
-                        ))
-                        .size(11.0)
-                        .color(theme::TEXT_MUTED),
+                        RichText::new(job_list_line(&job, now))
+                            .size(11.0)
+                            .color(theme::TEXT_MUTED),
                     );
                     if let Some(err) = &job.last_error {
                         ui.add_space(3.0);
@@ -1522,6 +1592,7 @@ fn draw_config_form(
 
     let scroll_h = (ui.available_height() - FOOTER_HEIGHT).max(120.0);
     let mut submit = false;
+    let mut browse = false;
 
     scroll_body(
         ui,
@@ -1595,9 +1666,13 @@ fn draw_config_form(
                     });
                 }
                 TriggerKind::QuotaPaced => {
-                    form_label(ui, "Quota buckets");
-                    ui.add_space(4.0);
-                    draw_quota_buckets_card(ui, &mut f.paced_buckets);
+                    if f.action_kind == ActionKind::Orch {
+                        notice_banner(ui, ORCH_PACED_NOTE, theme::SKY);
+                    } else {
+                        form_label(ui, "Quota buckets");
+                        ui.add_space(4.0);
+                        draw_quota_buckets_card(ui, &mut f.paced_buckets);
+                    }
 
                     ui.add_space(10.0);
                     ui.horizontal_wrapped(|ui| {
@@ -1758,24 +1833,26 @@ fn draw_config_form(
             let is_paced = f.trigger_kind == TriggerKind::QuotaPaced;
             form_label(ui, "Action");
             ui.add_space(4.0);
-            if is_paced {
+            if is_paced && !ActionKind::PACED.contains(&f.action_kind) {
                 f.action_kind = ActionKind::NewSession;
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    info_pill(ui, "New chat", theme::SKY);
-                    ui.label(
-                        RichText::new("Agent is chosen dynamically by the quota planner")
-                            .size(11.0)
-                            .italics()
-                            .color(theme::TEXT_DIM),
-                    );
-                });
-            } else if let Some(kind) = segmented_control(
-                ui,
-                ActionKind::ALL.into_iter().map(|k| (k, k.label())),
-                f.action_kind,
-            ) {
+            }
+            let kinds: &[ActionKind] = if is_paced {
+                &ActionKind::PACED
+            } else {
+                &ActionKind::ALL
+            };
+            if let Some(kind) =
+                segmented_control(ui, kinds.iter().map(|&k| (k, k.label())), f.action_kind)
+            {
                 f.action_kind = kind;
+            }
+            if is_paced && f.action_kind == ActionKind::NewSession {
+                ui.label(
+                    RichText::new("Agent is chosen dynamically by the quota planner")
+                        .size(11.0)
+                        .italics()
+                        .color(theme::TEXT_DIM),
+                );
             }
             ui.add_space(8.0);
 
@@ -2098,6 +2175,39 @@ fn draw_config_form(
                         }
                     });
                 }
+                ActionKind::Orch => {
+                    form_label(ui, "Repository");
+                    ui.add_space(3.0);
+                    ui.horizontal(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if small_action_button(ui, "Browse", theme::TEXT_BODY, true).clicked() {
+                                browse = true;
+                            }
+                            ui.add(
+                                schedule_field(TextEdit::singleline(&mut f.cwd))
+                                    .desired_width(f32::INFINITY),
+                            );
+                        });
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        form_label(ui, &format!("Max issues (1–{MAX_ORCH_MAX_ISSUES})"));
+                        ui.add(
+                            schedule_field(TextEdit::singleline(&mut f.max_issues))
+                                .desired_width(52.0),
+                        );
+                    });
+                    ui.add_space(6.0);
+                    let max = f.max_issues.trim();
+                    ui.label(
+                        RichText::new(format!(
+                            "Runs `orch run --max {}` using .agents/orchestrator.toml from origin's default branch.",
+                            if max.is_empty() { "N" } else { max }
+                        ))
+                        .size(10.5)
+                        .color(theme::TEXT_DIM),
+                    );
+                }
             }
 
             ui.add_space(12.0);
@@ -2144,6 +2254,9 @@ fn draw_config_form(
         });
     });
 
+    if browse {
+        app.pick_schedule_repo();
+    }
     if submit {
         app.submit_schedule_form();
     }
@@ -2151,6 +2264,7 @@ fn draw_config_form(
 
 fn draw_runs_tab(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
     let mut open_session: Option<String> = None;
+    let mut open_url: Option<String> = None;
     let mut refresh = false;
 
     let runs_loading = app.schedules.runs_loading.contains(&job.id);
@@ -2202,6 +2316,9 @@ fn draw_runs_tab(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         status_badge(ui, run.status.label(), run_status_color(run.status));
+                        if let Some(outcome) = run.orch_outcome.as_deref() {
+                            orch_badge(ui, outcome);
+                        }
                         ui.label(
                             RichText::new(format!(
                                 "Triggered {}",
@@ -2235,9 +2352,16 @@ fn draw_runs_tab(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
                                 .color(theme::TEXT_MUTED),
                         );
                         if let Some(code) = run.exit_code {
+                            // orch exits non-zero when there is simply nothing to do.
+                            let benign = matches!(
+                                run.orch_outcome.as_deref(),
+                                Some("deferred_locked" | "no_ready_issues")
+                            );
                             ui.label(RichText::new(format!("· exit {code}")).size(11.0).color(
                                 if code == 0 {
                                     theme::EMERALD_SOFT
+                                } else if benign {
+                                    theme::TEXT_MUTED
                                 } else {
                                     theme::RED
                                 },
@@ -2290,6 +2414,10 @@ fn draw_runs_tab(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
                         ui.add_space(3.0);
                         ui.label(RichText::new(summary).size(11.0).color(theme::TEXT_BODY));
                     }
+                    for item in run.orch_items.iter().flatten() {
+                        ui.add_space(3.0);
+                        draw_orch_item(ui, item, &mut open_url);
+                    }
                     if let Some(err) = &run.error {
                         ui.add_space(4.0);
                         ui.label(RichText::new(err).size(11.0).color(theme::RED));
@@ -2322,6 +2450,9 @@ fn draw_runs_tab(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
         },
     );
 
+    if let Some(url) = open_url {
+        app.open_link(url);
+    }
     if refresh {
         app.fetch_schedule_runs(job.id.clone());
     }

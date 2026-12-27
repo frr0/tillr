@@ -14,6 +14,7 @@ import { ScheduleDetailSheet } from '../components/ScheduleDetailSheet';
 import { ScheduleFormSheet, type ScheduleFormInitial } from '../components/ScheduleFormSheet';
 import {
   formatActionSummary,
+  formatTriggerSummary,
   formatScheduleSubtitle,
   isActiveScheduleStatus,
   isHistoryScheduleStatus,
@@ -312,6 +313,7 @@ export function SchedulesScreen({
                     <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                       <p className="text-[11px] text-zinc-500 truncate">
                         {formatActionSummary(job.action)}
+                        {job.action.kind === 'orch' && ` · ${formatTriggerSummary(job.trigger)}`}
                       </p>
                       {isIssueWorkerActionEnabled(job.action) && (
                         <span className="shrink-0 inline-flex items-center rounded-full border border-indigo-500/30 bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-300">

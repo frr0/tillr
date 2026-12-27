@@ -2,6 +2,7 @@ import {
   KNOWN_QUOTA_BUCKETS,
   type AgentQuota,
   type AgentType,
+  type OrchRunOutcome,
   type QuotaBucketId,
   type QuotaPacedDecision,
   type QuotaPacedTimeWindow,
@@ -241,6 +242,8 @@ export function formatTriggerSummary(trigger: ScheduleTrigger): string {
       return `Quota ${trigger.bucket} >= ${minPct}%`;
     }
     case 'quota_paced': {
+      // Orch schedules carry no buckets.
+      if (trigger.buckets.length === 0) return 'Quota paced';
       const enabledCount = trigger.buckets.filter((b) => b.enabled !== false).length;
       const count = enabledCount > 0 ? enabledCount : trigger.buckets.length;
       return `Quota paced (${count} bucket${count === 1 ? '' : 's'})`;
@@ -262,6 +265,8 @@ export function formatScheduleSubtitle(job: ScheduleJob, now = Date.now()): stri
     const nextIso = job.nextRunAt ?? qs?.decision?.nextWakeupAt ?? qs?.nextCheckAt;
     if (reason) {
       parts.push(`Waiting: ${reason}`);
+    } else if (job.trigger.buckets.length === 0) {
+      parts.push('Paced');
     } else {
       const enabledCount = job.trigger.buckets.filter((b) => b.enabled !== false).length;
       const count = enabledCount > 0 ? enabledCount : job.trigger.buckets.length;
@@ -319,7 +324,7 @@ export function formatActionSummary(action: ScheduleAction): string {
     case 'shell':
       return `Shell · ${action.command.trim().slice(0, 48)}`;
     case 'orch':
-      return `Orch · ${folderBasename(action.cwd)}`;
+      return `Orch · ${folderBasename(action.cwd)} (max ${action.maxIssues ?? 1})`;
   }
 }
 
@@ -436,4 +441,51 @@ export function getDepletedQuota(
     resetsAt:
       target.fiveHourRemaining === 0 ? target.fiveHourResets : target.weeklyResets,
   };
+}
+
+export type OrchTone = 'green' | 'amber' | 'neutral' | 'red';
+
+const ORCH_OUTCOMES: Record<OrchRunOutcome, { label: string; tone: OrchTone }> = {
+  merged: { label: 'Merged', tone: 'green' },
+  auto_merge: { label: 'Auto-merge', tone: 'green' },
+  needs_human: { label: 'Needs human', tone: 'amber' },
+  parked: { label: 'Parked', tone: 'amber' },
+  ci_timeout: { label: 'CI timeout', tone: 'amber' },
+  no_ready_issues: { label: 'No ready issues', tone: 'neutral' },
+  deferred_locked: { label: 'Deferred (locked)', tone: 'neutral' },
+  mixed: { label: 'Mixed', tone: 'neutral' },
+  error: { label: 'Error', tone: 'red' },
+  review_error: { label: 'Review error', tone: 'red' },
+};
+
+/** Label and tone of an orch outcome; values from a newer daemon render as neutral. */
+export function orchOutcomeInfo(outcome: string): { label: string; tone: OrchTone } {
+  if (Object.prototype.hasOwnProperty.call(ORCH_OUTCOMES, outcome)) {
+    return ORCH_OUTCOMES[outcome as OrchRunOutcome];
+  }
+  const text = outcome.replace(/[_-]+/g, ' ').trim();
+  return { label: text ? text[0].toUpperCase() + text.slice(1) : 'Unknown', tone: 'neutral' };
+}
+
+export function orchToneClass(tone: OrchTone): string {
+  switch (tone) {
+    case 'green':
+      return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
+    case 'amber':
+      return 'bg-amber-500/15 text-amber-300 border-amber-500/30';
+    case 'red':
+      return 'bg-red-500/15 text-red-300 border-red-500/30';
+    case 'neutral':
+      return 'bg-white/[0.05] text-zinc-300 border-white/[0.12]';
+  }
+}
+
+export function isHttpUrl(url: string | undefined): url is string {
+  if (!url) return false;
+  try {
+    const { protocol } = new URL(url);
+    return protocol === 'http:' || protocol === 'https:';
+  } catch {
+    return false;
+  }
 }
