@@ -10574,7 +10574,7 @@ pub(crate) fn apply_flat_settings_radii(ui: &mut Ui) {
 }
 
 /// Rectangular hover-fill icon button (r=6) for flat Settings headers.
-fn flat_rect_icon_button(
+pub(crate) fn flat_rect_icon_button(
     ui: &mut Ui,
     size: f32,
     tooltip: &str,
@@ -13924,7 +13924,12 @@ fn draw_ext_skill_form(ui: &mut Ui, app: &mut TillrApp, action: &mut Option<ExtA
 }
 
 pub(crate) fn ext_tab(ui: &mut Ui, label: &str, selected: bool) -> bool {
-    let resp = ui.add(
+    ext_tab_button(ui, label, selected).clicked() && !selected
+}
+
+/// `ext_tab` for callers that also react to a click on the selected tab.
+pub(crate) fn ext_tab_button(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
+    ui.add(
         egui::Button::new(RichText::new(label).size(11.0).color(if selected {
             theme::TEXT_PRIMARY
         } else {
@@ -13945,8 +13950,7 @@ pub(crate) fn ext_tab(ui: &mut Ui, label: &str, selected: bool) -> bool {
         ))
         .corner_radius(SETTINGS_RADIUS)
         .min_size(vec2(0.0, SETTINGS_CONTROL_HEIGHT)),
-    );
-    resp.clicked() && !selected
+    )
 }
 
 pub(crate) fn ext_note(ui: &mut Ui, text: &str, color: Color32) {
