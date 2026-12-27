@@ -324,6 +324,8 @@ export interface SideAgentInfo {
   branch?: string;
   worktreePath?: string;
   filesChanged?: number;
+  /** Final reply reported to the main agent; absent when there is nothing to report. */
+  reportSummary?: string;
 }
 
 export interface ToolCallBlock {
@@ -457,6 +459,8 @@ export type StreamEventPayload =
   | { type: 'side_started'; side: SideAgentInfo }
   | { type: 'side_progress'; id: string; output: string }
   | { type: 'side_finished'; side: SideAgentInfo }
+  /** Side reports the main agent received (or that a rewind dropped). Log bookkeeping: nothing to render. */
+  | { type: 'side_reports_delivered'; ids: string[] }
   | { type: 'delegation_started'; delegationId: string; agent: 'claude' | 'codex' | 'agy'; task: string; branch: string; worktreePath: string; startedAt: string }
   | { type: 'delegation_progress'; delegationId: string; activity: string }
   | { type: 'delegation_finished'; delegationId: string; status: 'done' | 'failed' | 'cancelled'; summary?: string; error?: string; changedFiles: string[]; endedAt: string }

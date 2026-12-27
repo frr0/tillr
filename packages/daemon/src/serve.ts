@@ -113,6 +113,7 @@ export async function serve(options: ServeOptions): Promise<void> {
     quota: quotaService,
     getParentCwd: (sessionId) => sessionManager.getSessionCwd(sessionId),
     getParentPermissions: (sessionId, agent) => sessionManager.getSessionPermissions(sessionId, agent),
+    getSideContext: (sessionId) => sessionManager.getResolvedSideContext(sessionId),
     tillrMcp,
     reserveProcess: () => sessionManager.reserveExternalProcess(),
     emit: (sessionId, event) => sessionManager.emitSessionEvent(sessionId, event),

@@ -195,13 +195,16 @@ export class SideAgentManager {
         info.output = output;
         info.endedAt = new Date().toISOString();
         if (error) info.error = error;
+        const report = summary.value || error || '';
+        // Recorded in the log, so an undelivered report survives a restart.
+        if (!record.silent) info.reportSummary = report.slice(0, 1500);
         const written = emitFinished({ ...info });
         if (!record.silent) {
           this.options.sessions.addSideReport(sessionId, {
             id,
             message: text,
             status,
-            summary: summary.value || error || '',
+            summary: report,
             ...(info.branch ? { branch: info.branch } : {}),
           });
         }

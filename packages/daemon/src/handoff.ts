@@ -44,6 +44,7 @@ export interface HandoffSessionInfo {
 export interface HandoffManagerSessions {
   addEventHook(hook: (ctx: SessionEventContext, event: StreamEventPayload) => void): () => void;
   addSessionRemovedHook?(hook: (sessionId: string) => void): () => void;
+  addAutoTurnGate?(gate: (sessionId: string) => boolean): void;
   emitSessionEvent(sessionId: string, event: StreamEventPayload): void;
   enqueueMessage(sessionId: string, text: string, images?: undefined, source?: 'user' | 'supervisor' | 'handoff'): unknown;
   removeQueuedMessage(sessionId: string, queueId: string): { removed: boolean };
@@ -108,6 +109,10 @@ export class HandoffManager {
   constructor(private readonly options: HandoffManagerOptions) {
     this.removeHook = options.manager.addEventHook((ctx, event) => this.onEvent(ctx, event));
     this.removeSessionHook = options.manager.addSessionRemovedHook?.((id) => this.forget(id));
+    options.manager.addAutoTurnGate?.((id) => {
+      const state = this.states.get(id);
+      return Boolean(state && (state.inProgress || state.handedOff || state.waiter || state.lateNoteTurn));
+    });
   }
 
   dispose(): void {

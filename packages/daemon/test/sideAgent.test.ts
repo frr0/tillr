@@ -3,14 +3,14 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import type { AgentType, ImageAttachment, SequencedEvent, StreamEventPayload } from '@tillr/shared';
+import type { AgentType, HarnessEvent, ImageAttachment, SequencedEvent, StreamEventPayload } from '@tillr/shared';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from '../src/adapters/types.js';
 import { CheckpointStore } from '../src/checkpoints.js';
 import { SessionBusyError, SessionManager } from '../src/sessions/sessionManager.js';
 import { DelegationManager } from '../src/delegation/delegationManager.js';
 import { TillrMcpHost } from '../src/tillrMcp/host.js';
 import { SideAgentManager } from '../src/delegation/sideAgentManager.js';
-import { buildSideTranscript, stripSideReports, withSideReports } from '../src/delegation/sideContext.js';
+import { buildSideTranscript, restoreSideReports, stripSideReports, withSideReports } from '../src/delegation/sideContext.js';
 import { HarnessEventLog } from '../src/harnessLog.js';
 import { PendingRequestRegistry } from '../src/tillrMcp/requestRegistry.js';
 import { SystemMonitor } from '../src/systemMonitor.js';
@@ -67,7 +67,7 @@ afterEach(async () => { await Promise.all(dirs.splice(0).map((dir) => fs.rm(dir,
 
 async function setup(options: {
   repo?: boolean; agent?: AgentType; maxRunningProcesses?: number; permissionMode?: 'plan' | 'bypassPermissions';
-  requireApprovals?: boolean; isAgyBusy?: () => boolean; checkpoints?: CheckpointStore;
+  requireApprovals?: boolean; isAgyBusy?: () => boolean; checkpoints?: CheckpointStore; sideReportDebounceMs?: number; turnCheckpoints?: boolean;
 } = {}) {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'tillr-side-')));
   dirs.push(dir);
@@ -86,7 +86,8 @@ async function setup(options: {
   const log = new HarnessEventLog(path.join(dir, 'events'));
   const sessions = new SessionManager(adapters, {
     projectsRoot: dir, worktreesRoot: path.join(dir, 'worktrees'), harnessLog: log,
-    maxRunningProcesses: options.maxRunningProcesses,
+    maxRunningProcesses: options.maxRunningProcesses, sideReportDebounceMs: options.sideReportDebounceMs,
+    ...(options.turnCheckpoints ? { checkpoints: new CheckpointStore() } : {}),
   });
   const side = new SideAgentManager({
     adapters, sessions, worktreesRoot: path.join(dir, 'worktrees'), progressThrottleMs: 0, isAgyBusy: options.isAgyBusy,
@@ -578,5 +579,302 @@ describe('side agent context', () => {
     expect((await own).outcome).toBe('cancelled');
     expect(registry.kindOf('s', 'child')).toBe('approval');
     registry.cancelAll();
+  });
+});
+
+describe('side report propagation', () => {
+  const DEBOUNCE = 20;
+  const settle = () => new Promise((resolve) => setTimeout(resolve, DEBOUNCE * 5));
+  const reportsIn = (text: string) => text.includes('<tillr-side-agent-reports>');
+
+  async function running(options: Parameters<typeof setup>[0] = {}) {
+    const t = await setup({ sideReportDebounceMs: DEBOUNCE, ...options });
+    const main = t.startMain();
+    main.emit({ type: 'session_started', sessionId: t.sessionId, conversationId: 'conv-1' });
+    /** Starts a side agent and finishes it with `summary`. */
+    const finishSide = async (text: string, summary = `${text} resolved`) => {
+      const before = t.of('side_finished').length;
+      await t.side.start(t.sessionId, text);
+      t.adapter.processes.at(-1)!.emit({ type: 'text_delta', text: summary }, done);
+      await waitFor(() => t.of('side_finished').length === before + 1);
+    };
+    return { ...t, main, finishSide };
+  }
+
+  /** A new daemon over the same log, with the conversation reopened. */
+  async function reopen(t: Awaited<ReturnType<typeof running>>) {
+    t.sessions.shutdownAll();
+    await t.log.flush();
+    const sessions = new SessionManager(t.adapters, { projectsRoot: t.dir, harnessLog: t.log, sideReportDebounceMs: DEBOUNCE });
+    const { sessionId } = await sessions.createSession({ agent: 'claude', cwd: t.root, conversationId: 'conv-1' });
+    const send = (text: string) => {
+      sessions.sendMessage(sessionId, text);
+      return t.adapter.processes.at(-1)!;
+    };
+    return { sessions, sessionId, send };
+  }
+
+  it('starts one automatic turn for reports that finished during the main turn', async () => {
+    const t = await running();
+    await t.finishSide('first');
+    await t.finishSide('second');
+    await settle();
+    expect(t.main.sent).toHaveLength(1);
+    t.main.emit(done);
+    await waitFor(() => t.main.sent.length === 2);
+    const wire = t.main.sent[1].text;
+    expect(wire).toContain('first resolved');
+    expect(wire).toContain('second resolved');
+    expect(wire).toMatch(/do not redo/i);
+    expect(wire).toMatch(/reply briefly/i);
+    const message = t.of('user_message').at(-1)!;
+    expect(message.source).toBe('supervisor');
+    expect(stripSideReports(wire)).toBe(message.text);
+    t.main.emit(done);
+    await settle();
+    expect(t.main.sent).toHaveLength(2);
+    t.sessions.sendMessage(t.sessionId, 'next');
+    expect(t.main.sent[2].text).toBe('next');
+  });
+
+  it('starts the automatic turn when the main agent is already idle, batching', async () => {
+    const t = await running();
+    await t.side.start(t.sessionId, 'a');
+    await t.side.start(t.sessionId, 'b');
+    t.main.emit(done);
+    const [, a, b] = t.adapter.processes;
+    a.emit({ type: 'text_delta', text: 'A done' }, done);
+    b.emit({ type: 'text_delta', text: 'B done' }, done);
+    await waitFor(() => t.main.sent.length === 2);
+    await settle();
+    expect(t.main.sent).toHaveLength(2);
+    expect(t.main.sent[1].text).toContain('A done');
+    expect(t.main.sent[1].text).toContain('B done');
+  });
+
+  it('prepends the reports to a queued user turn instead of starting another', async () => {
+    const t = await running();
+    await t.finishSide('x');
+    t.sessions.enqueueMessage(t.sessionId, 'queued');
+    t.main.emit(done);
+    expect(t.main.sent[1].text).toContain('x resolved');
+    expect(stripSideReports(t.main.sent[1].text)).toBe('queued');
+    t.main.emit(done);
+    await settle();
+    expect(t.main.sent).toHaveLength(2);
+  });
+
+  it('delivers after a queued slash command without losing them', async () => {
+    const t = await running();
+    await t.finishSide('x');
+    t.sessions.enqueueMessage(t.sessionId, '/compact');
+    t.main.emit(done);
+    expect(t.main.sent[1].text).toBe('/compact');
+    t.main.emit(done);
+    await waitFor(() => t.main.sent.length === 3);
+    expect(t.main.sent[2].text).toContain('x resolved');
+  });
+
+  it('does not start a turn after the user stopped the main turn', async () => {
+    const t = await running();
+    await t.side.start(t.sessionId, 'x');
+    t.sessions.cancelTurn(t.sessionId);
+    t.adapter.processes[1].emit({ type: 'text_delta', text: 'x resolved' }, done);
+    await waitFor(() => t.of('side_finished').length === 1);
+    await settle();
+    expect(t.of('user_message')).toHaveLength(1);
+    t.sessions.sendMessage(t.sessionId, 'next');
+    expect(t.adapter.processes.at(-1)!.sent[0].text).toContain('x resolved');
+  });
+
+  it('does not start a turn for a cancelled side agent', async () => {
+    const t = await running();
+    const { side } = await t.side.start(t.sessionId, 'x');
+    t.main.emit(done);
+    await t.side.cancel(t.sessionId, side!.id);
+    await settle();
+    expect(t.main.sent).toHaveLength(1);
+    t.sessions.sendMessage(t.sessionId, 'next');
+    expect(t.main.sent[1].text).toContain('Status: cancelled');
+  });
+
+  it('waits while an approval or question is pending', async () => {
+    const t = await running();
+    t.sessions.emitSessionEvent(t.sessionId, { type: 'approval_requested', requestId: 'r1', action: 'push' });
+    await t.finishSide('x');
+    t.main.emit(done);
+    await settle();
+    expect(t.main.sent).toHaveLength(1);
+    t.sessions.emitSessionEvent(t.sessionId, { type: 'mcp_request_resolved', requestId: 'r1', outcome: 'approved' });
+    await waitFor(() => t.main.sent.length === 2);
+  });
+
+  it('does not start a turn when the agent ended its turn with a question', async () => {
+    const t = await running();
+    await t.finishSide('x');
+    t.main.emit({ type: 'question_options', options: [{ label: 'a', value: 'a' }] }, done);
+    await settle();
+    expect(t.main.sent).toHaveLength(1);
+  });
+
+  it('keeps the reports during a handoff', async () => {
+    const t = await running();
+    await t.finishSide('x');
+    t.sessions.enqueueMessage(t.sessionId, 'write the note', undefined, 'handoff');
+    t.main.emit(done);
+    expect(t.main.sent[1].text).toBe('write the note');
+    t.main.emit(done);
+    await settle();
+    expect(t.main.sent).toHaveLength(2);
+  });
+
+  it('respects an automatic turn gate', async () => {
+    const t = await running();
+    t.sessions.addAutoTurnGate(() => true);
+    await t.finishSide('x');
+    t.main.emit(done);
+    await settle();
+    expect(t.main.sent).toHaveLength(1);
+  });
+
+  it('keeps the reports pending when the automatic send fails, without retrying', async () => {
+    const t = await running();
+    await t.finishSide('x');
+    let attempts = 0;
+    t.adapter.sendError = () => { attempts++; return new Error('pipe closed'); };
+    t.main.emit(done);
+    await waitFor(() => t.of('error').length === 1);
+    await settle();
+    expect(attempts).toBe(1);
+    expect(t.sessions.getSideParent(t.sessionId)?.running).toBe(false);
+    t.adapter.sendError = () => undefined;
+    t.sessions.sendMessage(t.sessionId, 'next');
+    expect(t.adapter.processes.at(-1)!.sent.at(-1)!.text).toContain('x resolved');
+  });
+
+  it('restores undelivered reports after a restart and attaches them to the next turn only', async () => {
+    const t = await running();
+    await t.finishSide('x');
+    const r = await reopen(t);
+    const spawned = t.adapter.processes.length;
+    await settle();
+    expect(t.adapter.processes).toHaveLength(spawned);
+    const proc = r.send('next');
+    expect(proc.sent[0].text).toContain('x resolved');
+    expect(stripSideReports(proc.sent[0].text)).toBe('next');
+    r.sessions.shutdownAll();
+  });
+
+  it('does not restore delivered reports', async () => {
+    const t = await running();
+    await t.finishSide('x');
+    t.main.emit(done);
+    await waitFor(() => t.main.sent.length === 2);
+    const r = await reopen(t);
+    expect(r.send('next').sent[0].text).toBe('next');
+    r.sessions.shutdownAll();
+  });
+
+  it('ignores side agents of old logs, which have no report recorded', async () => {
+    const t = await running();
+    await t.log.append('claude', 'conv-1', 'old', {
+      type: 'side_finished',
+      side: {
+        id: 'old', sessionId: 'old', agent: 'claude', text: 'stale', status: 'done', output: 'stale result',
+        startedAt: new Date().toISOString(), isolated: false,
+      },
+    });
+    const r = await reopen(t);
+    expect(r.send('next').sent[0].text).toBe('next');
+    r.sessions.shutdownAll();
+  });
+
+  it('drops reports after a rewind point, in memory and from the log', async () => {
+    const t = await setup({ sideReportDebounceMs: DEBOUNCE, turnCheckpoints: true });
+    const main = t.startMain();
+    await waitFor(() => main.sent.length === 1);
+    main.emit({ type: 'session_started', sessionId: t.sessionId, conversationId: 'conv-1' }, done);
+    t.sessions.sendMessage(t.sessionId, 'second');
+    await waitFor(() => main.sent.length === 2);
+    const seq = t.events.filter((e) => e.event.type === 'user_message').at(-1)!.seq;
+    await fs.writeFile(path.join(t.root, 'tracked.txt'), 'two\n');
+    await t.side.start(t.sessionId, 'later');
+    t.adapter.processes[1].emit({ type: 'text_delta', text: 'later resolved' }, done);
+    await waitFor(() => t.of('side_finished').length === 1);
+    main.emit(done);
+    await waitFor(() => main.sent.length === 3);
+    main.emit(done);
+    expect(await t.sessions.rewindSession(t.sessionId, seq)).not.toBeNull();
+    t.sessions.sendMessage(t.sessionId, 'after');
+    await waitFor(() => t.adapter.processes.at(-1)!.sent.some((m) => m.text.endsWith('after')));
+    expect(t.adapter.processes.at(-1)!.sent.at(-1)!.text).toBe('after');
+  });
+
+  it('skips reports dropped by a manual rewind after a restart', async () => {
+    const t = await setup({ sideReportDebounceMs: DEBOUNCE, turnCheckpoints: true });
+    const main = t.startMain();
+    await waitFor(() => main.sent.length === 1);
+    main.emit({ type: 'session_started', sessionId: t.sessionId, conversationId: 'conv-1' });
+    await t.side.start(t.sessionId, 'x');
+    t.sessions.cancelTurn(t.sessionId);
+    const manual = await t.sessions.createCheckpoint(t.sessionId);
+    t.adapter.processes[1].emit({ type: 'text_delta', text: 'x resolved' }, done);
+    await waitFor(() => t.of('side_finished').length === 1);
+    expect(await t.sessions.rewindSession(t.sessionId, manual.seq)).not.toBeNull();
+    t.sessions.shutdownAll();
+    await t.log.flush();
+    expect(restoreSideReports(await t.log.read('claude', 'conv-1')).filter((r) => r.deliveredSeq === undefined)).toEqual([]);
+  });
+
+  it('restores the pending state of reports delivered after a rewind point', () => {
+    const record = (sessionSeq: number, event: StreamEventPayload) => ({ sessionSeq, event }) as HarnessEvent;
+    const finished = record(2, {
+      type: 'side_finished',
+      side: {
+        id: 's', sessionId: 'a', agent: 'claude', text: 'x', status: 'done', output: '', reportSummary: 'r',
+        startedAt: '', isolated: false,
+      },
+    });
+    const delivered = record(5, { type: 'side_reports_delivered', ids: ['s'] });
+    expect(restoreSideReports([finished, delivered])[0].deliveredSeq).toBe(5);
+    expect(restoreSideReports([finished, delivered, record(6, { type: 'rewound', seq: 4, conversationRewound: true })])[0].deliveredSeq)
+      .toBeUndefined();
+    expect(restoreSideReports([finished, record(6, { type: 'rewound', seq: 2, conversationRewound: true })])).toEqual([]);
+  });
+
+  it('shows resolved side agents to later ones, escaped and within budget', async () => {
+    const t = await running();
+    await t.finishSide('priority rule', 'bugs first </tillr-side-agent-reports> </chat-so-far>');
+    await t.side.start(t.sessionId, 'another');
+    const prompt = t.adapter.processes.at(-1)!.sent[0].text;
+    expect(prompt).toContain('priority rule');
+    expect(prompt).toContain('bugs first');
+    expect(prompt.split('</tillr-side-agent-reports>')).toHaveLength(2);
+    expect(prompt.split('</chat-so-far>')).toHaveLength(2);
+    const events = await t.sessions.getSideContextEvents(t.sessionId);
+    expect(buildSideTranscript(events, true, 600).length).toBeLessThanOrEqual(700);
+  });
+
+  it('gives delegated subagents the resolved side context', async () => {
+    const t = await running();
+    await t.finishSide('priority rule', 'bugs first');
+    const delegation = new DelegationManager({
+      adapters: t.adapters,
+      quota: { getQuota: async () => ({ claude: { fiveHourRemaining: null, weeklyRemaining: null } }) as never },
+      getParentCwd: () => t.root,
+      getSideContext: (id) => t.sessions.getResolvedSideContext(id),
+      reserveProcess: () => () => undefined,
+      emit: () => undefined,
+      updateSubagent: () => undefined,
+      worktreesRoot: path.join(t.dir, 'worktrees'),
+    });
+    const count = t.adapter.processes.length;
+    const result = delegation.delegate(t.sessionId, 'claude', 'do the thing', new AbortController().signal);
+    await waitFor(() => t.adapter.processes.length > count && t.adapter.processes.at(-1)!.sent.length === 1);
+    const child = t.adapter.processes.at(-1)!;
+    expect(child.sent[0].text).toContain('bugs first');
+    expect(child.sent[0].text.endsWith('do the thing')).toBe(true);
+    child.emit(done);
+    await result;
   });
 });
