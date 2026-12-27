@@ -150,7 +150,7 @@ describe('HandoffSettingsCard', () => {
     expect(screen.getByTestId('handoff-settings-card').className).not.toContain('bg-surface-card');
     expect(screen.getByLabelText('Context threshold (%)')).toHaveValue(70);
     const saveBtn = screen.getByRole('button', { name: 'Save' });
-    expect(saveBtn.className).toContain('rounded-lg');
+    expect(saveBtn.className).toContain('rounded-md');
     expect(saveBtn.className).not.toContain('rounded-full');
 
     fireEvent.click(screen.getByRole('radio', { name: 'Auto' }));

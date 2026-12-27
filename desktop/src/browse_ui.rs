@@ -7,7 +7,8 @@ use crate::protocol::{BrowseItem, BrowseKind, BrowsePreview, BrowsePreviewVariab
 use crate::state::{Modal, TillrApp};
 use crate::theme;
 use crate::ui::{
-    ext_badge, ext_card, ext_note, ext_separator, ext_small_button, ext_tab, modal_frame,
+    apply_flat_settings_radii, ext_badge, ext_card, ext_note, ext_separator, ext_small_button,
+    ext_tab, modal_frame, settings_field,
 };
 use egui::{Align, Key, Layout, RichText, ScrollArea, TextEdit, Ui, vec2};
 use std::collections::{BTreeMap, BTreeSet};
@@ -62,7 +63,7 @@ pub(crate) fn draw_tab(app: &mut TillrApp, ui: &mut Ui) {
     }
     ui.add_space(6.0);
     let search = ui.add(
-        TextEdit::singleline(&mut app.ext_settings.browse.query)
+        settings_field(TextEdit::singleline(&mut app.ext_settings.browse.query))
             .hint_text("Search")
             .char_limit(200)
             .desired_width(f32::INFINITY),
@@ -203,7 +204,13 @@ fn draw_row(
                     url: item.url.clone(),
                 }));
             }
-            https_link(ui, "repo", &item.url, &mut open);
+            if let Some(url) = safe_url(&item.url)
+                && ext_small_button(ui, "repo", false)
+                    .on_hover_text(&url)
+                    .clicked()
+            {
+                open = Some(url);
+            }
         } else if let Some(url) = safe_url(&item.url)
             && ext_small_button(ui, "Open repo", false).clicked()
         {
@@ -415,7 +422,7 @@ fn draw_preview(
                     ui.horizontal(|ui| {
                         let reserve = if var.secret { 58.0 } else { 0.0 };
                         let width = (ui.available_width() - reserve).max(120.0);
-                        let mut edit = TextEdit::singleline(val)
+                        let mut edit = settings_field(TextEdit::singleline(val))
                             .password(var.secret && !revealed)
                             .char_limit(MAX_VAR_VALUE)
                             .desired_width(width);
@@ -507,6 +514,7 @@ pub(crate) fn draw_install_modal(app: &mut TillrApp, ctx: &egui::Context, backdr
         .max_width(width)
         .frame(modal_frame())
         .show(ctx, |ui| {
+            apply_flat_settings_radii(ui);
             ui.set_width(width);
             ui.add(
                 egui::Label::new(

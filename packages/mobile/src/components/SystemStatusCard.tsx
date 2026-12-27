@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { SystemMetricsResponse } from '@tillr/shared';
 import { RefreshCw, RotateCcw } from 'lucide-react';
 import { TillrClient, type ConnectionConfig } from '../api/client';
+import { COMPACT_BUTTON, FIELD } from './shapes';
 
 interface SystemStatusCardProps {
   config: ConnectionConfig;
@@ -152,7 +153,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
           onClick={() => void fetchMetrics()}
           disabled={loading}
           aria-label="Refresh PC status"
-          className="inline-flex items-center justify-center rounded-lg border border-white/[0.08] hover:bg-white/[0.06] disabled:opacity-50 px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition-colors shrink-0"
+          className={`${COMPACT_BUTTON} shrink-0 border-white/[0.08] hover:bg-white/[0.06] font-medium text-zinc-300`}
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
         </button>
@@ -241,7 +242,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
                     inputMode="decimal"
                     value={priceInput}
                     onChange={(e) => setPriceInput(e.target.value)}
-                    className="w-full rounded-lg bg-[#141417] border border-white/[0.1] px-2.5 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none focus:border-white/[0.25]"
+                    className={`w-full ${FIELD} font-mono`}
                   />
                 </div>
                 <div>
@@ -251,7 +252,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
                     inputMode="decimal"
                     value={overheadInput}
                     onChange={(e) => setOverheadInput(e.target.value)}
-                    className="w-full rounded-lg bg-[#141417] border border-white/[0.1] px-2.5 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none focus:border-white/[0.25]"
+                    className={`w-full ${FIELD} font-mono`}
                   />
                 </div>
               </div>
@@ -261,7 +262,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
                     type="button"
                     disabled={saving}
                     onClick={() => void handleReset('today')}
-                    className="inline-flex items-center gap-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] px-2.5 py-1.5 text-[11px] text-zinc-300 transition-colors"
+                    className={`${COMPACT_BUTTON} gap-1 bg-white/[0.06] hover:bg-white/[0.1] border-white/[0.08] text-zinc-300`}
                   >
                     <RotateCcw className="w-3 h-3" />
                     Reset today
@@ -270,7 +271,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
                     type="button"
                     disabled={saving}
                     onClick={() => void handleReset('month')}
-                    className="inline-flex items-center gap-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] px-2.5 py-1.5 text-[11px] text-zinc-300 transition-colors"
+                    className={`${COMPACT_BUTTON} gap-1 bg-white/[0.06] hover:bg-white/[0.1] border-white/[0.08] text-zinc-300`}
                   >
                     <RotateCcw className="w-3 h-3" />
                     Reset month
@@ -279,7 +280,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
                 <button
                   type="submit"
                   disabled={saving}
-                  className="rounded-lg bg-zinc-100 hover:bg-white disabled:opacity-50 px-3 py-1.5 text-xs font-semibold text-[#0a0a0b] transition-colors"
+                  className={`${COMPACT_BUTTON} border-transparent bg-zinc-100 hover:bg-white font-semibold text-[#0a0a0b]`}
                 >
                   {saving ? 'Saving...' : 'Save'}
                 </button>

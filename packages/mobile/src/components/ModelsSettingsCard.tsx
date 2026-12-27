@@ -14,6 +14,7 @@ import { AGENT_META, AGENT_ORDER, AGENT_SUBSCRIPTION } from '../agents';
 import { TillrClient, type ConnectionConfig } from '../api/client';
 import { ChoiceList } from './ChoiceList';
 import { AgentIcon } from './AgentIcon';
+import { CARD_RADIUS, COMPACT_BUTTON, CONTROL, FIELD } from './shapes';
 
 interface ModelsSettingsCardProps {
   config: ConnectionConfig | null;
@@ -499,7 +500,7 @@ export function ModelsSettingsCard({
             <button
               type="button"
               onClick={() => setRefreshTick((t) => t + 1)}
-              className="rounded-lg border border-white/[0.08] px-2.5 py-1 text-xs font-medium text-zinc-300 hover:bg-white/[0.06] hover:text-[#f4f4f5] transition-colors"
+              className={`${COMPACT_BUTTON} border-white/[0.08] font-medium text-zinc-300 hover:bg-white/[0.06] hover:text-[#f4f4f5]`}
             >
               Refresh
             </button>
@@ -517,7 +518,7 @@ export function ModelsSettingsCard({
             type="button"
             data-testid={`provider-row-${agent}`}
             onClick={() => selectAgent(agent)}
-            className="w-full flex items-center justify-between gap-3 rounded-xl bg-surface-card hover:bg-[#222226] border border-white/[0.06] px-4 py-3.5 text-left active:scale-[0.99] transition-all"
+            className={`w-full flex items-center justify-between gap-3 ${CARD_RADIUS} bg-surface-card hover:bg-[#222226] border border-white/[0.06] px-4 py-3.5 text-left active:scale-[0.99] transition-all`}
           >
             <span className="flex items-center gap-3 min-w-0">
               <span className="w-9 h-9 rounded-lg bg-white/[0.05] border border-white/[0.06] flex items-center justify-center shrink-0 text-zinc-200">
@@ -628,7 +629,7 @@ export function ModelsSettingsCard({
                       placeholder="https://api.openai.com/v1"
                       autoCapitalize="none"
                       autoCorrect="off"
-                      className="w-full px-3 py-2 rounded-lg bg-[#141417] border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
+                      className={`w-full ${FIELD}`}
                     />
                   </label>
                 </div>
@@ -673,7 +674,7 @@ export function ModelsSettingsCard({
                         type="button"
                         onClick={() => openEditor(agent)}
                         disabled={isSaving}
-                        className="text-xs px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-zinc-200 transition-colors disabled:opacity-50"
+                        className={`${COMPACT_BUTTON} border-transparent bg-white/[0.06] hover:bg-white/[0.1] text-zinc-200`}
                       >
                         {keyInfo?.configured ? 'Edit' : 'Add API key'}
                       </button>
@@ -682,7 +683,7 @@ export function ModelsSettingsCard({
                           type="button"
                           onClick={() => void removeKey(agent)}
                           disabled={isSaving}
-                          className="text-xs px-2.5 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-300 transition-colors disabled:opacity-50"
+                          className={`${COMPACT_BUTTON} border-transparent bg-red-500/15 hover:bg-red-500/25 text-red-300`}
                         >
                           Remove
                         </button>
@@ -706,13 +707,13 @@ export function ModelsSettingsCard({
                       placeholder={keyInfo?.envVar ? `Paste ${keyInfo.envVar}` : 'Paste API key'}
                       aria-label={`${meta.label} API key`}
                       autoComplete="off"
-                      className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-[#141417] border border-white/[0.1] text-xs font-mono text-[#f4f4f5] placeholder:text-zinc-500 focus:outline-none focus:border-white/[0.25]"
+                      className={`flex-1 ${FIELD} font-mono`}
                     />
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="submit"
                         disabled={isSaving || !keyDraft.trim()}
-                        className="text-xs font-medium px-3 py-2 rounded-lg bg-zinc-100 hover:bg-white text-[#0a0a0b] transition-colors disabled:opacity-50"
+                        className={`${CONTROL} px-3 text-xs font-medium bg-zinc-100 hover:bg-white text-[#0a0a0b] transition-colors disabled:opacity-50`}
                       >
                         Save
                       </button>
@@ -720,7 +721,7 @@ export function ModelsSettingsCard({
                         type="button"
                         onClick={() => cancelEditor(agent)}
                         disabled={isSaving}
-                        className="text-xs px-3 py-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300 transition-colors disabled:opacity-50"
+                        className={`${CONTROL} px-3 text-xs bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300 transition-colors disabled:opacity-50`}
                       >
                         Cancel
                       </button>
@@ -753,7 +754,7 @@ export function ModelsSettingsCard({
                     placeholder="http://localhost:11434/v1"
                     autoCapitalize="none"
                     autoCorrect="off"
-                    className="w-full px-3 py-2 rounded-lg bg-[#141417] border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
+                    className={`w-full ${FIELD}`}
                   />
                 </label>
               </div>
@@ -791,7 +792,7 @@ export function ModelsSettingsCard({
                           placeholder="gpt-4o"
                           autoCapitalize="none"
                           autoCorrect="off"
-                          className="w-full px-3 py-2 rounded-lg bg-[#141417] border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
+                          className={`w-full ${FIELD}`}
                         />
                       </label>
                       <label className="block space-y-1">
@@ -805,7 +806,7 @@ export function ModelsSettingsCard({
                           placeholder="qwen2.5-coder"
                           autoCapitalize="none"
                           autoCorrect="off"
-                          className="w-full px-3 py-2 rounded-lg bg-[#141417] border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
+                          className={`w-full ${FIELD}`}
                         />
                       </label>
                     </div>
@@ -862,7 +863,7 @@ export function ModelsSettingsCard({
                     type="button"
                     onClick={() => void saveNativeConfig()}
                     disabled={nativeControlsDisabled}
-                    className="text-xs font-medium px-3.5 py-2 rounded-lg bg-zinc-100 hover:bg-white text-[#0a0a0b] transition-colors disabled:opacity-50"
+                    className={`${COMPACT_BUTTON} border-transparent font-medium bg-zinc-100 hover:bg-white text-[#0a0a0b]`}
                   >
                     Save
                   </button>

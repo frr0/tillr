@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { TillrClient, type ConnectionConfig } from '../api/client';
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from './browseShared';
 import { useReveal } from './useReveal';
+import { CARD_RADIUS, FIELD } from './shapes';
 
-const INPUT =
-  'w-full min-w-0 px-2.5 py-1.5 rounded-md bg-[#0a0a0b] border border-white/[0.1] text-xs font-mono text-[#f4f4f5] placeholder:text-zinc-500 focus:outline-none focus:border-white/[0.25] disabled:opacity-60';
+const INPUT = `w-full ${FIELD} py-2 font-mono`;
 const LABEL = 'block text-xs font-medium text-zinc-400 mb-1.5';
 
 /** Creates a skill in the shared folder; the typed text is kept when the daemon refuses it. */
@@ -57,7 +57,7 @@ export function SharedSkillForm({
         e.preventDefault();
         void save();
       }}
-      className="space-y-4 rounded-xl bg-surface-card border border-white/[0.06] p-4"
+      className={`space-y-4 ${CARD_RADIUS} bg-surface-card border border-white/[0.06] p-4`}
     >
       <h2 className="text-sm font-semibold text-[#f4f4f5]">Add skill</h2>
       <p className="text-xs text-zinc-400">Saved in the shared folder, for every engine.</p>

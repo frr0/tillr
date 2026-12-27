@@ -5,6 +5,7 @@ use crate::config::{AppConfig, load_config_from_path};
 use crate::remote_access::AutostartParams;
 use crate::state::{AppAction, TillrApp};
 use crate::theme;
+use crate::ui::{settings_button, settings_field};
 use anyhow::{Context, Result, anyhow, bail};
 use egui::{RichText, Ui};
 use serde::{Deserialize, Serialize};
@@ -420,24 +421,30 @@ pub fn draw_controls(ui: &mut Ui, app: &mut TillrApp) {
             );
             ui.horizontal(|ui| {
                 ui.add(
-                    egui::TextEdit::singleline(&mut c.pairing)
+                    settings_field(egui::TextEdit::singleline(&mut c.pairing))
                         .hint_text("tillr://host:7890?token=..."),
                 );
-                fill = ui.button("Fill").clicked();
+                fill = ui.add(settings_button("Fill")).clicked();
             });
             ui.label(RichText::new("URL").size(10.5).color(theme::TEXT_MUTED));
-            ui.add(egui::TextEdit::singleline(&mut c.url).hint_text("http://host:7890"));
+            ui.add(
+                settings_field(egui::TextEdit::singleline(&mut c.url))
+                    .hint_text("http://host:7890"),
+            );
             ui.label(RichText::new("Token").size(10.5).color(theme::TEXT_MUTED));
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut c.token).password(!c.show_token));
+                ui.add(
+                    settings_field(egui::TextEdit::singleline(&mut c.token))
+                        .password(!c.show_token),
+                );
                 let label = if c.show_token { "Hide" } else { "Show" };
-                if ui.button(label).clicked() {
+                if ui.add(settings_button(label)).clicked() {
                     c.show_token = !c.show_token;
                 }
             });
-            test = ui.button("Test connection").clicked();
+            test = ui.add(settings_button("Test connection")).clicked();
         }
-        apply = ui.button("Apply & reconnect").clicked();
+        apply = ui.add(settings_button("Apply & reconnect")).clicked();
     });
     let c = &mut app.connection;
     if fill {

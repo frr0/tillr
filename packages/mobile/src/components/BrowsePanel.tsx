@@ -3,6 +3,7 @@ import type { BrowseItem, BrowseKind, BrowsePreview, BrowseResponse, SharedExten
 import { TillrClient, type ConnectionConfig } from '../api/client';
 import { BrowseInstallSheet } from './BrowseInstallSheet';
 import { isHttps, KIND_NOUN, openHttps, PRIMARY_BUTTON, SECONDARY_BUTTON } from './browseShared';
+import { FIELD, tabClass } from './shapes';
 
 const KINDS: readonly BrowseKind[] = ['mcp', 'skill'];
 const KIND_TAB: Record<BrowseKind, string> = { mcp: 'MCP', skill: 'Skills' };
@@ -209,9 +210,7 @@ export function BrowsePanel({
               changeKind(next);
               document.getElementById(`browse-tab-${next}`)?.focus();
             }}
-            className={`min-h-11 min-w-11 flex-1 rounded-lg px-3 text-sm ${
-              kind === k ? 'bg-white/[0.1] text-[#f4f4f5]' : 'text-zinc-400 hover:bg-white/[0.04]'
-            }`}
+            className={`flex-1 ${tabClass(kind === k)}`}
           >
             {KIND_TAB[k]}
           </button>
@@ -226,7 +225,7 @@ export function BrowsePanel({
           placeholder="Search"
           autoComplete="off"
           autoCapitalize="none"
-          className="min-h-11 w-full min-w-0 rounded-md border border-white/[0.1] bg-[#0a0a0b] px-3 text-sm text-[#f4f4f5] placeholder:text-zinc-500 focus:border-white/[0.25] focus:outline-none"
+          className={`w-full ${FIELD}`}
         />
         {source && (
           <p className={`text-[11px] text-zinc-500 ${WRAP}`}>
@@ -287,7 +286,7 @@ export function BrowsePanel({
                             type="button"
                             onClick={() => openHttps(item.url)}
                             aria-label={`Repository of ${item.name}`}
-                            className="min-h-11 min-w-11 text-[11px] text-zinc-400 underline"
+                            className={SECONDARY_BUTTON}
                           >
                             Repo
                           </button>
