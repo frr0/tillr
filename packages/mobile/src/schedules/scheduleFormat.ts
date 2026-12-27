@@ -318,6 +318,8 @@ export function formatActionSummary(action: ScheduleAction): string {
       return `Follow-up · ${action.sessionId.slice(0, 12)}`;
     case 'shell':
       return `Shell · ${action.command.trim().slice(0, 48)}`;
+    case 'orch':
+      return `Orch · ${folderBasename(action.cwd)}`;
   }
 }
 

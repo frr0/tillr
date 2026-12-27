@@ -1,0 +1,921 @@
+import { execFile, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import type { OrchItemOutcome, OrchRunItem, OrchRunOutcome } from '@tillr/shared';
+import { tillrConfigDir } from '../legacy.js';
+import { isNodeSea } from '../sea.js';
+import {
+  type ActiveOrchRunRecord,
+  MAX_SHELL_OUTPUT_BYTES,
+  truncateShellOutput,
+} from './store.js';
+
+export const ORCH_BINARY_NOT_FOUND_ERROR =
+  'orch binary not found in PATH. Install orch before scheduling orchestrator runs.';
+export const ORCH_CONFIG_PATH = '.agents/orchestrator.toml';
+export const ORCH_START_TIMEOUT_MS = 30_000;
+const GIT_TIMEOUT_MS = 15_000;
+const SYSTEMD_START_TIMEOUT_MS = 5_000;
+const TRUNCATION_PREFIX = '... [output truncated]\n';
+
+export interface GitHubRepoRef {
+  owner: string;
+  repo: string;
+}
+
+export interface GitExecResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+}
+
+export type GitRunner = (args: string[], cwd: string) => Promise<GitExecResult>;
+
+export type OrchConfigCheckResult =
+  | { ok: true; branch: string; configText: string }
+  | { ok: false; error: string };
+
+export interface OrchRunnerSpec {
+  binary: string;
+  args: string[];
+  cwd: string;
+  outputPath: string;
+  exitPath: string;
+  pidPath: string;
+}
+
+export interface OrchPidFile {
+  wrapperPid: number;
+  childPid: number | null;
+  startedAt: string;
+}
+
+export interface OrchExitFile {
+  exitCode: number | null;
+  signal: string | null;
+  error?: string;
+  finishedAt: string;
+}
+
+export interface ParsedOrchOutcome {
+  runStatus: 'completed' | 'failed';
+  orchOutcome: OrchRunOutcome;
+  orchItems: OrchRunItem[];
+  error?: string;
+}
+
+export type OrchPollResult =
+  | { done: false }
+  | {
+      done: true;
+      runStatus: 'completed' | 'failed';
+      orchOutcome: OrchRunOutcome;
+      orchItems: OrchRunItem[];
+      exitCode: number | null;
+      output: string;
+      error?: string;
+    };
+
+export interface SpawnDetachedOrchOptions {
+  runId: string;
+  jobId: string;
+  binary: string;
+  cwd: string;
+  maxIssues: number;
+  stateRoot?: string;
+  useSystemdRun?: boolean;
+  runnerCommand?: (specPath: string) => string[];
+  startedAt?: string;
+  existingRunDirs?: string[];
+  previousStatus?: ActiveOrchRunRecord['previousStatus'];
+  triggeredBySchedule?: boolean;
+}
+
+export function defaultOrchStateRoot(): string {
+  return path.join(tillrConfigDir(), 'orch-runs');
+}
+
+function isExecutableFile(filePath: string): boolean {
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile()) return false;
+    fs.accessSync(filePath, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveOrchBinary(options?: { binary?: string; pathEnv?: string }): string {
+  const candidate = (options?.binary ?? process.env.TILLR_ORCH_BIN ?? 'orch').trim();
+  if (!candidate) {
+    throw new Error(ORCH_BINARY_NOT_FOUND_ERROR);
+  }
+  if (candidate.includes('/') || candidate.includes('\\') || candidate.includes(path.sep)) {
+    if (isExecutableFile(candidate)) {
+      return candidate;
+    }
+    throw new Error(ORCH_BINARY_NOT_FOUND_ERROR);
+  }
+  const pathEnv = options?.pathEnv ?? process.env.PATH ?? '';
+  const entries = pathEnv.split(path.delimiter).filter(Boolean);
+  for (const dir of entries) {
+    const full = path.join(dir, candidate);
+    if (isExecutableFile(full)) {
+      return full;
+    }
+  }
+  throw new Error(ORCH_BINARY_NOT_FOUND_ERROR);
+}
+
+export function defaultGitRunner(args: string[], cwd: string): Promise<GitExecResult> {
+  return new Promise((resolve) => {
+    execFile(
+      'git',
+      args,
+      { cwd, timeout: GIT_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8' },
+      (err, stdout, stderr) => {
+        if (!err) {
+          resolve({ exitCode: 0, stdout: stdout ?? '', stderr: stderr ?? '' });
+          return;
+        }
+        const code = (err as NodeJS.ErrnoException & { code?: number | string }).code;
+        resolve({
+          exitCode: typeof code === 'number' ? code : 1,
+          stdout: stdout ?? '',
+          stderr: stderr || err.message,
+        });
+      },
+    );
+  });
+}
+
+async function resolveOriginDefaultBranch(cwd: string, gitRunner: GitRunner): Promise<string | null> {
+  const sym = await gitRunner(['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'], cwd);
+  if (sym.exitCode === 0) {
+    const ref = sym.stdout.trim();
+    const parts = ref.split('/').filter(Boolean);
+    const branch = parts[parts.length - 1];
+    if (branch && !branch.startsWith('-')) {
+      return branch;
+    }
+  }
+
+  for (const candidate of ['main', 'master']) {
+    const verify = await gitRunner(['rev-parse', '--verify', `refs/remotes/origin/${candidate}`], cwd);
+    if (verify.exitCode === 0) {
+      return candidate;
+    }
+  }
+
+  for (const candidate of ['main', 'master']) {
+    const remote = await gitRunner(['ls-remote', '--heads', 'origin', candidate], cwd);
+    if (remote.exitCode === 0 && remote.stdout.trim()) {
+      return candidate;
+    }
+  }
+
+  return null;
+}
+
+export async function checkOrchRepoConfig(
+  cwd: string,
+  options?: { gitRunner?: GitRunner },
+): Promise<OrchConfigCheckResult> {
+  const gitRunner = options?.gitRunner ?? defaultGitRunner;
+  const branch = await resolveOriginDefaultBranch(cwd, gitRunner);
+  if (!branch) {
+    return {
+      ok: false,
+      error: `Cannot determine origin default branch for ${cwd}. Ensure it is a git repository with an "origin" remote.`,
+    };
+  }
+
+  const refSpec = `origin/${branch}:${ORCH_CONFIG_PATH}`;
+  let show = await gitRunner(['show', refSpec], cwd);
+  if (show.exitCode !== 0) {
+    await gitRunner(['fetch', '--quiet', 'origin', branch], cwd);
+    show = await gitRunner(['show', refSpec], cwd);
+  }
+  if (show.exitCode !== 0) {
+    return {
+      ok: false,
+      error: `${ORCH_CONFIG_PATH} not found on origin/${branch}. Add and merge it to the default branch (orch reads config from origin, not the working tree).`,
+    };
+  }
+
+  return { ok: true, branch, configText: show.stdout };
+}
+
+const SAFE_GH_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
+
+export function parseGitHubRepoFromRemote(remoteUrl: string): GitHubRepoRef | null {
+  const trimmed = remoteUrl.trim();
+  if (!trimmed) return null;
+
+  let pathPart: string | null = null;
+  const httpsMatch = /^https?:\/\/(?:[^@/]+@)?github\.com\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/i.exec(trimmed);
+  if (httpsMatch) {
+    pathPart = `${httpsMatch[1]}/${httpsMatch[2]}`;
+  } else {
+    const scpMatch = /^(?:git@)?github\.com:([^/]+)\/([^/]+?)(?:\.git)?\/?$/i.exec(trimmed);
+    if (scpMatch) {
+      pathPart = `${scpMatch[1]}/${scpMatch[2]}`;
+    } else {
+      const sshMatch = /^ssh:\/\/(?:[^@/]+@)?github\.com(?::\d+)?\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/i.exec(trimmed);
+      if (sshMatch) {
+        pathPart = `${sshMatch[1]}/${sshMatch[2]}`;
+      }
+    }
+  }
+
+  if (!pathPart) return null;
+  const [owner, repo] = pathPart.split('/');
+  if (!owner || !repo || !SAFE_GH_SEGMENT_RE.test(owner) || !SAFE_GH_SEGMENT_RE.test(repo)) {
+    return null;
+  }
+  return { owner, repo };
+}
+
+export async function getGitHubRepoForCwd(
+  cwd: string,
+  gitRunner: GitRunner = defaultGitRunner,
+): Promise<GitHubRepoRef | null> {
+  const res = await gitRunner(['remote', 'get-url', 'origin'], cwd);
+  if (res.exitCode !== 0) return null;
+  return parseGitHubRepoFromRemote(res.stdout);
+}
+
+function asPositiveInt(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isInteger(value) && value > 0) {
+    return value;
+  }
+  return undefined;
+}
+
+function asNonEmptyString(value: unknown): string | undefined {
+  if (typeof value === 'string' && value.trim()) {
+    return value.trim();
+  }
+  return undefined;
+}
+
+function lastNonEmptyLine(text: string): string | undefined {
+  const lines = text.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim();
+    if (line) return line;
+  }
+  return undefined;
+}
+
+function mapSummaryEntry(
+  raw: unknown,
+  githubRepo?: GitHubRepoRef | null,
+): OrchRunItem | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const entry = raw as Record<string, unknown>;
+  const issueNumber = asPositiveInt(entry.issue) ?? asPositiveInt(entry.issueNumber) ?? 0;
+  const prNumber = asPositiveInt(entry.pr) ?? asPositiveInt(entry.prNumber);
+  const rawOutcome = asNonEmptyString(entry.outcome);
+  const verdict = asNonEmptyString(entry.verdict);
+  const merge = asNonEmptyString(entry.merge);
+  const why = asNonEmptyString(entry.why);
+  const reasonField = asNonEmptyString(entry.reason);
+
+  let outcome: OrchItemOutcome;
+  let reason: string | undefined;
+
+  if (rawOutcome === 'pr') {
+    if (verdict === 'pass' && merge === 'now') {
+      outcome = 'merged';
+    } else if (verdict === 'pass' && merge === 'auto') {
+      outcome = 'auto_merge';
+    } else if (verdict === 'pass' && merge === 'human') {
+      outcome = 'needs_human';
+      reason = why ?? reasonField;
+    } else if (verdict === 'needs-human') {
+      outcome = 'needs_human';
+      reason = why ?? reasonField;
+    } else if (verdict === 'parked') {
+      outcome = 'parked';
+      reason = reasonField ?? why;
+    } else if (verdict === 'ci-timeout') {
+      outcome = 'ci_timeout';
+      reason = reasonField ?? why;
+    } else if (verdict === 'review-error') {
+      outcome = 'review_error';
+      reason = reasonField ?? why;
+    } else {
+      outcome = 'needs_human';
+      reason = why ?? reasonField;
+    }
+  } else if (rawOutcome === 'parked') {
+    outcome = 'parked';
+    reason = reasonField ?? why;
+  } else if (rawOutcome === 'error') {
+    outcome = 'error';
+    reason = reasonField ?? why;
+  } else {
+    outcome = 'error';
+    reason = reasonField ?? why ?? (rawOutcome ? `Unknown orch outcome: ${rawOutcome}` : undefined);
+  }
+
+  return {
+    issueNumber,
+    ...(githubRepo && issueNumber > 0
+      ? { issueUrl: `https://github.com/${githubRepo.owner}/${githubRepo.repo}/issues/${issueNumber}` }
+      : {}),
+    ...(prNumber !== undefined ? { prNumber } : {}),
+    ...(githubRepo && prNumber !== undefined
+      ? { prUrl: `https://github.com/${githubRepo.owner}/${githubRepo.repo}/pull/${prNumber}` }
+      : {}),
+    outcome,
+    ...(reason !== undefined ? { reason } : {}),
+  };
+}
+
+export function parseOrchRunOutcome(input: {
+  exitCode: number | null;
+  signal: string | null;
+  summaryJson: unknown | null;
+  output: string;
+  spawnError?: string;
+  githubRepo?: GitHubRepoRef | null;
+}): ParsedOrchOutcome {
+  const { exitCode, signal, summaryJson, output, spawnError, githubRepo } = input;
+
+  if (spawnError) {
+    return {
+      runStatus: 'failed',
+      orchOutcome: 'error',
+      orchItems: [],
+      error: spawnError,
+    };
+  }
+
+  if (exitCode === 2) {
+    return {
+      runStatus: 'completed',
+      orchOutcome: 'deferred_locked',
+      orchItems: [],
+    };
+  }
+
+  if (exitCode === 0 && summaryJson === null) {
+    return {
+      runStatus: 'completed',
+      orchOutcome: 'no_ready_issues',
+      orchItems: [],
+    };
+  }
+
+  if (Array.isArray(summaryJson)) {
+    if (summaryJson.length === 0 && exitCode === 0) {
+      return {
+        runStatus: 'completed',
+        orchOutcome: 'no_ready_issues',
+        orchItems: [],
+      };
+    }
+
+    const orchItems = summaryJson
+      .map((entry) => mapSummaryEntry(entry, githubRepo))
+      .filter((item): item is OrchRunItem => item !== null);
+
+    let orchOutcome: OrchRunOutcome;
+    if (orchItems.length === 0) {
+      orchOutcome = 'error';
+    } else if (orchItems.length === 1) {
+      orchOutcome = orchItems[0].outcome;
+    } else {
+      const first = orchItems[0].outcome;
+      orchOutcome = orchItems.every((item) => item.outcome === first) ? first : 'mixed';
+    }
+
+    const allHardErrors =
+      orchItems.length > 0 &&
+      orchItems.every((item) => item.outcome === 'error' || item.outcome === 'review_error');
+    const failed = exitCode !== 0 || allHardErrors;
+
+    if (!failed) {
+      return {
+        runStatus: 'completed',
+        orchOutcome,
+        orchItems,
+      };
+    }
+
+    const itemError = orchItems.find(
+      (item) => (item.outcome === 'error' || item.outcome === 'review_error') && item.reason,
+    )?.reason;
+    const tailLine = lastNonEmptyLine(output);
+    const fallbackError =
+      exitCode !== null && exitCode !== 0
+        ? `orch exited with code ${exitCode}`
+        : signal
+          ? `orch terminated by signal ${signal}`
+          : 'orch run failed';
+    return {
+      runStatus: 'failed',
+      orchOutcome,
+      orchItems,
+      error: itemError ?? (tailLine ? `${fallbackError}: ${tailLine}` : fallbackError),
+    };
+  }
+
+  const tailLine = lastNonEmptyLine(output);
+  const baseError =
+    exitCode !== null && exitCode !== 0
+      ? `orch exited with code ${exitCode}`
+      : signal
+        ? `orch terminated by signal ${signal}`
+        : 'orch run failed';
+  return {
+    runStatus: 'failed',
+    orchOutcome: 'error',
+    orchItems: [],
+    error: tailLine ? `${baseError}: ${tailLine}` : baseError,
+  };
+}
+
+export function listOrchRunDirs(cwd: string): string[] {
+  const runsDir = path.join(cwd, '.runs');
+  try {
+    return fs
+      .readdirSync(runsDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && entry.name.endsWith('-run'))
+      .map((entry) => entry.name);
+  } catch {
+    return [];
+  }
+}
+
+export function findNewOrchSummary(
+  cwd: string,
+  existingRunDirs: string[],
+  startedAtIso: string,
+): unknown | null {
+  const runsDir = path.join(cwd, '.runs');
+  const existing = new Set(existingRunDirs);
+  const startedAtMs = Date.parse(startedAtIso);
+  const hasStartBound = Number.isFinite(startedAtMs);
+
+  let entries: Array<{ name: string; mtimeMs: number }> = [];
+  try {
+    for (const dirent of fs.readdirSync(runsDir, { withFileTypes: true })) {
+      if (!dirent.isDirectory() || !dirent.name.endsWith('-run')) continue;
+      if (existing.has(dirent.name)) continue;
+      let mtimeMs = 0;
+      try {
+        mtimeMs = fs.statSync(path.join(runsDir, dirent.name)).mtimeMs;
+      } catch {
+        continue;
+      }
+      if (existing.size === 0 && hasStartBound && mtimeMs < startedAtMs - 5_000) {
+        continue;
+      }
+      entries.push({ name: dirent.name, mtimeMs });
+    }
+  } catch {
+    return null;
+  }
+
+  if (entries.length === 0) return null;
+
+  // Prefer directories whose mtime matches the run window; sort newest-first.
+  entries.sort((a, b) => {
+    if (b.name !== a.name) return b.name.localeCompare(a.name);
+    return b.mtimeMs - a.mtimeMs;
+  });
+
+  for (const entry of entries) {
+    const summaryPath = path.join(runsDir, entry.name, 'summary.json');
+    try {
+      const raw = fs.readFileSync(summaryPath, 'utf8');
+      return JSON.parse(raw) as unknown;
+    } catch {
+      // Try next candidate directory.
+    }
+  }
+  return null;
+}
+
+function writeJsonAtomic(filePath: string, data: unknown): void {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmpPath = path.join(
+    dir,
+    `.${path.basename(filePath)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`,
+  );
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2) + '\n', {
+      mode: 0o600,
+      flag: 'wx',
+    });
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      fs.rmSync(tmpPath, { force: true });
+    } catch {
+      // Best-effort cleanup.
+    }
+    throw err;
+  }
+}
+
+function readJsonSafe<T>(filePath: string): T | null {
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8');
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+export function readTailFile(filePath: string, maxBytes: number = MAX_SHELL_OUTPUT_BYTES): string {
+  let fd: number | null = null;
+  try {
+    const stat = fs.statSync(filePath);
+    if (stat.size === 0) return '';
+    if (stat.size <= maxBytes) {
+      return truncateShellOutput(fs.readFileSync(filePath, 'utf8'), maxBytes);
+    }
+    const prefixBuf = Buffer.from(TRUNCATION_PREFIX, 'utf8');
+    const readLen = Math.min(stat.size, maxBytes);
+    const buf = Buffer.allocUnsafe(readLen);
+    fd = fs.openSync(filePath, 'r');
+    const bytesRead = fs.readSync(fd, buf, 0, readLen, stat.size - readLen);
+    const slice = buf.subarray(0, bytesRead);
+    const keepBytes = Math.max(0, maxBytes - prefixBuf.length);
+    let start = Math.max(0, slice.length - keepBytes);
+    while (start < slice.length && (slice[start] & 0xc0) === 0x80) {
+      start++;
+    }
+    return TRUNCATION_PREFIX + slice.subarray(start).toString('utf8');
+  } catch {
+    return '';
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close errors.
+      }
+    }
+  }
+}
+
+export async function runOrchRunnerCli(specPath?: string): Promise<number> {
+  if (!specPath) {
+    process.stderr.write('Missing orch runner spec path\n');
+    return 1;
+  }
+
+  let spec: OrchRunnerSpec;
+  try {
+    spec = JSON.parse(fs.readFileSync(specPath, 'utf8')) as OrchRunnerSpec;
+  } catch (err) {
+    process.stderr.write(`Failed to read orch runner spec: ${(err as Error).message}\n`);
+    return 1;
+  }
+
+  const startedAt = new Date().toISOString();
+  let outFd: number;
+  try {
+    fs.mkdirSync(path.dirname(spec.outputPath), { recursive: true, mode: 0o700 });
+    outFd = fs.openSync(
+      spec.outputPath,
+      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC,
+      0o600,
+    );
+  } catch (err) {
+    writeJsonAtomic(spec.exitPath, {
+      exitCode: null,
+      signal: null,
+      error: `Failed to open orch output log: ${(err as Error).message}`,
+      finishedAt: new Date().toISOString(),
+    } satisfies OrchExitFile);
+    return 0;
+  }
+
+  let closedFd = false;
+  const closeOutFd = (): void => {
+    if (closedFd) return;
+    closedFd = true;
+    try {
+      fs.closeSync(outFd);
+    } catch {
+      // Ignore close error.
+    }
+  };
+
+  return await new Promise<number>((resolve) => {
+    let settled = false;
+    const finish = (exit: OrchExitFile): void => {
+      if (settled) return;
+      settled = true;
+      closeOutFd();
+      try {
+        writeJsonAtomic(spec.exitPath, exit);
+      } catch (err) {
+        process.stderr.write(`Failed to write orch exit file: ${(err as Error).message}\n`);
+      }
+      resolve(0);
+    };
+
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(spec.binary, spec.args, {
+        cwd: spec.cwd,
+        stdio: ['ignore', outFd, outFd],
+      });
+    } catch (err) {
+      finish({
+        exitCode: null,
+        signal: null,
+        error: (err as Error).message || 'Failed to spawn orch',
+        finishedAt: new Date().toISOString(),
+      });
+      return;
+    }
+
+    try {
+      writeJsonAtomic(spec.pidPath, {
+        wrapperPid: process.pid,
+        childPid: child.pid ?? null,
+        startedAt,
+      } satisfies OrchPidFile);
+    } catch {
+      // Best-effort pid file; exit.json remains authoritative.
+    }
+
+    child.once('error', (err) => {
+      finish({
+        exitCode: null,
+        signal: null,
+        error: err.message || 'Failed to run orch',
+        finishedAt: new Date().toISOString(),
+      });
+    });
+
+    child.once('close', (code, signal) => {
+      finish({
+        exitCode: typeof code === 'number' ? code : null,
+        signal: signal ?? null,
+        finishedAt: new Date().toISOString(),
+      });
+    });
+  });
+}
+
+function defaultRunnerCommand(specPath: string): string[] {
+  if (isNodeSea()) {
+    return [process.execPath, 'orch-runner', specPath];
+  }
+  const thisDir = path.dirname(fileURLToPath(import.meta.url));
+  const indexJs = path.resolve(thisDir, '../index.js');
+  const isTsRuntime = fileURLToPath(import.meta.url).endsWith('.ts');
+  if (!isTsRuntime && fs.existsSync(indexJs)) {
+    return [process.execPath, indexJs, 'orch-runner', specPath];
+  }
+  const indexTs = path.resolve(thisDir, '../index.ts');
+  if (fs.existsSync(indexTs)) {
+    try {
+      const req = createRequire(import.meta.url);
+      const tsxLoaderUrl = pathToFileURL(req.resolve('tsx')).href;
+      return [process.execPath, '--import', tsxLoaderUrl, indexTs, 'orch-runner', specPath];
+    } catch {
+      return [process.execPath, indexTs, 'orch-runner', specPath];
+    }
+  }
+  return [process.execPath, indexJs, 'orch-runner', specPath];
+}
+
+function trySpawnViaSystemd(unitName: string, cwd: string, runnerCmd: string[]): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (ok: boolean): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(ok);
+    };
+
+    const args = [
+      '--user',
+      '--quiet',
+      '--collect',
+      `--unit=${unitName}`,
+      `--working-directory=${cwd}`,
+      '--',
+      ...runnerCmd,
+    ];
+
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn('systemd-run', args, { stdio: 'ignore' });
+    } catch {
+      done(false);
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      done(false);
+    }, SYSTEMD_START_TIMEOUT_MS);
+    timer.unref?.();
+
+    child.once('error', () => done(false));
+    child.once('exit', (code) => done(code === 0));
+  });
+}
+
+export async function spawnDetachedOrch(
+  options: SpawnDetachedOrchOptions,
+): Promise<ActiveOrchRunRecord> {
+  const stateRoot = options.stateRoot ?? defaultOrchStateRoot();
+  const safeRunId = options.runId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || 'run';
+  const stateDir = path.join(stateRoot, safeRunId);
+  fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+
+  const specPath = path.join(stateDir, 'spec.json');
+  const outputPath = path.join(stateDir, 'output.log');
+  const exitPath = path.join(stateDir, 'exit.json');
+  const pidPath = path.join(stateDir, 'pid.json');
+  const startedAt = options.startedAt ?? new Date().toISOString();
+  const existingRunDirs = options.existingRunDirs ?? listOrchRunDirs(options.cwd);
+
+  const spec: OrchRunnerSpec = {
+    binary: options.binary,
+    args: ['run', '--max', String(options.maxIssues)],
+    cwd: options.cwd,
+    outputPath,
+    exitPath,
+    pidPath,
+  };
+  writeJsonAtomic(specPath, spec);
+
+  const runnerCmd = options.runnerCommand
+    ? options.runnerCommand(specPath)
+    : defaultRunnerCommand(specPath);
+
+  const shouldUseSystemd = options.useSystemdRun ?? process.platform === 'linux';
+  let unitName: string | undefined;
+
+  if (shouldUseSystemd) {
+    const candidateUnit = `tillr-orch-${safeRunId}`;
+    const launched = await trySpawnViaSystemd(candidateUnit, options.cwd, runnerCmd);
+    if (launched) {
+      unitName = candidateUnit;
+    }
+  }
+
+  if (!unitName) {
+    const child = spawn(runnerCmd[0], runnerCmd.slice(1), {
+      cwd: options.cwd,
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.unref();
+  }
+
+  return {
+    runId: options.runId,
+    jobId: options.jobId,
+    cwd: options.cwd,
+    maxIssues: options.maxIssues,
+    stateDir,
+    startedAt,
+    existingRunDirs,
+    ...(unitName ? { unitName } : {}),
+    ...(options.previousStatus !== undefined ? { previousStatus: options.previousStatus } : {}),
+    ...(options.triggeredBySchedule !== undefined
+      ? { triggeredBySchedule: options.triggeredBySchedule }
+      : {}),
+  };
+}
+
+function isPidAlive(pid: number | null | undefined): boolean {
+  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+function isSystemdUnitActive(unitName: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    execFile(
+      'systemctl',
+      ['--user', 'is-active', unitName],
+      { timeout: SYSTEMD_START_TIMEOUT_MS, encoding: 'utf8' },
+      (err, stdout) => {
+        if (err) {
+          resolve(false);
+          return;
+        }
+        const status = stdout.trim();
+        resolve(status === 'active' || status === 'activating' || status === 'reloading');
+      },
+    );
+  });
+}
+
+async function buildDoneResultFromExit(
+  record: ActiveOrchRunRecord,
+  exit: OrchExitFile,
+  outputPath: string,
+  gitRunner?: GitRunner,
+): Promise<OrchPollResult> {
+  const output = readTailFile(outputPath, MAX_SHELL_OUTPUT_BYTES);
+  const summaryJson = findNewOrchSummary(record.cwd, record.existingRunDirs, record.startedAt);
+  const githubRepo = await getGitHubRepoForCwd(record.cwd, gitRunner);
+  const parsed = parseOrchRunOutcome({
+    exitCode: exit.exitCode,
+    signal: exit.signal,
+    summaryJson,
+    output,
+    spawnError: exit.error,
+    githubRepo,
+  });
+  return {
+    done: true,
+    runStatus: parsed.runStatus,
+    orchOutcome: parsed.orchOutcome,
+    orchItems: parsed.orchItems,
+    exitCode: exit.exitCode,
+    output,
+    ...(parsed.error !== undefined ? { error: parsed.error } : {}),
+  };
+}
+
+export async function pollOrchRunStatus(
+  record: ActiveOrchRunRecord,
+  options?: { nowMs?: number; startTimeoutMs?: number; gitRunner?: GitRunner },
+): Promise<OrchPollResult> {
+  const exitPath = path.join(record.stateDir, 'exit.json');
+  const pidPath = path.join(record.stateDir, 'pid.json');
+  const outputPath = path.join(record.stateDir, 'output.log');
+
+  const exit = readJsonSafe<OrchExitFile>(exitPath);
+  if (exit) {
+    return buildDoneResultFromExit(record, exit, outputPath, options?.gitRunner);
+  }
+
+  const pidInfo = readJsonSafe<OrchPidFile>(pidPath);
+  if (pidInfo) {
+    if (!isPidAlive(pidInfo.wrapperPid) && !isPidAlive(pidInfo.childPid)) {
+      // Re-check exit.json once to avoid missing an atomic rename right before wrapper exit.
+      const exitRetry = readJsonSafe<OrchExitFile>(exitPath);
+      if (exitRetry) {
+        return buildDoneResultFromExit(record, exitRetry, outputPath, options?.gitRunner);
+      }
+      return {
+        done: true,
+        runStatus: 'failed',
+        orchOutcome: 'error',
+        orchItems: [],
+        exitCode: null,
+        output: readTailFile(outputPath, MAX_SHELL_OUTPUT_BYTES),
+        error: 'orch process terminated unexpectedly',
+      };
+    }
+    return { done: false };
+  }
+
+  const nowMs = options?.nowMs ?? Date.now();
+  const startTimeoutMs = options?.startTimeoutMs ?? ORCH_START_TIMEOUT_MS;
+  const startedAtMs = Date.parse(record.startedAt);
+  if (Number.isFinite(startedAtMs) && nowMs - startedAtMs >= startTimeoutMs) {
+    if (record.unitName) {
+      const active = await isSystemdUnitActive(record.unitName);
+      if (active) return { done: false };
+    }
+    return {
+      done: true,
+      runStatus: 'failed',
+      orchOutcome: 'error',
+      orchItems: [],
+      exitCode: null,
+      output: readTailFile(outputPath, MAX_SHELL_OUTPUT_BYTES),
+      error: record.unitName
+        ? 'orch runner failed to start'
+        : 'orch runner timed out before starting',
+    };
+  }
+
+  return { done: false };
+}
+
+export function cleanupOrchStateDir(stateDir: string): void {
+  try {
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  } catch {
+    // Best-effort cleanup.
+  }
+}

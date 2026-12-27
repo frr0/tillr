@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ScheduleJob, ScheduleRun } from '@tillr/shared';
+import type { ScheduleJob, ScheduleJobStatus, ScheduleRun } from '@tillr/shared';
 import { tillrConfigDir } from '../legacy.js';
 
 export const MAX_RUNS_PER_JOB = 25;
@@ -19,12 +19,26 @@ export interface QuotaPacedBackoffState {
   failStreak?: number;
 }
 
+export interface ActiveOrchRunRecord {
+  runId: string;
+  jobId: string;
+  cwd: string;
+  maxIssues: number;
+  stateDir: string;
+  startedAt: string;
+  existingRunDirs: string[];
+  unitName?: string;
+  previousStatus?: ScheduleJobStatus;
+  triggeredBySchedule?: boolean;
+}
+
 export interface PersistedScheduleState {
   version: 1;
   jobs: ScheduleJob[];
   runs: Record<string, ScheduleRun[]>;
   quotaWaitMeta: Record<string, QuotaWaitMeta>;
   quotaPacedBackoff?: Record<string, QuotaPacedBackoffState>;
+  activeOrchRuns?: Record<string, ActiveOrchRunRecord>;
 }
 
 export function defaultSchedulesPath(): string {
@@ -63,6 +77,7 @@ export function emptyScheduleState(): PersistedScheduleState {
     runs: Object.create(null) as Record<string, ScheduleRun[]>,
     quotaWaitMeta: Object.create(null) as Record<string, QuotaWaitMeta>,
     quotaPacedBackoff: Object.create(null) as Record<string, QuotaPacedBackoffState>,
+    activeOrchRuns: Object.create(null) as Record<string, ActiveOrchRunRecord>,
   };
 }
 
@@ -148,7 +163,43 @@ export class ScheduleStore {
           }
         }
       }
-      return { version: 1, jobs, runs, quotaWaitMeta, quotaPacedBackoff };
+      const activeOrchRuns = Object.create(null) as Record<string, ActiveOrchRunRecord>;
+      if (isPlainRecord(parsed.activeOrchRuns)) {
+        for (const [runId, entry] of Object.entries(parsed.activeOrchRuns)) {
+          if (!isSafeRecordKey(runId) || !isPlainRecord(entry)) continue;
+          if (
+            typeof entry.runId !== 'string' ||
+            typeof entry.jobId !== 'string' ||
+            typeof entry.cwd !== 'string' ||
+            typeof entry.maxIssues !== 'number' ||
+            !Number.isFinite(entry.maxIssues) ||
+            typeof entry.stateDir !== 'string' ||
+            typeof entry.startedAt !== 'string' ||
+            !Array.isArray(entry.existingRunDirs)
+          ) {
+            continue;
+          }
+          activeOrchRuns[runId] = {
+            runId: entry.runId,
+            jobId: entry.jobId,
+            cwd: entry.cwd,
+            maxIssues: entry.maxIssues,
+            stateDir: entry.stateDir,
+            startedAt: entry.startedAt,
+            existingRunDirs: entry.existingRunDirs.filter((d): d is string => typeof d === 'string'),
+            ...(typeof entry.unitName === 'string' && entry.unitName.trim()
+              ? { unitName: entry.unitName }
+              : {}),
+            ...(typeof entry.previousStatus === 'string'
+              ? { previousStatus: entry.previousStatus as ScheduleJobStatus }
+              : {}),
+            ...(typeof entry.triggeredBySchedule === 'boolean'
+              ? { triggeredBySchedule: entry.triggeredBySchedule }
+              : {}),
+          };
+        }
+      }
+      return { version: 1, jobs, runs, quotaWaitMeta, quotaPacedBackoff, activeOrchRuns };
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code !== 'ENOENT') {
@@ -168,12 +219,15 @@ export class ScheduleStore {
     try {
       const hasBackoff =
         state.quotaPacedBackoff && Object.keys(state.quotaPacedBackoff).length > 0;
+      const hasActiveOrch =
+        state.activeOrchRuns && Object.keys(state.activeOrchRuns).length > 0;
       const payload: PersistedScheduleState = {
         version: 1,
         jobs: state.jobs,
         runs: state.runs,
         quotaWaitMeta: state.quotaWaitMeta,
         ...(hasBackoff ? { quotaPacedBackoff: state.quotaPacedBackoff } : {}),
+        ...(hasActiveOrch ? { activeOrchRuns: state.activeOrchRuns } : {}),
       };
       fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2) + '\n', {
         mode: 0o600,
@@ -188,5 +242,30 @@ export class ScheduleStore {
       }
       throw err;
     }
+  }
+
+  getActiveOrchRun(runId: string): ActiveOrchRunRecord | undefined {
+    const state = this.load();
+    const record = state.activeOrchRuns?.[runId];
+    return record ? structuredClone(record) : undefined;
+  }
+
+  listActiveOrchRuns(): ActiveOrchRunRecord[] {
+    const state = this.load();
+    return Object.values(state.activeOrchRuns ?? {}).map((r) => structuredClone(r));
+  }
+
+  setActiveOrchRun(record: ActiveOrchRunRecord): void {
+    const state = this.load();
+    const map = (state.activeOrchRuns ??= Object.create(null) as Record<string, ActiveOrchRunRecord>);
+    map[record.runId] = structuredClone(record);
+    this.save(state);
+  }
+
+  deleteActiveOrchRun(runId: string): void {
+    const state = this.load();
+    if (!state.activeOrchRuns || !(runId in state.activeOrchRuns)) return;
+    delete state.activeOrchRuns[runId];
+    this.save(state);
   }
 }

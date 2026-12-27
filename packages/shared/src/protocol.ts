@@ -1069,6 +1069,30 @@ export interface ScheduleIssueWorkerConfig {
   noIssueRetryMs?: number; // delay when zero eligible issues exist (default 15m)
 }
 
+export type OrchItemOutcome =
+  | 'merged'
+  | 'auto_merge'
+  | 'needs_human'
+  | 'parked'
+  | 'ci_timeout'
+  | 'review_error'
+  | 'error';
+
+export type OrchRunOutcome =
+  | OrchItemOutcome
+  | 'no_ready_issues'
+  | 'deferred_locked'
+  | 'mixed';
+
+export interface OrchRunItem {
+  issueNumber: number;
+  issueUrl?: string;
+  prNumber?: number;
+  prUrl?: string;
+  outcome: OrchItemOutcome;
+  reason?: string;
+}
+
 export type ScheduleAction =
   | {
       kind: 'new_session';
@@ -1086,7 +1110,12 @@ export type ScheduleAction =
       issueWorker?: ScheduleIssueWorkerConfig;
     }
   | { kind: 'follow_up'; sessionId: string; prompt: string }
-  | { kind: 'shell'; cwd: string; command: string; timeoutMs?: number };
+  | { kind: 'shell'; cwd: string; command: string; timeoutMs?: number }
+  | {
+      kind: 'orch';
+      cwd: string;
+      maxIssues?: number;
+    };
 
 export type ScheduleMissedPolicy = 'skip' | 'run_now';
 
@@ -1158,6 +1187,8 @@ export interface ScheduleRun {
   issueTitle?: string;
   wrapUpSentAt?: string;
   timedOut?: boolean;
+  orchOutcome?: OrchRunOutcome;
+  orchItems?: OrchRunItem[];
 }
 
 export interface ScheduleJob {

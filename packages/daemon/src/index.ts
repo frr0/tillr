@@ -9,6 +9,14 @@ if (process.argv[2] === 'agy-hook') {
         process.exit(0);
       },
     );
+} else if (process.argv[2] === 'orch-runner') {
+  import('./scheduler/orchRunner.js')
+    .then(({ runOrchRunnerCli }) => runOrchRunnerCli(process.argv[3]))
+    .then((code) => process.exit(code))
+    .catch((err) => {
+      process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+      process.exit(1);
+    });
 } else {
   import('./cli.js').then(({ runCli }) =>
     runCli(process.argv.slice(2)).then(

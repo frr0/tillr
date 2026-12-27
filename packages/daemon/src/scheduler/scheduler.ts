@@ -24,6 +24,15 @@ import type { SessionManager } from '../sessions/sessionManager.js';
 import { getNextCronDate } from './cron.js';
 import { createIssueWorkerPreflight, isIssueWorkerEnabled } from './issueWorker.js';
 import {
+  checkOrchRepoConfig,
+  cleanupOrchStateDir,
+  listOrchRunDirs,
+  pollOrchRunStatus,
+  resolveOrchBinary,
+  spawnDetachedOrch,
+  type GitRunner,
+} from './orchRunner.js';
+import {
   DEFAULT_GRACE_PERIOD_MS,
   DEFAULT_MAX_CONCURRENT_GLOBAL,
   DEFAULT_MAX_DURATION_MS,
@@ -37,6 +46,7 @@ import {
   type QuotaEvaluation,
 } from './quotaReset.js';
 import {
+  type ActiveOrchRunRecord,
   defaultSchedulesPath,
   emptyScheduleState,
   MAX_RUNS_PER_JOB,
@@ -47,6 +57,7 @@ import {
   type PersistedScheduleState,
 } from './store.js';
 import {
+  DEFAULT_ORCH_MAX_ISSUES,
   DEFAULT_SHELL_TIMEOUT_MS,
   MAX_SHELL_TIMEOUT_MS,
   MIN_SHELL_TIMEOUT_MS,
@@ -60,6 +71,7 @@ import {
 /** Node.js setTimeout overflows above 2^31 - 1 ms (~24.8 days). */
 const MAX_TIMEOUT_MS = 2_147_483_647;
 const DEFAULT_MAX_CONCURRENT_SHELL = 4;
+const DEFAULT_ORCH_POLL_INTERVAL_MS = 1_500;
 const SHELL_KILL_GRACE_MS = 2_000;
 const TRUNCATION_PREFIX = '... [output truncated]\n';
 export const QUOTA_PACED_CONCURRENCY_WAIT_MS = 60_000;
@@ -143,12 +155,28 @@ export interface SchedulerDeps {
   validateCwd?: (cwd: string) => Promise<string>;
   maxConcurrentShell?: number;
   preflight?: QuotaPacedPreflightHook;
+  orchBinary?: string;
+  orchStateRoot?: string;
+  orchPollIntervalMs?: number;
+  orchUseSystemdRun?: boolean;
+  orchRunnerCommand?: (specPath: string) => string[];
+  orchGitRunner?: GitRunner;
 }
 
 type ScheduleListener = (ev: ScheduleStreamEvent) => void;
 
 interface ActiveShellHandle {
   terminate: () => void;
+}
+
+interface ActiveOrchWatcher {
+  jobId: string;
+  runId: string;
+  timer?: NodeJS.Timeout;
+  polling: boolean;
+  stopped: boolean;
+  previousStatus: ScheduleJobStatus;
+  triggeredBySchedule: boolean;
 }
 
 interface ActiveQuotaPacedRun {
@@ -402,6 +430,7 @@ function cloneRun(run: ScheduleRun): ScheduleRun {
   return {
     ...run,
     ...(run.decision ? { decision: structuredClone(run.decision) } : {}),
+    ...(run.orchItems ? { orchItems: structuredClone(run.orchItems) } : {}),
   };
 }
 
@@ -499,6 +528,12 @@ export class SchedulerService {
   private readonly validateCwd?: (cwd: string) => Promise<string>;
   private readonly maxConcurrentShell: number;
   private readonly preflight?: QuotaPacedPreflightHook;
+  private readonly orchBinary?: string;
+  private readonly orchStateRoot?: string;
+  private readonly orchPollIntervalMs: number;
+  private readonly orchUseSystemdRun?: boolean;
+  private readonly orchRunnerCommand?: (specPath: string) => string[];
+  private readonly orchGitRunner?: GitRunner;
 
   private state: PersistedScheduleState = emptyScheduleState();
   private readonly timers = new Map<string, NodeJS.Timeout>();
@@ -507,6 +542,7 @@ export class SchedulerService {
   private readonly preflightInFlightJobs = new Set<string>();
   private readonly preflightInFlightCwds = new Set<string>();
   private readonly activeQuotaPacedRuns = new Map<string, ActiveQuotaPacedRun>();
+  private readonly activeOrchWatchers = new Map<string, ActiveOrchWatcher>();
   private readonly quotaPacedCooldownUntilMs = new Map<string, number>();
   private readonly quotaPacedShortRunStreak = new Map<string, number>();
   private readonly quotaPacedFailStreak = new Map<string, number>();
@@ -533,6 +569,15 @@ export class SchedulerService {
       Math.floor(deps.maxConcurrentShell ?? DEFAULT_MAX_CONCURRENT_SHELL),
     );
     this.preflight = deps.preflight ?? createIssueWorkerPreflight();
+    this.orchBinary = deps.orchBinary;
+    this.orchStateRoot = deps.orchStateRoot;
+    this.orchPollIntervalMs = Math.max(
+      10,
+      Math.floor(deps.orchPollIntervalMs ?? DEFAULT_ORCH_POLL_INTERVAL_MS),
+    );
+    this.orchUseSystemdRun = deps.orchUseSystemdRun;
+    this.orchRunnerCommand = deps.orchRunnerCommand;
+    this.orchGitRunner = deps.orchGitRunner;
   }
 
   start(): void {
@@ -543,10 +588,25 @@ export class SchedulerService {
     const nowIso = new Date(nowMs).toISOString();
     let changed = this.restoreQuotaPacedBackoff(nowMs);
 
-    // 1. Mark any stale running runs as failed (daemon restart interruption).
+    // 1. Mark any stale running runs as failed (daemon restart interruption),
+    //    except detached orch runs which we reattach to.
+    const jobsById = new Map(this.state.jobs.map((j) => [j.id, j]));
+    const reattachOrch: ActiveOrchRunRecord[] = [];
+    const reattachJobIds = new Set<string>();
+    const activeOrchMap = this.state.activeOrchRuns;
     for (const runs of Object.values(this.state.runs)) {
       for (const run of runs) {
         if (run.status === 'running') {
+          const orchRecord = activeOrchMap?.[run.id];
+          if (orchRecord && jobsById.has(run.jobId)) {
+            reattachOrch.push(orchRecord);
+            reattachJobIds.add(run.jobId);
+            continue;
+          }
+          if (orchRecord && activeOrchMap) {
+            delete activeOrchMap[run.id];
+            changed = true;
+          }
           run.status = 'failed';
           run.completedAt = nowIso;
           run.error = 'Interrupted by daemon restart';
@@ -570,6 +630,10 @@ export class SchedulerService {
         }
 
         if (job.status === 'running') {
+          if (reattachJobIds.has(job.id)) {
+            this.activeJobs.add(job.id);
+            continue;
+          }
           if (job.trigger.kind === 'quota_paced') {
             job.status = 'waiting_quota';
             job.nextRunAt = undefined;
@@ -657,7 +721,12 @@ export class SchedulerService {
     }
     this.ensureQuotaPollScheduled(true);
 
-    // 4. Fire missed runs asynchronously.
+    // 4. Reattach detached orch watchers (check immediately for runs finished while stopped).
+    for (const record of reattachOrch) {
+      this.attachOrchWatcher(record, { immediate: true });
+    }
+
+    // 5. Fire missed runs asynchronously.
     for (const entry of toRunNow) {
       this.launchRun(entry.jobId, entry.reason, true);
     }
@@ -678,6 +747,16 @@ export class SchedulerService {
       this.activeJobs.delete(active.jobId);
     }
     this.activeQuotaPacedRuns.clear();
+    // Stop watching detached orch runs WITHOUT killing them or deleting activeOrchRuns state.
+    for (const watcher of [...this.activeOrchWatchers.values()]) {
+      watcher.stopped = true;
+      if (watcher.timer) {
+        clearTimeout(watcher.timer);
+        watcher.timer = undefined;
+      }
+      this.activeJobs.delete(watcher.jobId);
+    }
+    this.activeOrchWatchers.clear();
     for (const handle of this.activeShellHandles) {
       handle.terminate();
     }
@@ -878,6 +957,7 @@ export class SchedulerService {
 
     this.clearJobTimer(id);
     const releasedLock = this.cancelActiveQuotaPacedForJob(id, 'Schedule deleted');
+    this.stopOrchWatchersForJob(id);
     this.quotaPacedCooldownUntilMs.delete(id);
     this.quotaPacedShortRunStreak.delete(id);
     this.quotaPacedFailStreak.delete(id);
@@ -1491,7 +1571,10 @@ export class SchedulerService {
   }
 
   private async normalizeActionCwd(action: ScheduleAction): Promise<ScheduleAction> {
-    if (!this.validateCwd || (action.kind !== 'new_session' && action.kind !== 'shell')) {
+    if (
+      !this.validateCwd ||
+      (action.kind !== 'new_session' && action.kind !== 'shell' && action.kind !== 'orch')
+    ) {
       return action;
     }
     const validCwd = await this.validateCwd(action.cwd);
@@ -1798,12 +1881,15 @@ export class SchedulerService {
     this.broadcast({ type: 'job_updated', job: cloneJob(job) });
     this.emitNotification(job, run, 'schedule_started');
 
+    const isOrch = job.action.kind === 'orch';
     const promise = (
       activeQuotaPaced && quotaPacedDecision && job.trigger.kind === 'quota_paced'
         ? this.executeQuotaPacedRun(job, run, activeQuotaPaced, quotaPacedDecision, preflightResult)
-        : this.executeRunBody(job, run, previousStatus, triggeredBySchedule)
+        : isOrch
+          ? this.executeOrchRun(job, run, previousStatus, triggeredBySchedule)
+          : this.executeRunBody(job, run, previousStatus, triggeredBySchedule)
     ).finally(() => {
-      if (!activeQuotaPaced) {
+      if (!activeQuotaPaced && !isOrch) {
         this.activeJobs.delete(jobId);
       }
       this.activePromises.delete(promise);
@@ -2246,7 +2332,17 @@ export class SchedulerService {
     const doneMs = this.now();
     const doneIso = new Date(doneMs).toISOString();
     run.completedAt = doneIso;
+    this.finalizeStandardRun(job, run, previousStatus, triggeredBySchedule, doneMs, doneIso);
+  }
 
+  private finalizeStandardRun(
+    job: ScheduleJob,
+    run: ScheduleRun,
+    previousStatus: ScheduleJobStatus,
+    triggeredBySchedule: boolean,
+    doneMs: number,
+    doneIso: string,
+  ): void {
     // Re-lookup in case job was deleted while executing.
     const current = this.findJob(job.id);
     if (!current) {
@@ -2294,6 +2390,214 @@ export class SchedulerService {
     }
   }
 
+  private async executeOrchRun(
+    job: ScheduleJob,
+    run: ScheduleRun,
+    previousStatus: ScheduleJobStatus,
+    triggeredBySchedule: boolean,
+  ): Promise<void> {
+    if (job.action.kind !== 'orch') {
+      this.activeJobs.delete(job.id);
+      return;
+    }
+    try {
+      if (!this.started) {
+        throw new Error('Cancelled: scheduler stopped');
+      }
+      const cwd = this.validateCwd ? await this.validateCwd(job.action.cwd) : job.action.cwd;
+      const binary = resolveOrchBinary({ binary: this.orchBinary });
+      const configCheck = await checkOrchRepoConfig(cwd, { gitRunner: this.orchGitRunner });
+      if (!configCheck.ok) {
+        throw new Error(configCheck.error);
+      }
+      if (!this.started) {
+        throw new Error('Cancelled: scheduler stopped');
+      }
+      if (!this.findJob(job.id)) {
+        this.activeJobs.delete(job.id);
+        return;
+      }
+      const maxIssues = job.action.maxIssues ?? DEFAULT_ORCH_MAX_ISSUES;
+      const existingRunDirs = listOrchRunDirs(cwd);
+      const record = await spawnDetachedOrch({
+        runId: run.id,
+        jobId: job.id,
+        binary,
+        cwd,
+        maxIssues,
+        stateRoot: this.orchStateRoot,
+        useSystemdRun: this.orchUseSystemdRun,
+        runnerCommand: this.orchRunnerCommand,
+        startedAt: run.triggeredAt,
+        existingRunDirs,
+        previousStatus,
+        triggeredBySchedule,
+      });
+      if (!this.findJob(job.id)) {
+        this.activeJobs.delete(job.id);
+        return;
+      }
+      const map = (this.state.activeOrchRuns ??= Object.create(null) as Record<
+        string,
+        ActiveOrchRunRecord
+      >);
+      map[record.runId] = record;
+      this.persist();
+      if (this.started) {
+        this.attachOrchWatcher(record, { immediate: false });
+      } else {
+        this.activeJobs.delete(job.id);
+      }
+    } catch (err) {
+      this.activeJobs.delete(job.id);
+      if (this.state.activeOrchRuns) {
+        delete this.state.activeOrchRuns[run.id];
+      }
+      run.status = 'failed';
+      run.orchOutcome = 'error';
+      run.orchItems = [];
+      run.error = (err as Error).message || 'Failed to launch orch run';
+      const doneMs = this.now();
+      const doneIso = new Date(doneMs).toISOString();
+      run.completedAt = doneIso;
+      this.finalizeStandardRun(job, run, previousStatus, triggeredBySchedule, doneMs, doneIso);
+    }
+  }
+
+  private stopOrchWatchersForJob(jobId: string): void {
+    for (const [runId, watcher] of [...this.activeOrchWatchers.entries()]) {
+      if (watcher.jobId !== jobId) continue;
+      watcher.stopped = true;
+      if (watcher.timer) {
+        clearTimeout(watcher.timer);
+        watcher.timer = undefined;
+      }
+      this.activeOrchWatchers.delete(runId);
+      this.activeJobs.delete(jobId);
+    }
+    if (this.state.activeOrchRuns) {
+      for (const [runId, record] of Object.entries(this.state.activeOrchRuns)) {
+        if (record.jobId === jobId) {
+          delete this.state.activeOrchRuns[runId];
+        }
+      }
+    }
+  }
+
+  private attachOrchWatcher(
+    record: ActiveOrchRunRecord,
+    options: { immediate: boolean },
+  ): void {
+    if (this.activeOrchWatchers.has(record.runId)) return;
+    const job = this.findJob(record.jobId);
+    const watcher: ActiveOrchWatcher = {
+      jobId: record.jobId,
+      runId: record.runId,
+      polling: false,
+      stopped: false,
+      previousStatus: record.previousStatus ?? (job?.trigger.kind === 'at' ? 'completed' : 'scheduled'),
+      triggeredBySchedule: record.triggeredBySchedule ?? true,
+    };
+    this.activeOrchWatchers.set(record.runId, watcher);
+
+    const scheduleNext = (): void => {
+      if (watcher.stopped || !this.started) return;
+      watcher.timer = setTimeout(() => {
+        watcher.timer = undefined;
+        runPoll();
+      }, this.orchPollIntervalMs);
+      watcher.timer.unref?.();
+    };
+
+    const runPoll = (): void => {
+      if (watcher.stopped || !this.started || watcher.polling) return;
+      watcher.polling = true;
+      const promise = this.pollAndMaybeFinalizeOrchRun(record, watcher)
+        .catch(() => false)
+        .then((finished) => {
+          watcher.polling = false;
+          if (!finished && !watcher.stopped && this.started) {
+            scheduleNext();
+          }
+        })
+        .finally(() => {
+          this.activePromises.delete(promise);
+        });
+      this.activePromises.add(promise);
+    };
+
+    if (options.immediate) {
+      runPoll();
+    } else {
+      scheduleNext();
+    }
+  }
+
+  private async pollAndMaybeFinalizeOrchRun(
+    record: ActiveOrchRunRecord,
+    watcher: ActiveOrchWatcher,
+  ): Promise<boolean> {
+    const result = await pollOrchRunStatus(record, {
+      nowMs: this.now(),
+      gitRunner: this.orchGitRunner,
+    });
+    if (watcher.stopped || !this.started) return true;
+    if (!result.done) return false;
+
+    watcher.stopped = true;
+    if (watcher.timer) {
+      clearTimeout(watcher.timer);
+      watcher.timer = undefined;
+    }
+    this.activeOrchWatchers.delete(record.runId);
+    this.activeJobs.delete(record.jobId);
+    if (this.state.activeOrchRuns) {
+      delete this.state.activeOrchRuns[record.runId];
+    }
+
+    cleanupOrchStateDir(record.stateDir);
+
+    const doneMs = this.now();
+    const doneIso = new Date(doneMs).toISOString();
+    const runList = this.state.runs[record.jobId];
+    const run = runList?.find((r) => r.id === record.runId);
+    const job = this.findJob(record.jobId);
+
+    if (!run) {
+      this.persist();
+      return true;
+    }
+
+    run.status = result.runStatus;
+    run.completedAt = doneIso;
+    if (result.exitCode !== null) {
+      run.exitCode = result.exitCode;
+    }
+    run.output = result.output;
+    run.error = result.runStatus === 'failed' ? result.error : undefined;
+    run.orchOutcome = result.orchOutcome;
+    run.orchItems = result.orchItems;
+    if (result.orchItems.length > 0 && result.orchItems[0].issueNumber > 0) {
+      run.issueNumber = result.orchItems[0].issueNumber;
+    }
+
+    if (!job) {
+      this.persist();
+      this.broadcast({ type: 'run_updated', run: cloneRun(run) });
+      return true;
+    }
+
+    this.finalizeStandardRun(
+      job,
+      run,
+      watcher.previousStatus,
+      watcher.triggeredBySchedule,
+      doneMs,
+      doneIso,
+    );
+    return true;
+  }
+
   private emitNotification(
     job: ScheduleJob,
     run: ScheduleRun,
@@ -2301,13 +2605,20 @@ export class SchedulerService {
   ): void {
     if (!this.notificationStore) return;
     // The prompt was only delivered: the chat reports its own completion when it is really finished.
-    if (kind === 'schedule_completed' && job.action.kind !== 'shell' && job.trigger.kind !== 'quota_paced') return;
+    if (
+      kind === 'schedule_completed' &&
+      job.action.kind !== 'shell' &&
+      job.action.kind !== 'orch' &&
+      job.trigger.kind !== 'quota_paced'
+    ) {
+      return;
+    }
     let agent: AgentType = 'native';
     let cwd = process.cwd();
     if (job.action.kind === 'new_session') {
       agent = run.selectedBucket ? bucketToAgent(run.selectedBucket) : job.action.agent;
       cwd = job.action.cwd;
-    } else if (job.action.kind === 'shell') {
+    } else if (job.action.kind === 'shell' || job.action.kind === 'orch') {
       cwd = job.action.cwd;
     } else if (job.action.kind === 'follow_up') {
       cwd = this.sessionManager?.getSessionCwd?.(job.action.sessionId) ?? cwd;
