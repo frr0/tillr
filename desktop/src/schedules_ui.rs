@@ -68,6 +68,10 @@ const SCROLL_BOTTOM_PAD: i8 = 18;
 const FOOTER_HEIGHT: f32 = 52.0;
 const MODAL_WIDTH: f32 = 720.0;
 const MODAL_HEIGHT: f32 = 660.0;
+/// `crate::ui::modal_frame()` adds 20 px padding per side.
+const MODAL_FRAME_PAD: f32 = 40.0;
+/// Horizontal margin added by `schedule_field` (`9 + 9 px`).
+const FIELD_H_MARGIN: f32 = 18.0;
 
 /// Fixed column widths for the aligned Quota buckets table (fits cleanly in `MODAL_WIDTH`).
 const BUCKET_COL_W: f32 = 148.0;
@@ -79,11 +83,17 @@ const BUCKET_COL_GAP: f32 = 10.0;
 
 /// Fixed column widths for the aligned Time windows table.
 const WIN_NAME_W: f32 = 122.0;
-const WIN_TIME_W: f32 = 136.0;
+const WIN_TIME_INPUT_INNER_W: f32 = 46.0;
+const WIN_TIME_W: f32 = 152.0;
 const WIN_FLOOR_W: f32 = 64.0;
 const WIN_RUN_W: f32 = 54.0;
 const WIN_DRAIN_W: f32 = 114.0;
 const WIN_COL_GAP: f32 = 8.0;
+
+/// Translucent dark-surface tint using gamma-space alpha (avoids linear-space washout).
+fn tinted_fill(color: Color32, alpha: f32) -> Color32 {
+    color.gamma_multiply(alpha)
+}
 
 fn bucket_brand_color(bucket: &str) -> Color32 {
     match bucket {
@@ -107,8 +117,8 @@ fn muted_hint(text: impl Into<String>) -> RichText {
 
 fn status_badge(ui: &mut Ui, label: &str, color: Color32) {
     egui::Frame::new()
-        .fill(color.gamma_multiply(0.14))
-        .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.32)))
+        .fill(tinted_fill(color, 0.14))
+        .stroke(Stroke::new(1.0_f32, tinted_fill(color, 0.32)))
         .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
         .inner_margin(Margin::symmetric(8, 2))
         .show(ui, |ui| {
@@ -123,8 +133,8 @@ fn status_badge(ui: &mut Ui, label: &str, color: Color32) {
 
 fn info_pill(ui: &mut Ui, label: &str, color: Color32) {
     egui::Frame::new()
-        .fill(color.gamma_multiply(0.10))
-        .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.28)))
+        .fill(tinted_fill(color, 0.10))
+        .stroke(Stroke::new(1.0_f32, tinted_fill(color, 0.28)))
         .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
         .inner_margin(Margin::symmetric(7, 2))
         .show(ui, |ui| {
@@ -179,16 +189,12 @@ fn paint_accent_card(
         bg_idx,
         egui::Shape::Vec(vec![
             egui::Shape::rect_filled(rect, SETTINGS_CARD_RADIUS, theme::BG_SUBTLE),
-            egui::Shape::rect_filled(
-                rect,
-                SETTINGS_CARD_RADIUS,
-                accent.gamma_multiply(tint_alpha),
-            ),
+            egui::Shape::rect_filled(rect, SETTINGS_CARD_RADIUS, tinted_fill(accent, tint_alpha)),
             egui::Shape::rect_filled(bar_rect, CornerRadius::same(2), accent),
             egui::Shape::rect_stroke(
                 rect,
                 SETTINGS_CARD_RADIUS,
-                Stroke::new(1.0_f32, accent.gamma_multiply(stroke_alpha)),
+                Stroke::new(1.0_f32, tinted_fill(accent, stroke_alpha)),
                 StrokeKind::Inside,
             ),
         ]),
@@ -355,23 +361,36 @@ fn draw_decision_banner(ui: &mut Ui, job: &ScheduleJob) {
                         }
                     });
 
-                    // Column 3: state / skip reason + optional expiring pill
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        if c.expiring_surplus == Some(true) {
-                            info_pill(ui, "expiring", theme::AMBER_SOFT);
-                        }
-                        let state = if c.eligible {
-                            "eligible"
-                        } else {
-                            c.reason.as_deref().unwrap_or("skipped")
-                        };
-                        ui.label(RichText::new(state).size(11.0).color(if c.eligible {
-                            theme::EMERALD_SOFT
-                        } else {
-                            theme::TEXT_MUTED
-                        }));
-                    });
+                    // Column 3: state / skip reason + optional expiring pill (wraps within card).
+                    let rem_w = ui.available_width().max(60.0);
+                    ui.allocate_ui_with_layout(
+                        vec2(rem_w, 18.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_max_width(rem_w);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                if c.expiring_surplus == Some(true) {
+                                    info_pill(ui, "expiring", theme::AMBER_SOFT);
+                                }
+                                let state = if c.eligible {
+                                    "eligible"
+                                } else {
+                                    c.reason.as_deref().unwrap_or("skipped")
+                                };
+                                ui.add(
+                                    egui::Label::new(RichText::new(state).size(11.0).color(
+                                        if c.eligible {
+                                            theme::EMERALD_SOFT
+                                        } else {
+                                            theme::TEXT_MUTED
+                                        },
+                                    ))
+                                    .wrap(),
+                                );
+                            });
+                        },
+                    );
                 });
             }
         }
@@ -480,6 +499,7 @@ fn ghost_action_button(
         egui::FontId::proportional(11.5),
         text_color,
     );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
     pointer_on_hover(ui, resp)
 }
 
@@ -536,6 +556,9 @@ fn underline_tab_button(ui: &mut Ui, label: &str, selected: bool) -> egui::Respo
         ui.painter()
             .rect_filled(line, CornerRadius::same(1), theme::TERRACOTTA);
     }
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, label)
+    });
     pointer_on_hover(ui, resp)
 }
 
@@ -900,8 +923,8 @@ pub(crate) fn draw_depleted_quota_chip(app: &mut TillrApp, ui: &mut Ui) {
                         .strong()
                         .color(theme::AMBER_SOFT),
                 )
-                .fill(theme::AMBER.gamma_multiply(0.12))
-                .stroke(Stroke::new(1.0_f32, theme::AMBER.gamma_multiply(0.36)))
+                .fill(tinted_fill(theme::AMBER, 0.12))
+                .stroke(Stroke::new(1.0_f32, tinted_fill(theme::AMBER, 0.36)))
                 .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
             )
             .on_hover_text(format!(
@@ -927,8 +950,8 @@ pub(crate) fn draw_modal(app: &mut TillrApp, ctx: &egui::Context, backdrop_click
     let view = app.schedules.view.clone();
 
     let screen = ctx.screen_rect();
-    let modal_w = (screen.width() - 32.0).clamp(520.0, MODAL_WIDTH);
-    let modal_h = (screen.height() - 40.0).clamp(440.0, MODAL_HEIGHT);
+    let modal_w = (screen.width() - MODAL_FRAME_PAD - 32.0).clamp(480.0, MODAL_WIDTH);
+    let modal_h = (screen.height() - MODAL_FRAME_PAD - 32.0).clamp(380.0, MODAL_HEIGHT);
 
     egui::Window::new("schedules_modal")
         .title_bar(false)
@@ -1274,6 +1297,210 @@ fn draw_create_or_detail_view(
     }
 }
 
+/// Renders the aligned `Quota buckets` configuration card.
+fn draw_quota_buckets_card(
+    ui: &mut Ui,
+    buckets: &mut [crate::schedules::QuotaPacedBucketRow],
+) -> egui::Response {
+    card_frame(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = BUCKET_COL_GAP;
+                table_col_header(ui, BUCKET_COL_W, "Bucket");
+                table_col_header(ui, PRIORITY_COL_W, "Priority");
+                table_col_header(ui, MODEL_COL_W, "Model");
+                table_col_header(ui, EFFORT_COL_W, "Effort");
+                table_col_header(ui, MAX_COL_W, "Max");
+            });
+            ui.add_space(4.0);
+            subtle_row_divider(ui);
+
+            let bucket_count = buckets.len();
+            for (idx, row) in buckets.iter_mut().enumerate() {
+                ui.push_id(&row.bucket, |ui| {
+                    ui.add_space(5.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = BUCKET_COL_GAP;
+                        // Bucket column: checkbox with styled dot + monospace label so clicking
+                        // the name toggles `row.enabled` and exposes the bucket as accessible name.
+                        fixed_col(ui, BUCKET_COL_W, SCHEDULE_CONTROL_HEIGHT, |ui| {
+                            let brand = bucket_brand_color(&row.bucket);
+                            let dot_color = if row.enabled {
+                                brand
+                            } else {
+                                brand.gamma_multiply(0.4)
+                            };
+                            let text_color = if row.enabled {
+                                theme::TEXT_PRIMARY
+                            } else {
+                                theme::TEXT_DIM
+                            };
+                            let mut job = egui::text::LayoutJob::default();
+                            job.append(
+                                "● ",
+                                0.0,
+                                egui::TextFormat {
+                                    font_id: egui::FontId::proportional(10.0),
+                                    color: dot_color,
+                                    valign: Align::Center,
+                                    ..Default::default()
+                                },
+                            );
+                            job.append(
+                                &row.bucket,
+                                0.0,
+                                egui::TextFormat {
+                                    font_id: egui::FontId::monospace(11.5),
+                                    color: text_color,
+                                    valign: Align::Center,
+                                    ..Default::default()
+                                },
+                            );
+                            checkbox(ui, &mut row.enabled, job);
+                        });
+
+                        // Remaining controls are dimmed and disabled when unchecked.
+                        ui.add_enabled_ui(row.enabled, |ui| {
+                            ui.spacing_mut().item_spacing.x = BUCKET_COL_GAP;
+                            fixed_col(ui, PRIORITY_COL_W, SCHEDULE_CONTROL_HEIGHT, |ui| {
+                                ui.add(
+                                    schedule_field(TextEdit::singleline(&mut row.priority))
+                                        .desired_width(PRIORITY_COL_W - FIELD_H_MARGIN),
+                                );
+                            });
+                            fixed_col(ui, MODEL_COL_W, SCHEDULE_CONTROL_HEIGHT, |ui| {
+                                ui.add(
+                                    schedule_field(TextEdit::singleline(&mut row.model))
+                                        .hint_text(muted_hint("default"))
+                                        .desired_width(MODEL_COL_W - FIELD_H_MARGIN),
+                                );
+                            });
+                            fixed_col(ui, EFFORT_COL_W, SCHEDULE_CONTROL_HEIGHT, |ui| {
+                                combo(
+                                    ui,
+                                    ComboBox::from_id_salt(("paced_bucket_effort", &row.bucket))
+                                        .selected_text(paced_effort_label(row.effort.as_deref()))
+                                        .width(EFFORT_COL_W),
+                                    |ui| {
+                                        ui.selectable_value(&mut row.effort, None, "Auto");
+                                        for (val, label) in QUOTA_PACED_EFFORT_OPTIONS {
+                                            ui.selectable_value(
+                                                &mut row.effort,
+                                                Some(val.to_string()),
+                                                label,
+                                            );
+                                        }
+                                    },
+                                );
+                            });
+                            fixed_col(ui, MAX_COL_W, SCHEDULE_CONTROL_HEIGHT, |ui| {
+                                if is_agy_bucket(&row.bucket) {
+                                    ui.label(
+                                        RichText::new("1 (shared)")
+                                            .size(11.0)
+                                            .color(theme::TEXT_DIM),
+                                    );
+                                } else {
+                                    ui.add(
+                                        schedule_field(TextEdit::singleline(
+                                            &mut row.max_concurrent,
+                                        ))
+                                        .desired_width(48.0),
+                                    );
+                                }
+                            });
+                        });
+                    });
+                    ui.add_space(5.0);
+                });
+                if idx + 1 < bucket_count {
+                    subtle_row_divider(ui);
+                }
+            }
+        })
+        .response
+}
+
+/// Renders the aligned `Time windows` configuration card and returns the removed row index, if any.
+fn draw_time_windows_card(
+    ui: &mut Ui,
+    windows: &mut [QuotaPacedWindowRow],
+) -> (egui::Response, Option<usize>) {
+    let mut remove_idx: Option<usize> = None;
+    let win_count = windows.len();
+    let resp = card_frame(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = WIN_COL_GAP;
+                table_col_header(ui, WIN_NAME_W, "Window");
+                table_col_header(ui, WIN_TIME_W, "Hours");
+                table_col_header(ui, WIN_FLOOR_W, "Min 5h %");
+                table_col_header(ui, WIN_RUN_W, "Run");
+                table_col_header(ui, WIN_DRAIN_W, "Surplus");
+            });
+            ui.add_space(4.0);
+            subtle_row_divider(ui);
+
+            for (idx, w) in windows.iter_mut().enumerate() {
+                ui.push_id(w.id, |ui| {
+                    ui.add_space(5.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = WIN_COL_GAP;
+                        fixed_col(ui, WIN_NAME_W, SCHEDULE_CONTROL_HEIGHT, |ui| {
+                            ui.add(
+                                schedule_field(TextEdit::singleline(&mut w.name))
+                                    .hint_text(muted_hint("Name"))
+                                    .desired_width(WIN_NAME_W - FIELD_H_MARGIN),
+                            );
+                        });
+                        fixed_col(ui, WIN_TIME_W, SCHEDULE_CONTROL_HEIGHT, |ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            ui.add(
+                                schedule_field(TextEdit::singleline(&mut w.start_time))
+                                    .hint_text(muted_hint("09:00"))
+                                    .desired_width(WIN_TIME_INPUT_INNER_W),
+                            );
+                            ui.label(RichText::new("–").color(theme::TEXT_DIM));
+                            ui.add(
+                                schedule_field(TextEdit::singleline(&mut w.end_time))
+                                    .hint_text(muted_hint("20:00"))
+                                    .desired_width(WIN_TIME_INPUT_INNER_W),
+                            );
+                        });
+                        fixed_col(ui, WIN_FLOOR_W, SCHEDULE_CONTROL_HEIGHT, |ui| {
+                            ui.add(
+                                schedule_field(TextEdit::singleline(&mut w.min_five_hour_pct))
+                                    .desired_width(WIN_FLOOR_W - FIELD_H_MARGIN),
+                            );
+                        });
+                        fixed_col(ui, WIN_RUN_W, SCHEDULE_CONTROL_HEIGHT, |ui| {
+                            checkbox(ui, &mut w.allow_run, "Run");
+                        });
+                        fixed_col(ui, WIN_DRAIN_W, SCHEDULE_CONTROL_HEIGHT, |ui| {
+                            checkbox(ui, &mut w.allow_expiring_surplus, "Drain expiring");
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ghost_action_button(ui, "×", theme::TEXT_MUTED, theme::RED, true)
+                                .on_hover_text("Remove window")
+                                .clicked()
+                            {
+                                remove_idx = Some(idx);
+                            }
+                        });
+                    });
+                    ui.add_space(5.0);
+                });
+                if idx + 1 < win_count {
+                    subtle_row_divider(ui);
+                }
+            }
+        })
+        .response;
+    (resp, remove_idx)
+}
+
 fn draw_config_form(
     app: &mut TillrApp,
     ui: &mut Ui,
@@ -1370,136 +1597,7 @@ fn draw_config_form(
                 TriggerKind::QuotaPaced => {
                     form_label(ui, "Quota buckets");
                     ui.add_space(4.0);
-                    card_frame(Margin::symmetric(12, 8)).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        // Shared column header
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = BUCKET_COL_GAP;
-                            table_col_header(ui, BUCKET_COL_W, "Bucket");
-                            table_col_header(ui, PRIORITY_COL_W, "Priority");
-                            table_col_header(ui, MODEL_COL_W, "Model");
-                            table_col_header(ui, EFFORT_COL_W, "Effort");
-                            table_col_header(ui, MAX_COL_W, "Max");
-                        });
-                        ui.add_space(4.0);
-                        subtle_row_divider(ui);
-
-                        let bucket_count = f.paced_buckets.len();
-                        for (idx, row) in f.paced_buckets.iter_mut().enumerate() {
-                            ui.push_id(&row.bucket, |ui| {
-                                ui.add_space(5.0);
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = BUCKET_COL_GAP;
-                                    // Bucket column: checkbox + brand indicator dot + monospace name
-                                    fixed_col(ui, BUCKET_COL_W, SCHEDULE_CONTROL_HEIGHT, |ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                        checkbox(ui, &mut row.enabled, "");
-                                        let brand = bucket_brand_color(&row.bucket);
-                                        let dot_color = if row.enabled {
-                                            brand
-                                        } else {
-                                            brand.gamma_multiply(0.4)
-                                        };
-                                        let (dot_r, _) =
-                                            ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
-                                        ui.painter().circle_filled(dot_r.center(), 3.25, dot_color);
-                                        ui.label(
-                                            RichText::new(&row.bucket)
-                                                .monospace()
-                                                .size(11.5)
-                                                .strong()
-                                                .color(if row.enabled {
-                                                    theme::TEXT_PRIMARY
-                                                } else {
-                                                    theme::TEXT_DIM
-                                                }),
-                                        );
-                                    });
-
-                                    // Remaining controls are dimmed and disabled when unchecked.
-                                    ui.add_enabled_ui(row.enabled, |ui| {
-                                        ui.spacing_mut().item_spacing.x = BUCKET_COL_GAP;
-                                        fixed_col(
-                                            ui,
-                                            PRIORITY_COL_W,
-                                            SCHEDULE_CONTROL_HEIGHT,
-                                            |ui| {
-                                                ui.add(
-                                                    schedule_field(TextEdit::singleline(
-                                                        &mut row.priority,
-                                                    ))
-                                                    .desired_width(PRIORITY_COL_W),
-                                                );
-                                            },
-                                        );
-                                        fixed_col(ui, MODEL_COL_W, SCHEDULE_CONTROL_HEIGHT, |ui| {
-                                            ui.add(
-                                                schedule_field(TextEdit::singleline(
-                                                    &mut row.model,
-                                                ))
-                                                .hint_text(muted_hint("default"))
-                                                .desired_width(MODEL_COL_W),
-                                            );
-                                        });
-                                        fixed_col(
-                                            ui,
-                                            EFFORT_COL_W,
-                                            SCHEDULE_CONTROL_HEIGHT,
-                                            |ui| {
-                                                combo(
-                                                    ui,
-                                                    ComboBox::from_id_salt((
-                                                        "paced_bucket_effort",
-                                                        &row.bucket,
-                                                    ))
-                                                    .selected_text(paced_effort_label(
-                                                        row.effort.as_deref(),
-                                                    ))
-                                                    .width(EFFORT_COL_W),
-                                                    |ui| {
-                                                        ui.selectable_value(
-                                                            &mut row.effort,
-                                                            None,
-                                                            "Auto",
-                                                        );
-                                                        for (val, label) in
-                                                            QUOTA_PACED_EFFORT_OPTIONS
-                                                        {
-                                                            ui.selectable_value(
-                                                                &mut row.effort,
-                                                                Some(val.to_string()),
-                                                                label,
-                                                            );
-                                                        }
-                                                    },
-                                                );
-                                            },
-                                        );
-                                        fixed_col(ui, MAX_COL_W, SCHEDULE_CONTROL_HEIGHT, |ui| {
-                                            if is_agy_bucket(&row.bucket) {
-                                                ui.label(
-                                                    RichText::new("1 (shared)")
-                                                        .size(11.0)
-                                                        .color(theme::TEXT_DIM),
-                                                );
-                                            } else {
-                                                ui.add(
-                                                    schedule_field(TextEdit::singleline(
-                                                        &mut row.max_concurrent,
-                                                    ))
-                                                    .desired_width(48.0),
-                                                );
-                                            }
-                                        });
-                                    });
-                                });
-                                ui.add_space(5.0);
-                            });
-                            if idx + 1 < bucket_count {
-                                subtle_row_divider(ui);
-                            }
-                        }
-                    });
+                    draw_quota_buckets_card(ui, &mut f.paced_buckets);
 
                     ui.add_space(10.0);
                     ui.horizontal_wrapped(|ui| {
@@ -1528,94 +1626,7 @@ fn draw_config_form(
                                 .color(theme::TEXT_DIM),
                         );
                     } else {
-                        let mut remove_idx: Option<usize> = None;
-                        let win_count = f.paced_windows.len();
-                        card_frame(Margin::symmetric(12, 8)).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = WIN_COL_GAP;
-                                table_col_header(ui, WIN_NAME_W, "Window");
-                                table_col_header(ui, WIN_TIME_W, "Hours");
-                                table_col_header(ui, WIN_FLOOR_W, "Min 5h %");
-                                table_col_header(ui, WIN_RUN_W, "Run");
-                                table_col_header(ui, WIN_DRAIN_W, "Surplus");
-                            });
-                            ui.add_space(4.0);
-                            subtle_row_divider(ui);
-
-                            for (idx, w) in f.paced_windows.iter_mut().enumerate() {
-                                ui.push_id(w.id, |ui| {
-                                    ui.add_space(5.0);
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = WIN_COL_GAP;
-                                        fixed_col(ui, WIN_NAME_W, SCHEDULE_CONTROL_HEIGHT, |ui| {
-                                            ui.add(
-                                                schedule_field(TextEdit::singleline(&mut w.name))
-                                                    .hint_text(muted_hint("Name"))
-                                                    .desired_width(WIN_NAME_W),
-                                            );
-                                        });
-                                        fixed_col(ui, WIN_TIME_W, SCHEDULE_CONTROL_HEIGHT, |ui| {
-                                            ui.spacing_mut().item_spacing.x = 5.0;
-                                            ui.add(
-                                                schedule_field(TextEdit::singleline(
-                                                    &mut w.start_time,
-                                                ))
-                                                .hint_text(muted_hint("09:00"))
-                                                .desired_width(58.0),
-                                            );
-                                            ui.label(RichText::new("–").color(theme::TEXT_DIM));
-                                            ui.add(
-                                                schedule_field(TextEdit::singleline(
-                                                    &mut w.end_time,
-                                                ))
-                                                .hint_text(muted_hint("20:00"))
-                                                .desired_width(58.0),
-                                            );
-                                        });
-                                        fixed_col(ui, WIN_FLOOR_W, SCHEDULE_CONTROL_HEIGHT, |ui| {
-                                            ui.add(
-                                                schedule_field(TextEdit::singleline(
-                                                    &mut w.min_five_hour_pct,
-                                                ))
-                                                .desired_width(52.0),
-                                            );
-                                        });
-                                        fixed_col(ui, WIN_RUN_W, SCHEDULE_CONTROL_HEIGHT, |ui| {
-                                            checkbox(ui, &mut w.allow_run, "Run");
-                                        });
-                                        fixed_col(ui, WIN_DRAIN_W, SCHEDULE_CONTROL_HEIGHT, |ui| {
-                                            checkbox(
-                                                ui,
-                                                &mut w.allow_expiring_surplus,
-                                                "Drain expiring",
-                                            );
-                                        });
-                                        ui.with_layout(
-                                            Layout::right_to_left(Align::Center),
-                                            |ui| {
-                                                if ghost_action_button(
-                                                    ui,
-                                                    "×",
-                                                    theme::TEXT_MUTED,
-                                                    theme::RED,
-                                                    true,
-                                                )
-                                                .on_hover_text("Remove window")
-                                                .clicked()
-                                                {
-                                                    remove_idx = Some(idx);
-                                                }
-                                            },
-                                        );
-                                    });
-                                    ui.add_space(5.0);
-                                });
-                                if idx + 1 < win_count {
-                                    subtle_row_divider(ui);
-                                }
-                            }
-                        });
+                        let (_, remove_idx) = draw_time_windows_card(ui, &mut f.paced_windows);
                         if let Some(idx) = remove_idx {
                             f.paced_windows.remove(idx);
                         }
@@ -2378,13 +2389,294 @@ mod tests {
     }
 
     #[test]
-    fn uses_gamma_multiply_for_tinted_fills() {
-        // Guard against washed-out linear-space alpha fills regressing in this module.
-        let src = include_str!("schedules_ui.rs");
-        let needle = concat!("linear_", "multiply");
+    fn tinted_fills_stay_dark_and_translucent() {
+        let composite_luma = |bg: Color32, fg: Color32| {
+            let a = f32::from(fg.a()) / 255.0;
+            let mix = |b: u8, f: u8| f32::from(f) * a + f32::from(b) * (1.0 - a);
+            0.2126 * mix(bg.r(), fg.r())
+                + 0.7152 * mix(bg.g(), fg.g())
+                + 0.0722 * mix(bg.b(), fg.b())
+        };
+        for (color, alpha) in [
+            (theme::AMBER, 0.14),
+            (theme::SKY, 0.10),
+            (theme::AMBER, 0.05),
+        ] {
+            let fill = tinted_fill(color, alpha);
+            // Gamma-space alpha stays genuinely translucent, never near-opaque mustard/olive.
+            assert!(
+                fill.a() > 0 && fill.a() <= 60,
+                "unexpected alpha: {}",
+                fill.a()
+            );
+            let luma = composite_luma(theme::BG_SUBTLE, fill);
+            assert!(luma < 65.0, "composited fill too bright (luma={luma:.1})");
+        }
+        // Banner tint stays far darker than opaque amber.
+        assert!(tinted_fill(theme::AMBER, 0.05).a() < 25);
+    }
+
+    #[test]
+    fn time_window_row_fits_and_time_inputs_match() {
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx);
+        let mut windows = vec![QuotaPacedWindowRow {
+            name: "Interactive".to_string(),
+            start_time: "09:00".to_string(),
+            end_time: "20:00".to_string(),
+            min_five_hour_pct: "35".to_string(),
+            allow_run: true,
+            allow_expiring_surplus: false,
+            ..QuotaPacedWindowRow::new_blank()
+        }];
+        let card_outer_w = 644.0_f32;
+        let mut card_rect = Rect::NOTHING;
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 400.0))),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new())
+                    .show(ctx, |ui| {
+                        apply_modal_style(ui);
+                        ui.allocate_ui(vec2(card_outer_w, 300.0), |ui| {
+                            ui.set_max_width(card_outer_w);
+                            let (card_resp, _) = draw_time_windows_card(ui, &mut windows);
+                            card_rect = card_resp.rect;
+                        });
+                    });
+            },
+        );
         assert!(
-            !src.contains(needle),
-            "schedules_ui.rs must use gamma_multiply instead of {needle}"
+            card_rect.width() <= card_outer_w + 1.0,
+            "card overflowed: {} > {}",
+            card_rect.width(),
+            card_outer_w
+        );
+        // Find painted shapes for the two time inputs ("09:00" and "20:00") and verify widths.
+        let mut text_rects: Vec<(&str, Rect)> = Vec::new();
+        let mut input_rects: Vec<Rect> = Vec::new();
+        let mut remove_rect: Option<Rect> = None;
+        for clipped in &out.shapes {
+            if let egui::Shape::Text(t) = &clipped.shape {
+                let s = t.galley.text();
+                let r = t.galley.rect.translate(t.pos.to_vec2());
+                if s == "09:00" || s == "20:00" {
+                    text_rects.push((s, r));
+                } else if s == "×" {
+                    remove_rect = Some(r);
+                }
+            }
+            if let egui::Shape::Rect(r) = &clipped.shape
+                && (r.rect.height() - SCHEDULE_CONTROL_HEIGHT).abs() < 1.5
+                && r.rect.width() > 40.0
+                && r.rect.width() < 80.0
+                && r.rect.left() > 130.0
+                && r.rect.right() < 340.0
+            {
+                input_rects.push(r.rect);
+            }
+        }
+        assert!(
+            text_rects.iter().any(|(s, _)| *s == "09:00")
+                && text_rects.iter().any(|(s, _)| *s == "20:00"),
+            "both time values must render inside Hours column: {text_rects:?}"
+        );
+        assert_eq!(
+            input_rects.len(),
+            2,
+            "expected 2 time input rects: {input_rects:?}"
+        );
+        assert!(
+            (input_rects[0].width() - input_rects[1].width()).abs() <= 1.0,
+            "start/end time inputs must match width: {:?}",
+            input_rects
+        );
+        let max_text_w = text_rects
+            .iter()
+            .map(|(_, r)| r.width())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            input_rects[0].width() >= max_text_w + FIELD_H_MARGIN - 1.0,
+            "time input {} too narrow for '20:00' ({max_text_w})",
+            input_rects[0].width()
+        );
+        // Rightmost content (× remove button) stays inside the card right edge.
+        let remove_rect = remove_rect.expect("remove button × must render");
+        assert!(
+            remove_rect.right() <= card_rect.right(),
+            "remove button clipped past card right: {} > {}",
+            remove_rect.right(),
+            card_rect.right()
+        );
+    }
+
+    #[test]
+    fn decision_banner_wraps_long_skip_reason() {
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx);
+        let long_reason =
+            "Quota unavailable (connection timed out after 30s while querying upstream API)";
+        let now = Utc::now();
+        let job = ScheduleJob {
+            id: "j1".to_string(),
+            name: "Nightly".to_string(),
+            trigger: ScheduleTrigger::QuotaPaced {
+                buckets: vec![],
+                timezone: None,
+                windows: None,
+                min_duration_ms: None,
+                max_duration_ms: None,
+                grace_period_ms: None,
+                max_concurrent_global: None,
+            },
+            action: crate::schedules::ScheduleAction::Shell {
+                cwd: ".".to_string(),
+                command: "echo ok".to_string(),
+                timeout_ms: None,
+            },
+            missed_policy: ScheduleMissedPolicy::Skip,
+            status: ScheduleJobStatus::WaitingQuota,
+            created_at: now.to_rfc3339(),
+            updated_at: now.to_rfc3339(),
+            next_run_at: None,
+            last_run_at: None,
+            last_run_id: None,
+            last_error: None,
+            quota_status: Some(crate::schedules::ScheduleQuotaStatus {
+                reason: Some("All eligible buckets are currently busy".to_string()),
+                decision: Some(Box::new(crate::schedules::QuotaPacedDecision {
+                    should_run: false,
+                    selected_bucket: None,
+                    selected_model: None,
+                    selected_effort: None,
+                    reason: "All eligible buckets are currently busy".to_string(),
+                    active_window_name: None,
+                    reserve_floor_five_hour_pct: Some(15.0),
+                    computed_max_duration_ms: None,
+                    next_wakeup_at: None,
+                    next_wakeup_reason: None,
+                    candidates: vec![crate::schedules::QuotaPacedBucketDecision {
+                        bucket: "claude".to_string(),
+                        eligible: false,
+                        score: None,
+                        reason: Some(long_reason.to_string()),
+                        five_hour_remaining: Some(64.0),
+                        weekly_remaining: Some(71.0),
+                        five_hour_resets_at: None,
+                        weekly_resets_at: None,
+                        weekly_pace_ratio: None,
+                        expiring_surplus: Some(false),
+                    }],
+                })),
+                ..Default::default()
+            }),
+            run_count: 0,
+        };
+        let container_w = 560.0_f32;
+        let mut right_edge = 0.0_f32;
+        let mut reason_rect = Rect::NOTHING;
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 400.0))),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new())
+                    .show(ctx, |ui| {
+                        apply_modal_style(ui);
+                        ui.allocate_ui(vec2(container_w, 300.0), |ui| {
+                            ui.set_max_width(container_w);
+                            draw_decision_banner(ui, &job);
+                            right_edge = ui.min_rect().right();
+                        });
+                    });
+            },
+        );
+        for clipped in &out.shapes {
+            if let egui::Shape::Text(t) = &clipped.shape
+                && t.galley.text().starts_with("Quota unavailable")
+            {
+                reason_rect = t.galley.rect.translate(t.pos.to_vec2());
+                assert!(
+                    t.galley.rows.len() >= 2,
+                    "expected long skip reason to wrap across lines, got {} row(s)",
+                    t.galley.rows.len()
+                );
+            }
+        }
+        assert_ne!(reason_rect, Rect::NOTHING, "long skip reason must render");
+        assert!(
+            reason_rect.right() <= container_w + 1.0 && right_edge <= container_w + 1.0,
+            "skip reason overflowed card: reason_right={} container_w={container_w} ui_right={right_edge}",
+            reason_rect.right()
+        );
+    }
+
+    #[test]
+    fn quota_bucket_label_click_toggles_enabled() {
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx);
+        let mut buckets = vec![crate::schedules::QuotaPacedBucketRow::default_for(
+            "agy:gemini",
+        )];
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 300.0));
+        // Frame 1: locate the bucket name text position.
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    apply_modal_style(ui);
+                    draw_quota_buckets_card(ui, &mut buckets);
+                });
+            },
+        );
+        let name_pos = out
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text().contains("agy:gemini") => {
+                    // Click near the right half of the label text, well away from the box.
+                    let r = t.galley.rect.translate(t.pos.to_vec2());
+                    Some(pos2(r.right() - 8.0, r.center().y))
+                }
+                _ => None,
+            })
+            .expect("agy:gemini bucket label must render");
+
+        // Frame 2 & 3: press and release on the bucket name text.
+        for pressed in [true, false] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: vec![
+                        egui::Event::PointerMoved(name_pos),
+                        egui::Event::PointerButton {
+                            pos: name_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        apply_modal_style(ui);
+                        draw_quota_buckets_card(ui, &mut buckets);
+                    });
+                },
+            );
+        }
+        assert!(
+            !buckets[0].enabled,
+            "clicking bucket name text must toggle row.enabled off"
         );
     }
 
