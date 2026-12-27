@@ -232,8 +232,8 @@ export class TranscriptionManager {
   }
 
   info(): TranscriptionInfo {
-    const { model, language } = this.getConfig();
-    const base = { model, language, downloadedBytes: 0, maxDurationSec: MAX_DURATION_SEC };
+    const { model, language, autoSend } = this.getConfig();
+    const base = { model, language, autoSend, downloadedBytes: 0, maxDurationSec: MAX_DURATION_SEC };
     if (!this.engineAsset()) return { ...base, state: 'unsupported', downloadBytes: 0 };
     if (this.job) {
       return { ...base, state: 'downloading', downloadBytes: this.job.total, downloadedBytes: this.job.received };

@@ -655,7 +655,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return reply.code(400).send({ error: 'Body must be an object' });
     }
-    const unknown = Object.keys(body).filter((k) => k !== 'model' && k !== 'language');
+    const unknown = Object.keys(body).filter((k) => k !== 'model' && k !== 'language' && k !== 'autoSend');
     if (unknown.length > 0) return reply.code(400).send({ error: `Unknown field: ${unknown[0]}` });
     if (body.model !== undefined && body.model !== 'base' && body.model !== 'small') {
       return reply.code(400).send({ error: 'Invalid model (base | small)' });
@@ -663,11 +663,14 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (body.language !== undefined && !isTranscriptionLanguage(body.language)) {
       return reply.code(400).send({ error: 'Invalid language (auto or a Whisper language code)' });
     }
+    if (body.autoSend !== undefined && typeof body.autoSend !== 'boolean') {
+      return reply.code(400).send({ error: 'Invalid autoSend (boolean)' });
+    }
     const current = normalizeTranscriptionConfig(config.transcription);
     if (body.model !== undefined && body.model !== current.model && transcriptionManager.downloading) {
       return reply.code(409).send({ error: 'Cancel the running download before changing the model.' });
     }
-    const next = normalizeTranscriptionConfig({ ...current, ...body });
+    const next = normalizeTranscriptionConfig({ ...current, ...body, autoSend: body.autoSend ?? current.autoSend });
     saveConfigAtomic(configPath, { ...config, transcription: next });
     config.transcription = next;
     return transcriptionManager.info();

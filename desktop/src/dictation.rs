@@ -311,6 +311,19 @@ pub struct ContextKey {
     cwd: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    Manual,
+    MaxDuration,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingTranscript {
+    pub text: String,
+    pub auto_send: bool,
+    pub stop_reason: StopReason,
+}
+
 pub enum Phase {
     Idle,
     /// Asking the daemon whether transcription is ready.
@@ -318,11 +331,14 @@ pub enum Phase {
     Recording {
         capture: Capture,
         max: Duration,
+        auto_send: bool,
     },
     Transcribing {
         task: tokio::task::JoinHandle<()>,
         /// Lets Cancel kill a recorder still flushing, without waiting for the task.
         _recorder: KillGuard,
+        auto_send: bool,
+        stop_reason: StopReason,
     },
 }
 
@@ -349,8 +365,8 @@ pub struct Dictation {
     /// Bumped on every start and cancel so late results are ignored.
     pub id: u64,
     pub key: Option<ContextKey>,
-    /// Transcribed text waiting to be inserted at the caret.
-    pub pending: Option<String>,
+    /// Transcribed text waiting to be sent or inserted at the caret.
+    pub pending: Option<PendingTranscript>,
     pub notice: Option<Notice>,
     pub settings: DictationSettings,
     /// Replaces the `PATH` lookup (tests).
@@ -377,6 +393,16 @@ impl Dictation {
         matches!(
             self.phase,
             Phase::Recording { .. } | Phase::Transcribing { .. }
+        )
+    }
+
+    pub fn recording_auto_send(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::Recording {
+                auto_send: true,
+                ..
+            }
         )
     }
 
@@ -481,7 +507,7 @@ impl TillrApp {
         });
     }
 
-    fn start_capture(&mut self, max_sec: u64) {
+    fn start_capture(&mut self, max_sec: u64, auto_send: bool) {
         let Some(cmd) = self.recorder() else {
             self.dictation_fail(NO_RECORDER, false);
             return;
@@ -499,6 +525,7 @@ impl TillrApp {
                 self.dictation.phase = Phase::Recording {
                     capture,
                     max: Duration::from_secs(max_sec),
+                    auto_send,
                 };
             }
             Err(e) => self.dictation_fail(format!("Could not start the recorder: {e}"), false),
@@ -507,11 +534,17 @@ impl TillrApp {
 
     /// Stops recording and sends the clip for transcription.
     pub fn stop_dictation(&mut self) {
+        self.stop_dictation_with_reason(StopReason::Manual);
+    }
+
+    /// Stops recording with an explicit reason so max-duration stops stay in the draft.
+    pub fn stop_dictation_with_reason(&mut self, stop_reason: StopReason) {
         if !matches!(self.dictation.phase, Phase::Recording { .. }) {
             return;
         }
-        let Phase::Recording { capture, .. } =
-            std::mem::replace(&mut self.dictation.phase, Phase::Idle)
+        let Phase::Recording {
+            capture, auto_send, ..
+        } = std::mem::replace(&mut self.dictation.phase, Phase::Idle)
         else {
             return;
         };
@@ -536,6 +569,8 @@ impl TillrApp {
         self.dictation.phase = Phase::Transcribing {
             task,
             _recorder: recorder,
+            auto_send,
+            stop_reason,
         };
     }
 
@@ -552,9 +587,20 @@ impl TillrApp {
                 self.dictation.phase = Phase::Idle;
                 match res {
                     Ok(info) if info.state == TranscriptionState::Ready => {
-                        self.start_capture(info.max_duration_sec);
+                        let max_sec = info.max_duration_sec;
+                        let auto_send = info.auto_send;
+                        if !self.dictation.settings.saving {
+                            self.dictation.settings.info = Some(info);
+                        }
+                        self.start_capture(max_sec, auto_send);
                     }
-                    Ok(info) => self.dictation_fail(not_ready_message(info.state), true),
+                    Ok(info) => {
+                        let msg = not_ready_message(info.state);
+                        if !self.dictation.settings.saving {
+                            self.dictation.settings.info = Some(info);
+                        }
+                        self.dictation_fail(msg, true);
+                    }
                     Err(e) => self.dictation_fail(error_message(&e), false),
                 }
             }
@@ -564,12 +610,25 @@ impl TillrApp {
                 {
                     return;
                 }
-                self.dictation.phase = Phase::Idle;
+                let Phase::Transcribing {
+                    auto_send,
+                    stop_reason,
+                    ..
+                } = std::mem::replace(&mut self.dictation.phase, Phase::Idle)
+                else {
+                    return;
+                };
                 match res {
                     Ok(text) if text.trim().is_empty() => {
                         self.dictation_fail("No speech was recognized.", false);
                     }
-                    Ok(text) => self.dictation.pending = Some(text),
+                    Ok(text) => {
+                        self.dictation.pending = Some(PendingTranscript {
+                            text,
+                            auto_send,
+                            stop_reason,
+                        });
+                    }
                     Err(e) => self.dictation_fail(
                         format!("Transcription failed: {}", error_message(&e)),
                         false,
@@ -618,7 +677,7 @@ impl TillrApp {
             self.dictation.cancel();
             return;
         }
-        let Phase::Recording { capture, max } = &self.dictation.phase else {
+        let Phase::Recording { capture, max, .. } = &self.dictation.phase else {
             return;
         };
         match capture.end() {
@@ -626,8 +685,10 @@ impl TillrApp {
                 "The recorder stopped unexpectedly. Check that a microphone is connected and that recording is allowed.",
                 false,
             ),
-            Some(CaptureEnd::Full) => self.stop_dictation(),
-            None if capture.started.elapsed() >= *max => self.stop_dictation(),
+            Some(CaptureEnd::Full) => self.stop_dictation_with_reason(StopReason::MaxDuration),
+            None if capture.started.elapsed() >= *max => {
+                self.stop_dictation_with_reason(StopReason::MaxDuration)
+            }
             None => {}
         }
     }

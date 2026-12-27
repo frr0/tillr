@@ -21,6 +21,7 @@ const info = (over: Partial<TranscriptionInfo> = {}): TranscriptionInfo => ({
   state: 'ready',
   model: 'small',
   language: 'auto',
+  autoSend: false,
   downloadBytes: 0,
   downloadedBytes: 0,
   maxDurationSec: 60,
@@ -52,7 +53,10 @@ function feed(seconds: number, amplitude = 0.5) {
 
 const flush = () => act(async () => {});
 
-function setup(api: { getTranscription?: () => Promise<TranscriptionInfo>; transcribe?: unknown } = {}) {
+function setup(
+  api: { getTranscription?: () => Promise<TranscriptionInfo>; transcribe?: unknown } = {},
+  props: Partial<Parameters<typeof Composer>[0]> = {},
+) {
   const onSend = vi.fn();
   const voiceApi = {
     getTranscription: vi.fn(api.getTranscription ?? (async () => info())),
@@ -66,6 +70,7 @@ function setup(api: { getTranscription?: () => Promise<TranscriptionInfo>; trans
       onSend={onSend}
       onStop={() => {}}
       onDraftChange={(d) => drafts.push(d.text)}
+      {...props}
     />,
   );
   return { ...view, voiceApi, onSend, drafts };
@@ -294,6 +299,213 @@ describe('Composer dictation', () => {
     await act(async () => grant(stream));
     expect(stopTrack).toHaveBeenCalledTimes(2);
   });
+
+  it('auto-sends on manual stop when autoSend is true and draft is empty, bypassing justEnded', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { onSend } = setup({
+      getTranscription: async () => info({ autoSend: true }),
+      transcribe: async () => ({ text: '  send me now  ' }),
+    });
+    await click('Dictate message');
+    expect(screen.getByRole('button', { name: 'Stop and send' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Stop and send' })).toHaveAttribute('title', 'Stop and send');
+    feed(1);
+    await click('Stop and send');
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onSend).toHaveBeenCalledWith('send me now', undefined);
+    expect(textarea().value).toBe('');
+  });
+
+  it('clears whitespace-only draft when auto-sending', async () => {
+    const { onSend } = setup(
+      {
+        getTranscription: async () => info({ autoSend: true }),
+        transcribe: async () => ({ text: 'hello' }),
+      },
+      { initialDraft: { text: '   ', images: [] } },
+    );
+    await click('Dictate message');
+    expect(screen.getByRole('button', { name: 'Stop and send' })).toBeEnabled();
+    feed(1);
+    await click('Stop and send');
+    expect(onSend).toHaveBeenCalledWith('hello', undefined);
+    expect(textarea().value).toBe('');
+  });
+
+  it('queues via onSend when running is true and autoSend is true', async () => {
+    const { onSend } = setup(
+      {
+        getTranscription: async () => info({ autoSend: true }),
+        transcribe: async () => ({ text: 'follow up' }),
+      },
+      { running: true },
+    );
+    await click('Dictate message');
+    const btn = screen.getByRole('button', { name: 'Stop and queue' });
+    expect(btn).toBeEnabled();
+    expect(btn).toHaveAttribute('title', 'Stop and queue');
+    feed(1);
+    await click('Stop and queue');
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onSend).toHaveBeenCalledWith('follow up', undefined);
+    expect(screen.getByPlaceholderText('Queue message...')).toHaveValue('');
+  });
+
+  it('defaults to draft insertion when an older daemon omits autoSend', async () => {
+    const legacyInfo = { ...info() } as Partial<TranscriptionInfo>;
+    delete legacyInfo.autoSend;
+    const { onSend } = setup({
+      getTranscription: async () => legacyInfo as TranscriptionInfo,
+      transcribe: async () => ({ text: 'legacy draft' }),
+    });
+    await click('Dictate message');
+    expect(screen.getByRole('button', { name: 'Stop recording' })).toBeEnabled();
+    feed(1);
+    await click('Stop recording');
+    expect(onSend).not.toHaveBeenCalled();
+    expect(textarea().value).toBe('legacy draft');
+  });
+
+  it('falls back to draft insertion when draft text or attached images exist', async () => {
+    const withText = setup(
+      {
+        getTranscription: async () => info({ autoSend: true }),
+        transcribe: async () => ({ text: 'more' }),
+      },
+      { initialDraft: { text: 'existing', images: [] } },
+    );
+    await click('Dictate message');
+    expect(screen.getByRole('button', { name: 'Stop recording' })).toBeEnabled();
+    feed(1);
+    await click('Stop recording');
+    expect(withText.onSend).not.toHaveBeenCalled();
+    expect(textarea().value).toBe('existing more');
+    withText.unmount();
+
+    const withImage = setup(
+      {
+        getTranscription: async () => info({ autoSend: true }),
+        transcribe: async () => ({ text: 'caption' }),
+      },
+      {
+        initialDraft: {
+          text: '',
+          images: [{ name: 'a.png', mimeType: 'image/png', dataBase64: 'AAAA' }],
+        },
+      },
+    );
+    await click('Dictate message');
+    expect(screen.getByRole('button', { name: 'Stop recording' })).toBeEnabled();
+    feed(1);
+    await click('Stop recording');
+    expect(withImage.onSend).not.toHaveBeenCalled();
+    expect(textarea().value).toBe('caption');
+  });
+
+  it('falls back to draft insertion when maxDuration auto-stops even if autoSend is true', async () => {
+    const { onSend } = setup({
+      getTranscription: async () => info({ autoSend: true, maxDurationSec: 1 }),
+      transcribe: async () => ({ text: 'capped auto' }),
+    });
+    await click('Dictate message');
+    expect(screen.getByRole('button', { name: 'Stop and send' })).toBeEnabled();
+    feed(3);
+    await flush();
+    expect(onSend).not.toHaveBeenCalled();
+    expect(textarea().value).toBe('capped auto');
+  });
+
+  it('falls back to draft insertion when sendDisabled is true or disabled becomes true while transcribing', async () => {
+    const sendDisabledView = setup(
+      {
+        getTranscription: async () => info({ autoSend: true }),
+        transcribe: async () => ({ text: 'held' }),
+      },
+      { sendDisabled: true },
+    );
+    await click('Dictate message');
+    expect(screen.getByRole('button', { name: 'Stop recording' })).toBeEnabled();
+    feed(1);
+    await click('Stop recording');
+    expect(sendDisabledView.onSend).not.toHaveBeenCalled();
+    expect(textarea().value).toBe('held');
+    sendDisabledView.unmount();
+
+    let resolve!: (v: { text: string }) => void;
+    const onSend = vi.fn();
+    const voiceApi = {
+      getTranscription: async () => info({ autoSend: true }),
+      transcribe: () => new Promise<{ text: string }>((r) => (resolve = r)),
+    };
+    const { rerender } = render(
+      <Composer voiceApi={voiceApi} running={false} disabled={false} onSend={onSend} onStop={() => {}} />,
+    );
+    await click('Dictate message');
+    expect(screen.getByRole('button', { name: 'Stop and send' })).toBeEnabled();
+    feed(1);
+    await click('Stop and send');
+    rerender(
+      <Composer voiceApi={voiceApi} running={false} disabled={true} onSend={onSend} onStop={() => {}} />,
+    );
+    await act(async () => resolve({ text: 'paused' }));
+    expect(onSend).not.toHaveBeenCalled();
+    expect(textarea().value).toBe('paused');
+  });
+
+  it('never calls onSend when cancelled during recording or transcription with autoSend true', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const rec = setup({ getTranscription: async () => info({ autoSend: true }) });
+    await click('Dictate message');
+    feed(1);
+    await click('Cancel recording');
+    expect(rec.onSend).not.toHaveBeenCalled();
+    rec.unmount();
+
+    let resolve!: (v: { text: string }) => void;
+    const trans = setup({
+      getTranscription: async () => info({ autoSend: true }),
+      transcribe: () => new Promise<{ text: string }>((r) => (resolve = r)),
+    });
+    await click('Dictate message');
+    feed(1);
+    await click('Stop and send');
+    vi.advanceTimersByTime(500);
+    await click('Cancel transcription');
+    await act(async () => resolve({ text: 'late' }));
+    expect(trans.onSend).not.toHaveBeenCalled();
+    expect(textarea().value).toBe('');
+  });
+
+  it('shows an error without calling onSend on whitespace transcript or engine error and preserves draft', async () => {
+    const empty = setup(
+      {
+        getTranscription: async () => info({ autoSend: true }),
+        transcribe: async () => ({ text: '   ' }),
+      },
+      { initialDraft: { text: 'keep me', images: [] } },
+    );
+    await click('Dictate message');
+    feed(1);
+    await click('Stop recording');
+    expect(screen.getByRole('alert')).toHaveTextContent(/No speech/);
+    expect(empty.onSend).not.toHaveBeenCalled();
+    expect(textarea().value).toBe('keep me');
+    empty.unmount();
+
+    const failed = setup(
+      {
+        getTranscription: async () => info({ autoSend: true }),
+        transcribe: async () => Promise.reject(new Error('boom')),
+      },
+      { initialDraft: { text: 'still here', images: [] } },
+    );
+    await click('Dictate message');
+    feed(1);
+    await click('Stop recording');
+    expect(screen.getByRole('alert')).toHaveTextContent('boom');
+    expect(failed.onSend).not.toHaveBeenCalled();
+    expect(textarea().value).toBe('still here');
+  });
 });
 
 describe('VoiceDictationSettingsCard', () => {
@@ -339,5 +551,29 @@ describe('VoiceDictationSettingsCard', () => {
     await flush();
     expect(screen.getByText(/dictation cannot be used/)).toBeInTheDocument();
     expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument();
+    expect(screen.queryByRole('switch', { name: 'Send immediately after dictation' })).not.toBeInTheDocument();
+  });
+
+  it('toggles autoSend and surfaces config errors', async () => {
+    const updateTranscriptionConfig = vi
+      .fn()
+      .mockResolvedValueOnce(info({ autoSend: true }))
+      .mockResolvedValueOnce(info({ autoSend: false }))
+      .mockRejectedValueOnce(new Error('save failed'));
+    card({ getTranscription: async () => info({ autoSend: false }), updateTranscriptionConfig });
+    await flush();
+    const toggle = screen.getByRole('switch', { name: 'Send immediately after dictation' });
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    fireEvent.click(toggle);
+    await flush();
+    expect(updateTranscriptionConfig).toHaveBeenCalledWith({ autoSend: true });
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(toggle);
+    await flush();
+    expect(updateTranscriptionConfig).toHaveBeenCalledWith({ autoSend: false });
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    fireEvent.click(toggle);
+    await flush();
+    expect(screen.getByRole('alert')).toHaveTextContent('save failed');
   });
 });

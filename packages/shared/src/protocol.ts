@@ -583,6 +583,8 @@ export interface TranscriptionConfig {
   model: TranscriptionModel;
   /** `auto` or a Whisper language code such as `en` or `it` (some have three letters, e.g. `yue`). */
   language: string;
+  /** Send voice-dictated messages immediately after transcription finishes. */
+  autoSend: boolean;
 }
 
 /** `unsupported`: no local engine build exists for the daemon's platform. */
