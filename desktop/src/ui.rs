@@ -10708,6 +10708,149 @@ fn draw_handoff_settings_card(app: &mut TillrApp, ui: &mut Ui) {
     }
 }
 
+/// Largest on-screen side of the pairing QR code, quiet zone included.
+const REMOTE_QR_MAX_SIDE: f32 = 168.0;
+/// Narrowest instructions column beside the QR code; below this the code moves above them.
+const REMOTE_PAIR_TEXT_MIN_WIDTH: f32 = 130.0;
+
+/// Neutral bordered button used by the Remote access page.
+fn remote_button(ui: &mut Ui, label: &str) -> egui::Response {
+    let resp = ui.add(
+        egui::Button::new(RichText::new(label).size(11.5).color(theme::TEXT_BODY))
+            .min_size(vec2(52.0, 26.0))
+            .fill(theme::BG_ELEVATED)
+            .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+            .corner_radius(SETTINGS_RADIUS),
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// Pairing QR texture, redrawn one texel per module when the daemon image can be read.
+fn remote_qr_texture(
+    ctx: &egui::Context,
+    app: &mut TillrApp,
+    status: &crate::remote_access::RemoteAccessStatus,
+) -> Option<egui::TextureHandle> {
+    let key = format!(
+        "remote-qr:{}",
+        status.pairing_uri.as_deref().unwrap_or_default()
+    );
+    app.image_textures
+        .entry(key.clone())
+        .or_insert_with(|| {
+            let png = crate::state::decode_base64_bytes(status.qr_png.as_deref()?)?;
+            let img = image::load_from_memory(&png).ok()?.to_luma8();
+            let width = img.width() as usize;
+            let (size, pixels) =
+                match crate::remote_access::QrMatrix::from_luma(img.as_raw(), width) {
+                    Some(matrix) => {
+                        let (side, pixels) = matrix.to_luma();
+                        ([side, side], pixels)
+                    }
+                    None => ([width, img.height() as usize], img.into_raw()),
+                };
+            let image = egui::ColorImage::from_gray(size, &pixels);
+            Some(ctx.load_texture(key, image, egui::TextureOptions::NEAREST))
+        })
+        .clone()
+}
+
+/// QR code on a light background beside the pairing instructions, or above them when narrow.
+/// Returns true when "Copy link" was clicked.
+fn draw_remote_pairing(ui: &mut Ui, qr: Option<&egui::TextureHandle>, uri: &str) -> bool {
+    let mut copy = false;
+    let ppp = ui.ctx().pixels_per_point();
+    let side = qr.map(|tex| {
+        let max = REMOTE_QR_MAX_SIDE.min(ui.available_width());
+        crate::remote_access::qr_display_size(tex.size()[0], ppp, max)
+    });
+    let stacked =
+        side.is_some_and(|s| ui.available_width() < s + 12.0 + REMOTE_PAIR_TEXT_MIN_WIDTH);
+    let layout = if stacked {
+        Layout::top_down(Align::Min)
+    } else {
+        Layout::left_to_right(Align::Min)
+    };
+    ui.with_layout(layout, |ui| {
+        ui.spacing_mut().item_spacing = vec2(12.0, 8.0);
+        if let (Some(tex), Some(side)) = (qr, side) {
+            let (rect, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+            // Snap to the pixel grid so that module edges stay sharp.
+            let min = ((rect.min.to_vec2() * ppp).round() / ppp).to_pos2();
+            egui::Image::new(tex)
+                .corner_radius(CornerRadius::ZERO)
+                .paint_at(ui, egui::Rect::from_min_size(min, rect.size()));
+        }
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.label(
+                RichText::new("Pair your phone")
+                    .size(12.0)
+                    .strong()
+                    .color(theme::TEXT_PRIMARY),
+            );
+            let hint = if qr.is_some() {
+                "Scan with the tillr app, or copy the link."
+            } else {
+                "Copy the link into the tillr app."
+            };
+            ui.add(
+                egui::Label::new(RichText::new(hint).size(11.0).color(theme::TEXT_MUTED)).wrap(),
+            );
+            ui.add_space(4.0);
+            copy = remote_button(ui, "Copy link").on_hover_text(uri).clicked();
+        });
+    });
+    copy
+}
+
+/// "Android app" row with the truncated APK link. Returns true when Copy was clicked.
+fn draw_remote_apk_row(ui: &mut Ui, apk: &Result<String, &str>) -> bool {
+    let mut copy = false;
+    let title = |ui: &mut Ui| {
+        ui.label(
+            RichText::new("Android app")
+                .size(12.0)
+                .color(theme::TEXT_BODY),
+        );
+    };
+    match apk {
+        Ok(url) => {
+            ui.scope(|ui| {
+                // Same height as the button, so both labels center on it.
+                ui.spacing_mut().interact_size.y = 26.0;
+                ui.horizontal(|ui| {
+                    title(ui);
+                    // Button on the right; the link takes the remaining width and truncates.
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        copy = remote_button(ui, "Copy").clicked();
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(url)
+                                    .size(10.5)
+                                    .monospace()
+                                    .color(theme::TEXT_MUTED),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(url);
+                    });
+                });
+            });
+        }
+        Err(msg) => {
+            title(ui);
+            ui.add(
+                egui::Label::new(RichText::new(*msg).size(11.0).color(theme::TEXT_MUTED)).wrap(),
+            );
+        }
+    }
+    copy
+}
+
 fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
     use crate::remote_access as ra;
     let mut toggle_to: Option<bool> = None;
@@ -10715,134 +10858,139 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
     let mut retry = false;
     let status = app.remote.status.clone();
     let busy = app.remote.toggling;
+    let remote_managed = !crate::connection::is_loopback_url(app.client.base_url());
     let qr_tex = status
         .as_ref()
         .filter(|s| ra::pairing_visible(s))
-        .and_then(|s| {
-            let key = format!("remote-qr:{}", s.pairing_uri.as_deref().unwrap_or(""));
-            let png = s.qr_png.clone();
-            let ctx = ui.ctx().clone();
-            app.get_or_load_image_texture(&ctx, &key, || {
-                png.and_then(|b| crate::state::decode_base64_bytes(&b))
-            })
-        });
-    ui.scope(|ui| {
+        .and_then(|s| remote_qr_texture(ui.ctx(), app, s));
+    let frame = egui::Frame::new()
+        .fill(theme::BG_SURFACE)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .corner_radius(SETTINGS_RADIUS)
+        .inner_margin(Margin::same(12));
+    frame.show(ui, |ui| {
         apply_flat_settings_radii(ui);
         ui.set_width(ui.available_width());
-        ui.label(
-            RichText::new("Remote access / Android app")
-                .size(13.0)
-                .strong()
-                .color(theme::TEXT_PRIMARY),
-        );
-        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Remote access")
+                    .size(13.0)
+                    .strong()
+                    .color(theme::TEXT_PRIMARY),
+            );
+            let Some(st) = status.as_ref() else {
+                return;
+            };
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let reason = if remote_managed {
+                    Some("Managed on the remote machine")
+                } else {
+                    ra::disabled_reason(st)
+                };
+                let on = ra::is_on(st);
+                let tip = reason.unwrap_or(if on {
+                    "Turn remote access off"
+                } else {
+                    "Turn remote access on"
+                });
+                let resp = ui
+                    .add_enabled_ui(reason.is_none() && !busy, |ui| {
+                        draw_toggle_switch(ui, on, tip)
+                    })
+                    .inner
+                    .on_disabled_hover_text(reason.unwrap_or("Applying..."));
+                if resp.clicked() {
+                    toggle_to = Some(!st.enabled);
+                }
+                if reason.is_some() || busy {
+                    // The faded switch alone nearly vanishes on the card background.
+                    ui.painter().rect_stroke(
+                        resp.rect,
+                        CornerRadius::same(theme::RADIUS_PILL),
+                        Stroke::new(1.0_f32, theme::BORDER_STRONG),
+                        egui::StrokeKind::Inside,
+                    );
+                    let x = if on {
+                        resp.rect.right() - 9.0
+                    } else {
+                        resp.rect.left() + 9.0
+                    };
+                    let knob = egui::pos2(x, resp.rect.center().y);
+                    ui.painter().circle_filled(knob, 6.5, theme::TEXT_DIM);
+                }
+                ui.add_space(2.0);
+                let (label, color) = if on {
+                    ("On", theme::EMERALD)
+                } else {
+                    ("Off", theme::TEXT_MUTED)
+                };
+                ui.label(RichText::new(label).size(11.5).color(color));
+                // Filled dot when on, hollow when off.
+                let (dot, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
+                if on {
+                    ui.painter().circle_filled(dot.center(), 3.5, color);
+                } else {
+                    ui.painter()
+                        .circle_stroke(dot.center(), 3.0, Stroke::new(1.0_f32, color));
+                }
+            });
+        });
+        ui.add_space(2.0);
+        let error = |ui: &mut Ui| {
+            if let Some(err) = &app.remote.error {
+                ui.add(egui::Label::new(RichText::new(err).size(11.0).color(theme::RED)).wrap());
+            }
+        };
         let Some(st) = status.as_ref() else {
             let msg = if app.remote.loading {
                 "Loading..."
             } else {
                 "Status unavailable."
             };
-            ui.label(RichText::new(msg).size(11.0).color(theme::TEXT_MUTED));
-            if !app.remote.loading
-                && !busy
-                && ui
-                    .add(
-                        egui::Button::new(RichText::new("Retry").size(11.0))
-                            .corner_radius(SETTINGS_RADIUS),
-                    )
-                    .clicked()
-            {
-                retry = true;
-            }
-            if let Some(err) = &app.remote.error {
-                ui.label(RichText::new(err).size(11.0).color(theme::RED));
+            ui.label(RichText::new(msg).size(11.5).color(theme::TEXT_MUTED));
+            error(ui);
+            if !app.remote.loading && !busy {
+                ui.add_space(6.0);
+                retry = remote_button(ui, "Retry").clicked();
             }
             return;
         };
-        let remote_managed = !crate::connection::is_loopback_url(app.client.base_url());
-        let reason = if remote_managed {
-            Some("Managed on the remote machine")
-        } else {
-            ra::disabled_reason(st)
+        for line in ra::header_lines(st, remote_managed) {
+            ui.add(
+                egui::Label::new(RichText::new(line).size(11.5).color(theme::TEXT_MUTED)).wrap(),
+            );
+        }
+        if busy {
+            ui.add(
+                egui::Label::new(
+                    RichText::new("Applying — waiting for the daemon to restart...")
+                        .size(11.0)
+                        .color(theme::TEXT_BODY),
+                )
+                .wrap(),
+            );
+        }
+        error(ui);
+        let divider = |ui: &mut Ui| {
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(8.0);
         };
-        ui.horizontal_top(|ui| {
-            let tip = reason.unwrap_or(if st.enabled {
-                "Turn remote access off"
-            } else {
-                "Turn remote access on"
-            });
-            let resp = ui
-                .add_enabled_ui(reason.is_none() && !busy, |ui| {
-                    draw_toggle_switch(ui, st.enabled, tip)
-                })
-                .inner
-                .on_disabled_hover_text(reason.unwrap_or("Applying..."));
-            if resp.clicked() {
-                toggle_to = Some(!st.enabled);
+        if ra::pairing_visible(st)
+            && let Some(uri) = &st.pairing_uri
+        {
+            divider(ui);
+            if draw_remote_pairing(ui, qr_tex.as_ref(), uri) {
+                copy = Some((uri.clone(), "pairing link"));
             }
-            ui.vertical(|ui| {
-                ui.label(
-                    RichText::new(if remote_managed {
-                        "Managed on the remote machine".to_string()
-                    } else {
-                        ra::summary_text(st)
-                    })
-                    .size(11.5)
-                    .color(theme::TEXT_BODY),
-                );
-                if busy {
-                    ui.label(
-                        RichText::new("Applying — waiting for the daemon to restart...")
-                            .size(11.0)
-                            .color(theme::TEXT_MUTED),
-                    );
-                }
-            });
-        });
-        if ra::pairing_visible(st) {
-            ui.add_space(4.0);
-            egui::CollapsingHeader::new(
-                RichText::new("Pairing details")
-                    .size(11.5)
-                    .color(theme::TEXT_BODY),
-            )
-            .id_salt("remote-access-pairing")
-            .default_open(st.enabled)
-            .show(ui, |ui| {
-                if let Some(tex) = &qr_tex {
-                    ui.add(egui::Image::new(tex).fit_to_exact_size(vec2(150.0, 150.0)));
-                }
-                ui.add(
-                    egui::Label::new(
-                        RichText::new("Scan with the tillr app to pair")
-                            .size(11.5)
-                            .color(theme::TEXT_BODY),
-                    )
-                    .wrap(),
-                );
-                if let Some(uri) = &st.pairing_uri
-                    && draw_copy_row(ui, "Link", uri)
-                {
-                    copy = Some((uri.clone(), "pairing link"));
-                }
-            });
         }
-        match ra::apk_line(st) {
-            Some(Ok(url)) => {
-                ui.add_space(6.0);
-                if draw_copy_row(ui, "APK", &url) {
-                    copy = Some((url.clone(), "APK link"));
-                }
+        if let Some(apk) = ra::apk_line(st) {
+            divider(ui);
+            if draw_remote_apk_row(ui, &apk)
+                && let Ok(url) = apk
+            {
+                copy = Some((url, "APK link"));
             }
-            Some(Err(msg)) => {
-                ui.add_space(6.0);
-                ui.label(RichText::new(msg).size(10.5).color(theme::TEXT_MUTED));
-            }
-            None => {}
-        }
-        if let Some(err) = &app.remote.error {
-            ui.add_space(6.0);
-            ui.label(RichText::new(err).size(11.0).color(theme::RED));
         }
     });
     if let Some((text, label)) = copy {
@@ -10854,30 +11002,6 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
     if retry {
         app.fetch_remote_access();
     }
-}
-
-/// One-line copyable value: label, end-truncated monospace text (full value on hover) and a
-/// small Copy button. Returns true when Copy was clicked.
-fn draw_copy_row(ui: &mut Ui, label: &str, value: &str) -> bool {
-    let mut clicked = false;
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(label).size(10.5).color(theme::TEXT_MUTED));
-        // Copy button on the right; the value takes the remaining width and truncates.
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            clicked = ui.small_button("Copy").clicked();
-            ui.add(
-                egui::Label::new(
-                    RichText::new(value)
-                        .size(10.5)
-                        .monospace()
-                        .color(theme::TEXT_MUTED),
-                )
-                .truncate(),
-            )
-            .on_hover_text(value);
-        });
-    });
-    clicked
 }
 
 fn draw_vim_mode_row(app: &mut TillrApp, ui: &mut Ui) {
@@ -12670,7 +12794,7 @@ fn settings_section_icon(
         SettingsSection::Extensions => (icons::paint_plus, theme::TEXT_BODY),
         SettingsSection::Handoff => (icons::paint_swap, theme::TEXT_BODY),
         SettingsSection::System => (icons::paint_terminal, theme::TEXT_BODY),
-        SettingsSection::RemoteAccess => (icons::paint_paperclip, theme::TEXT_BODY),
+        SettingsSection::RemoteAccess => (icons::paint_phone, theme::TEXT_BODY),
         SettingsSection::Notifications => (icons::paint_bell, theme::TEXT_BODY),
     }
 }
