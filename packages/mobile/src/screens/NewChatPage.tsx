@@ -56,6 +56,7 @@ import {
   withoutNativeModelCache,
 } from '../nativeBilling';
 import { Composer } from '../components/Composer';
+import type { VoiceApi } from '../voice/useVoiceDictation';
 import type { ScheduleFormInitial } from '../components/ScheduleFormSheet';
 import {
   buildQuickScheduleTrigger,
@@ -126,6 +127,8 @@ export interface NewChatPageProps {
   verifyApi?: VerifyApi;
   /** Opens the schedule form pre-filled from the current composer draft / settings. */
   onScheduleDraft?: (prefill: ScheduleFormInitial) => void;
+  /** Enables voice dictation in the composer. */
+  voiceApi?: VoiceApi;
 }
 
 export function NewChatPage({
@@ -151,6 +154,7 @@ export function NewChatPage({
   onToggleExtension,
   verifyApi,
   onScheduleDraft,
+  voiceApi,
 }: NewChatPageProps) {
   const defaultCwd = generalDir ?? projects[0]?.path ?? '';
   const [agent, setAgent] = useState<AgentType>('agy');
@@ -560,6 +564,7 @@ export function NewChatPage({
       </main>
 
       <Composer
+        voiceApi={voiceApi}
         running={false}
         disabled={creating}
         sendDisabled={nativeBlocked || !(cwd.trim() || defaultCwd)}

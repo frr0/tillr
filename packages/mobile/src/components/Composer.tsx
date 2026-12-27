@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { ImageAttachment } from '@tillr/shared';
-import { ArrowUp, Clock, Plus, Square, X, Zap } from 'lucide-react';
+import { ArrowUp, Clock, Mic, Plus, Square, X, Zap } from 'lucide-react';
 import { SendOptionsMenu } from './SendOptionsMenu';
 import { slashQuery, type SlashEntry } from '../slashCommands';
+import { insertTranscript } from '../voice/insertTranscript';
+import { useVoiceDictation, type VoiceApi } from '../voice/useVoiceDictation';
 
 export interface QueuedComposerMessage {
   id: string;
@@ -15,7 +17,14 @@ export interface ComposerDraft {
   images: ImageAttachment[];
 }
 
+// 44px tap targets.
+const ROUND_BUTTON =
+  'shrink-0 w-11 h-11 rounded-full flex items-center justify-center disabled:opacity-40 transition-colors';
+const GHOST_BUTTON = `${ROUND_BUTTON} text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]`;
+
 interface ComposerProps {
+  /** Enables voice dictation. */
+  voiceApi?: VoiceApi;
   /** Draft to start with, e.g. carried over when the chat is reopened. */
   initialDraft?: ComposerDraft;
   /** Reports every change of the unsent draft. */
@@ -96,6 +105,7 @@ async function fileToAttachment(file: File): Promise<ImageAttachment> {
 }
 
 export function Composer({
+  voiceApi,
   running,
   disabled,
   sendDisabled = false,
@@ -160,8 +170,35 @@ export function Composer({
     if (restoreDraft) restore(restoreDraft.text, restoreDraft.images);
   }, [restoreDraft]);
 
+  const caretRef = useRef<number | null>(null);
+  const textareaUsedRef = useRef(false);
+  const voice = useVoiceDictation(voiceApi, (transcript) => {
+    const value = textRef.current;
+    const el = textareaRef.current;
+    // A never focused textarea reports the caret at 0: append instead.
+    const start = el && textareaUsedRef.current ? el.selectionStart : value.length;
+    const end = el && textareaUsedRef.current ? el.selectionEnd : value.length;
+    const next = insertTranscript(value, start, end, transcript);
+    caretRef.current = next.caret;
+    setDismissedText(next.text);
+    setText(next.text);
+  });
+  const voiceBusy = voice.phase !== 'idle';
+
+  useEffect(() => {
+    const caret = caretRef.current;
+    const el = textareaRef.current;
+    if (caret === null || voiceBusy || !el) return;
+    caretRef.current = null;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+    el.focus();
+    el.setSelectionRange(caret, caret);
+  }, [text, voiceBusy]);
+
   useEffect(() => {
     if (resetSeq === 0) return;
+    voice.cancel();
     setText('');
     setImages([]);
     const el = textareaRef.current;
@@ -213,7 +250,8 @@ export function Composer({
     onSlashSelect?.(entry);
   };
 
-  const canSend = (text.trim().length > 0 || images.length > 0) && !disabled && !sendDisabled;
+  const canSend =
+    (text.trim().length > 0 || images.length > 0) && !disabled && !sendDisabled && !voiceBusy;
 
   const clearDraftText = () => {
     setText('');
@@ -229,13 +267,13 @@ export function Composer({
   };
 
   const submit = () => {
-    if (!canSend) return;
+    if (!canSend || voice.justEnded()) return;
     onSend(text.trim(), images.length > 0 ? images : undefined);
     clearDraft();
   };
 
   const submitVia = (send: ComposerProps['onSendSide']) => {
-    if (!send || !canSend) return;
+    if (!send || !canSend || voice.justEnded()) return;
     const sentText = text.trim();
     const sentImages = images;
     clearDraft();
@@ -362,7 +400,7 @@ export function Composer({
       )}
 
       <div className="rounded-[29px] bg-[#17171a] border border-white/[0.08] focus-within:border-white/[0.2] p-2 shadow-lg shadow-black/30 transition-colors">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-0.5">
           <input
             ref={fileInputRef}
             type="file"
@@ -371,19 +409,57 @@ export function Composer({
             onChange={(e) => handleFiles(e.target.files)}
             className="hidden"
           />
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={disabled}
-            aria-label="Attach image"
-            title="Attach image"
-            className="shrink-0 w-10 h-10 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] disabled:opacity-40 flex items-center justify-center transition-colors"
-          >
-            <Plus className="w-5 h-5" />
-          </button>
+          {voice.phase === 'starting' || voice.phase === 'recording' ? (
+            <button
+              type="button"
+              onClick={voice.cancel}
+              aria-label="Cancel recording"
+              className={GHOST_BUTTON}
+            >
+              <X className="w-5 h-5" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={disabled}
+              aria-label="Attach image"
+              title="Attach image"
+              className={GHOST_BUTTON}
+            >
+              <Plus className="w-5 h-5" />
+            </button>
+          )}
+
+          {voiceBusy && (
+            <div className="flex-1 min-w-0 flex items-center gap-2 px-1 text-[15px] text-zinc-300">
+              {voice.phase === 'recording' ? (
+                <>
+                  <span aria-hidden="true" className="w-2.5 h-2.5 shrink-0 rounded-full bg-red-500 animate-pulse" />
+                  <span aria-label="Recording time" className="shrink-0 tabular-nums">
+                    {Math.floor(voice.elapsed / 60)}:{String(voice.elapsed % 60).padStart(2, '0')}
+                  </span>
+                  <span aria-hidden="true" className="flex-1 min-w-0 h-6 flex items-center gap-[3px] overflow-hidden">
+                    {voice.levels.map((level, i) => (
+                      <span
+                        key={i}
+                        className="w-[3px] shrink-0 rounded-full bg-zinc-400"
+                        style={{ height: `${Math.max(12, level * 100)}%` }}
+                      />
+                    ))}
+                  </span>
+                </>
+              ) : (
+                <span className="truncate">{voice.phase === 'starting' ? 'Starting...' : 'Transcribing...'}</span>
+              )}
+            </div>
+          )}
 
           <textarea
             ref={textareaRef}
+            onFocus={() => {
+              textareaUsedRef.current = true;
+            }}
             rows={1}
             value={text}
             onChange={(e) => handleInput(e.target.value)}
@@ -434,45 +510,92 @@ export function Composer({
               }
             }}
             placeholder={running ? 'Queue message...' : 'Message agent...'}
-            className="flex-1 min-w-0 bg-transparent resize-none text-[15px] leading-snug text-[#f4f4f5] placeholder:text-zinc-500 focus:outline-none max-h-40 py-2"
+            // Hidden rather than unmounted, so the caret and selection survive dictation.
+            className={`${voiceBusy ? 'hidden' : ''} flex-1 min-w-0 bg-transparent resize-none text-[15px] leading-snug text-[#f4f4f5] placeholder:text-zinc-500 placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis max-[340px]:placeholder:text-xs focus:outline-none max-h-40 py-2`}
           />
 
-          {onSchedule && (
+          {!voiceBusy && voiceApi && (
+            <button
+              type="button"
+              onClick={() => void voice.start()}
+              disabled={disabled}
+              aria-label="Dictate message"
+              title="Dictate message"
+              className={GHOST_BUTTON}
+            >
+              <Mic className="w-5 h-5" />
+            </button>
+          )}
+
+          {!voiceBusy && onSchedule && (
             <button
               type="button"
               onClick={() => onSchedule(text.trim())}
               disabled={disabled || !text.trim()}
               aria-label="Schedule message"
               title="Schedule message"
-              className="shrink-0 w-10 h-10 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] disabled:opacity-40 flex items-center justify-center transition-colors"
+              className={GHOST_BUTTON}
             >
               <Clock className="w-4 h-4" />
             </button>
           )}
 
-          {running ? (
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={onStop}
-                aria-label="Stop"
-                className="shrink-0 w-10 h-10 rounded-full bg-red-500/90 hover:bg-red-500 active:scale-95 flex items-center justify-center text-white transition-all"
-              >
-                <Square className="w-3.5 h-3.5 fill-current" />
-              </button>
-            </div>
+          {voice.phase === 'transcribing' ? (
+            <button
+              type="button"
+              onClick={() => {
+                // Ignore the second tap of a double tap on the stop button.
+                if (!voice.justEnded()) voice.cancel();
+              }}
+              aria-label="Cancel transcription"
+              className={GHOST_BUTTON}
+            >
+              <X className="w-5 h-5" />
+            </button>
+          ) : voiceBusy ? (
+            <button
+              type="button"
+              onClick={() => void voice.stop()}
+              disabled={voice.phase !== 'recording'}
+              aria-label="Stop recording"
+              className={`${ROUND_BUTTON} bg-zinc-100 hover:bg-white text-[#0a0a0b] active:scale-95`}
+            >
+              <Square className="w-3.5 h-3.5 fill-current" />
+            </button>
+          ) : running ? (
+            <button
+              type="button"
+              onClick={onStop}
+              aria-label="Stop"
+              className={`${ROUND_BUTTON} bg-red-500/90 hover:bg-red-500 active:scale-95 text-white`}
+            >
+              <Square className="w-3.5 h-3.5 fill-current" />
+            </button>
           ) : (
             <button
               type="button"
               onClick={submit}
               disabled={!canSend}
               aria-label="Send"
-              className="shrink-0 w-10 h-10 rounded-full bg-zinc-100 hover:bg-white active:scale-95 disabled:bg-zinc-800 disabled:text-zinc-600 flex items-center justify-center text-[#0a0a0b] transition-all"
+              className="shrink-0 w-11 h-11 rounded-full bg-zinc-100 hover:bg-white active:scale-95 disabled:bg-zinc-800 disabled:text-zinc-600 flex items-center justify-center text-[#0a0a0b] transition-all"
             >
               <ArrowUp className="w-5 h-5 stroke-[2.25]" />
             </button>
           )}
         </div>
+        {voiceApi && (
+          <span aria-live="polite" aria-atomic="true" className="sr-only">
+            {{ idle: '', starting: 'Starting', recording: 'Recording', transcribing: 'Transcribing' }[voice.phase]}
+          </span>
+        )}
+        {voice.error && (
+          <div role="alert" className="flex items-center gap-1 pl-2 pt-1 text-xs text-amber-200">
+            <p className="flex-1 min-w-0 break-words">{voice.error}</p>
+            <button type="button" onClick={voice.dismissError} aria-label="Dismiss" className={GHOST_BUTTON}>
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
         {running && canSend && (
           <div className="flex items-center justify-end gap-1.5 pt-1.5">
             <button

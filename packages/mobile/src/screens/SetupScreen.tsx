@@ -12,6 +12,7 @@ import {
   Download,
   Plug,
   Smartphone,
+  Mic,
   Wifi,
   X,
 } from 'lucide-react';
@@ -21,13 +22,14 @@ import { TillrWordmark } from '../components/TillrLogo';
 import { ExtensionsSettingsCard, catalogCount } from '../components/ExtensionsSettingsCard';
 import { ModelsSettingsCard } from '../components/ModelsSettingsCard';
 import { HandoffSettingsCard } from '../components/HandoffSettingsCard';
+import { VoiceDictationSettingsCard } from '../components/VoiceDictationSettingsCard';
 import { SystemStatusCard } from '../components/SystemStatusCard';
 import { getNotificationPermission, sendTestNotification } from '../notifications';
 import { countServers } from '../mcpServers';
 import { formatAppVersion } from '../version';
 import { CARD_RADIUS, COMPACT_BUTTON, CONTROL, CONTROL_RADIUS, FIELD } from '../components/shapes';
 
-export type SettingsSection = 'models' | 'extensions' | 'handoff' | 'system' | 'remote' | 'notifications' | 'app';
+export type SettingsSection = 'models' | 'extensions' | 'handoff' | 'voice' | 'system' | 'remote' | 'notifications' | 'app';
 
 const SETTINGS_SECTIONS: ReadonlyArray<{
   id: SettingsSection;
@@ -37,6 +39,7 @@ const SETTINGS_SECTIONS: ReadonlyArray<{
   { id: 'models', label: 'Models', icon: Cpu },
   { id: 'extensions', label: 'Extensions', icon: Plug },
   { id: 'handoff', label: 'Handoff', icon: ArrowRightLeft },
+  { id: 'voice', label: 'Voice dictation', icon: Mic },
   { id: 'system', label: 'System', icon: Activity },
   { id: 'remote', label: 'Remote access', icon: Wifi },
   { id: 'notifications', label: 'Notifications', icon: Bell },
@@ -276,6 +279,8 @@ export function SetupScreen({
         )}
 
         {activeSection === 'handoff' && <HandoffSettingsCard config={initialConfig} />}
+
+        {activeSection === 'voice' && <VoiceDictationSettingsCard config={initialConfig} />}
 
         {activeSection === 'system' &&
           (initialConfig?.host && initialConfig?.token ? (
