@@ -3,7 +3,7 @@ use crate::theme;
 use egui::text::LayoutJob;
 use egui::{
     Align, Color32, CornerRadius, FontFamily, FontId, Frame, Margin, Pos2, RichText, Sense, Stroke,
-    StrokeKind, TextFormat, Ui, Vec2,
+    StrokeKind, TextFormat, TextWrapMode, Ui, Vec2,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -356,7 +356,7 @@ pub enum MarkdownAction {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct LinkSpan {
+pub(crate) struct LinkSpan {
     start_char: usize,
     end_char: usize,
     url: String,
@@ -402,7 +402,7 @@ fn find_link_close_paren(chars: &[char], start: usize) -> Option<usize> {
     None
 }
 
-fn try_match_autolink(chars: &[char], start: usize) -> Option<usize> {
+pub(crate) fn try_match_autolink(chars: &[char], start: usize) -> Option<usize> {
     const SCHEMES: [&str; 4] = ["obsidian://", "https://", "http://", "file://"];
     if start > 0 && chars[start - 1].is_alphanumeric() {
         return None;
@@ -423,26 +423,29 @@ fn try_match_autolink(chars: &[char], start: usize) -> Option<usize> {
     let mut end = start + matched_len;
     while end < chars.len() {
         let ch = chars[end];
-        if ch.is_whitespace() || matches!(ch, '<' | '"' | '`') {
+        if ch.is_whitespace() || matches!(ch, '<' | '>' | '"' | '`') {
             break;
         }
         end += 1;
     }
     while end > start + matched_len {
+        let slice = &chars[start..end];
         let last = chars[end - 1];
-        if last == ')' {
-            let slice = &chars[start..end];
-            let open_parens = slice.iter().filter(|&&c| c == '(').count();
-            let close_parens = slice.iter().filter(|&&c| c == ')').count();
-            if close_parens <= open_parens {
-                break;
-            }
-            end -= 1;
-        } else if matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | '>' | ']') {
-            end -= 1;
-        } else {
+        let unbalanced = |open: char| {
+            slice.iter().filter(|&&c| c == last).count()
+                > slice.iter().filter(|&&c| c == open).count()
+        };
+        let drop = match last {
+            '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '*' => true,
+            ')' => unbalanced('('),
+            ']' => unbalanced('['),
+            '}' => unbalanced('{'),
+            _ => false,
+        };
+        if !drop {
             break;
         }
+        end -= 1;
     }
     if end > start + matched_len {
         Some(end)
@@ -651,12 +654,80 @@ fn build_inline_job(text: &str, base_size: f32, base_color: Color32) -> (LayoutJ
     build_inline_job_styled(text, base_size, base_color, false)
 }
 
-fn render_inline_label(ui: &mut Ui, mut job: LayoutJob, links: &[LinkSpan]) -> Option<String> {
-    if links.is_empty() {
-        ui.add(egui::Label::new(job).wrap().selectable(true));
-        return None;
+/// Lays out `text` literally (no markdown), underlining bare URLs in the text color.
+fn build_linkified_job(text: &str, font: FontId, color: Color32) -> (LayoutJob, Vec<LinkSpan>) {
+    let plain = TextFormat {
+        font_id: font,
+        color,
+        ..Default::default()
+    };
+    let link = TextFormat {
+        underline: Stroke::new(1.0_f32, color),
+        ..plain.clone()
+    };
+    let chars: Vec<char> = text.chars().collect();
+    let mut job = LayoutJob::default();
+    let mut links = Vec::new();
+    let (mut plain_from, mut i) = (0, 0);
+    while i < chars.len() {
+        let Some(end) = try_match_autolink(&chars, i) else {
+            i += 1;
+            continue;
+        };
+        if plain_from < i {
+            let before: String = chars[plain_from..i].iter().collect();
+            job.append(&before, 0.0, plain.clone());
+        }
+        let url: String = chars[i..end].iter().collect();
+        job.append(&url, 0.0, link.clone());
+        links.push(LinkSpan {
+            start_char: i,
+            end_char: end,
+            url,
+        });
+        plain_from = end;
+        i = end;
     }
-    job.wrap.max_width = ui.available_width().max(1.0);
+    if plain_from < chars.len() || chars.is_empty() {
+        let rest: String = chars[plain_from..].iter().collect();
+        job.append(&rest, 0.0, plain);
+    }
+    (job, links)
+}
+
+/// Selectable plain-text label with clickable URLs; returns the clicked URL.
+/// Wrapping follows the surrounding `Ui`, like a plain `egui::Label`.
+pub fn linkified_label(ui: &mut Ui, text: &str, font: FontId, color: Color32) -> Option<String> {
+    linkified_label_response(ui, text, font, color).1
+}
+
+/// Like [`linkified_label`], also returning the label's response so a clickable parent can
+/// union it into its own (the label sits on top and receives the pointer).
+pub fn linkified_label_response(
+    ui: &mut Ui,
+    text: &str,
+    font: FontId,
+    color: Color32,
+) -> (egui::Response, Option<String>) {
+    let (job, links) = build_linkified_job(text, font, color);
+    let wrap_mode = ui.wrap_mode();
+    render_inline_label(ui, job, &links, wrap_mode)
+}
+
+fn render_inline_label(
+    ui: &mut Ui,
+    mut job: LayoutJob,
+    links: &[LinkSpan],
+    wrap_mode: TextWrapMode,
+) -> (egui::Response, Option<String>) {
+    if links.is_empty() {
+        let resp = ui.add(egui::Label::new(job).wrap_mode(wrap_mode).selectable(true));
+        return (resp, None);
+    }
+    job.wrap.max_width = match wrap_mode {
+        TextWrapMode::Extend => f32::INFINITY,
+        TextWrapMode::Wrap | TextWrapMode::Truncate => ui.available_width().max(1.0),
+    };
     let galley = ui.fonts(|f| f.layout_job(job));
     // Click opens links, drag selects the text like any other paragraph.
     let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::click_and_drag());
@@ -685,12 +756,15 @@ fn render_inline_label(ui: &mut Ui, mut job: LayoutJob, links: &[LinkSpan]) -> O
         None
     };
 
-    if let Some(url) = hovered_url {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        resp.on_hover_text(url);
-    }
+    let resp = match hovered_url {
+        Some(url) => {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            resp.on_hover_text(url)
+        }
+        None => resp,
+    };
 
-    clicked_url
+    (resp, clicked_url)
 }
 
 // ---------------------------------------------------------------------------
@@ -928,13 +1002,13 @@ pub fn render_markdown(ui: &mut Ui, md: &str) -> Option<MarkdownAction> {
                         section.format.color = color;
                     }
                 }
-                if let Some(url) = render_inline_label(ui, job, &links) {
+                if let Some(url) = render_inline_label(ui, job, &links, TextWrapMode::Wrap).1 {
                     action = Some(MarkdownAction::OpenLink(url));
                 }
             }
             MdBlock::Paragraph(text) => {
                 let (job, links) = build_inline_job(&text, 14.0, theme::TEXT_BODY);
-                if let Some(url) = render_inline_label(ui, job, &links) {
+                if let Some(url) = render_inline_label(ui, job, &links, TextWrapMode::Wrap).1 {
                     action = Some(MarkdownAction::OpenLink(url));
                 }
             }
@@ -951,7 +1025,7 @@ pub fn render_markdown(ui: &mut Ui, md: &str) -> Option<MarkdownAction> {
                     };
                     ui.add_space(6.0);
                     let (job, links) = build_inline_job(&text, 14.0, theme::TEXT_BODY);
-                    if let Some(url) = render_inline_label(ui, job, &links) {
+                    if let Some(url) = render_inline_label(ui, job, &links, TextWrapMode::Wrap).1 {
                         action = Some(MarkdownAction::OpenLink(url));
                     }
                 });
@@ -970,7 +1044,7 @@ pub fn render_markdown(ui: &mut Ui, md: &str) -> Option<MarkdownAction> {
                     );
                     ui.add_space(6.0);
                     let (job, links) = build_inline_job(&text, 14.0, theme::TEXT_BODY);
-                    if let Some(url) = render_inline_label(ui, job, &links) {
+                    if let Some(url) = render_inline_label(ui, job, &links, TextWrapMode::Wrap).1 {
                         action = Some(MarkdownAction::OpenLink(url));
                     }
                 });
@@ -984,7 +1058,9 @@ pub fn render_markdown(ui: &mut Ui, md: &str) -> Option<MarkdownAction> {
                     .show(ui, |ui| {
                         ui.set_max_width(ui.available_width());
                         let (job, links) = build_inline_job(&text, 13.5, theme::TEXT_MUTED);
-                        if let Some(url) = render_inline_label(ui, job, &links) {
+                        if let Some(url) =
+                            render_inline_label(ui, job, &links, TextWrapMode::Wrap).1
+                        {
                             action = Some(MarkdownAction::OpenLink(url));
                         }
                     });
@@ -1063,15 +1139,14 @@ pub fn render_markdown(ui: &mut Ui, md: &str) -> Option<MarkdownAction> {
                                 egui::ScrollArea::horizontal()
                                     .id_salt(ui.next_auto_id())
                                     .show(ui, |ui| {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(&code)
-                                                    .monospace()
-                                                    .size(12.5)
-                                                    .color(theme::TEXT_PRIMARY),
-                                            )
-                                            .selectable(true),
-                                        );
+                                        if let Some(url) = linkified_label(
+                                            ui,
+                                            &code,
+                                            FontId::monospace(12.5),
+                                            theme::TEXT_PRIMARY,
+                                        ) {
+                                            action = Some(MarkdownAction::OpenLink(url));
+                                        }
                                     });
                             });
                     });
@@ -1246,5 +1321,136 @@ mod tests {
         assert_eq!(links[0].url, "https://en.wikipedia.org/wiki/Foo_(bar)");
         assert_eq!(label1, "plan");
         assert_eq!(links[1].url, "my plan.md");
+    }
+
+    #[test]
+    fn linkified_job_keeps_literal_text_and_color() {
+        let text = "**è** [a](https://a.dev/x), then\nobsidian://open?file=b.";
+        let (job, links) =
+            build_linkified_job(text, FontId::proportional(14.0), theme::TEXT_PRIMARY);
+        assert_eq!(job.text, text);
+        let urls: Vec<&str> = links.iter().map(|l| l.url.as_str()).collect();
+        assert_eq!(urls, ["https://a.dev/x", "obsidian://open?file=b"]);
+        let chars: Vec<char> = text.chars().collect();
+        for link in &links {
+            let span: String = chars[link.start_char..link.end_char].iter().collect();
+            assert_eq!(span, link.url);
+        }
+        assert!(
+            job.sections
+                .iter()
+                .all(|s| s.format.color == theme::TEXT_PRIMARY)
+        );
+    }
+
+    #[test]
+    fn autolink_trailing_punctuation_matches_tui() {
+        let url = |text: &str| {
+            let chars: Vec<char> = text.chars().collect();
+            try_match_autolink(&chars, 0).map(|end| chars[..end].iter().collect::<String>())
+        };
+        assert_eq!(url("http://a.dev/x'*").as_deref(), Some("http://a.dev/x"));
+        assert_eq!(url("http://a.dev/x]}).").as_deref(), Some("http://a.dev/x"));
+        assert_eq!(
+            url("http://a.dev/[1]{2}").as_deref(),
+            Some("http://a.dev/[1]{2}")
+        );
+    }
+
+    const BUBBLE_URL: &str = "https://example.com/a/long/path";
+
+    /// Replays a press and release on a link inside a bubble that senses clicks underneath
+    /// its label, as user messages do. Returns the opened URL and whether the bubble got a
+    /// secondary click.
+    fn click_bubble(
+        press: Pos2,
+        release: Pos2,
+        button: egui::PointerButton,
+        modifiers: egui::Modifiers,
+    ) -> (Option<String>, bool) {
+        let ctx = egui::Context::default();
+        let event = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers,
+        };
+        let frames = [
+            // Extra hover frames let the URL tooltip finish sizing and move off the pointer.
+            vec![egui::Event::PointerMoved(press)],
+            vec![],
+            vec![],
+            vec![],
+            vec![event(press, true)],
+            vec![egui::Event::PointerMoved(release)],
+            vec![event(release, false)],
+        ];
+        let (mut clicked, mut menu) = (None, false);
+        for events in frames {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Pos2::ZERO,
+                    egui::vec2(600.0, 400.0),
+                )),
+                events,
+                modifiers,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let sense = egui::UiBuilder::new().sense(Sense::click());
+                    let mut label = None;
+                    let bubble = ui.scope_builder(sense, |ui| {
+                        Frame::new().inner_margin(10).show(ui, |ui| {
+                            let (resp, url) = linkified_label_response(
+                                ui,
+                                BUBBLE_URL,
+                                FontId::proportional(14.0),
+                                theme::TEXT_PRIMARY,
+                            );
+                            label = Some(resp);
+                            clicked = clicked.take().or(url);
+                        });
+                    });
+                    let response = bubble.response.union(label.expect("label drawn"));
+                    menu |= response.secondary_clicked();
+                });
+            });
+        }
+        (clicked, menu)
+    }
+
+    #[test]
+    fn plain_and_ctrl_click_open_link_inside_clickable_bubble() {
+        let on_link = Pos2::new(40.0, 25.0);
+        for modifiers in [egui::Modifiers::NONE, egui::Modifiers::COMMAND] {
+            let (url, _) = click_bubble(on_link, on_link, egui::PointerButton::Primary, modifiers);
+            assert_eq!(url.as_deref(), Some(BUBBLE_URL));
+        }
+    }
+
+    #[test]
+    fn press_outside_link_and_release_inside_does_not_open() {
+        let (url, _) = click_bubble(
+            Pos2::new(400.0, 200.0),
+            Pos2::new(40.0, 25.0),
+            egui::PointerButton::Primary,
+            egui::Modifiers::NONE,
+        );
+        assert_eq!(url, None);
+    }
+
+    #[test]
+    fn secondary_click_on_link_or_padding_reaches_the_bubble_menu() {
+        for pos in [Pos2::new(40.0, 25.0), Pos2::new(12.0, 12.0)] {
+            let (url, menu) = click_bubble(
+                pos,
+                pos,
+                egui::PointerButton::Secondary,
+                egui::Modifiers::NONE,
+            );
+            assert!(menu, "no context click at {pos:?}");
+            assert_eq!(url, None);
+        }
     }
 }

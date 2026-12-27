@@ -1,8 +1,10 @@
 package dev.tillr.app;
 
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.net.Uri;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -45,6 +47,47 @@ public class TillrNotificationPlugin extends Plugin {
     public void load() {
         super.load();
         activeInstance = new WeakReference<>(this);
+    }
+
+    /**
+     * Capacitor keeps every URL with the app's host inside the WebView, ignoring scheme and port,
+     * so a tapped link such as http://localhost:3000 would replace the app. Open those externally.
+     * Everything else returns null and keeps Capacitor's default handling.
+     */
+    @Override
+    public Boolean shouldOverrideLoad(Uri url) {
+        String localUrl = bridge == null ? null : bridge.getLocalUrl();
+        if (url == null || localUrl == null) {
+            return null;
+        }
+        Uri app = Uri.parse(localUrl);
+        String host = url.getHost();
+        if (webPort(url) == -1 || host == null || !host.equalsIgnoreCase(app.getHost())) {
+            return null;
+        }
+        if (url.getScheme().equalsIgnoreCase(app.getScheme()) && webPort(url) == webPort(app)) {
+            return null;
+        }
+        try {
+            getContext().startActivity(new Intent(Intent.ACTION_VIEW, url));
+        } catch (ActivityNotFoundException e) {
+            // No browser available: still keep the app where it is.
+        }
+        return true;
+    }
+
+    /** Port of an http(s) URL with the scheme default applied, or -1 for other schemes. */
+    private static int webPort(Uri url) {
+        String scheme = url.getScheme();
+        int fallback;
+        if ("http".equalsIgnoreCase(scheme)) {
+            fallback = 80;
+        } else if ("https".equalsIgnoreCase(scheme)) {
+            fallback = 443;
+        } else {
+            return -1;
+        }
+        return url.getPort() == -1 ? fallback : url.getPort();
     }
 
     @Override

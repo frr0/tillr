@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { StreamEventPayload, ToolCallBlock } from '@tillr/shared';
 import type { TillrClient } from '../api/client';
 import { BottomSheet } from './BottomSheet';
+import { Linkify } from './Linkify';
 
 type DelegationEvent = Extract<
   StreamEventPayload,
@@ -207,12 +208,12 @@ export function DelegationCard({ entry, sessionId, client, onDiscarded }: Delega
         <span className="min-w-0 flex-1 truncate text-zinc-200">⇄ Delegate → {entry.agent}</span>
         <span className={`shrink-0 text-xs ${statusColor}`}>{statusText}</span>
       </div>
-      <p className="mt-1 break-words text-xs text-zinc-400">“{entry.task}”</p>
+      <p className="mt-1 break-words text-xs text-zinc-400">“<Linkify text={entry.task} />”</p>
 
       {running ? (
         <>
           <p className="mt-1 truncate font-mono text-[11px] text-zinc-500">worktree: {entry.branch}</p>
-          {entry.activity && <p className="mt-1 truncate text-xs text-zinc-400">▸ last activity: {entry.activity}</p>}
+          {entry.activity && <p className="mt-1 truncate text-xs text-zinc-400">▸ last activity: <Linkify text={entry.activity} /></p>}
           <div className="mt-2 flex justify-end">
             <button type="button" disabled={busy} onClick={() => void act(() => client.cancelDelegation(sessionId, entry.id))} className={BUTTON}>
               Cancel
@@ -222,9 +223,9 @@ export function DelegationCard({ entry, sessionId, client, onDiscarded }: Delega
       ) : (
         <>
           {entry.phase === 'done' ? (
-            entry.summary && <p className="mt-1.5 whitespace-pre-wrap break-words text-xs text-zinc-300">Summary: {entry.summary}</p>
+            entry.summary && <p className="mt-1.5 whitespace-pre-wrap break-words text-xs text-zinc-300">Summary: <Linkify text={entry.summary} /></p>
           ) : (
-            <p className="mt-1.5 break-words text-xs text-red-300">{entry.error || (entry.phase === 'cancelled' ? 'Cancelled' : 'Delegation failed')}</p>
+            <p className="mt-1.5 break-words text-xs text-red-300"><Linkify text={entry.error || (entry.phase === 'cancelled' ? 'Cancelled' : 'Delegation failed')} /></p>
           )}
           <p className="mt-1 truncate font-mono text-[11px] text-zinc-500">
             {entry.changedFiles.length} {entry.changedFiles.length === 1 ? 'file' : 'files'} changed · {entry.branch}

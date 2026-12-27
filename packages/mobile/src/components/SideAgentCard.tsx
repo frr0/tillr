@@ -3,6 +3,7 @@ import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, Loader2 } from 'l
 import type { ChatMessage, SideAgentInfo, StreamEventPayload } from '@tillr/shared';
 import type { TillrClient } from '../api/client';
 import { MessageBubble } from './MessageBubble';
+import { Linkify } from './Linkify';
 import { BUTTON, DiscardConfirm, TextSheet, formatElapsed, useNow } from './DelegationCard';
 
 type SideEvent = Extract<StreamEventPayload, { type: 'side_started' | 'side_progress' | 'side_finished' }>;
@@ -167,7 +168,7 @@ export function SideAgentCard({ entry, sessionId, client, onDiscarded, onToggle,
 
       {expanded && (
         <div className="border-t border-white/[0.06] px-3.5 py-2.5 text-sm">
-          <p className="whitespace-pre-wrap break-words text-xs text-zinc-400">{prompt}</p>
+          <p className="whitespace-pre-wrap break-words text-xs text-zinc-400"><Linkify text={prompt} /></p>
 
           {entry.output && (
             <div className="mt-2 min-w-0 break-words">
@@ -192,7 +193,7 @@ export function SideAgentCard({ entry, sessionId, client, onDiscarded, onToggle,
             </div>
           ) : (
             <>
-              {failure && <p className="mt-1.5 break-words text-xs text-red-300">{failure}</p>}
+              {failure && <p className="mt-1.5 break-words text-xs text-red-300"><Linkify text={failure} /></p>}
               {files > 0 && (
                 <>
                   <p className="mt-1.5 truncate font-mono text-[11px] text-zinc-500">

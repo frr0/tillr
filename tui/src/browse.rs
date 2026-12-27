@@ -788,8 +788,13 @@ pub fn allowed_url(url: &str) -> bool {
 
 /// Opens `url` in the system browser, without a shell and without touching the terminal.
 pub fn open_url(url: &str) -> anyhow::Result<()> {
-    use std::process::{Command, Stdio};
     anyhow::ensure!(allowed_url(url), "not an https link");
+    spawn_opener(url)
+}
+
+/// Spawns the system opener; the caller must have validated `url`.
+pub(crate) fn spawn_opener(url: &str) -> anyhow::Result<()> {
+    use std::process::{Command, Stdio};
     let mut cmd = if cfg!(target_os = "macos") {
         Command::new("open")
     } else if cfg!(windows) {
@@ -817,7 +822,7 @@ pub fn open_url(url: &str) -> anyhow::Result<()> {
 // ---------------------------------------------------------------------------
 // Untrusted text
 
-fn is_hidden(c: char) -> bool {
+pub(crate) fn is_hidden(c: char) -> bool {
     c.is_control()
         || matches!(
             c,

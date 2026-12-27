@@ -10,6 +10,7 @@ mod daemon_launcher;
 mod extensions;
 mod handoff;
 mod items;
+mod links;
 mod markdown;
 mod notify_claim;
 mod panel;

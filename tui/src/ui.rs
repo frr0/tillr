@@ -4,7 +4,7 @@ use crate::items::{
     is_delegate_tool_name, is_expanded, is_subagent_tool_name, segments, shorten_home,
     summarize_tool_input_for, tool_body,
 };
-use crate::markdown::render_markdown;
+use crate::markdown::render_markdown_linked;
 use crate::protocol::{
     ActivityKind, AgentType, ChatMessage, ClaudePermissionMode, DEFAULT_MODEL_LABEL, EffortLevel,
     MessageRole, SessionStatus, SubagentInfo, SubagentStatus, ToolCallBlock, ToolStatus,
@@ -20,7 +20,7 @@ use ratatui::widgets::{
 use std::collections::HashSet;
 
 use crate::browser::draw_approval_overlay;
-use crate::selection::{ChatText, wrap_markers};
+use crate::selection::{ChatText, soft_marker, wrap_markers};
 use crate::theme;
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
@@ -298,6 +298,7 @@ struct ChatView<'a> {
 
 /// Renders one inline parallel side-agent card into `lines`.
 fn render_side_card(
+    urls: &mut Vec<String>,
     lines: &mut Vec<Line<'static>>,
     selected_line: &mut Option<usize>,
     headers: &mut Vec<(usize, String)>,
@@ -379,28 +380,32 @@ fn render_side_card(
     }
 
     for p_line in info.text.trim().lines() {
-        for row in wrap_line(p_line, inner_w) {
-            lines.push(Line::from(vec![
-                bar.clone(),
-                Span::styled(row, Style::default().fg(theme::TEXT_MUTED)),
-            ]));
+        let rows = wrap_line(p_line, inner_w);
+        let markers = wrap_markers(p_line, &rows);
+        for (row, marker) in rows.into_iter().zip(markers) {
+            let mut spans = vec![bar.clone()];
+            spans.extend(marker);
+            spans.push(Span::styled(row, Style::default().fg(theme::TEXT_MUTED)));
+            lines.push(Line::from(spans));
         }
     }
 
     if !info.output.is_empty() {
         lines.push(Line::from(vec![bar.clone()]));
-        for mut line in render_markdown(&info.output, "", inner_w) {
+        for mut line in render_markdown_linked(&info.output, "", inner_w, urls) {
             line.spans.insert(0, bar.clone());
             lines.push(line);
         }
     }
 
     if let Some(err_msg) = failure {
-        for row in wrap_line(err_msg, inner_w) {
-            lines.push(Line::from(vec![
-                bar.clone(),
-                Span::styled(row, Style::default().fg(theme::RED)),
-            ]));
+        let rows = wrap_line(err_msg, inner_w);
+        let markers = wrap_markers(err_msg, &rows);
+        for (row, marker) in rows.into_iter().zip(markers) {
+            let mut spans = vec![bar.clone()];
+            spans.extend(marker);
+            spans.push(Span::styled(row, Style::default().fg(theme::RED)));
+            lines.push(Line::from(spans));
         }
     }
 
@@ -713,13 +718,19 @@ fn is_blank_line(line: &Line<'_>) -> bool {
     line.spans.iter().all(|s| s.content.trim().is_empty())
 }
 
-/// Chat lines, line index of the selected item, and `(line, side id)` of card headers.
-type ChatLines = (Vec<Line<'static>>, Option<usize>, Vec<(usize, String)>);
+/// Chat lines, line index of the selected item, `(line, side id)` of card headers,
+/// and the link destinations tagged in the lines.
+type ChatLines = (
+    Vec<Line<'static>>,
+    Option<usize>,
+    Vec<(usize, String)>,
+    Vec<String>,
+);
 
 /// Builds the chat lines plus the line index of the selected item, if visible.
 #[cfg(test)]
 fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
-    let (lines, selected_line, _) = build_chat(v);
+    let (lines, selected_line, ..) = build_chat(v);
     (lines, selected_line)
 }
 
@@ -728,6 +739,7 @@ fn build_chat(v: &ChatView) -> ChatLines {
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut selected_line: Option<usize> = None;
     let mut headers: Vec<(usize, String)> = Vec::new();
+    let mut urls: Vec<String> = Vec::new();
     let child_tools_by_parent = collect_child_tools(v.messages);
     let user_style = Style::default().fg(theme::TEXT_MUTED);
     let marker = || Span::styled(" › ", Style::default().fg(theme::TEXT_DIM));
@@ -735,7 +747,15 @@ fn build_chat(v: &ChatView) -> ChatLines {
 
     let now = chrono::Utc::now();
     for entry in v.side_entries.iter().filter(|e| e.after_message_count == 0) {
-        render_side_card(&mut lines, &mut selected_line, &mut headers, entry, v, now);
+        render_side_card(
+            &mut urls,
+            &mut lines,
+            &mut selected_line,
+            &mut headers,
+            entry,
+            v,
+            now,
+        );
     }
 
     for (msg_idx, msg) in v.messages.iter().enumerate() {
@@ -833,6 +853,10 @@ fn build_chat(v: &ChatView) -> ChatLines {
                     if !rows.is_empty() {
                         push_block_gap(&mut lines);
                         let truncated = !expanded && rows.len() > 2;
+                        // Glued when a word is cut, so a partial URL is not linked.
+                        let cut_word = truncated
+                            && rows[..2].iter().any(|r| r.0.contains("://"))
+                            && rows[2].1.as_ref().is_some_and(|m| *m == soft_marker(false));
                         if !expanded {
                             rows.truncate(2);
                         }
@@ -842,8 +866,9 @@ fn build_chat(v: &ChatView) -> ChatLines {
                             spans.extend(marker);
                             spans.push(Span::styled(row, style));
                             if truncated && i + 1 == n {
+                                let more = if cut_word { "…" } else { " …" };
                                 spans
-                                    .push(Span::styled(" …", Style::default().fg(theme::TEXT_DIM)));
+                                    .push(Span::styled(more, Style::default().fg(theme::TEXT_DIM)));
                             }
                             if i == 0 {
                                 push_item_line(
@@ -897,7 +922,9 @@ fn build_chat(v: &ChatView) -> ChatLines {
                             }
                             if !body_text.trim().is_empty() {
                                 push_block_gap(&mut lines);
-                                lines.extend(render_markdown(body_text, " ", width));
+                                lines.extend(render_markdown_linked(
+                                    body_text, " ", width, &mut urls,
+                                ));
                             }
                         }
                     }
@@ -955,7 +982,15 @@ fn build_chat(v: &ChatView) -> ChatLines {
             .iter()
             .filter(|e| e.after_message_count == after)
         {
-            render_side_card(&mut lines, &mut selected_line, &mut headers, entry, v, now);
+            render_side_card(
+                &mut urls,
+                &mut lines,
+                &mut selected_line,
+                &mut headers,
+                entry,
+                v,
+                now,
+            );
         }
     }
 
@@ -964,7 +999,15 @@ fn build_chat(v: &ChatView) -> ChatLines {
         .iter()
         .filter(|e| e.after_message_count > v.messages.len())
     {
-        render_side_card(&mut lines, &mut selected_line, &mut headers, entry, v, now);
+        render_side_card(
+            &mut urls,
+            &mut lines,
+            &mut selected_line,
+            &mut headers,
+            entry,
+            v,
+            now,
+        );
     }
 
     if v.running {
@@ -995,7 +1038,7 @@ fn build_chat(v: &ChatView) -> ChatLines {
         }
     }
 
-    (lines, selected_line, headers)
+    (lines, selected_line, headers, urls)
 }
 
 /// 7-row Unicode block-art `"tillr"` wordmark with a terracotta `T` crossbar.
@@ -1107,7 +1150,7 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
             .unwrap_or(empty_sides),
         side_collapse: &app.side_collapse,
     };
-    let (lines, selected_line, headers) = build_chat(&view);
+    let (lines, selected_line, headers, urls) = build_chat(&view);
     let reveal = std::mem::take(&mut app.reveal_item_cursor);
     let prefix = match selected_line {
         Some(line) if reveal => Some(lines[..line].to_vec()),
@@ -1118,7 +1161,8 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
         .padding(Padding::horizontal(1))
         .style(Style::default().bg(theme::BG_BASE));
 
-    app.chat_text = ChatText::new(lines.clone(), inner_width);
+    app.chat_text = ChatText::with_links(lines, inner_width, &urls);
+    let lines = app.chat_text.lines().to_vec();
     app.side_header_rows = headers
         .into_iter()
         .map(|(line, id)| (app.chat_text.row_of(line), id))
@@ -1155,17 +1199,20 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
     let scroll_y = app.chat_scroll.min(u16::MAX as usize) as u16;
     frame.render_widget(paragraph.scroll((scroll_y, 0)), area);
 
+    let text_area = Rect {
+        x: area.x + 1,
+        width: inner_width,
+        ..area
+    };
+    app.chat_text
+        .paint_links(frame.buffer_mut(), text_area, app.chat_scroll);
+
     if let Some(sel) = app.selection.as_ref().filter(|s| s.dragged) {
         let (start, end) = sel.range();
         if app.chat_text.extract(start, end) != sel.text {
             app.selection = None;
             return;
         }
-        let text_area = Rect {
-            x: area.x + 1,
-            width: inner_width,
-            ..area
-        };
         app.chat_text
             .highlight(frame.buffer_mut(), text_area, app.chat_scroll, start, end);
     }
@@ -3529,6 +3576,7 @@ fn draw_help_modal(frame: &mut Frame, vim: bool, scroll: &mut usize) -> Rect {
         Line::from("   Alt+s  System/Energy · Alt+r  Refresh · Alt+?  Help"),
         Line::from("   Alt+x  Cancel turn · Ctrl+C  Cancel turn or quit"),
         Line::from("   Drag                    Select text in chat or composer and copy it"),
+        Line::from("   Ctrl+Click              Open link"),
         Line::from("   Click / Scroll          Place cursor, scroll under the pointer, close modals"),
         Line::from("   Alt+M                   Toggle mouse capture (off: terminal selection)"),
     ]);
