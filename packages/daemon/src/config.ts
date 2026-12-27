@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { AgentType, HandoffConfig, NativeBillingMode, PermissionPolicy } from '@tillr/shared';
+import type { AgentType, HandoffConfig, NativeBillingMode, PermissionPolicy, TranscriptionConfig } from '@tillr/shared';
 import { DEFAULT_PERMISSION_POLICY, NATIVE_BILLING_MODES } from '@tillr/shared';
 import { isAgentType } from './agents.js';
 import { validateManagedMcp, type ManagedMcpConfig } from './managedMcp.js';
@@ -33,6 +33,8 @@ export interface DaemonConfig {
   disabledSharedSkills?: string[];
   /** Session handoff (continue in a fresh session with a note). Defaults to `{ mode: 'ask', thresholdPct: 60, thresholdTokens: 150000 }`. */
   handoff?: Partial<HandoffConfig>;
+  /** Local dictation. Defaults to `{ model: 'small', language: 'auto' }`. */
+  transcription?: Partial<TranscriptionConfig>;
   /**
    * Remote access toggle. `false` makes `serve` bind loopback only (like `--local-only`)
    * even when `host` is a Tailscale address; `true` or absent keeps the default behaviour.
@@ -52,6 +54,29 @@ export function normalizeHandoffConfig(raw: unknown): HandoffConfig {
     ? Math.round(r.thresholdTokens)
     : (DEFAULT_HANDOFF.thresholdTokens as number);
   return { mode, thresholdPct: pct, thresholdTokens: tokens };
+}
+
+export const DEFAULT_TRANSCRIPTION: TranscriptionConfig = { model: 'small', language: 'auto' };
+
+/** Language codes Whisper accepts. */
+export const WHISPER_LANGUAGES: ReadonlySet<string> = new Set(
+  (
+    'af am ar as az ba be bg bn bo br bs ca cs cy da de el en es et eu fa fi fo fr gl gu ha haw he hi hr ht hu hy ' +
+    'id is it ja jw ka kk km kn ko la lb ln lo lt lv mg mi mk ml mn mr ms mt my ne nl nn no oc pa pl ps pt ro ru ' +
+    'sa sd si sk sl sn so sq sr su sv sw ta te tg th tk tl tr tt uk ur uz vi yi yo yue zh'
+  ).split(' '),
+);
+
+export function isTranscriptionLanguage(v: unknown): v is string {
+  return typeof v === 'string' && (v === 'auto' || WHISPER_LANGUAGES.has(v));
+}
+
+export function normalizeTranscriptionConfig(raw: unknown): TranscriptionConfig {
+  const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  return {
+    model: r.model === 'base' || r.model === 'small' ? r.model : DEFAULT_TRANSCRIPTION.model,
+    language: isTranscriptionLanguage(r.language) ? r.language : DEFAULT_TRANSCRIPTION.language,
+  };
 }
 
 export interface NativeConfig {
@@ -311,6 +336,9 @@ export async function loadOrCreateConfigWithStatus(
           ...(mcpServers.ok && mcpServers.value ? { mcpServers: mcpServers.value } : {}),
           ...(disabledSharedSkills.length > 0 ? { disabledSharedSkills } : {}),
           ...(parsed.handoff !== undefined ? { handoff: normalizeHandoffConfig(parsed.handoff) } : {}),
+          ...(parsed.transcription !== undefined
+            ? { transcription: normalizeTranscriptionConfig(parsed.transcription) }
+            : {}),
           ...(typeof parsed.remoteAccess === 'boolean' ? { remoteAccess: parsed.remoteAccess } : {}),
           permissions: readPermissions(parsed.permissions),
         },

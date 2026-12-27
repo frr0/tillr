@@ -64,6 +64,9 @@ import type {
   UpdateNativeConfigRequest,
   UpdateScheduleRequest,
   SystemMetricsResponse,
+  TranscribeResponse,
+  TranscriptionInfo,
+  UpdateTranscriptionConfigRequest,
   TerminalClientMessage,
   TerminalInfoResponse,
   TerminalServerMessage,
@@ -226,6 +229,37 @@ export class TillrClient {
 
   getQuota(refresh = false): Promise<QuotaResponse> {
     return this.request<QuotaResponse>(refresh ? '/api/quota?refresh=1' : '/api/quota');
+  }
+
+  getTranscription(): Promise<TranscriptionInfo> {
+    return this.request<TranscriptionInfo>('/api/transcription');
+  }
+
+  updateTranscriptionConfig(req: UpdateTranscriptionConfigRequest): Promise<TranscriptionInfo> {
+    return this.request<TranscriptionInfo>('/api/transcription/config', {
+      method: 'PUT',
+      body: JSON.stringify(req),
+    });
+  }
+
+  /** Starts the background download of the engine and selected model; poll `getTranscription` for progress. */
+  installTranscription(): Promise<TranscriptionInfo> {
+    return this.request<TranscriptionInfo>('/api/transcription/install', { method: 'POST' });
+  }
+
+  /** Cancels a running download, or removes the downloaded engine and models. */
+  removeTranscription(): Promise<TranscriptionInfo> {
+    return this.request<TranscriptionInfo>('/api/transcription/install', { method: 'DELETE' });
+  }
+
+  /** `wav` must be 16 kHz mono 16-bit PCM. Aborting the signal also stops the transcription. */
+  transcribe(wav: ArrayBuffer, signal?: AbortSignal): Promise<TranscribeResponse> {
+    return this.request<TranscribeResponse>('/api/transcribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'audio/wav' },
+      body: wav,
+      signal,
+    });
   }
 
   getSystemMetrics(): Promise<SystemMetricsResponse> {

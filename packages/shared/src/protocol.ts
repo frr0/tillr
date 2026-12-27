@@ -576,6 +576,37 @@ export interface CreateSessionRequest {
   browserTools?: boolean;
 }
 
+/** Local speech models offered for dictation: `base` is faster, `small` is more accurate. */
+export type TranscriptionModel = 'base' | 'small';
+
+export interface TranscriptionConfig {
+  model: TranscriptionModel;
+  /** `auto` or a Whisper language code such as `en` or `it` (some have three letters, e.g. `yue`). */
+  language: string;
+}
+
+/** `unsupported`: no local engine build exists for the daemon's platform. */
+export type TranscriptionState = 'unsupported' | 'not_installed' | 'downloading' | 'ready' | 'failed';
+
+export interface TranscriptionInfo extends TranscriptionConfig {
+  /** State of the engine together with the currently selected model. */
+  state: TranscriptionState;
+  /** Bytes still to fetch when not installed, or the total of the running download. */
+  downloadBytes: number;
+  /** Progress of the running download; 0 otherwise. */
+  downloadedBytes: number;
+  /** Reason of the last failed download. */
+  error?: string;
+  /** Longest clip accepted by `POST /api/transcribe`; clients stop recording here. */
+  maxDurationSec: number;
+}
+
+export type UpdateTranscriptionConfigRequest = Partial<TranscriptionConfig>;
+
+export interface TranscribeResponse {
+  text: string;
+}
+
 export type HandoffMode = 'off' | 'ask' | 'auto';
 
 export interface HandoffConfig {
