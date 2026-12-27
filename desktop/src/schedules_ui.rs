@@ -13,6 +13,10 @@ use crate::schedules::{
     tomorrow_at_local_input,
 };
 use crate::state::TillrApp;
+use crate::ui::{
+    SETTINGS_CARD_RADIUS, SETTINGS_CONTROL_HEIGHT, SETTINGS_RADIUS, apply_flat_settings_radii,
+    ext_separator, ext_tab_button, flat_rect_icon_button, settings_button, settings_field,
+};
 use crate::{icons, theme};
 use chrono::{Local, Utc};
 use egui::{
@@ -61,53 +65,117 @@ fn status_badge(ui: &mut Ui, label: &str, color: Color32) {
         });
 }
 
-fn pill_button(ui: &mut Ui, label: &str, active: bool, enabled: bool) -> egui::Response {
-    let fill = if active {
-        theme::ACCENT
-    } else {
-        theme::BG_ELEVATED
-    };
-    let fg = if active {
-        theme::BG_BASE
-    } else if enabled {
-        theme::TEXT_BODY
-    } else {
-        theme::TEXT_DIM
-    };
-    let stroke = if active {
-        Stroke::NONE
-    } else {
-        Stroke::new(1.0_f32, theme::BORDER)
-    };
-    let resp = ui.add_enabled(
-        enabled,
-        egui::Button::new(RichText::new(label).size(11.5).strong().color(fg))
-            .fill(fill)
-            .stroke(stroke)
-            .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
-    );
-    if enabled && resp.hovered() {
+/// Room kept right of scrolled content so it never touches the floating scrollbar.
+const SCROLL_GUTTER: i8 = 12;
+/// Height of the form footer: separator, gap and one row of buttons.
+const FOOTER_HEIGHT: f32 = 42.0;
+
+/// Flat Settings look for the whole modal. Rows are as tall as a control, so that labels
+/// stay centered next to fields, dropdowns and buttons.
+fn apply_modal_style(ui: &mut Ui) {
+    apply_flat_settings_radii(ui);
+    ui.spacing_mut().interact_size.y = SETTINGS_CONTROL_HEIGHT;
+}
+
+fn pointer_on_hover(ui: &Ui, resp: egui::Response) -> egui::Response {
+    if resp.enabled() && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
 }
 
+/// Main action of a view; neutral filled button, like in Settings.
+fn primary_button(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
+    let text = RichText::new(label).size(11.0).color(if enabled {
+        theme::TEXT_PRIMARY
+    } else {
+        theme::TEXT_DIM
+    });
+    let resp = ui.add_enabled(enabled, settings_button(text).fill(theme::BORDER_STRONG));
+    pointer_on_hover(ui, resp)
+}
+
+/// Outlined secondary action; `fg` tells apart run, pause, delete and so on.
 fn small_action_button(ui: &mut Ui, label: &str, fg: Color32, enabled: bool) -> egui::Response {
-    let resp = ui.add_enabled(
-        enabled,
-        egui::Button::new(RichText::new(label).size(11.0).color(if enabled {
-            fg
-        } else {
-            theme::TEXT_DIM
-        }))
-        .fill(theme::BG_ELEVATED)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
-    );
-    if enabled && resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    let text = RichText::new(label)
+        .size(11.0)
+        .color(if enabled { fg } else { theme::TEXT_DIM });
+    let resp = ui.add_enabled(enabled, settings_button(text));
+    pointer_on_hover(ui, resp)
+}
+
+/// Selector segment (list tabs, trigger and action kinds).
+fn tab_button(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
+    let resp = ext_tab_button(ui, label, selected);
+    pointer_on_hover(ui, resp)
+}
+
+fn text_area(edit: TextEdit<'_>) -> TextEdit<'_> {
+    edit.margin(Margin::symmetric(8, 6))
+}
+
+/// Dropdown with the Settings shape, both closed and open.
+fn combo(ui: &mut Ui, combo: ComboBox, menu: impl FnOnce(&mut Ui)) {
+    let padding = ui.spacing().button_padding;
+    ui.spacing_mut().button_padding = vec2(8.0, 2.0);
+    combo.height(280.0).show_ui(ui, |ui| {
+        // Popups start from the global style, so the flat shapes are needed here too.
+        apply_flat_settings_radii(ui);
+        let visuals = ui.visuals_mut();
+        visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+        visuals.selection.bg_fill = theme::BORDER_STRONG;
+        visuals.selection.stroke = Stroke::new(1.0_f32, theme::TEXT_PRIMARY);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.spacing_mut().button_padding = vec2(8.0, 5.0);
+        menu(ui);
+    });
+    ui.spacing_mut().button_padding = padding;
+}
+
+/// Checkbox whose box stays visible when unchecked.
+fn checkbox(ui: &mut Ui, value: &mut bool, label: &str) -> egui::Response {
+    let widgets = ui.visuals().widgets.clone();
+    let w = &mut ui.visuals_mut().widgets;
+    w.inactive.bg_stroke = Stroke::new(1.0_f32, theme::TEXT_DIM);
+    for state in [&mut w.inactive, &mut w.hovered, &mut w.active] {
+        state.bg_fill = theme::BG_BASE;
+        state.corner_radius = CornerRadius::same(3);
     }
-    resp
+    let resp = ui.checkbox(value, label);
+    ui.visuals_mut().widgets = widgets;
+    pointer_on_hover(ui, resp)
+}
+
+/// Close / refresh buttons of the modal header.
+fn header_icon_button(
+    ui: &mut Ui,
+    tooltip: &str,
+    paint: impl FnOnce(&egui::Painter, Rect, Color32),
+) -> egui::Response {
+    flat_rect_icon_button(ui, SETTINGS_CONTROL_HEIGHT, tooltip, paint)
+}
+
+/// Vertical scroll area whose content keeps clear of the scrollbar.
+fn scroll_body(ui: &mut Ui, area: ScrollArea, add: impl FnOnce(&mut Ui)) {
+    area.auto_shrink([false, false]).show(ui, |ui| {
+        egui::Frame::new()
+            .inner_margin(Margin {
+                right: SCROLL_GUTTER,
+                ..Margin::ZERO
+            })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                add(ui);
+            });
+    });
+}
+
+fn card_frame(margin: Margin) -> egui::Frame {
+    egui::Frame::new()
+        .fill(theme::BG_SUBTLE)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .corner_radius(SETTINGS_CARD_RADIUS)
+        .inner_margin(margin)
 }
 
 fn form_label(ui: &mut Ui, text: &str) {
@@ -123,7 +191,7 @@ fn notice_banner(ui: &mut Ui, text: &str, color: Color32) {
     egui::Frame::new()
         .fill(color.linear_multiply(0.14))
         .stroke(Stroke::new(1.0_f32, color.linear_multiply(0.45)))
-        .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
+        .corner_radius(SETTINGS_CARD_RADIUS)
         .inner_margin(Margin::symmetric(10, 7))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -366,11 +434,14 @@ pub(crate) fn draw_modal(app: &mut TillrApp, ctx: &egui::Context, backdrop_click
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .fixed_size(vec2(680.0, 560.0))
         .frame(crate::ui::modal_frame())
-        .show(ctx, |ui| match view {
-            ScheduleModalView::Manager => draw_manager_view(app, ui, &mut close),
-            ScheduleModalView::Create => draw_create_or_detail_view(app, ui, None, &mut close),
-            ScheduleModalView::Detail { job_id } => {
-                draw_create_or_detail_view(app, ui, Some(job_id), &mut close)
+        .show(ctx, |ui| {
+            apply_modal_style(ui);
+            match view {
+                ScheduleModalView::Manager => draw_manager_view(app, ui, &mut close),
+                ScheduleModalView::Create => draw_create_or_detail_view(app, ui, None, &mut close),
+                ScheduleModalView::Detail { job_id } => {
+                    draw_create_or_detail_view(app, ui, Some(job_id), &mut close)
+                }
             }
         });
 
@@ -395,33 +466,13 @@ fn draw_manager_view(app: &mut TillrApp, ui: &mut Ui, close: &mut bool) {
                 .color(theme::TEXT_PRIMARY),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if icons::icon_button(
-                ui,
-                26.0,
-                theme::BG_ELEVATED,
-                "Close (Esc)",
-                icons::paint_close,
-                theme::TEXT_MUTED,
-                theme::TEXT_PRIMARY,
-            )
-            .clicked()
-            {
+            if header_icon_button(ui, "Close (Esc)", icons::paint_close).clicked() {
                 *close = true;
             }
-            if pill_button(ui, "+ New Schedule", true, !busy).clicked() {
+            if primary_button(ui, "+ New Schedule", !busy).clicked() {
                 app.open_new_schedule_modal();
             }
-            if icons::icon_button(
-                ui,
-                26.0,
-                theme::BG_ELEVATED,
-                "Refresh schedules",
-                icons::paint_refresh,
-                theme::TEXT_MUTED,
-                theme::TEXT_PRIMARY,
-            )
-            .clicked()
-            {
+            if header_icon_button(ui, "Refresh schedules", icons::paint_refresh).clicked() {
                 app.fetch_schedules();
             }
         });
@@ -436,7 +487,7 @@ fn draw_manager_view(app: &mut TillrApp, ui: &mut Ui, close: &mut bool) {
             (SchedulesTab::Paused, format!("Paused ({paused_n})")),
             (SchedulesTab::History, format!("History ({history_n})")),
         ] {
-            if pill_button(ui, &label, app.schedules.tab == tab, true).clicked() {
+            if tab_button(ui, &label, app.schedules.tab == tab).clicked() {
                 app.schedules.tab = tab;
                 app.schedules.confirm_delete_id = None;
             }
@@ -451,7 +502,9 @@ fn draw_manager_view(app: &mut TillrApp, ui: &mut Ui, close: &mut bool) {
         notice_banner(ui, &note, theme::EMERALD_SOFT);
     }
 
-    ui.add_space(10.0);
+    ui.add_space(4.0);
+    ext_separator(ui);
+    ui.add_space(4.0);
 
     let jobs: Vec<ScheduleJob> = app
         .schedules
@@ -467,10 +520,10 @@ fn draw_manager_view(app: &mut TillrApp, ui: &mut Ui, close: &mut bool) {
     let mut delete_id = None;
     let mut confirm_id = app.schedules.confirm_delete_id.clone();
 
-    ScrollArea::vertical()
-        .id_salt("schedules_manager_scroll")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
+    scroll_body(
+        ui,
+        ScrollArea::vertical().id_salt("schedules_manager_scroll"),
+        |ui| {
             if jobs.is_empty() {
                 ui.add_space(40.0);
                 ui.vertical_centered(|ui| {
@@ -484,85 +537,76 @@ fn draw_manager_view(app: &mut TillrApp, ui: &mut Ui, close: &mut bool) {
                 return;
             }
             for job in jobs {
-                egui::Frame::new()
-                    .fill(theme::BG_SUBTLE)
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
-                    .inner_margin(Margin::symmetric(12, 10))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            let (dot_r, _) =
-                                ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-                            ui.painter().circle_filled(
-                                dot_r.center(),
-                                4.0,
-                                job_status_color(job.status),
-                            );
-                            ui.label(
-                                RichText::new(&job.name)
-                                    .size(13.0)
-                                    .strong()
-                                    .color(theme::TEXT_PRIMARY),
-                            );
-                            status_badge(ui, job.status.label(), job_status_color(job.status));
-                        });
-                        ui.add_space(3.0);
-                        ui.label(
-                            RichText::new(format!(
-                                "{} · {} · {}",
-                                format_schedule_subtitle(&job, now),
-                                format_trigger_summary(&job.trigger),
-                                format_action_summary(&job.action)
-                            ))
-                            .size(11.0)
-                            .color(theme::TEXT_MUTED),
+                card_frame(Margin::symmetric(12, 10)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let (dot_r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                        ui.painter().circle_filled(
+                            dot_r.center(),
+                            4.0,
+                            job_status_color(job.status),
                         );
-                        if let Some(err) = &job.last_error {
-                            ui.add_space(3.0);
-                            ui.label(RichText::new(err).size(11.0).color(theme::RED));
+                        ui.label(
+                            RichText::new(&job.name)
+                                .size(13.0)
+                                .strong()
+                                .color(theme::TEXT_PRIMARY),
+                        );
+                        status_badge(ui, job.status.label(), job_status_color(job.status));
+                    });
+                    ui.add_space(3.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "{} · {} · {}",
+                            format_schedule_subtitle(&job, now),
+                            format_trigger_summary(&job.trigger),
+                            format_action_summary(&job.action)
+                        ))
+                        .size(11.0)
+                        .color(theme::TEXT_MUTED),
+                    );
+                    if let Some(err) = &job.last_error {
+                        ui.add_space(3.0);
+                        ui.label(RichText::new(err).size(11.0).color(theme::RED));
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if small_action_button(ui, "Run now", theme::EMERALD_SOFT, !busy).clicked()
+                        {
+                            run_id = Some(job.id.clone());
                         }
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            if small_action_button(ui, "Run now", theme::EMERALD_SOFT, !busy)
+                        if job.status == ScheduleJobStatus::Paused {
+                            if small_action_button(ui, "Resume", theme::SKY, !busy).clicked() {
+                                resume_id = Some(job.id.clone());
+                            }
+                        } else if job.status.is_active()
+                            && small_action_button(ui, "Pause", theme::AMBER_SOFT, !busy).clicked()
+                        {
+                            pause_id = Some(job.id.clone());
+                        }
+                        if small_action_button(ui, "Edit", theme::TEXT_BODY, true).clicked() {
+                            edit_id = Some(job.id.clone());
+                        }
+                        if confirm_id.as_deref() == Some(job.id.as_str()) {
+                            if small_action_button(ui, "Confirm delete", theme::RED, !busy)
                                 .clicked()
                             {
-                                run_id = Some(job.id.clone());
+                                delete_id = Some(job.id.clone());
                             }
-                            if job.status == ScheduleJobStatus::Paused {
-                                if small_action_button(ui, "Resume", theme::SKY, !busy).clicked() {
-                                    resume_id = Some(job.id.clone());
-                                }
-                            } else if job.status.is_active()
-                                && small_action_button(ui, "Pause", theme::AMBER_SOFT, !busy)
-                                    .clicked()
+                            if small_action_button(ui, "Cancel", theme::TEXT_MUTED, true).clicked()
                             {
-                                pause_id = Some(job.id.clone());
+                                confirm_id = None;
                             }
-                            if small_action_button(ui, "Edit", theme::TEXT_BODY, true).clicked() {
-                                edit_id = Some(job.id.clone());
-                            }
-                            if confirm_id.as_deref() == Some(job.id.as_str()) {
-                                if small_action_button(ui, "Confirm delete", theme::RED, !busy)
-                                    .clicked()
-                                {
-                                    delete_id = Some(job.id.clone());
-                                }
-                                if small_action_button(ui, "Cancel", theme::TEXT_MUTED, true)
-                                    .clicked()
-                                {
-                                    confirm_id = None;
-                                }
-                            } else if small_action_button(ui, "Delete", theme::RED, !busy).clicked()
-                            {
-                                confirm_id = Some(job.id.clone());
-                            }
-                        });
+                        } else if small_action_button(ui, "Delete", theme::RED, !busy).clicked() {
+                            confirm_id = Some(job.id.clone());
+                        }
                     });
+                });
                 ui.add_space(8.0);
             }
-        });
+        },
+    );
 
     app.schedules.confirm_delete_id = confirm_id;
     if let Some(id) = edit_id {
@@ -612,17 +656,7 @@ fn draw_create_or_detail_view(
             status_badge(ui, j.status.label(), job_status_color(j.status));
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if icons::icon_button(
-                ui,
-                26.0,
-                theme::BG_ELEVATED,
-                "Close (Esc)",
-                icons::paint_close,
-                theme::TEXT_MUTED,
-                theme::TEXT_PRIMARY,
-            )
-            .clicked()
-            {
+            if header_icon_button(ui, "Close (Esc)", icons::paint_close).clicked() {
                 *close = true;
             }
             if let Some(j) = &existing_job {
@@ -658,21 +692,13 @@ fn draw_create_or_detail_view(
         let run_count = (j.run_count as usize).max(loaded);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            if pill_button(
-                ui,
-                "Config",
-                app.schedules.detail_tab == DetailTab::Config,
-                true,
-            )
-            .clicked()
-            {
+            if tab_button(ui, "Config", app.schedules.detail_tab == DetailTab::Config).clicked() {
                 app.schedules.detail_tab = DetailTab::Config;
             }
-            if pill_button(
+            if tab_button(
                 ui,
                 &format!("Run History ({run_count})"),
                 app.schedules.detail_tab == DetailTab::Runs,
-                true,
             )
             .clicked()
             {
@@ -701,7 +727,9 @@ fn draw_create_or_detail_view(
         notice_banner(ui, &warn, theme::AMBER_SOFT);
     }
 
-    ui.add_space(8.0);
+    ui.add_space(4.0);
+    ext_separator(ui);
+    ui.add_space(4.0);
 
     if let Some(j) = existing_job.clone()
         && app.schedules.detail_tab == DetailTab::Runs
@@ -741,22 +769,22 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
         )
     });
 
-    let footer_h = 40.0;
-    let scroll_h = (ui.available_height() - footer_h).max(120.0);
+    let scroll_h = (ui.available_height() - FOOTER_HEIGHT).max(120.0);
     let mut submit = false;
 
-    ScrollArea::vertical()
-        .id_salt("schedule_form_scroll")
-        .max_height(scroll_h)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
+    scroll_body(
+        ui,
+        ScrollArea::vertical()
+            .id_salt("schedule_form_scroll")
+            .max_height(scroll_h),
+        |ui| {
             let f = &mut app.schedules.form;
 
             // Name
             form_label(ui, "Name");
             ui.add_space(2.0);
             ui.add(
-                TextEdit::singleline(&mut f.name)
+                settings_field(TextEdit::singleline(&mut f.name))
                     .hint_text("Optional for new schedules (derived from prompt/command)")
                     .desired_width(f32::INFINITY),
             );
@@ -768,7 +796,7 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 for kind in TriggerKind::ALL {
-                    if pill_button(ui, kind.label(), f.trigger_kind == kind, true).clicked() {
+                    if tab_button(ui, kind.label(), f.trigger_kind == kind).clicked() {
                         f.set_trigger_kind(kind);
                     }
                 }
@@ -779,10 +807,12 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
                 TriggerKind::QuotaReady => {
                     ui.horizontal(|ui| {
                         form_label(ui, "Quota bucket");
-                        ComboBox::from_id_salt("schedule_quota_bucket")
-                            .selected_text(quota_bucket_label(&f.quota_bucket))
-                            .width(260.0)
-                            .show_ui(ui, |ui| {
+                        combo(
+                            ui,
+                            ComboBox::from_id_salt("schedule_quota_bucket")
+                                .selected_text(quota_bucket_label(&f.quota_bucket))
+                                .width(260.0),
+                            |ui| {
                                 for bucket in KNOWN_QUOTA_BUCKETS {
                                     ui.selectable_value(
                                         &mut f.quota_bucket,
@@ -790,14 +820,18 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
                                         quota_bucket_label(bucket),
                                     );
                                 }
-                            });
+                            },
+                        );
                     });
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         form_label(ui, "Min 5h quota %");
-                        ui.add(TextEdit::singleline(&mut f.min_five_hour_pct).desired_width(64.0));
-                        ui.checkbox(&mut f.require_weekly_available, "Require weekly quota");
-                        ui.checkbox(&mut f.wait_for_reset, "Wait for reset");
+                        ui.add(
+                            settings_field(TextEdit::singleline(&mut f.min_five_hour_pct))
+                                .desired_width(64.0),
+                        );
+                        checkbox(ui, &mut f.require_weekly_available, "Require weekly quota");
+                        checkbox(ui, &mut f.wait_for_reset, "Wait for reset");
                     });
                 }
                 TriggerKind::At => {
@@ -817,7 +851,7 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
                     });
                     ui.add_space(4.0);
                     ui.add(
-                        TextEdit::singleline(&mut f.at_input)
+                        settings_field(TextEdit::singleline(&mut f.at_input))
                             .hint_text("YYYY-MM-DDTHH:MM (local) or RFC 3339")
                             .desired_width(f32::INFINITY),
                     );
@@ -840,10 +874,15 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         form_label(ui, "Every");
-                        ui.add(TextEdit::singleline(&mut f.interval_value).desired_width(72.0));
-                        ComboBox::from_id_salt("schedule_interval_unit")
-                            .selected_text(f.interval_unit.label())
-                            .show_ui(ui, |ui| {
+                        ui.add(
+                            settings_field(TextEdit::singleline(&mut f.interval_value))
+                                .desired_width(72.0),
+                        );
+                        combo(
+                            ui,
+                            ComboBox::from_id_salt("schedule_interval_unit")
+                                .selected_text(f.interval_unit.label()),
+                            |ui| {
                                 ui.selectable_value(
                                     &mut f.interval_unit,
                                     IntervalUnit::Minutes,
@@ -854,7 +893,8 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
                                     IntervalUnit::Hours,
                                     IntervalUnit::Hours.label(),
                                 );
-                            });
+                            },
+                        );
                     });
                 }
                 TriggerKind::Cron => {
@@ -870,13 +910,13 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
                     ui.horizontal(|ui| {
                         form_label(ui, "Expression");
                         ui.add(
-                            TextEdit::singleline(&mut f.cron_expression)
+                            settings_field(TextEdit::singleline(&mut f.cron_expression))
                                 .hint_text("0 9 * * 1-5")
                                 .desired_width(180.0),
                         );
                         form_label(ui, "Timezone (opt)");
                         ui.add(
-                            TextEdit::singleline(&mut f.cron_timezone)
+                            settings_field(TextEdit::singleline(&mut f.cron_timezone))
                                 .hint_text("UTC / Europe/Rome")
                                 .desired_width(140.0),
                         );
@@ -892,7 +932,7 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 for kind in ActionKind::ALL {
-                    if pill_button(ui, kind.label(), f.action_kind == kind, true).clicked() {
+                    if tab_button(ui, kind.label(), f.action_kind == kind).clicked() {
                         f.action_kind = kind;
                     }
                 }
@@ -902,29 +942,38 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
             match f.action_kind {
                 ActionKind::NewSession => {
                     form_label(ui, "Working directory");
-                    ui.add(TextEdit::singleline(&mut f.cwd).desired_width(f32::INFINITY));
+                    ui.add(
+                        settings_field(TextEdit::singleline(&mut f.cwd))
+                            .desired_width(f32::INFINITY),
+                    );
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
                         form_label(ui, "Agent");
                         let mut selected_agent = f.agent;
-                        ComboBox::from_id_salt("schedule_agent")
-                            .selected_text(f.agent.label())
-                            .show_ui(ui, |ui| {
+                        combo(
+                            ui,
+                            ComboBox::from_id_salt("schedule_agent").selected_text(f.agent.label()),
+                            |ui| {
                                 for a in AGENT_ORDER {
                                     ui.selectable_value(&mut selected_agent, a, a.label());
                                 }
-                            });
+                            },
+                        );
                         if selected_agent != f.agent {
                             f.set_agent(selected_agent);
                         }
                         form_label(ui, "Model (opt)");
-                        ui.add(TextEdit::singleline(&mut f.model).desired_width(150.0));
+                        ui.add(
+                            settings_field(TextEdit::singleline(&mut f.model)).desired_width(150.0),
+                        );
                         if agent_supports_effort(f.agent) {
                             form_label(ui, "Effort");
                             let effort_label = f.effort.map_or("Default", |e| e.label());
-                            ComboBox::from_id_salt("schedule_effort")
-                                .selected_text(effort_label)
-                                .show_ui(ui, |ui| {
+                            combo(
+                                ui,
+                                ComboBox::from_id_salt("schedule_effort")
+                                    .selected_text(effort_label),
+                                |ui| {
                                     ui.selectable_value(&mut f.effort, None, "Default");
                                     for lv in [
                                         EffortLevel::Low,
@@ -935,7 +984,8 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
                                     ] {
                                         ui.selectable_value(&mut f.effort, Some(lv), lv.label());
                                     }
-                                });
+                                },
+                            );
                         }
                     });
                     ui.add_space(6.0);
@@ -946,9 +996,11 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
                             ClaudePermissionMode::BypassPermissions => "Bypass permissions",
                             ClaudePermissionMode::Plan => "Plan (read-only)",
                         };
-                        ComboBox::from_id_salt("schedule_permission_mode")
-                            .selected_text(perm_label)
-                            .show_ui(ui, |ui| {
+                        combo(
+                            ui,
+                            ComboBox::from_id_salt("schedule_permission_mode")
+                                .selected_text(perm_label),
+                            |ui| {
                                 ui.selectable_value(
                                     &mut f.permission_mode,
                                     ClaudePermissionMode::Auto,
@@ -964,7 +1016,8 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
                                     ClaudePermissionMode::Plan,
                                     "Plan (read-only)",
                                 );
-                            });
+                            },
+                        );
                     });
                     if permission_mode_warns_unattended(f.permission_mode) {
                         ui.add_space(4.0);
@@ -972,18 +1025,21 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
                     }
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
-                        ui.checkbox(&mut f.safe_mode, "Safe mode");
-                        ui.checkbox(&mut f.worktree, "Git worktree");
-                        ui.checkbox(&mut f.browser_tools, "Browser tools");
-                        ui.checkbox(&mut f.disable_skills, "Disable skills");
+                        checkbox(ui, &mut f.safe_mode, "Safe mode");
+                        checkbox(ui, &mut f.worktree, "Git worktree");
+                        checkbox(ui, &mut f.browser_tools, "Browser tools");
+                        checkbox(ui, &mut f.disable_skills, "Disable skills");
                         if f.agent == AgentType::Native {
-                            ComboBox::from_id_salt("schedule_billing_mode")
-                                .selected_text(match f.billing_mode {
-                                    None => "Billing: default",
-                                    Some(NativeBillingMode::ApiKey) => "API key",
-                                    Some(NativeBillingMode::Local) => "Local",
-                                })
-                                .show_ui(ui, |ui| {
+                            combo(
+                                ui,
+                                ComboBox::from_id_salt("schedule_billing_mode").selected_text(
+                                    match f.billing_mode {
+                                        None => "Billing: default",
+                                        Some(NativeBillingMode::ApiKey) => "API key",
+                                        Some(NativeBillingMode::Local) => "Local",
+                                    },
+                                ),
+                                |ui| {
                                     ui.selectable_value(&mut f.billing_mode, None, "Default");
                                     ui.selectable_value(
                                         &mut f.billing_mode,
@@ -995,13 +1051,14 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
                                         Some(NativeBillingMode::Local),
                                         "Local",
                                     );
-                                });
+                                },
+                            );
                         }
                     });
                     ui.add_space(6.0);
                     form_label(ui, "Prompt");
                     ui.add(
-                        TextEdit::multiline(&mut f.prompt)
+                        text_area(TextEdit::multiline(&mut f.prompt))
                             .desired_rows(4)
                             .desired_width(f32::INFINITY)
                             .hint_text("Check open pull requests and summarize failing checks..."),
@@ -1011,9 +1068,11 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
                     form_label(ui, "Live session ID");
                     ui.horizontal_wrapped(|ui| {
                         ui.add(
-                            TextEdit::singleline(&mut f.session_id)
-                                .hint_text("Live session ID required (saved conversation IDs will fail)")
-                                .desired_width(300.0),
+                            settings_field(TextEdit::singleline(&mut f.session_id))
+                                .hint_text(
+                                    "Live session ID required (saved conversation IDs will fail)",
+                                )
+                                .desired_width(400.0),
                         );
                         if let Some((sid, label)) = &active_sid
                             && small_action_button(ui, "Use live session", theme::SKY, true)
@@ -1033,7 +1092,7 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
                     ui.add_space(6.0);
                     form_label(ui, "Prompt");
                     ui.add(
-                        TextEdit::multiline(&mut f.prompt)
+                        text_area(TextEdit::multiline(&mut f.prompt))
                             .desired_rows(4)
                             .desired_width(f32::INFINITY)
                             .hint_text("Follow-up message to send..."),
@@ -1041,11 +1100,14 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
                 }
                 ActionKind::Shell => {
                     form_label(ui, "Working directory");
-                    ui.add(TextEdit::singleline(&mut f.cwd).desired_width(f32::INFINITY));
+                    ui.add(
+                        settings_field(TextEdit::singleline(&mut f.cwd))
+                            .desired_width(f32::INFINITY),
+                    );
                     ui.add_space(6.0);
                     form_label(ui, "Command");
                     ui.add(
-                        TextEdit::multiline(&mut f.shell_command)
+                        text_area(TextEdit::multiline(&mut f.shell_command))
                             .font(egui::TextStyle::Monospace)
                             .desired_rows(3)
                             .desired_width(f32::INFINITY)
@@ -1059,7 +1121,7 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
                                 "Timeout (ms, {MIN_SHELL_TIMEOUT_MS}–{MAX_SHELL_TIMEOUT_MS}, optional)"
                             ),
                         );
-                        ui.add(TextEdit::singleline(&mut f.shell_timeout_ms).desired_width(110.0));
+                        ui.add(settings_field(TextEdit::singleline(&mut f.shell_timeout_ms)).desired_width(110.0));
                         if let Ok(ms) = f.shell_timeout_ms.trim().parse::<u64>() {
                             ui.label(
                                 RichText::new(format!("({}s)", ms / 1000))
@@ -1074,9 +1136,11 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 form_label(ui, "Missed run policy");
-                ComboBox::from_id_salt("schedule_missed_policy")
-                    .selected_text(f.missed_policy.label())
-                    .show_ui(ui, |ui| {
+                combo(
+                    ui,
+                    ComboBox::from_id_salt("schedule_missed_policy")
+                        .selected_text(f.missed_policy.label()),
+                    |ui| {
                         for pol in [ScheduleMissedPolicy::RunNow, ScheduleMissedPolicy::Skip] {
                             if ui
                                 .selectable_value(&mut f.missed_policy, pol, pol.label())
@@ -1085,12 +1149,15 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
                                 f.missed_policy_touched = true;
                             }
                         }
-                    });
+                    },
+                );
             });
             ui.add_space(6.0);
-        });
+        },
+    );
 
-    ui.add_space(8.0);
+    ext_separator(ui);
+    ui.add_space(4.0);
     ui.horizontal(|ui| {
         if busy {
             ui.label(RichText::new("Saving…").size(11.5).color(theme::TEXT_MUTED));
@@ -1101,7 +1168,7 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
             } else {
                 "Create schedule"
             };
-            if pill_button(ui, label, true, !busy).clicked() {
+            if primary_button(ui, label, !busy).clicked() {
                 submit = true;
             }
             if small_action_button(ui, "Cancel", theme::TEXT_MUTED, !busy).clicked() {
@@ -1143,10 +1210,10 @@ fn draw_runs_tab(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
         .cloned()
         .unwrap_or_default();
 
-    ScrollArea::vertical()
-        .id_salt("schedule_runs_scroll")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
+    scroll_body(
+        ui,
+        ScrollArea::vertical().id_salt("schedule_runs_scroll"),
+        |ui| {
             if runs_loading && runs.is_empty() {
                 ui.label(
                     RichText::new("Loading runs…")
@@ -1164,91 +1231,129 @@ fn draw_runs_tab(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
                 return;
             }
             for run in runs {
-                egui::Frame::new()
-                    .fill(theme::BG_SUBTLE)
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
-                    .inner_margin(Margin::symmetric(12, 9))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            status_badge(ui, run.status.label(), run_status_color(run.status));
+                card_frame(Margin::symmetric(12, 9)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        status_badge(ui, run.status.label(), run_status_color(run.status));
+                        ui.label(
+                            RichText::new(format!(
+                                "Triggered {}",
+                                format_timestamp(Some(&run.triggered_at))
+                            ))
+                            .size(11.5)
+                            .color(theme::TEXT_PRIMARY),
+                        );
+                        if let Some(done) = &run.completed_at {
                             ui.label(
-                                RichText::new(format!(
-                                    "Triggered {}",
-                                    format_timestamp(Some(&run.triggered_at))
-                                ))
-                                .size(11.5)
-                                .color(theme::TEXT_PRIMARY),
-                            );
-                            if let Some(done) = &run.completed_at {
-                                ui.label(
-                                    RichText::new(format!("→ {}", format_timestamp(Some(done))))
-                                        .size(11.0)
-                                        .color(theme::TEXT_MUTED),
-                                );
-                            }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if let Some(sid) = &run.session_id
-                                    && small_action_button(ui, "Open Session", theme::SKY, true)
-                                        .clicked()
-                                {
-                                    open_session = Some(sid.clone());
-                                }
-                            });
-                        });
-                        ui.add_space(3.0);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!("Reason: {}", run.trigger_reason))
+                                RichText::new(format!("→ {}", format_timestamp(Some(done))))
                                     .size(11.0)
                                     .color(theme::TEXT_MUTED),
                             );
-                            if let Some(code) = run.exit_code {
-                                ui.label(RichText::new(format!("· exit {code}")).size(11.0).color(
-                                    if code == 0 {
-                                        theme::EMERALD_SOFT
-                                    } else {
-                                        theme::RED
-                                    },
-                                ));
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if let Some(sid) = &run.session_id
+                                && small_action_button(ui, "Open Session", theme::SKY, true)
+                                    .clicked()
+                            {
+                                open_session = Some(sid.clone());
                             }
                         });
-                        if let Some(err) = &run.error {
-                            ui.add_space(4.0);
-                            ui.label(RichText::new(err).size(11.0).color(theme::RED));
-                        }
-                        if let Some(out) = run.output.as_deref().filter(|s| !s.is_empty()) {
-                            ui.add_space(5.0);
-                            egui::Frame::new()
-                                .fill(theme::BG_CODE)
-                                .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                .corner_radius(CornerRadius::same(8))
-                                .inner_margin(Margin::same(8))
-                                .show(ui, |ui| {
-                                    ScrollArea::vertical()
-                                        .id_salt(("schedule_run_out", &run.id))
-                                        .max_height(150.0)
-                                        .auto_shrink([false, true])
-                                        .show(ui, |ui| {
-                                            ui.label(
-                                                RichText::new(out)
-                                                    .monospace()
-                                                    .size(11.0)
-                                                    .color(theme::TEXT_BODY),
-                                            );
-                                        });
-                                });
+                    });
+                    ui.add_space(3.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("Reason: {}", run.trigger_reason))
+                                .size(11.0)
+                                .color(theme::TEXT_MUTED),
+                        );
+                        if let Some(code) = run.exit_code {
+                            ui.label(RichText::new(format!("· exit {code}")).size(11.0).color(
+                                if code == 0 {
+                                    theme::EMERALD_SOFT
+                                } else {
+                                    theme::RED
+                                },
+                            ));
                         }
                     });
+                    if let Some(err) = &run.error {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(err).size(11.0).color(theme::RED));
+                    }
+                    if let Some(out) = run.output.as_deref().filter(|s| !s.is_empty()) {
+                        ui.add_space(5.0);
+                        egui::Frame::new()
+                            .fill(theme::BG_CODE)
+                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                            .corner_radius(SETTINGS_RADIUS)
+                            .inner_margin(Margin::same(8))
+                            .show(ui, |ui| {
+                                ScrollArea::vertical()
+                                    .id_salt(("schedule_run_out", &run.id))
+                                    .max_height(150.0)
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new(out)
+                                                .monospace()
+                                                .size(11.0)
+                                                .color(theme::TEXT_BODY),
+                                        );
+                                    });
+                            });
+                    }
+                });
                 ui.add_space(8.0);
             }
-        });
+        },
+    );
 
     if refresh {
         app.fetch_schedule_runs(job.id.clone());
     }
     if let Some(sid) = open_session {
         app.open_schedule_run_session(sid, Some(job));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modal_controls_share_one_shape() {
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                apply_modal_style(ui);
+                let mut text = String::new();
+                let mut checked = false;
+                ui.horizontal(|ui| {
+                    let field = ui.add(settings_field(TextEdit::singleline(&mut text)));
+                    let tab = tab_button(ui, "Cron", true);
+                    let action = small_action_button(ui, "Run now", theme::SKY, true);
+                    let primary = primary_button(ui, "Save changes", false);
+                    let dropdown = ui.scope(|ui| {
+                        combo(ui, ComboBox::from_id_salt("test"), |_| {});
+                    });
+                    // A TextEdit response reports the area inside its margin.
+                    let field_height = field.rect.height() + 4.0;
+                    for height in [
+                        field_height,
+                        tab.rect.height(),
+                        action.rect.height(),
+                        primary.rect.height(),
+                        dropdown.response.rect.height(),
+                    ] {
+                        assert_eq!(height, SETTINGS_CONTROL_HEIGHT);
+                    }
+                });
+                let before = ui.visuals().widgets.inactive;
+                checkbox(ui, &mut checked, "Safe mode");
+                // The checkbox outline does not leak into the following widgets.
+                assert_eq!(ui.visuals().widgets.inactive, before);
+            });
+        });
     }
 }
