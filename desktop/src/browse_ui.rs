@@ -1,4 +1,4 @@
-//! Widgets of the Browse tab and of its install confirmation.
+//! Widgets of the install catalog and of its install confirmation.
 
 use crate::browse::{
     InstallStep, MAX_VAR_VALUE, Target, clean, format_size, missing_required_vars, safe_url,
@@ -44,7 +44,7 @@ fn https_link(ui: &mut Ui, label: &str, url: &str, open: &mut Option<String>) {
     }
 }
 
-pub(crate) fn draw_tab(app: &mut TillrApp, ui: &mut Ui) {
+pub(crate) fn draw_catalog(app: &mut TillrApp, ui: &mut Ui) {
     if let Some(wait) = app.poll_browse_search(Instant::now()) {
         ui.ctx().request_repaint_after(wait);
     }
@@ -626,7 +626,7 @@ mod tests {
         };
         let _ = ctx.run(raw, |ctx| {
             swallow_enter(app, ctx);
-            egui::CentralPanel::default().show(ctx, |ui| draw_tab(app, ui));
+            egui::CentralPanel::default().show(ctx, |ui| draw_catalog(app, ui));
             if matches!(app.modal, Some(Modal::BrowseInstall)) {
                 draw_install_modal(app, ctx, false);
             }

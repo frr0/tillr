@@ -92,6 +92,29 @@ pub fn paint_search(p: &egui::Painter, r: Rect, color: Color32) {
     p.line_segment([handle_start, handle_end], stroke);
 }
 
+/// Download into a tray, for install actions
+pub fn paint_download(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    let s = r.width().min(r.height());
+    let stroke = Stroke::new(1.6_f32, color);
+    let tip = pos2(c.x, c.y + s * 0.14);
+    p.line_segment([pos2(c.x, c.y - s * 0.40), tip], stroke);
+    for dx in [-s * 0.22, s * 0.22] {
+        p.line_segment([pos2(c.x + dx, tip.y - s * 0.22), tip], stroke);
+    }
+    let (left, right) = (c.x - s * 0.38, c.x + s * 0.38);
+    let (top, bottom) = (c.y + s * 0.18, c.y + s * 0.38);
+    p.add(egui::Shape::line(
+        vec![
+            pos2(left, top),
+            pos2(left, bottom),
+            pos2(right, bottom),
+            pos2(right, top),
+        ],
+        stroke,
+    ));
+}
+
 /// Chevron right (`>`)
 pub fn paint_chevron_right(p: &egui::Painter, r: Rect, color: Color32) {
     let c = r.center();

@@ -50,7 +50,7 @@ pub enum InstallStep {
 
 #[derive(Debug, Clone, Default)]
 pub struct BrowseState {
-    /// The "Browse" tab is selected.
+    /// The install catalog covers the current Extensions view (`All` or an engine).
     pub open: bool,
     pub kind: BrowseKind,
     pub query: String,
@@ -301,10 +301,20 @@ impl TillrApp {
         self.reload_browse();
     }
 
-    /// Hides the tab and drops a pending preview, so it cannot pop up later.
+    /// Hides the catalog and drops a pending preview, so it cannot pop up later.
     pub fn leave_browse(&mut self) {
         self.cancel_browse_install();
         self.ext_settings.browse.open = false;
+    }
+
+    /// Back from the catalog to the view it was opened from, with fresh lists.
+    pub fn close_ext_browse(&mut self) {
+        self.leave_browse();
+        self.fetch_ext_shared();
+        self.fetch_ext_mcp();
+        if !self.ext_settings.all {
+            self.fetch_ext_catalog(self.ext_settings.agent);
+        }
     }
 
     /// Forgets the preview. A running install cannot be cancelled.
