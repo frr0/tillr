@@ -74,9 +74,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 rect
             }
             Modal::SideDiscard(ref m) => draw_side_discard_modal(frame, m),
-            Modal::Browse(ref m) => {
-                crate::browse::draw(frame, m, app.ext_agent, &mut app.modal_scroll)
-            }
+            Modal::Browse(ref m) => crate::browse::draw(frame, m, &mut app.modal_scroll),
             Modal::Schedules(ref m) => crate::schedules_ui::draw(frame, m, &app.schedules),
         };
         app.layout.modal = Some(modal_rect);
@@ -3747,7 +3745,6 @@ mod tests {
         for expected in [
             crate::extensions::TITLE,
             "[All]",
-            "Browse",
             "context7  MCP",
             "all engines [x]",
             crate::extensions::LIST_HINT,

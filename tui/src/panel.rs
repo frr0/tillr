@@ -1,4 +1,4 @@
-//! Frame, rows, tabs and footer hints shared by Options, Extensions and Browse.
+//! Frame, rows, tabs and footer hints shared by Options, Extensions and the install catalog.
 
 use crate::popup::{ItemKind, Mark, Popup};
 use crate::theme;

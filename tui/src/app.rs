@@ -4003,20 +4003,12 @@ impl App {
 
     fn show_ext_view(&mut self, (view, agent): (ExtView, AgentType)) {
         self.ext_agent = agent;
-        if view == ExtView::Browse {
-            self.open_browse();
-            return;
-        }
         self.ext_all = view == ExtView::All;
         if !self.ext_all {
             self.ext_catalog = None;
             self.fetch_ext_catalog(self.ext_agent);
         }
-        if matches!(self.modal, Some(Modal::Browse(_))) {
-            self.restore_settings();
-        } else {
-            self.refresh_settings_popup();
-        }
+        self.refresh_settings_popup();
         if let Some(Modal::Popup(st)) = &mut self.modal
             && st.kind == PopupKind::Settings
         {
@@ -4030,6 +4022,20 @@ impl App {
             kind: PopupKind::Settings,
             popup: self.build_settings_popup(),
         }));
+    }
+
+    /// Back from the install catalog to the All or engine view it was opened from
+    /// (`ext_all` / `ext_agent` are untouched while the catalog is open).
+    fn close_browse(&mut self) {
+        // A write in flight fetches the lists itself once it is answered.
+        if self.ext_write.is_none() && self.settings_pending.is_none() {
+            self.fetch_extensions_data();
+        }
+        self.restore_settings();
+        if let Some(Modal::Popup(st)) = &mut self.modal {
+            st.popup.restore(vec![settings::EXTENSIONS_INDEX], 0);
+            st.popup.selected = extensions::first_row(st.popup.items());
+        }
     }
 
     fn open_browse(&mut self) {
@@ -4438,24 +4444,7 @@ impl App {
         let tx = self.action_tx.clone();
         match effect {
             Effect::None => {}
-            Effect::Close => {
-                if self.options_return {
-                    self.return_to_options();
-                    return;
-                }
-                self.ext_all = true;
-                self.restore_settings();
-                if let Some(Modal::Popup(st)) = &mut self.modal {
-                    st.popup.restore(Vec::new(), settings::EXTENSIONS_INDEX);
-                }
-            }
-            Effect::View { back } => {
-                self.show_ext_view(extensions::cycle_view(
-                    ExtView::Browse,
-                    self.ext_agent,
-                    back,
-                ));
-            }
+            Effect::Close => self.close_browse(),
             Effect::Load { seq, offset } => {
                 tokio::spawn(async move {
                     let result = client
@@ -5030,6 +5019,7 @@ impl App {
                 )));
             }
             "ext:view" => self.cycle_ext_view(false),
+            extensions::INSTALL_ID => self.open_browse(),
             "ext:skill" if self.ext_shared_unsupported => {
                 self.status_banner = extensions::OLD_DAEMON.to_string();
             }
@@ -12374,11 +12364,6 @@ mod tests {
         assert!(st.popup.current_tabs().unwrap()[0].1, "All is selected");
         assert!(app.ext_all);
         app.run_settings_action("ext:view");
-        assert!(
-            matches!(app.modal, Some(Modal::Browse(_))),
-            "Browse follows All"
-        );
-        app.handle_modal_key(key(KeyCode::Tab));
         assert!(!app.ext_all);
         assert_eq!(app.ext_agent, AgentType::ALL[0]);
         assert!(app.ext_catalog.is_none());
@@ -12467,8 +12452,12 @@ mod tests {
         type_keys(&mut app, "/manage");
         app.handle_modal_key(key(KeyCode::Enter));
         assert_eq!(popup(&app).current_title(), "Extensions · all chats");
-        // A view switch and Browse both keep the way back.
+        // A view switch and the catalog both keep the way back.
         app.handle_modal_key(key(KeyCode::Tab));
+        app.handle_modal_key(key(KeyCode::Char('i')));
+        app.handle_modal_key(key(KeyCode::Esc));
+        assert_eq!(popup(&app).current_title(), "Extensions · all chats");
+        assert_eq!(selected_tab(&app), "agy");
         app.handle_modal_key(key(KeyCode::Esc));
         assert_eq!(popup(&app).current_title(), "Options · this chat");
         assert_eq!(
@@ -12516,10 +12505,9 @@ mod tests {
         app.refresh_settings_popup();
         assert_eq!(popup(&app).filter(), Some("skill"));
         app.handle_modal_key(key(KeyCode::Tab));
-        assert!(matches!(app.modal, Some(Modal::Browse(_))));
-        type_keys(&mut app, "/a b");
-        app.handle_modal_key(key(KeyCode::Tab));
         assert_eq!(selected_tab(&app), "agy");
+        type_keys(&mut app, "/i");
+        assert_eq!(popup(&app).filter(), Some("i"), "i is typed, not run");
     }
 
     #[tokio::test]
@@ -12542,7 +12530,7 @@ mod tests {
         let options = screen_text(&mut app);
         app.open_extensions_settings();
         let extensions = screen_text(&mut app);
-        app.handle_modal_key(key(KeyCode::Tab));
+        app.handle_modal_key(key(KeyCode::Char('i')));
         let seq = app.browse_seq;
         app.handle_action(AppAction::BrowseLoaded {
             seq,
@@ -12573,18 +12561,19 @@ mod tests {
                 &[
                     "Extensions · all chats",
                     "[All]",
-                    "+ Add MCP server",
-                    "+ New skill",
+                    "Install skills & MCP servers",
+                    "+ Custom MCP server",
+                    "+ Custom skill",
                     "enter open · space toggle · tab view · / search · esc back",
                 ][..],
             ),
             (
                 &browse,
                 &[
-                    "Extensions · all chats",
-                    "[Browse]",
+                    "Install skills & MCP servers",
+                    "[Skills]",
                     "Install",
-                    "enter open · tab view · / search",
+                    "enter open · tab skills/mcp · / search",
                     "esc back",
                 ][..],
             ),
@@ -12624,10 +12613,7 @@ mod tests {
             "hint line"
         );
         app.handle_modal_key(key(KeyCode::Tab));
-        assert!(matches!(app.modal, Some(Modal::Browse(_))));
-        app.handle_modal_key(key(KeyCode::Tab));
         assert_eq!(selected_tab(&app), "agy");
-        app.handle_modal_key(key(KeyCode::BackTab));
         app.handle_modal_key(key(KeyCode::BackTab));
         assert!(app.ext_all);
 
@@ -12650,7 +12636,7 @@ mod tests {
     #[tokio::test]
     async fn browse_installs_once_and_updates_the_shared_list() {
         let mut app = loaded_extensions_app();
-        app.handle_modal_key(key(KeyCode::Tab));
+        app.handle_modal_key(key(KeyCode::Char('i')));
         let seq = app.browse_seq;
         app.handle_action(AppAction::BrowseLoaded {
             seq,
@@ -12696,7 +12682,38 @@ mod tests {
         };
         assert!(state.items[0].installed);
         app.handle_modal_key(key(KeyCode::Esc));
-        assert!(popup(&app).current_title().starts_with("Settings"));
+        assert_eq!(popup(&app).current_title(), extensions::TITLE);
+        assert_eq!(selected_tab(&app), "All");
+    }
+
+    #[tokio::test]
+    async fn catalog_returns_to_the_engine_view_it_was_opened_from() {
+        let mut app = loaded_extensions_app();
+        app.handle_modal_key(key(KeyCode::BackTab));
+        let engine = selected_tab(&app);
+        assert_ne!(engine, "All");
+        // Enter on the action row, the other way in.
+        while popup(&app).selected_item().unwrap().label != extensions::INSTALL_TITLE {
+            app.handle_modal_key(key(KeyCode::Down));
+        }
+        app.handle_modal_key(key(KeyCode::Enter));
+        let Some(Modal::Browse(state)) = &app.modal else {
+            panic!("no catalog")
+        };
+        assert_eq!(state.kind, BrowseKind::Skill);
+        app.handle_modal_key(key(KeyCode::Tab));
+        let Some(Modal::Browse(state)) = &app.modal else {
+            panic!("tab stays in the catalog")
+        };
+        assert_eq!(state.kind, BrowseKind::Mcp);
+        // Esc leaves the search first, then the catalog.
+        type_keys(&mut app, "/i");
+        app.handle_modal_key(key(KeyCode::Esc));
+        assert!(matches!(app.modal, Some(Modal::Browse(_))));
+        let fetched = app.ext_shared_seq;
+        app.handle_modal_key(key(KeyCode::Esc));
+        assert_eq!(selected_tab(&app), engine);
+        assert!(app.ext_shared_seq > fetched, "lists are fetched again");
     }
 
     #[tokio::test]
