@@ -214,12 +214,15 @@ export function validateTrigger(raw: unknown): ValidationResult<ScheduleTrigger>
             };
           }
         }
-        let effort: string | undefined;
+        let effort: EffortLevel | undefined;
         if (b.effort !== undefined) {
-          if (typeof b.effort !== 'string' || !b.effort.trim()) {
-            return { ok: false, error: `trigger.buckets[${i}].effort must be a non-empty string` };
+          if (typeof b.effort !== 'string' || !VALID_EFFORTS.has(b.effort.trim() as EffortLevel)) {
+            return {
+              ok: false,
+              error: `Invalid trigger.buckets[${i}].effort "${String(b.effort)}"`,
+            };
           }
-          effort = b.effort.trim();
+          effort = b.effort.trim() as EffortLevel;
         }
         buckets.push({
           bucket,
@@ -568,6 +571,19 @@ export function validateMissedPolicy(raw: unknown): ValidationResult<ScheduleMis
   return { ok: false, error: 'missedPolicy must be "skip" or "run_now"' };
 }
 
+export function validateQuotaPacedAction(
+  trigger: ScheduleTrigger,
+  action: ScheduleAction,
+): ValidationResult<void> {
+  if (trigger.kind === 'quota_paced' && action.kind !== 'new_session') {
+    return {
+      ok: false,
+      error: 'action.kind must be "new_session" when trigger.kind is "quota_paced"',
+    };
+  }
+  return { ok: true, value: undefined };
+}
+
 export function validateCreateScheduleRequest(raw: unknown): ValidationResult<CreateScheduleRequest> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ok: false, error: 'Request body must be an object' };
@@ -583,6 +599,8 @@ export function validateCreateScheduleRequest(raw: unknown): ValidationResult<Cr
   if (!trigger.ok) return trigger;
   const action = validateAction(r.action);
   if (!action.ok) return action;
+  const compat = validateQuotaPacedAction(trigger.value, action.value);
+  if (!compat.ok) return compat;
   let missedPolicy: ScheduleMissedPolicy = 'skip';
   if (r.missedPolicy !== undefined) {
     const mp = validateMissedPolicy(r.missedPolicy);
@@ -632,6 +650,10 @@ export function validateUpdateScheduleRequest(raw: unknown): ValidationResult<Up
   }
   if (Object.keys(out).length === 0) {
     return { ok: false, error: 'Update request must include at least one field' };
+  }
+  if (out.trigger && out.action) {
+    const compat = validateQuotaPacedAction(out.trigger, out.action);
+    if (!compat.ok) return compat;
   }
   return { ok: true, value: out };
 }

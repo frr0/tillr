@@ -61,6 +61,7 @@ export {
   validateAction,
   validateCreateScheduleRequest,
   validateMissedPolicy,
+  validateQuotaPacedAction,
   validateTrigger,
   validateUpdateScheduleRequest,
 } from './validation.js';

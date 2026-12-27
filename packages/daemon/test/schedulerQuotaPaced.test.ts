@@ -11,11 +11,15 @@ import type {
 import { NotificationStore } from '../src/notifications.js';
 import type { SessionEventHook } from '../src/sessions/sessionManager.js';
 import {
+  QUOTA_PACED_CONCURRENCY_WAIT_MS,
   QUOTA_PACED_WRAP_UP_PROMPT,
   ScheduleBusyError,
   SchedulerService,
   ScheduleStore,
+  ScheduleValidationError,
+  validateCreateScheduleRequest,
   validateTrigger,
+  validateUpdateScheduleRequest,
   type QuotaPacedPreflightHook,
 } from '../src/scheduler/index.js';
 
@@ -140,6 +144,32 @@ describe('quota_paced validation', () => {
       validateTrigger({
         kind: 'quota_paced',
         buckets: [{ bucket: 'claude', effort: '   ' }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateTrigger({
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude', effort: 'ultra' }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateCreateScheduleRequest({
+        name: 'Bad action kind',
+        trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }] },
+        action: { kind: 'shell', cwd: '/tmp', command: 'echo hi' },
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateCreateScheduleRequest({
+        name: 'Bad follow_up action',
+        trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }] },
+        action: { kind: 'follow_up', sessionId: 's1', prompt: 'hi' },
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateUpdateScheduleRequest({
+        trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }] },
+        action: { kind: 'shell', cwd: '/tmp', command: 'echo hi' },
       }).ok,
     ).toBe(false);
     expect(
@@ -292,7 +322,11 @@ describe('SchedulerService quota_paced integration', () => {
         removedHooks.add(hook);
         return () => removedHooks.delete(hook);
       }),
-      cancelTurn: vi.fn(() => true),
+      cancelTurn: vi.fn((sessionId: string) => {
+        // Match real SessionManager.cancelTurn: synchronously emits status_change: 'idle'.
+        emitSessionEvent(sessionId, 'claude', { type: 'status_change', status: 'idle' });
+        return true;
+      }),
       hasRunningAgent: vi.fn((agent: AgentType) => runningAgents.has(agent)),
     };
 
@@ -384,8 +418,8 @@ describe('SchedulerService quota_paced integration', () => {
     expect(reloaded.jobs[0].quotaStatus?.checkedAt).toBeDefined();
     expect(reloaded.jobs[0].quotaStatus?.reason).toBeTruthy();
 
-    // Finish session -> returns to waiting_quota (recurring).
-    emitSessionEvent('sess-1', 'agy', { type: 'status_change', status: 'idle' });
+    // Finish session via real turn_complete event -> returns to waiting_quota (recurring).
+    emitSessionEvent('sess-1', 'agy', { type: 'turn_complete' });
 
     const after = svc.getJob(job.id)!;
     expect(after.status).toBe('waiting_quota');
@@ -474,8 +508,8 @@ describe('SchedulerService quota_paced integration', () => {
       claudeWeek: 80,
     });
     // Pause jobClaudeOtherRepo so jobSameRepo (claude, repoA) gets the claude slot without starvation.
-    emitSessionEvent('sess-1', 'agy', { type: 'status_change', status: 'idle' });
-    emitSessionEvent('sess-2', 'claude', { type: 'status_change', status: 'idle' });
+    emitSessionEvent('sess-1', 'agy', { type: 'turn_complete' });
+    emitSessionEvent('sess-2', 'claude', { type: 'turn_complete' });
     svc.pauseJob(jobClaudeOtherRepo.id);
 
     // Immediate re-poll timer is scheduled at 0ms -> advancing 0ms triggers wakeup.
@@ -559,8 +593,8 @@ describe('SchedulerService quota_paced integration', () => {
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     expect(sessionManager.queueOrSend).toHaveBeenCalledTimes(1);
 
-    // Finish cleanly during grace period.
-    emitSessionEvent('sess-1', 'claude', { type: 'status_change', status: 'idle' });
+    // Finish cleanly during grace period via turn_complete.
+    emitSessionEvent('sess-1', 'claude', { type: 'turn_complete' });
     expect(svc.getRuns(job.id)[0].status).toBe('completed');
     expect(svc.getRuns(job.id)[0].timedOut).toBeUndefined();
 
@@ -627,13 +661,13 @@ describe('SchedulerService quota_paced integration', () => {
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     expect(sessionManager.queueOrSend).toHaveBeenCalledTimes(1);
 
-    // Intermediate idle before queued wrap-up dispatches must not finalize run.
-    emitSessionEvent('sess-1', 'claude', { type: 'status_change', status: 'idle' });
+    // Intermediate turn_complete before queued wrap-up dispatches must not finalize run.
+    emitSessionEvent('sess-1', 'claude', { type: 'turn_complete' });
     expect(svc.getRuns(job.id)[0].status).toBe('running');
 
-    // Wrap-up starts running, then finishes idle -> completes cleanly.
+    // Wrap-up starts running, then finishes turn_complete -> completes cleanly.
     emitSessionEvent('sess-1', 'claude', { type: 'status_change', status: 'running' });
-    emitSessionEvent('sess-1', 'claude', { type: 'status_change', status: 'idle' });
+    emitSessionEvent('sess-1', 'claude', { type: 'turn_complete' });
     expect(svc.getRuns(job.id)[0].status).toBe('completed');
     expect(sessionManager.cancelTurn).not.toHaveBeenCalled();
 
@@ -707,13 +741,16 @@ describe('SchedulerService quota_paced integration', () => {
 
     expect(eventHooks.size).toBe(2);
     svc.pauseJob(jobPause.id);
+    expect(sessionManager.cancelTurn).toHaveBeenCalledTimes(1);
     expect(eventHooks.size).toBe(1);
     expect(svc.getJob(jobPause.id)!.status).toBe('paused');
     expect(svc.getRuns(jobPause.id)[0].status).toBe('cancelled');
 
     svc.deleteJob(jobDelete.id);
+    expect(sessionManager.cancelTurn).toHaveBeenCalledTimes(2);
     expect(eventHooks.size).toBe(0);
 
+    sessionManager.cancelTurn.mockClear();
     currentTimeMs += 20 * 60_000;
     await vi.advanceTimersByTimeAsync(20 * 60_000);
     expect(sessionManager.queueOrSend).not.toHaveBeenCalled();
@@ -801,6 +838,143 @@ describe('SchedulerService quota_paced integration', () => {
     expect(svc.getJob('job-stale')!.status).toBe('waiting_quota');
     expect(svc.getRuns('job-stale')[0].status).toBe('failed');
     expect(svc.getRuns('job-stale')[0].error).toBe('Interrupted by daemon restart');
+
+    svc.stop();
+  });
+
+  it('marks run failed on crash/interrupt (status_change idle + turn_interrupted) and applies cooldown backoff', async () => {
+    const svc = createService();
+    svc.start();
+
+    const job = await svc.createJob({
+      name: 'Crash job',
+      trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }] },
+      action: { kind: 'new_session', cwd: repoA, agent: 'claude', prompt: 'run' },
+    });
+
+    await svc.pollQuotaNow();
+    await svc.waitForIdle();
+    expect(sessionManager.createSession).toHaveBeenCalledTimes(1);
+
+    emitSessionEvent('sess-1', 'claude', { type: 'status_change', status: 'idle' });
+    emitSessionEvent('sess-1', 'claude', { type: 'turn_interrupted', reason: 'process_exit', at: new Date(currentTimeMs).toISOString() });
+
+    expect(svc.getRuns(job.id)[0].status).toBe('failed');
+    const afterCrash = svc.getJob(job.id)!;
+    expect(afterCrash.status).toBe('waiting_quota');
+    expect(afterCrash.nextRunAt).toBe(new Date(currentTimeMs + QUOTA_PACED_CONCURRENCY_WAIT_MS).toISOString());
+
+    // Immediate re-poll must NOT relaunch during cooldown.
+    await svc.pollQuotaNow();
+    await vi.advanceTimersByTimeAsync(0);
+    await svc.waitForIdle();
+    expect(sessionManager.createSession).toHaveBeenCalledTimes(1);
+
+    // After cooldown expires, job may launch again.
+    currentTimeMs += QUOTA_PACED_CONCURRENCY_WAIT_MS;
+    await vi.advanceTimersByTimeAsync(QUOTA_PACED_CONCURRENCY_WAIT_MS);
+    await svc.waitForIdle();
+    expect(sessionManager.createSession).toHaveBeenCalledTimes(2);
+
+    svc.stop();
+  });
+
+  it('handles throwing preflight without aborting other jobs, and respects pause mid-preflight', async () => {
+    let svc!: SchedulerService;
+    let firstJobId = '';
+    let secondJobId = '';
+    const preflight: QuotaPacedPreflightHook = vi.fn(async ({ job }) => {
+      if (job.id === firstJobId) {
+        throw new Error('gh CLI unavailable');
+      }
+      if (job.id === secondJobId) {
+        svc.pauseJob(secondJobId);
+        return { ok: true };
+      }
+      return { ok: true };
+    });
+
+    svc = createService({ preflight });
+    svc.start();
+
+    const third = await svc.createJob({
+      name: 'Healthy job',
+      trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }] },
+      action: { kind: 'new_session', cwd: repoB, agent: 'claude', prompt: 'ok' },
+    });
+    const second = await svc.createJob({
+      name: 'Paused mid-preflight',
+      trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }] },
+      action: { kind: 'new_session', cwd: repoA, agent: 'claude', prompt: 'pause' },
+    });
+    const first = await svc.createJob({
+      name: 'Throwing preflight',
+      trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }] },
+      action: { kind: 'new_session', cwd: repoA, agent: 'claude', prompt: 'boom' },
+    });
+    firstJobId = first.id;
+    secondJobId = second.id;
+
+    await svc.pollQuotaNow();
+    await svc.waitForIdle();
+
+    expect(svc.getJob(first.id)!.status).toBe('waiting_quota');
+    expect(svc.getJob(first.id)!.quotaStatus?.reason).toContain('gh CLI unavailable');
+    expect(svc.getJob(second.id)!.status).toBe('paused');
+    expect(svc.getJob(third.id)!.status).toBe('running');
+    expect(sessionManager.createSession).toHaveBeenCalledTimes(1);
+
+    svc.stop();
+  });
+
+  it('restores paused status when manual runNow finishes on a paused quota_paced job', async () => {
+    const svc = createService();
+    svc.start();
+
+    const job = await svc.createJob({
+      name: 'Paused manual',
+      trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }] },
+      action: { kind: 'new_session', cwd: repoA, agent: 'claude', prompt: 'manual' },
+    });
+    svc.pauseJob(job.id);
+    expect(svc.getJob(job.id)!.status).toBe('paused');
+
+    svc.runNow(job.id);
+    await svc.waitForIdle();
+    expect(svc.getJob(job.id)!.status).toBe('running');
+
+    emitSessionEvent('sess-1', 'claude', { type: 'turn_complete' });
+    expect(svc.getRuns(job.id)[0].status).toBe('completed');
+    expect(svc.getJob(job.id)!.status).toBe('paused');
+
+    svc.stop();
+  });
+
+  it('rejects updating an existing quota_paced job to a non-new_session action or vice versa', async () => {
+    const svc = createService();
+    svc.start();
+
+    const paced = await svc.createJob({
+      name: 'Paced',
+      trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }] },
+      action: { kind: 'new_session', cwd: repoA, agent: 'claude', prompt: 'go' },
+    });
+    await expect(
+      svc.updateJob(paced.id, {
+        action: { kind: 'shell', cwd: repoA, command: 'echo hi' },
+      }),
+    ).rejects.toThrow(ScheduleValidationError);
+
+    const shellJob = await svc.createJob({
+      name: 'Shell',
+      trigger: { kind: 'interval', everyMs: 60_000 },
+      action: { kind: 'shell', cwd: repoA, command: 'echo hi' },
+    });
+    await expect(
+      svc.updateJob(shellJob.id, {
+        trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }] },
+      }),
+    ).rejects.toThrow(ScheduleValidationError);
 
     svc.stop();
   });
