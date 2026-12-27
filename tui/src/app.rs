@@ -383,12 +383,12 @@ struct EffortWait {
 /// Value of the picker entry that goes back to the agent's default model.
 const DEFAULT_MODEL_VALUE: &str = "";
 
-fn default_model_option() -> ModelOption {
+fn default_model_option(info: Option<&DefaultModelInfo>) -> ModelOption {
     ModelOption {
         value: DEFAULT_MODEL_VALUE.to_string(),
-        label: "Default model".to_string(),
-        description: Some("Use the agent's default model".to_string()),
-        group: "Auto".to_string(),
+        label: DEFAULT_MODEL_LABEL.to_string(),
+        description: Some(default_model_description(info).to_string()),
+        group: String::new(),
         efforts: None,
     }
 }
@@ -822,6 +822,8 @@ pub struct App {
 
     pub active_session: Option<ActiveSession>,
     models_cache: HashMap<AgentType, Vec<ModelOption>>,
+    /// Default model info that came with the cached lists.
+    default_models: HashMap<AgentType, DefaultModelInfo>,
     extensions_cache: Option<ExtensionsResponse>,
     /// A session PATCH from `/options` is awaiting its response.
     options_in_flight: bool,
@@ -1014,6 +1016,7 @@ impl App {
             composer_history_index: None,
             composer_history_draft: None,
             models_cache: HashMap::new(),
+            default_models: HashMap::new(),
             extensions_cache: None,
             options_in_flight: false,
             effort_sync: HashMap::new(),
@@ -1402,10 +1405,11 @@ impl App {
             next_request: self.composer.trim().to_string(),
             scroll: 0,
             model: None,
-            model_label: crate::handoff::DEFAULT_MODEL_LABEL.to_string(),
+            model_label: DEFAULT_MODEL_LABEL.to_string(),
             models: cached.clone().unwrap_or_default(),
             models_loading: cached.is_none(),
             models_error: None,
+            default_model: self.default_models.get(&target).cloned(),
             list_open: false,
             filter: String::new(),
             selected: 0,
@@ -3586,7 +3590,7 @@ impl App {
         });
         match result {
             Ok(data) => {
-                self.models_cache.insert(agent, data.models);
+                cache_models(&mut self.models_cache, &mut self.default_models, data);
                 if current && let Some(wait) = wait {
                     self.step_effort(wait.steps);
                 }
@@ -5333,6 +5337,7 @@ impl App {
         self.effort_sync.clear();
         self.effort_wait = None;
         self.models_cache.clear();
+        self.default_models.clear();
         self.extensions_cache = None;
         self.ext_catalog = None;
         self.mcp_config = None;
@@ -6000,7 +6005,7 @@ impl App {
                 }
                 match models {
                     Some(Ok(data)) => {
-                        self.models_cache.insert(agent, data.models);
+                        cache_models(&mut self.models_cache, &mut self.default_models, data);
                     }
                     Some(Err(err)) => self.status_banner = format!("Models error: {err}"),
                     None => {}
@@ -6246,14 +6251,23 @@ impl App {
                     picker.loading = false;
                     match res {
                         Ok(data) => {
-                            self.models_cache.insert(data.agent, data.models.clone());
+                            cache_models(
+                                &mut self.models_cache,
+                                &mut self.default_models,
+                                data.clone(),
+                            );
                             let current = self
                                 .active_session
                                 .as_ref()
                                 .and_then(|s| s.model.as_deref())
                                 .unwrap_or(DEFAULT_MODEL_VALUE);
-                            picker.models = vec![default_model_option()];
-                            picker.models.extend(data.models);
+                            let info = data.default_model.as_ref();
+                            picker.models = vec![default_model_option(info)];
+                            picker.models.extend(
+                                data.models
+                                    .into_iter()
+                                    .filter(|m| !hides_model(info, &m.value, Some(current))),
+                            );
                             picker.selected = picker
                                 .models
                                 .iter()
@@ -6268,12 +6282,13 @@ impl App {
             }
             AppAction::HandoffModelsLoaded { agent, result } => {
                 let result = result.map(|d| {
-                    self.models_cache.insert(d.agent, d.models.clone());
+                    cache_models(&mut self.models_cache, &mut self.default_models, d.clone());
                     d.models
                 });
                 if let Some(Modal::Handoff(ref mut m)) = self.modal
                     && m.target == agent
                 {
+                    m.default_model = self.default_models.get(&agent).cloned();
                     m.set_models(result);
                 }
             }
@@ -8571,6 +8586,19 @@ impl App {
             }
         }
     }
+}
+
+/// Stores a loaded model list and its default model info.
+fn cache_models(
+    models: &mut HashMap<AgentType, Vec<ModelOption>>,
+    defaults: &mut HashMap<AgentType, DefaultModelInfo>,
+    data: ModelsResponse,
+) {
+    match data.default_model {
+        Some(info) => defaults.insert(data.agent, info),
+        None => defaults.remove(&data.agent),
+    };
+    models.insert(data.agent, data.models);
 }
 
 /// Effort levels offered for the session's model (none for agents without effort).
@@ -11537,7 +11565,7 @@ mod tests {
                 panic!("expected handoff modal");
             };
             assert!(m.models_loading || !m.models.is_empty());
-            assert_eq!(m.model_label, "Default (auto)");
+            assert_eq!(m.model_label, "Default");
             m.set_models(Ok(vec![
                 model_opt("gpt-x", "GPT X"),
                 model_opt("gpt-y", "GPT Y"),
@@ -16808,9 +16836,41 @@ mod tests {
             result: Ok(ModelsResponse {
                 agent: AgentType::Claude,
                 plan: None,
+                default_model: None,
                 models: vec![model("m1", vec![EffortLevel::Medium, EffortLevel::Max])],
             }),
         });
         assert_eq!(effort_of(&app), Some(EffortLevel::Max));
+    }
+
+    #[test]
+    fn model_picker_hides_the_default_equivalent_and_keeps_indexes() {
+        let mut app = effort_app(idle_claude());
+        app.modal = Some(Modal::ModelPicker(ModelPickerModal {
+            loading: true,
+            models: Vec::new(),
+            selected: 0,
+            error: None,
+        }));
+        app.handle_action(AppAction::ModelsLoaded(Ok(ModelsResponse {
+            agent: AgentType::Claude,
+            plan: None,
+            models: vec![model("default", Vec::new()), model("m1", Vec::new())],
+            default_model: Some(DefaultModelInfo {
+                description: "Currently M1".into(),
+                equivalent_value: Some("default".into()),
+            }),
+        })));
+        let Some(Modal::ModelPicker(picker)) = &app.modal else {
+            panic!("expected model picker");
+        };
+        let values: Vec<_> = picker.models.iter().map(|m| m.value.as_str()).collect();
+        assert_eq!(values, ["", "m1"]);
+        assert_eq!(picker.selected, 1);
+        assert_eq!(picker.models[0].label, "Default");
+        assert_eq!(
+            picker.models[0].description.as_deref(),
+            Some("Currently M1")
+        );
     }
 }

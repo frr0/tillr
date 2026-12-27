@@ -274,7 +274,7 @@ describe('NewChatPage bottom sheets', () => {
       />,
     );
 
-    expect(screen.getByRole('button', { name: /model: auto model/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Model: Default' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /launch options/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Commands' })).not.toBeInTheDocument();
 

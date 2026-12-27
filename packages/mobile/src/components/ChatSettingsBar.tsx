@@ -9,6 +9,7 @@ import type {
   SessionSupervisorSettings,
   UpdateSessionRequest,
 } from '@tillr/shared';
+import { DEFAULT_MODEL_TITLE, defaultModelDescription, visibleModels } from '@tillr/shared';
 import { Check, ChevronDown, Folder } from 'lucide-react';
 import type { TillrClient } from '../api/client';
 import { agentMeta, agentSubscription } from '../agents';
@@ -486,8 +487,9 @@ export function ChatSettingsBar({
 
   const modelLabel = model
     ? (available?.models.find((m) => m.value === model)?.label ?? model)
-    : 'Auto model';
-  const groups = [...new Set(available?.models.map((m) => m.group))];
+    : DEFAULT_MODEL_TITLE;
+  const shownModels = visibleModels(available, model);
+  const groups = [...new Set(shownModels.map((m) => m.group))];
 
   const overrideCount =
     (!noEffort && effort ? 1 : 0) +
@@ -580,9 +582,9 @@ export function ChatSettingsBar({
           className="w-full flex items-center gap-2.5 rounded-xl bg-[#0a0a0b] border border-white/[0.06] px-4 py-3 text-left text-sm text-zinc-200 hover:bg-white/[0.03] disabled:opacity-50"
         >
           <span className="flex-1 min-w-0">
-            <span className="block truncate font-medium">Auto model</span>
+            <span className="block truncate font-medium">{DEFAULT_MODEL_TITLE}</span>
             <span className="block truncate text-xs text-zinc-500">
-              Use the agent&apos;s default model
+              {defaultModelDescription(available)}
             </span>
           </span>
           {!model && <Check className="w-4 h-4 text-accent shrink-0" />}
@@ -593,7 +595,7 @@ export function ChatSettingsBar({
               {group}
             </h3>
             <div className="rounded-xl overflow-hidden bg-[#0a0a0b] border border-white/[0.06] divide-y divide-white/[0.04]">
-              {available?.models
+              {shownModels
                 .filter((m) => m.group === group)
                 .map((m) => (
                   <button

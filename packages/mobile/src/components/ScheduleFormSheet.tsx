@@ -14,6 +14,7 @@ import type {
   ScheduleTrigger,
   UpdateScheduleRequest,
 } from '@tillr/shared';
+import { DEFAULT_MODEL_TITLE, defaultModelDescription, visibleModels } from '@tillr/shared';
 import { AlertTriangle, CalendarClock, Folder, Play, Terminal, Zap } from 'lucide-react';
 import { AGENT_ORDER, agentMeta } from '../agents';
 import { effortsFor } from '../effort';
@@ -350,7 +351,7 @@ export function ScheduleFormSheet({
     };
   }, [open, actionTab, agent, onListModels, modelsByAgent]);
 
-  const modelOptions = modelsByAgent[agent]?.models ?? [];
+  const modelOptions = visibleModels(modelsByAgent[agent], model);
   const availableEfforts =
     agent === 'opencode' || agent === 'copilot' || agent === 'native'
       ? []
@@ -923,9 +924,14 @@ export function ScheduleFormSheet({
                   list="schedule-model-options"
                   value={model}
                   onChange={(e) => setModel(e.target.value)}
-                  placeholder="Default"
+                  placeholder={DEFAULT_MODEL_TITLE}
                   className={INPUT_CLASS}
                 />
+                {!model.trim() && (
+                  <p className="text-xs text-zinc-500">
+                    {defaultModelDescription(modelsByAgent[agent])}
+                  </p>
+                )}
                 {modelOptions.length > 0 && (
                   <datalist id="schedule-model-options">
                     {modelOptions.map((m) => (

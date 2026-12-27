@@ -6,8 +6,9 @@ use crate::items::{
 };
 use crate::markdown::render_markdown;
 use crate::protocol::{
-    ActivityKind, AgentType, ChatMessage, ClaudePermissionMode, EffortLevel, MessageRole,
-    SessionStatus, SubagentInfo, SubagentStatus, ToolCallBlock, ToolStatus,
+    ActivityKind, AgentType, ChatMessage, ClaudePermissionMode, DEFAULT_MODEL_LABEL, EffortLevel,
+    MessageRole, SessionStatus, SubagentInfo, SubagentStatus, ToolCallBlock, ToolStatus,
+    default_model_description,
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Position, Rect};
@@ -1550,7 +1551,7 @@ fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) -> (Rect, Rect) {
         agent,
         model: session
             .and_then(|s| s.model.clone())
-            .unwrap_or_else(|| "default".to_string()),
+            .unwrap_or_else(|| DEFAULT_MODEL_LABEL.to_string()),
         effort: session.and_then(|s| effort_label(s.effort, s.effort_pending)),
         permission: session
             .and_then(|s| s.permission_mode)
@@ -2025,6 +2026,14 @@ fn draw_model_picker_modal(
                 .filter(|t| !t.is_empty())
                 .collect::<Vec<_>>()
                 .join(" · ");
+            // The default entry keeps its description on a second line.
+            if opt.value.is_empty() {
+                let second = Span::styled(
+                    format!("     {muted}"),
+                    Style::default().fg(theme::TEXT_DIM),
+                );
+                return ListItem::new(vec![Line::from(spans), Line::from(second)]);
+            }
             if !muted.is_empty() {
                 spans.push(Span::styled(
                     format!(" · {muted}"),
@@ -3112,10 +3121,14 @@ fn draw_handoff_model_list(frame: &mut Frame, m: &crate::handoff::HandoffModal, 
             Style::default().fg(theme::TEXT_DIM),
         )));
     }
-    let visible = (area.height as usize).saturating_sub(lines.len()).max(1);
+    // The default entry (empty value) takes a second line for its description.
+    let extra = usize::from(rows.first().is_some_and(|(v, _)| v.is_empty()));
+    let visible = (area.height as usize)
+        .saturating_sub(lines.len() + extra)
+        .max(1);
     let sel = m.selected.min(rows.len().saturating_sub(1));
     let start = sel.saturating_sub(visible - 1);
-    for (i, (_, label)) in rows.iter().enumerate().skip(start).take(visible) {
+    for (i, (value, label)) in rows.iter().enumerate().skip(start).take(visible) {
         let style = if i == sel {
             Style::default()
                 .fg(theme::TEXT_PRIMARY)
@@ -3124,6 +3137,13 @@ fn draw_handoff_model_list(frame: &mut Frame, m: &crate::handoff::HandoffModal, 
             Style::default().fg(theme::TEXT_MUTED)
         };
         lines.push(Line::from(Span::styled(format!(" {label}"), style)));
+        if value.is_empty() {
+            let desc = default_model_description(m.default_model.as_ref());
+            lines.push(Line::from(Span::styled(
+                format!("   {desc}"),
+                Style::default().fg(theme::TEXT_DIM),
+            )));
+        }
     }
     frame.render_widget(Paragraph::new(lines), area);
 }

@@ -56,11 +56,11 @@ describe('ChatSettingsBar', () => {
   it('renders only the Model and Effort chips inline (no Options, Commands or attach buttons)', () => {
     setup('claude');
 
-    expect(screen.getByRole('button', { name: 'Model: Auto model' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Model: Default' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^options/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Commands' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Attach image' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Model: Auto model' }).parentElement!.className).toContain('flex-nowrap');
+    expect(screen.getByRole('button', { name: 'Model: Default' }).parentElement!.className).toContain('flex-nowrap');
 
     // Effort has its own chip; no inline Skills / MCP / Chrome chips
     expect(screen.getByRole('button', { name: 'Effort: Auto' })).toBeInTheDocument();
@@ -73,7 +73,7 @@ describe('ChatSettingsBar', () => {
     const { listModels, updateSession } = setup('claude');
     updateSession.mockResolvedValue({ model: 'haiku', chrome: false });
 
-    fireEvent.click(screen.getByRole('button', { name: /auto model/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Model: Default' }));
     fireEvent.click(await screen.findByRole('button', { name: /haiku 5\.5/i }));
 
     expect(listModels).toHaveBeenCalledWith('claude');
@@ -90,11 +90,11 @@ describe('ChatSettingsBar', () => {
     updateSession.mockResolvedValue({ chrome: false });
 
     fireEvent.click(screen.getByRole('button', { name: 'Model: helium' }));
-    fireEvent.click(await screen.findByRole('button', { name: /auto model/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /^default/i }));
 
     expect(updateSession).toHaveBeenCalledWith('s1', { model: null });
     // The daemon omits cleared settings from the response.
-    expect(await screen.findByRole('button', { name: 'Model: Auto model' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Model: Default' })).toBeInTheDocument();
 
     openOptions();
     const optionsDialog = await screen.findByRole('dialog', { name: 'Options' });
@@ -166,7 +166,7 @@ describe('ChatSettingsBar', () => {
       />,
     );
 
-    expect(screen.getByRole('button', { name: /auto model/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Model: Default' })).toBeDisabled();
     expect(within(dialog).getByRole('button', { name: 'Full' })).toBeDisabled();
     expect(within(dialog).getByRole('button', { name: 'Lite' })).toBeDisabled();
     expect(within(dialog).getByRole('switch', { name: 'Skills' })).toBeDisabled();
@@ -321,7 +321,7 @@ describe('ChatSettingsBar', () => {
     const { openOptions } = setup('claude');
 
     // Dismiss Models via backdrop
-    fireEvent.click(screen.getByRole('button', { name: /auto model/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Model: Default' }));
     expect(await screen.findByRole('dialog', { name: 'Choose model' })).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('bottom-sheet-backdrop'));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -333,7 +333,7 @@ describe('ChatSettingsBar', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
     // Mutual exclusivity: opening another sheet replaces the active one
-    fireEvent.click(screen.getByRole('button', { name: /auto model/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Model: Default' }));
     expect(await screen.findByRole('dialog', { name: 'Choose model' })).toBeInTheDocument();
     openOptions();
     expect(screen.getAllByRole('dialog')).toHaveLength(1);

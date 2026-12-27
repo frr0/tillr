@@ -47,6 +47,7 @@ export async function serve(options: ServeOptions): Promise<void> {
     createDefaultModelFetchers(
       (agent) => buildProviderEnv(agent, config),
       async (billingMode) => (nativeAdapter ? nativeAdapter.listModels(billingMode) : []),
+      (billingMode) => nativeAdapter?.defaultModel(billingMode),
     ),
   );
   const harnessLog = new HarnessEventLog();

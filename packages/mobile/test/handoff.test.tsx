@@ -362,7 +362,7 @@ describe('HandoffSheet model choice', () => {
     renderChat(client, onHandoff);
     openTarget();
     await waitFor(() => expect(listModels).toHaveBeenCalledWith('agy'));
-    const row = screen.getByRole('button', { name: 'Model: Default (auto)' });
+    const row = within(screen.getByRole('dialog')).getByRole('button', { name: 'Model: Default' });
     await waitFor(() => expect(screen.queryByText('Loading models...')).not.toBeInTheDocument());
     fireEvent.click(row);
     expect(screen.getByText('Model Pro')).toBeInTheDocument();
@@ -382,7 +382,7 @@ describe('HandoffSheet model choice', () => {
     renderChat(client, onHandoff);
     openTarget();
     expect(await screen.findByText('boom')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Model: Default (auto)' })).toBeInTheDocument();
+    expect(within(screen.getByRole('dialog')).getByRole('button', { name: 'Model: Default' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Continue with Antigravity' }));
     await waitFor(() => expect(onHandoff).toHaveBeenCalledTimes(1));
     expect(onHandoff.mock.calls[0][2]).toBeUndefined();
@@ -399,17 +399,17 @@ describe('HandoffSheet model choice', () => {
     openTarget();
     fireEvent.change(screen.getByLabelText(/Your next request/i), { target: { value: 'go on' } });
     await waitFor(() => expect(listModels).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole('button', { name: 'Model: Default (auto)' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Model: Default' }));
     expect(screen.getByText('Choose model')).toBeInTheDocument();
     expect(screen.getByText('Model for Antigravity')).toBeInTheDocument();
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Back' }));
     expect(screen.getByLabelText(/Your next request/i)).toHaveValue('go on');
     expect(screen.getByRole('button', { name: 'Continue with Antigravity' })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Model: Default (auto)' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Model: Default' }));
     fireEvent.click(await screen.findByText('Model Pro'));
     fireEvent.click(screen.getByRole('button', { name: 'Model: Model Pro' }));
-    fireEvent.click(screen.getByText('Default (auto)'));
+    fireEvent.click(within(screen.getByRole('dialog')).getByText('Default'));
     fireEvent.click(screen.getByRole('button', { name: 'Continue with Antigravity' }));
     await waitFor(() => expect(onHandoff).toHaveBeenCalledTimes(1));
     expect(onHandoff.mock.calls[0][2]).toBeUndefined();
