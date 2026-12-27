@@ -130,6 +130,15 @@ impl Harness {
         assert!(matches!(self.app.dictation.phase, Phase::Recording { .. }));
     }
 
+    fn settle(&mut self) {
+        let start = std::time::Instant::now();
+        while self.app.dictation.is_active() {
+            assert!(start.elapsed().as_secs() < 5);
+            self.app.poll_channels();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     #[cfg(target_os = "linux")]
     fn wait_audio(&self) {
         let start = std::time::Instant::now();
@@ -243,11 +252,12 @@ async fn minimizing_cancels_the_recording() {
 }
 
 #[cfg(target_os = "linux")]
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn recorder_problems_are_told_apart() {
     let mut h = Harness::new();
     h.record("exec sleep 30");
     h.app.stop_dictation();
+    h.settle();
     assert!(h.composer_texts().contains("No audio was captured"));
 
     h.record("exit 1");
@@ -331,4 +341,127 @@ async fn settings_card_states() {
 
     h.app.dictation.settings.info = Some(info(TranscriptionState::Ready));
     assert!(h.texts(card).contains("Remove"));
+}
+
+#[tokio::test]
+async fn minimizing_cancels_the_check() {
+    let mut h = Harness::new();
+    h.app.dictation.recorder_override = Some(crate::dictation::RecorderCommand {
+        program: "unused".into(),
+        args: Vec::new(),
+    });
+    h.app.start_dictation();
+    let id = h.app.dictation.id;
+    h.run(vec![], true, crate::ui::draw_composer);
+    assert!(matches!(h.app.dictation.phase, Phase::Idle));
+    h.app.handle_dictation_event(DictationEvent::Checked(
+        id,
+        Ok(info(TranscriptionState::Ready)),
+    ));
+    assert!(matches!(h.app.dictation.phase, Phase::Idle));
+}
+
+#[tokio::test]
+async fn fresh_request_error_wins_over_the_old_one() {
+    let mut h = Harness::new();
+    let mut failed = info(TranscriptionState::Failed);
+    failed.error = Some("disk full".into());
+    h.app.dictation.settings.info = Some(failed);
+    h.app.dictation.settings.error = Some("daemon unreachable".into());
+    let shown = h.texts(crate::dictation_ui::draw_settings_card);
+    assert!(shown.contains("daemon unreachable"), "{shown}");
+    assert!(!shown.contains("disk full"));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn clip_length_is_clamped() {
+    let mut h = Harness::new();
+    for (asked, used) in [(0, 1), (u64::MAX, 600)] {
+        h.app.dictation.cancel();
+        h.app.dictation.recorder_override = Some(crate::dictation::RecorderCommand {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), AUDIO.into()],
+        });
+        h.app.start_dictation();
+        let mut ready = info(TranscriptionState::Ready);
+        ready.max_duration_sec = asked;
+        h.event(|id| DictationEvent::Checked(id, Ok(ready)));
+        assert!(matches!(&h.app.dictation.phase,
+            Phase::Recording { max, .. } if max.as_secs() == used));
+    }
+}
+
+/// Well under the tail: Stop must not wait for it on the UI thread.
+const TEST_UI_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Writes four bytes at once and four more shortly after.
+const LATE_TAIL: &str = "printf abcd; sleep 0.3; printf efgh; exec sleep 30";
+
+#[cfg(target_os = "linux")]
+fn recorder_pid(h: &Harness) -> u32 {
+    match &h.app.dictation.phase {
+        Phase::Recording { capture, .. } => capture.pid().unwrap(),
+        _ => panic!("not recording"),
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_keeps_the_tail_without_blocking() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    // Loops because local port scanners also connect to fresh listeners.
+    let server = tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                let mut request = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !(request.starts_with(b"POST /api/transcribe")
+                    && request.ends_with(b"abcdefgh"))
+                {
+                    match sock.read(&mut buf).await {
+                        Ok(n) if n > 0 => request.extend_from_slice(&buf[..n]),
+                        _ => return,
+                    }
+                }
+                let body = r#"{"text":"ok"}"#;
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                sock.write_all(reply.as_bytes()).await.unwrap();
+            });
+        }
+    });
+    let mut h = Harness::new();
+    h.record(LATE_TAIL);
+    h.wait_audio();
+    // Set after recording: the readiness check must not reach the one-shot server.
+    h.app.client = crate::client::DaemonClient::new(&crate::config::AppConfig {
+        base_url: url,
+        auth_token: "test".into(),
+        projects_root: None,
+    })
+    .unwrap();
+    let start = std::time::Instant::now();
+    h.app.stop_dictation();
+    assert!(start.elapsed() < TEST_UI_BUDGET);
+    h.settle();
+    assert_eq!(h.app.dictation.pending.as_deref(), Some("ok"));
+    server.abort();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn cancel_during_the_tail_kills_at_once() {
+    let mut h = Harness::new();
+    h.record(AUDIO);
+    h.wait_audio();
+    let pid = recorder_pid(&h);
+    h.app.stop_dictation();
+    h.app.dictation.cancel();
+    assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
 }

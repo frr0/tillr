@@ -18,6 +18,10 @@ const BYTES_PER_SEC: usize = SAMPLE_RATE as usize * 2;
 /// One level bar per 100 ms of audio.
 const LEVEL_WINDOW_BYTES: usize = BYTES_PER_SEC / 10;
 pub const LEVEL_BARS: usize = 5;
+/// Recording kept going after Stop so the recorder can flush the last word.
+// Longer under test so a loaded machine cannot miss the late chunk.
+const TAIL: Duration = Duration::from_millis(if cfg!(test) { 1500 } else { 200 });
+const MAX_CLIP_SEC: u64 = 600;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecorderCommand {
@@ -51,12 +55,28 @@ const RECORDERS: [(&str, &[&str]); 3] = [
 pub fn select_recorder(path: Option<&OsStr>) -> Option<RecorderCommand> {
     let dirs: Vec<PathBuf> = std::env::split_paths(path?).collect();
     RECORDERS.iter().find_map(|(name, args)| {
-        let program = dirs.iter().map(|d| d.join(name)).find(|p| p.is_file())?;
+        let program = dirs
+            .iter()
+            .map(|d| d.join(name))
+            .find(|p| is_executable(p))?;
         Some(RecorderCommand {
             program,
             args: args.iter().map(|a| a.to_string()).collect(),
         })
     })
+}
+
+fn is_executable(path: &std::path::Path) -> bool {
+    let Ok(meta) = path.metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    meta.is_file()
 }
 
 /// Wraps raw 16 kHz mono s16le samples in a WAV container.
@@ -143,6 +163,15 @@ fn kill_and_reap(child: &Mutex<Option<Child>>) {
     }
 }
 
+/// Kills and reaps the recorder when dropped.
+pub struct KillGuard(Arc<Mutex<Option<Child>>>);
+
+impl Drop for KillGuard {
+    fn drop(&mut self) {
+        kill_and_reap(&self.0);
+    }
+}
+
 /// A running recorder. Dropping it kills and reaps the process.
 pub struct Capture {
     child: Arc<Mutex<Option<Child>>>,
@@ -226,6 +255,10 @@ impl Capture {
         lock(&self.shared).levels.iter().copied().collect()
     }
 
+    pub fn kill_guard(&self) -> KillGuard {
+        KillGuard(self.child.clone())
+    }
+
     /// Stops the recorder and returns what it captured.
     pub fn finish(self) -> Vec<u8> {
         let pcm = {
@@ -286,7 +319,11 @@ pub enum Phase {
         capture: Capture,
         max: Duration,
     },
-    Transcribing(tokio::task::JoinHandle<()>),
+    Transcribing {
+        task: tokio::task::JoinHandle<()>,
+        /// Lets Cancel kill a recorder still flushing, without waiting for the task.
+        _recorder: KillGuard,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -337,13 +374,16 @@ impl Default for Dictation {
 impl Dictation {
     /// Recording or transcribing: the prompt is replaced and nothing can be sent.
     pub fn is_active(&self) -> bool {
-        matches!(self.phase, Phase::Recording { .. } | Phase::Transcribing(_))
+        matches!(
+            self.phase,
+            Phase::Recording { .. } | Phase::Transcribing { .. }
+        )
     }
 
     pub fn cancel(&mut self) {
         self.id = self.id.wrapping_add(1);
         self.pending = None;
-        if let Phase::Transcribing(task) = std::mem::replace(&mut self.phase, Phase::Idle) {
+        if let Phase::Transcribing { task, .. } = std::mem::replace(&mut self.phase, Phase::Idle) {
             // Dropping the request closes the connection, which stops the daemon.
             task.abort();
         }
@@ -364,6 +404,7 @@ impl Dictation {
 pub enum DictationEvent {
     Checked(u64, Result<TranscriptionInfo, BrowseError>),
     Transcribed(u64, Result<String, BrowseError>),
+    NoAudio(u64),
     Settings(u64, Result<TranscriptionInfo, BrowseError>),
 }
 
@@ -445,6 +486,7 @@ impl TillrApp {
             self.dictation_fail(NO_RECORDER, false);
             return;
         };
+        let max_sec = max_sec.clamp(1, MAX_CLIP_SEC);
         let max_bytes = max_sec as usize * BYTES_PER_SEC;
         let repaint = self.repaint_ctx.clone();
         let on_data = move || {
@@ -473,25 +515,28 @@ impl TillrApp {
         else {
             return;
         };
-        let pcm = capture.finish();
-        if pcm.len() < 2 {
-            self.dictation_fail("No audio was captured. Check your microphone.", false);
-            return;
-        }
-        let wav = wav_bytes(&pcm);
+        let recorder = capture.kill_guard();
         let id = self.dictation.id;
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         let repaint = self.repaint_ctx.clone();
         let task = self.rt.spawn(async move {
-            let res = client.transcribe(wav).await.map(|r| r.text);
-            Self::send_action(
-                &tx,
-                &repaint,
-                AppAction::Dictation(DictationEvent::Transcribed(id, res)),
-            );
+            if capture.end().is_none() {
+                tokio::time::sleep(TAIL).await;
+            }
+            let pcm = capture.finish();
+            let event = if pcm.len() < 2 {
+                DictationEvent::NoAudio(id)
+            } else {
+                let res = client.transcribe(wav_bytes(&pcm)).await.map(|r| r.text);
+                DictationEvent::Transcribed(id, res)
+            };
+            Self::send_action(&tx, &repaint, AppAction::Dictation(event));
         });
-        self.dictation.phase = Phase::Transcribing(task);
+        self.dictation.phase = Phase::Transcribing {
+            task,
+            _recorder: recorder,
+        };
     }
 
     pub fn handle_dictation_event(&mut self, event: DictationEvent) {
@@ -515,7 +560,7 @@ impl TillrApp {
             }
             DictationEvent::Transcribed(id, res) => {
                 if id != self.dictation.id
-                    || !matches!(self.dictation.phase, Phase::Transcribing(_))
+                    || !matches!(self.dictation.phase, Phase::Transcribing { .. })
                 {
                     return;
                 }
@@ -529,6 +574,11 @@ impl TillrApp {
                         format!("Transcription failed: {}", error_message(&e)),
                         false,
                     ),
+                }
+            }
+            DictationEvent::NoAudio(id) => {
+                if id == self.dictation.id {
+                    self.dictation_fail("No audio was captured. Check your microphone.", false);
                 }
             }
             DictationEvent::Settings(req_id, res) => {
@@ -559,13 +609,18 @@ impl TillrApp {
             self.dictation.key = None;
             return;
         }
-        let Phase::Recording { capture, max } = &self.dictation.phase else {
-            return;
-        };
-        if minimized {
+        if minimized
+            && matches!(
+                self.dictation.phase,
+                Phase::Checking | Phase::Recording { .. }
+            )
+        {
             self.dictation.cancel();
             return;
         }
+        let Phase::Recording { capture, max } = &self.dictation.phase else {
+            return;
+        };
         match capture.end() {
             Some(CaptureEnd::Exited) => self.dictation_fail(
                 "The recorder stopped unexpectedly. Check that a microphone is connected and that recording is allowed.",
@@ -675,6 +730,7 @@ mod tests {
     fn recorder_selection_follows_preference() {
         let dir = std::env::temp_dir().join(format!("tillr-recorders-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        let _guard = RemoveDir(dir.clone());
         let path = dir.clone().into_os_string();
         assert_eq!(select_recorder(None), None);
         assert_eq!(select_recorder(Some(&path)), None);
@@ -683,12 +739,36 @@ mod tests {
             ("parecord", "parecord"),
             ("pw-record", "pw-record"),
         ] {
-            std::fs::write(dir.join(name), "").unwrap();
+            write_mode(&dir.join(name), 0o755);
             let cmd = select_recorder(Some(&path)).unwrap();
             assert_eq!(cmd.program, dir.join(expected));
             assert!(cmd.args.iter().any(|a| a.contains("16000")));
         }
-        std::fs::remove_dir_all(&dir).unwrap();
+        #[cfg(unix)]
+        {
+            write_mode(&dir.join("pw-record"), 0o644);
+            let cmd = select_recorder(Some(&path)).unwrap();
+            assert_eq!(cmd.program, dir.join("parecord"));
+        }
+    }
+
+    struct RemoveDir(PathBuf);
+
+    impl Drop for RemoveDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_mode(path: &std::path::Path, mode: u32) {
+        std::fs::write(path, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
     }
 
     #[cfg(target_os = "linux")]

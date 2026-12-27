@@ -353,7 +353,7 @@ pub(crate) fn draw_settings_card(app: &mut TillrApp, ui: &mut Ui) {
             TranscriptionState::Ready => remove = action_button(ui, enabled, "Remove"),
             TranscriptionState::Unsupported | TranscriptionState::Unknown => {}
         }
-        if let Some(e) = info.error.as_ref().or(settings.error.as_ref()) {
+        if let Some(e) = settings.error.as_ref().or(info.error.as_ref()) {
             ui.add_space(4.0);
             note(ui, e.clone(), theme::RED);
         }
