@@ -84,7 +84,20 @@ pub fn disabled_reason(s: &RemoteAccessStatus) -> Option<&'static str> {
     }
 }
 
-/// Description line next to the toggle.
+/// Address line shown under the title while the daemon is reachable through Tailscale.
+pub fn address_text(s: &RemoteAccessStatus) -> Option<String> {
+    s.tailscale_ip
+        .as_deref()
+        .filter(|ip| !ip.is_empty() && is_on(s))
+        .map(|ip| format!("Reachable via Tailscale \u{b7} {ip}:{}", s.port))
+}
+
+/// Whether remote access is shown as on: enabled by tillr, or served by an external service.
+pub fn is_on(s: &RemoteAccessStatus) -> bool {
+    s.enabled || (s.service == ServiceState::External && pairing_visible(s))
+}
+
+/// Description of the current state, including why the toggle is disabled.
 pub fn summary_text(s: &RemoteAccessStatus) -> String {
     if let Some(reason) = disabled_reason(s) {
         return match reason {
@@ -92,20 +105,28 @@ pub fn summary_text(s: &RemoteAccessStatus) -> String {
                 "A tillr-daemon.service (or legacy helm-daemon.service) not created by tillr is installed; it is left untouched."
                     .to_string()
             }
-            other => format!("{other}. Local only (127.0.0.1)."),
+            other => format!("{other}. This computer only."),
         };
     }
     if s.enabled {
-        match s.tailscale_ip.as_deref().filter(|ip| !ip.is_empty()) {
-            Some(ip) => format!(
-                "Daemon runs as a systemd service, reachable via Tailscale at {ip}:{}",
-                s.port
-            ),
-            None => "Daemon runs as a systemd service.".to_string(),
-        }
+        address_text(s).unwrap_or_else(|| "On, but no Tailscale address detected.".to_string())
+    } else if pairing_visible(s) {
+        "Served beyond this computer. Turn on to run it as a service.".to_string()
     } else {
-        "Local only (127.0.0.1). Enable to use the Android app.".to_string()
+        "This computer only. Turn on to use the app.".to_string()
     }
+}
+
+/// Lines shown under the title, top to bottom.
+pub fn header_lines(s: &RemoteAccessStatus, remote_managed: bool) -> Vec<String> {
+    let note = if remote_managed {
+        "Managed on the remote machine".to_string()
+    } else if s.service == ServiceState::External {
+        summary_text(s)
+    } else {
+        return vec![summary_text(s)];
+    };
+    address_text(s).into_iter().chain([note]).collect()
 }
 
 /// Pairing details are shown whenever the daemon serves a pairing URI beyond loopback,
@@ -122,6 +143,80 @@ pub fn apk_line(s: &RemoteAccessStatus) -> Option<Result<String, &'static str>> 
         return Some(Err("APK not built — run npm run build:apk"));
     }
     s.apk_url.clone().map(Ok)
+}
+
+/// Light border around the QR code, in modules (the size required by the QR specification).
+const QR_QUIET_MODULES: usize = 4;
+
+/// Module grid recovered from the daemon's QR image, so it can be redrawn without blur.
+#[derive(Debug, PartialEq, Eq)]
+pub struct QrMatrix {
+    pub modules: usize,
+    dark: Vec<bool>,
+}
+
+impl QrMatrix {
+    /// Reads a clean, axis-aligned QR image given as one luma byte per pixel.
+    pub fn from_luma(luma: &[u8], width: usize) -> Option<Self> {
+        if width == 0 || !luma.len().is_multiple_of(width) {
+            return None;
+        }
+        let is_dark = |x: usize, y: usize| luma[y * width + x] < 128;
+        let height = luma.len() / width;
+        let (mut x0, mut y0, mut x1, mut y1) = (width, height, 0, 0);
+        for y in 0..height {
+            for x in (0..width).filter(|&x| is_dark(x, y)) {
+                (x0, y0) = (x0.min(x), y0.min(y));
+                (x1, y1) = (x1.max(x), y1.max(y));
+            }
+        }
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
+        // The top edge of the top-left finder pattern is 7 dark modules.
+        let run = (x0..=x1).take_while(|&x| is_dark(x, y0)).count();
+        if run == 0 || w.abs_diff(h) > 2 {
+            return None;
+        }
+        // QR sizes are 17 + 4 * version: snap the estimate to the nearest one.
+        let estimate = w as f32 * 7.0 / run as f32;
+        let version = ((estimate - 17.0) / 4.0).round();
+        if !(1.0..=40.0).contains(&version) {
+            return None;
+        }
+        let modules = 17 + 4 * version as usize;
+        if modules > w {
+            return None;
+        }
+        let at = |start: usize, len: usize, i: usize| start + (2 * i + 1) * len / (2 * modules);
+        let dark = (0..modules * modules)
+            .map(|i| is_dark(at(x0, w, i % modules), at(y0, h, i / modules)))
+            .collect();
+        Some(Self { modules, dark })
+    }
+
+    /// One luma byte per module, dark on light, with the quiet zone. Returns `(side, pixels)`.
+    pub fn to_luma(&self) -> (usize, Vec<u8>) {
+        let side = self.modules + 2 * QR_QUIET_MODULES;
+        let mut pixels = vec![255; side * side];
+        for (i, _) in self.dark.iter().enumerate().filter(|(_, d)| **d) {
+            let (x, y) = (i % self.modules, i / self.modules);
+            pixels[(y + QR_QUIET_MODULES) * side + x + QR_QUIET_MODULES] = 0;
+        }
+        (side, pixels)
+    }
+}
+
+/// On-screen size in points for a QR texture of `side` pixels: the largest size up to `max`
+/// that gives every texel a whole number of physical pixels, or `max` if none fits.
+pub fn qr_display_size(side: usize, pixels_per_point: f32, max: f32) -> f32 {
+    let scale = (max * pixels_per_point / side as f32).floor();
+    if scale >= 1.0 {
+        side as f32 * scale / pixels_per_point
+    } else {
+        max
+    }
 }
 
 /// Human message for a failed toggle request.
@@ -235,13 +330,86 @@ mod tests {
         );
         assert_eq!(
             summary_text(&on),
-            "Daemon runs as a systemd service, reachable via Tailscale at 100.64.1.2:7777"
+            "Reachable via Tailscale \u{b7} 100.64.1.2:7777"
         );
         let off = status(r#"{"supported":true,"service":"inactive","tailscaleIp":"100.64.1.2"}"#);
         assert_eq!(
             summary_text(&off),
-            "Local only (127.0.0.1). Enable to use the Android app."
+            "This computer only. Turn on to use the app."
         );
+        assert_eq!(address_text(&off), None);
+        assert!(!is_on(&off));
+    }
+
+    #[test]
+    fn header_lines_cover_managed_and_disabled_states() {
+        let address = "Reachable via Tailscale \u{b7} 100.64.1.2:7777";
+        let mut s = status(
+            r#"{"supported":true,"service":"active","enabled":true,"tailscaleIp":"100.64.1.2",
+            "port":7777,"pairingUri":"helm://pair?x"}"#,
+        );
+        assert_eq!(header_lines(&s, false), [address]);
+        assert_eq!(
+            header_lines(&s, true),
+            [address, "Managed on the remote machine"]
+        );
+        s.enabled = false;
+        s.service = ServiceState::External;
+        assert!(is_on(&s));
+        let lines = header_lines(&s, false);
+        assert_eq!(lines[0], address);
+        assert!(lines[1].contains("left untouched"));
+        s.service = ServiceState::Inactive;
+        s.pairing_uri = None;
+        s.tailscale_ip = None;
+        assert_eq!(
+            header_lines(&s, false),
+            ["Tailscale not detected. This computer only."]
+        );
+        assert_eq!(header_lines(&s, true), ["Managed on the remote machine"]);
+    }
+
+    /// Renders a version 1 sized grid with a finder pattern at `scale` pixels per module.
+    fn qr_image(scale: usize) -> (usize, Vec<u8>) {
+        let side = 23 * scale;
+        let mut luma = vec![255; side * side];
+        for my in 0..21usize {
+            for mx in 0..21usize {
+                let finder =
+                    |x: usize, y: usize| x < 7 && y < 7 && (x.abs_diff(3).max(y.abs_diff(3)) != 2);
+                if finder(mx, my) || finder(20 - mx, my) || finder(mx, 20 - my) || mx == 10 {
+                    for y in 0..scale {
+                        for x in 0..scale {
+                            luma[((my + 1) * scale + y) * side + (mx + 1) * scale + x] = 0;
+                        }
+                    }
+                }
+            }
+        }
+        (side, luma)
+    }
+
+    #[test]
+    fn qr_matrix_is_recovered_with_quiet_zone() {
+        let (side, luma) = qr_image(7);
+        let m = QrMatrix::from_luma(&luma, side).unwrap();
+        assert_eq!(m.modules, 21);
+        let (out, pixels) = m.to_luma();
+        assert_eq!(out, 29);
+        assert!(pixels[..4 * out].iter().all(|&p| p == 255));
+        assert_eq!(pixels[4 * out + 4], 0, "finder corner");
+        assert_eq!(pixels[5 * out + 5], 255, "finder ring");
+        let (side1, luma1) = qr_image(1);
+        assert_eq!(QrMatrix::from_luma(&luma1, side1), Some(m));
+        assert_eq!(QrMatrix::from_luma(&[255; 100], 10), None);
+        assert_eq!(QrMatrix::from_luma(&[0; 10], 3), None);
+    }
+
+    #[test]
+    fn qr_display_size_keeps_whole_pixels() {
+        assert_eq!(qr_display_size(53, 1.0, 168.0), 159.0);
+        assert_eq!(qr_display_size(53, 2.0, 168.0), 159.0);
+        assert_eq!(qr_display_size(320, 1.0, 168.0), 168.0);
     }
 
     #[test]

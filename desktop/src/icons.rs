@@ -249,6 +249,23 @@ pub fn paint_paperclip(p: &egui::Painter, r: Rect, color: Color32) {
     );
 }
 
+/// Phone outline with a speaker slot, used for remote access
+pub fn paint_phone(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    let h = r.height() * 0.88;
+    let body = Rect::from_center_size(c, vec2(h * 0.6, h));
+    let stroke = Stroke::new(1.4_f32, color);
+    p.rect_stroke(
+        body,
+        CornerRadius::same(3),
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+    for y in [body.top() + h * 0.17, body.bottom() - h * 0.17] {
+        p.line_segment([pos2(c.x - h * 0.09, y), pos2(c.x + h * 0.09, y)], stroke);
+    }
+}
+
 /// Folder icon (projects in New Chat modal)
 pub fn paint_folder(p: &egui::Painter, r: Rect, color: Color32) {
     let w = r.width() * 0.84;
