@@ -186,7 +186,7 @@ impl QrMatrix {
             return None;
         }
         let modules = 17 + 4 * version as usize;
-        if modules > w {
+        if modules > w.min(h) {
             return None;
         }
         let at = |start: usize, len: usize, i: usize| start + (2 * i + 1) * len / (2 * modules);

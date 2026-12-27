@@ -10819,23 +10819,25 @@ fn draw_remote_apk_row(ui: &mut Ui, apk: &Result<String, &str>) -> bool {
     };
     match apk {
         Ok(url) => {
-            // Same height as the button, so both labels center on it.
-            ui.spacing_mut().interact_size.y = 26.0;
-            ui.horizontal(|ui| {
-                title(ui);
-                // Button on the right; the link takes the remaining width and truncates.
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    copy = remote_button(ui, "Copy").clicked();
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(url)
-                                .size(10.5)
-                                .monospace()
-                                .color(theme::TEXT_MUTED),
+            ui.scope(|ui| {
+                // Same height as the button, so both labels center on it.
+                ui.spacing_mut().interact_size.y = 26.0;
+                ui.horizontal(|ui| {
+                    title(ui);
+                    // Button on the right; the link takes the remaining width and truncates.
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        copy = remote_button(ui, "Copy").clicked();
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(url)
+                                    .size(10.5)
+                                    .monospace()
+                                    .color(theme::TEXT_MUTED),
+                            )
+                            .truncate(),
                         )
-                        .truncate(),
-                    )
-                    .on_hover_text(url);
+                        .on_hover_text(url);
+                    });
                 });
             });
         }
