@@ -111,8 +111,9 @@ pub fn row_line(row: Row, label_w: usize, width: usize, selected: bool) -> Line<
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
-    // A long value yields to the label, down to half of the row (one column of it is the gap).
-    let value_room = room.saturating_sub(row.label.width().min(room / 2) + suffix.width() + 3);
+    // A long value yields to the label, down to half of the row.
+    let taken = suffix.width() + usize::from(!suffix.is_empty()) + 2;
+    let value_room = room.saturating_sub(row.label.width().min(room / 2) + taken);
     let value = truncate(row.value, value_room);
     let gap = usize::from(!value.is_empty() && !suffix.is_empty());
     let right = format!("{value}{}{suffix}", " ".repeat(gap));
