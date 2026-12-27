@@ -5491,7 +5491,9 @@ impl TillrApp {
                         s.disable_skills = settings.disable_skills;
                         s.safe_mode = settings.safe_mode;
                         s.enabled_mcps = settings.enabled_mcps;
-                        self.set_effort_pending(&session_id, settings.effort_pending);
+                        if wanted.is_none() {
+                            self.set_effort_pending(&session_id, settings.effort_pending);
+                        }
                         self.status_text = "Session updated".to_string();
                     }
                     Err(err) => self.status_text = format!("Update failed: {err}"),

@@ -127,6 +127,61 @@ describe('effort chip', () => {
     ]);
   });
 
+  it('does not roll back a change another client made after our echo', async () => {
+    const { updateSession, update } = setup();
+    const first = deferred<ReturnType<typeof saved>>();
+    updateSession.mockReturnValueOnce(first.promise);
+    fireEvent.click(chip('Auto'));
+    update({ liveSettings: { seq: 1, effort: 'low', effortPending: false } });
+    update({ liveSettings: { seq: 2, effort: 'high', effortPending: false } });
+    await act(async () => first.resolve(saved('low')));
+    await flush();
+    expect(chip('High')).toBeInTheDocument();
+    expect(updateSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('still sends a queued local choice after another client changed the effort', async () => {
+    const { updateSession, update } = setup();
+    const first = deferred<ReturnType<typeof saved>>();
+    updateSession.mockReturnValueOnce(first.promise).mockResolvedValueOnce(saved('medium'));
+    fireEvent.click(chip('Auto'));
+    fireEvent.click(chip('Low'));
+    update({ liveSettings: { seq: 1, effort: 'low', effortPending: false } });
+    update({ liveSettings: { seq: 2, effort: 'high', effortPending: false } });
+    await act(async () => first.resolve(saved('low')));
+    await flush();
+    expect(updateSession).toHaveBeenLastCalledWith('s1', { effort: 'medium' });
+    expect(chip('Medium')).toBeInTheDocument();
+  });
+
+  it('keeps the dot off when the turn ends between the echo and the response', async () => {
+    const { updateSession, update } = setup({ disabled: true });
+    const first = deferred<ReturnType<typeof saved>>();
+    updateSession.mockReturnValueOnce(first.promise);
+    fireEvent.click(chip('Auto'));
+    update({ liveSettings: { seq: 1, effort: 'low', effortPending: true } });
+    update({ liveSettings: { seq: 2, effort: 'low', effortPending: false } });
+    await act(async () => first.resolve(saved('low', true)));
+    await flush();
+    expect(chip('Low')).not.toHaveTextContent('•');
+  });
+
+  it('sends a queued choice after a failure even if it equals the confirmed value', async () => {
+    const { updateSession, onError } = setup({ initialEffort: 'low' });
+    const first = deferred<ReturnType<typeof saved>>();
+    updateSession.mockReturnValueOnce(first.promise).mockResolvedValueOnce(saved('low'));
+    // low -> medium (in flight) -> high -> Auto -> low (the confirmed value)
+    for (const label of ['Low', 'Medium', 'High', 'Auto']) fireEvent.click(chip(label));
+    await act(async () => first.reject(new Error('nope')));
+    await flush();
+    expect(updateSession.mock.calls).toEqual([
+      ['s1', { effort: 'medium' }],
+      ['s1', { effort: 'low' }],
+    ]);
+    expect(chip('Low')).toBeInTheDocument();
+    expect(onError).not.toHaveBeenCalledWith('nope');
+  });
+
   it('reverts with an error when the request fails', async () => {
     const { updateSession, onError } = setup({ initialEffort: 'low' });
     updateSession.mockRejectedValue(new Error('nope'));

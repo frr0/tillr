@@ -856,12 +856,14 @@ fn handle_alt_shortcuts(app: &mut TillrApp, ctx: &egui::Context, composer_focuse
                                     egui::Event::Key {
                                         key: Key::I,
                                         pressed: true,
+                                        modifiers: m,
                                         ..
-                                    }
+                                    } if m.alt && !m.ctrl && !m.command && !m.shift
                                 )
                             })
                             .count();
-                        Some(AltAction::CycleEffort(presses))
+                        // At least this one, should only the frame carry the Alt modifier.
+                        Some(AltAction::CycleEffort(presses.max(1)))
                     }
                     (Key::M, false) => Some(AltAction::ModelPicker),
                     (Key::N, false) => Some(AltAction::GoHome),
@@ -16210,6 +16212,20 @@ mod tests {
         }
         run_keys_composer(&mut app, &ctx, composer_id, ctrl_alt);
         assert_eq!(effort(&app), Some(EffortLevel::High));
+
+        // Other `i` presses of the same frame do not add steps.
+        let mut mixed = alt_key_events(Key::I, false, None);
+        let mut plain = alt_key_events(Key::I, false, None);
+        for ev in &mut plain {
+            if let egui::Event::Key { modifiers, .. } = ev {
+                *modifiers = egui::Modifiers::NONE;
+            }
+        }
+        mixed.extend(plain);
+        mixed.extend(alt_key_events(Key::I, true, None));
+        app.active_session.as_mut().unwrap().effort = None;
+        run_keys_composer(&mut app, &ctx, composer_id, mixed);
+        assert_eq!(effort(&app), Some(EffortLevel::Low));
 
         // Home screen: launch options.
         app.active_session = None;

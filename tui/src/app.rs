@@ -359,6 +359,8 @@ struct EffortSync {
     in_flight: Option<Option<EffortLevel>>,
     /// Pending flag from the echo of the request in flight; newer than its response.
     echo_pending: Option<bool>,
+    /// Another client changed the effort after that echo: the response is outdated.
+    superseded: bool,
     /// Sent values whose `session_settings` echo has not arrived yet, oldest first.
     unechoed: Vec<Option<EffortLevel>>,
 }
@@ -3639,9 +3641,17 @@ impl App {
         if sync.in_flight.is_some() || sync.desired == sync.confirmed {
             return;
         }
+        self.send_effort(session_id);
+    }
+
+    fn send_effort(&mut self, session_id: &str) {
+        let Some(sync) = self.effort_sync.get_mut(session_id) else {
+            return;
+        };
         let sent = sync.desired;
         sync.in_flight = Some(sent);
         sync.echo_pending = None;
+        sync.superseded = false;
         sync.unechoed.push(sent);
         let session_id = session_id.to_string();
         let client = self.client.clone();
@@ -3678,9 +3688,11 @@ impl App {
         sync.in_flight = None;
         let error = match result {
             Ok(settings) => {
-                sync.confirmed = settings.effort;
-                sync.confirmed_pending = sync.echo_pending.unwrap_or(settings.effort_pending);
-                if sync.desired != sent {
+                if !sync.superseded {
+                    sync.confirmed = settings.effort;
+                    sync.confirmed_pending = sync.echo_pending.unwrap_or(settings.effort_pending);
+                }
+                if sync.desired != sent && sync.desired != sync.confirmed {
                     self.flush_effort(session_id);
                     return;
                 }
@@ -3690,6 +3702,12 @@ impl App {
             Err(err) => {
                 if let Some(i) = sync.unechoed.iter().rposition(|e| *e == sent) {
                     sync.unechoed.remove(i);
+                }
+                // A newer choice is sent even if it matches the confirmed value: the
+                // daemon may have stored the failed one.
+                if sync.desired != sent {
+                    self.send_effort(session_id);
+                    return;
                 }
                 sync.desired = sync.confirmed;
                 Some(err)
@@ -3735,6 +3753,8 @@ impl App {
             let older = echo.is_some() && !sync.unechoed.is_empty();
             if sync.in_flight == Some(effort) {
                 sync.echo_pending = Some(pending);
+            } else if sync.in_flight.is_some() && sync.echo_pending.is_some() {
+                sync.superseded = true;
             }
             let busy = sync.busy();
             outdated = older || busy;
@@ -16367,20 +16387,91 @@ mod tests {
         settings_event(&mut app, 2, Some(EffortLevel::Low), false);
         answer(&mut app, Some(EffortLevel::Low), true);
         assert!(!pending_of(&app));
+        assert_ne!(app.status_banner, EFFORT_PENDING_MSG);
+    }
+
+    fn fail(app: &mut App, sent: Option<EffortLevel>) {
+        app.handle_action(AppAction::EffortUpdated {
+            session_id: "s1".into(),
+            sent,
+            result: Err("boom".into()),
+        });
+    }
+
+    fn in_flight(app: &App) -> Option<Option<EffortLevel>> {
+        app.effort_sync["s1"].in_flight
     }
 
     #[tokio::test]
     async fn failed_request_reverts_with_a_message() {
         let mut app = effort_app(idle_claude());
         app.handle_key(alt_i());
-        app.handle_key(alt_i());
-        app.handle_action(AppAction::EffortUpdated {
-            session_id: "s1".into(),
-            sent: Some(EffortLevel::Low),
-            result: Err("boom".into()),
-        });
+        fail(&mut app, Some(EffortLevel::Low));
         assert_eq!(effort_of(&app), None);
         assert_eq!(app.status_banner, "Effort change failed: boom");
+    }
+
+    #[tokio::test]
+    async fn failed_request_sends_the_newer_queued_choice() {
+        let mut app = effort_app(idle_claude());
+        app.handle_key(alt_i());
+        app.handle_key(alt_i());
+        fail(&mut app, Some(EffortLevel::Low));
+        assert_eq!(effort_of(&app), Some(EffortLevel::High));
+        assert_eq!(in_flight(&app), Some(Some(EffortLevel::High)));
+        // Cycling back to the old value is a newer choice too.
+        let mut app = effort_app(idle_claude());
+        for _ in 0..3 {
+            app.handle_key(alt_i());
+        }
+        fail(&mut app, Some(EffortLevel::Low));
+        assert_eq!(effort_of(&app), None);
+        assert_eq!(in_flight(&app), Some(None));
+    }
+
+    #[tokio::test]
+    async fn cycling_back_while_in_flight_is_sent_to_the_daemon() {
+        let mut app = effort_app(idle_claude());
+        for _ in 0..3 {
+            app.handle_key(alt_i());
+        }
+        answer(&mut app, Some(EffortLevel::Low), false);
+        assert_eq!(in_flight(&app), Some(None));
+    }
+
+    #[tokio::test]
+    async fn late_response_keeps_a_newer_change_from_another_client() {
+        let mut app = effort_app(idle_claude());
+        app.handle_key(alt_i());
+        settings_event(&mut app, 1, Some(EffortLevel::Low), false);
+        settings_event(&mut app, 2, Some(EffortLevel::High), false);
+        answer(&mut app, Some(EffortLevel::Low), false);
+        assert_eq!(effort_of(&app), Some(EffortLevel::High));
+        assert_eq!(in_flight(&app), None);
+    }
+
+    #[tokio::test]
+    async fn change_from_before_our_echo_does_not_beat_our_request() {
+        let mut app = effort_app(idle_claude());
+        app.handle_key(alt_i());
+        settings_event(&mut app, 1, Some(EffortLevel::High), false);
+        settings_event(&mut app, 2, Some(EffortLevel::Low), false);
+        answer(&mut app, Some(EffortLevel::Low), false);
+        assert_eq!(effort_of(&app), Some(EffortLevel::Low));
+    }
+
+    #[tokio::test]
+    async fn queued_choice_already_set_by_another_client_settles_the_state() {
+        let mut app = effort_app(mk_session());
+        app.handle_key(alt_i());
+        app.handle_key(alt_i());
+        settings_event(&mut app, 1, Some(EffortLevel::Low), true);
+        settings_event(&mut app, 2, Some(EffortLevel::High), true);
+        answer(&mut app, Some(EffortLevel::Low), true);
+        assert_eq!(in_flight(&app), None);
+        assert_eq!(effort_of(&app), Some(EffortLevel::High));
+        assert!(pending_of(&app));
+        assert_eq!(app.status_banner, EFFORT_PENDING_MSG);
     }
 
     #[tokio::test]

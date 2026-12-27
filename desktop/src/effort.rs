@@ -219,12 +219,14 @@ impl TillrApp {
             Ok(settings) => settings.effort,
             Err(_) => request.confirmed,
         };
-        if request.desired != request.sent && request.desired != confirmed {
+        // After a failure the daemon may not be at `confirmed`: send the newer choice anyway.
+        if request.desired != request.sent && (result.is_err() || request.desired != confirmed) {
             self.send_effort(session_id, EffortRequest::new(request.desired, confirmed));
             return;
         }
         if let Ok(settings) = &result
-            && request.newer.is_none()
+            // An event already reported the pending state: the response is older.
+            && !request.echoed
         {
             self.set_effort_pending(&session_id, settings.effort_pending);
         }
@@ -459,6 +461,47 @@ mod tests {
         answer(&mut app, Err("boom".into()));
         assert_eq!(session(&mut app).effort, Some(Medium));
         assert_eq!(sent(&app), Some(Some(Medium)));
+    }
+
+    #[tokio::test]
+    async fn a_newer_choice_equal_to_the_confirmed_one_is_sent_after_a_failure() {
+        let mut app = app(AgentType::Claude, SessionStatus::Idle);
+        for _ in 0..4 {
+            app.cycle_effort();
+        }
+        answer(&mut app, Err("boom".into()));
+        assert_eq!(session(&mut app).effort, None);
+        assert_eq!(sent(&app), Some(None));
+    }
+
+    #[tokio::test]
+    async fn a_late_response_does_not_bring_back_the_pending_dot() {
+        let mut app = app(AgentType::Claude, SessionStatus::Running);
+        app.cycle_effort();
+        for (seq, pending) in [(1, true), (2, false)] {
+            event(
+                &mut app,
+                seq,
+                &format!(
+                    r#"{{"type":"session_settings","effort":"low","effortPending":{pending}}}"#
+                ),
+            );
+        }
+        answer(&mut app, Ok(response(Some(Low), true)));
+        assert!(!app.effort_pending());
+        assert!(!app.status_text.ends_with(NEXT_TURN));
+    }
+
+    #[tokio::test]
+    async fn an_unrelated_response_keeps_the_pending_state_of_a_request_in_flight() {
+        let mut app = app(AgentType::Claude, SessionStatus::Running);
+        app.set_effort_pending("s1", true);
+        app.cycle_effort();
+        app.handle_action(AppAction::SessionUpdated(
+            "s1".into(),
+            Ok(response(None, false)),
+        ));
+        assert!(app.effort_pending());
     }
 
     #[tokio::test]

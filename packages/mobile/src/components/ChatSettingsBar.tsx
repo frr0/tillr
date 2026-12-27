@@ -110,7 +110,10 @@ export function ChatSettingsBar({
   const choiceRef = useRef(0);
   const effortQueuedRef = useRef(false);
   const busyRef = useRef(0);
-  const inFlightEventRef = useRef<LiveSessionSettings | null>(null);
+  // The effort request on the wire, with the latest event from its own echo onwards.
+  const inFlightRef = useRef<{ target?: EffortLevel; event?: LiveSessionSettings } | null>(null);
+  // A failed request leaves the daemon state uncertain: send the queued choice anyway.
+  const resendRef = useRef(false);
   const tailRef = useRef<Promise<void> | null>(null);
   const modelsLoadRef = useRef<Promise<ModelsResponse> | null>(null);
   const [disableSkills, setDisableSkills] = useState(initialDisableSkills);
@@ -308,30 +311,38 @@ export function ChatSettingsBar({
 
   const sendEffort = async () => {
     effortQueuedRef.current = false;
-    inFlightEventRef.current = null;
+    const resend = resendRef.current;
+    resendRef.current = false;
     const target = effortRef.current;
     const choice = choiceRef.current;
-    if (target === confirmedRef.current.effort) {
+    if (!resend && target === confirmedRef.current.effort) {
       setEffortPending(confirmedRef.current.pending);
       return;
     }
+    const request: NonNullable<typeof inFlightRef.current> = { target };
+    inFlightRef.current = request;
     try {
       const saved = await client.updateSession(sessionId, { effort: target ?? null });
-      // An event about the same effort that arrived meanwhile is at least as fresh.
-      const event = inFlightEventRef.current as LiveSessionSettings | null;
-      const pending =
-        event && event.effort === saved.effort ? event.effortPending : Boolean(saved.effortPending);
-      confirmedRef.current = { effort: saved.effort, pending };
+      // Events since our echo are fresher than the response: turn ended, or another client.
+      const { event } = request;
+      const effort = event ? event.effort : saved.effort;
+      const pending = event ? event.effortPending : Boolean(saved.effortPending);
+      confirmedRef.current = { effort, pending };
       if (choice !== choiceRef.current) return;
-      setLocalEffort(saved.effort);
+      setLocalEffort(effort);
       setEffortPending(pending);
     } catch (err) {
-      if (choice !== choiceRef.current) return;
+      if (choice !== choiceRef.current) {
+        resendRef.current = effortQueuedRef.current;
+        return;
+      }
       setLocalEffort(confirmedRef.current.effort);
       setEffortPending(confirmedRef.current.pending);
       const msg = (err as Error).message || 'Failed to update effort';
       setSheetError(msg);
       onError(msg);
+    } finally {
+      inFlightRef.current = null;
     }
   };
 
@@ -399,7 +410,10 @@ export function ChatSettingsBar({
     onModelChange?.(liveSettings.model);
     // While a request is pending, its response settles the effort.
     if (busyRef.current > 0) {
-      inFlightEventRef.current = liveSettings;
+      const request = inFlightRef.current;
+      if (request && (request.event || liveSettings.effort === request.target)) {
+        request.event = liveSettings;
+      }
       return;
     }
     confirmedRef.current = { effort: liveSettings.effort, pending: liveSettings.effortPending };
