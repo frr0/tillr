@@ -1532,26 +1532,32 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       return reply.code(400).send({ error: 'Invalid enabledMcps' });
     }
     try {
-      const current = sessionManager.getLaunchSettings(id);
-      const { agent } = current;
+      const { agent } = sessionManager.getLaunchSettings(id);
       if (chrome && agent !== 'claude') {
         return reply.code(400).send({ error: 'Chrome is only available for claude' });
       }
       if (typeof model === 'string' && !(await modelService.isAvailable(agent, model))) {
         return reply.code(400).send({ error: `Model not available for ${agent}` });
       }
-      let nextEffort = effort;
-      const nextModel = model === undefined ? current.model : model;
-      if (effort) {
-        if (nextModel && !(await modelService.supportsEffort(agent, nextModel, effort))) {
-          return reply.code(400).send({ error: `Effort ${effort} is not available for ${nextModel}` });
+      let nextEffort: typeof effort;
+      // The checks await: redo them if model or effort changed meanwhile.
+      for (;;) {
+        const current = sessionManager.getLaunchSettings(id);
+        nextEffort = effort;
+        const nextModel = model === undefined ? current.model : model;
+        if (effort) {
+          if (nextModel && !(await modelService.supportsEffort(agent, nextModel, effort))) {
+            return reply.code(400).send({ error: `Effort ${effort} is not available for ${nextModel}` });
+          }
+        } else if (effort === undefined && model !== undefined && current.effort) {
+          // The effort chosen for the previous model may not exist on the new one.
+          const keep = nextModel
+            ? await modelService.supportsEffort(agent, nextModel, current.effort)
+            : ['low', 'medium', 'high'].includes(current.effort);
+          if (!keep) nextEffort = null;
         }
-      } else if (effort === undefined && model !== undefined && current.effort) {
-        // The effort chosen for the previous model may not exist on the new one.
-        const keep = nextModel
-          ? await modelService.supportsEffort(agent, nextModel, current.effort)
-          : ['low', 'medium', 'high'].includes(current.effort);
-        if (!keep) nextEffort = null;
+        const latest = sessionManager.getLaunchSettings(id);
+        if (latest.model === current.model && latest.effort === current.effort) break;
       }
       const updated = sessionManager.updateSession(id, {
         model,

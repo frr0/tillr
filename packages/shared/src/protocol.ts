@@ -466,6 +466,11 @@ export type StreamEventPayload =
   | { type: 'delegation_finished'; delegationId: string; status: 'done' | 'failed' | 'cancelled'; summary?: string; error?: string; changedFiles: string[]; endedAt: string }
   /** Live only: never written to the harness log. */
   | { type: 'browser_status'; browser: SessionBrowserStatus }
+  /**
+   * Model or effort of the chat changed; absent means the default. `effortPending`: a running turn
+   * still uses another effort. Live only: never logged.
+   */
+  | { type: 'session_settings'; model?: string; effort?: EffortLevel; effortPending: boolean }
   | { type: 'permission_decided'; tool: string; effect: 'allow' | 'ask' | 'deny'; reason: string; source: 'policy' | 'user' | 'fallback' }
   /** The agent asked tillr (via the `helm` MCP server) for approval before an action. */
   | {
@@ -623,6 +628,8 @@ export interface RewindSessionResponse {
 }
 
 export interface CreateSessionResponse {
+  /** A running turn still uses another effort than `effort`. */
+  effortPending?: boolean;
   sessionId: string;
   agent: AgentType;
   cwd: string;
@@ -670,6 +677,8 @@ export interface SessionSettingsResponse {
   model?: string;
   chrome: boolean;
   effort?: EffortLevel;
+  /** A running turn still uses another effort; the new one applies from the next turn. */
+  effortPending?: boolean;
   disableSkills: boolean;
   safeMode: boolean;
   enabledMcps?: string[];
