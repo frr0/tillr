@@ -11,11 +11,10 @@ import type {
   ProviderKeysResponse,
   ConversationSummary,
   ProjectInfo,
-  QuotaResponse,
   ToggleExtensionRequest,
 } from '@tillr/shared';
 import { cycleEffort, effortsFor } from '../effort';
-import { X, FolderPlus, Check, ChevronLeft, ChevronDown, Clock } from 'lucide-react';
+import { X, FolderPlus, Check, ChevronLeft, ChevronDown } from 'lucide-react';
 import { ProjectFolderList } from './ProjectFolderList';
 import { AgentIcon } from './AgentIcon';
 import { AGENT_ORDER, agentMeta } from '../agents';
@@ -27,8 +26,6 @@ import {
   withoutNativeModelCache,
 } from '../nativeBilling';
 import { derivePreset, OptionsContent, type McpMode } from './OptionsSheet';
-import type { ScheduleFormInitial } from './ScheduleFormSheet';
-import { getDepletedQuota, quotaBucketForAgent } from '../schedules/scheduleFormat';
 
 interface NewChatSheetProps {
   projects: ProjectInfo[];
@@ -48,8 +45,6 @@ interface NewChatSheetProps {
   onGetProviderKeys?: () => Promise<ProviderKeysResponse>;
   onGetExtensions?: (agent: AgentType) => Promise<ExtensionsResponse>;
   onToggleExtension?: (req: ToggleExtensionRequest) => Promise<ExtensionsResponse>;
-  quota?: QuotaResponse | null;
-  onScheduleDraft?: (prefill: ScheduleFormInitial) => void;
 }
 
 export function NewChatSheet({
@@ -65,8 +60,6 @@ export function NewChatSheet({
   onGetProviderKeys,
   onGetExtensions,
   onToggleExtension,
-  quota = null,
-  onScheduleDraft,
 }: NewChatSheetProps) {
   const defaultCwd = generalDir ?? projects[0]?.path ?? '';
   const [agent, setAgent] = useState<AgentType>('agy');
@@ -557,55 +550,6 @@ export function NewChatSheet({
               Runs with <code className="text-zinc-300">--sandbox --dangerously-skip-permissions</code>
             </p>
           )}
-
-          {onScheduleDraft && (() => {
-            const depleted = getDepletedQuota(agent, quota, selectedModel);
-            const openSchedule = (useQuotaReset: boolean) => {
-              onScheduleDraft({
-                trigger: useQuotaReset
-                  ? {
-                      kind: 'quota_ready',
-                      bucket: depleted?.bucket ?? quotaBucketForAgent(agent, selectedModel),
-                      minFiveHourPct: 20,
-                      requireWeeklyAvailable: true,
-                      waitForReset: true,
-                    }
-                  : { kind: 'at', runAt: new Date(Date.now() + 30 * 60_000).toISOString() },
-                action: {
-                  kind: 'new_session',
-                  cwd: cwd.trim() || defaultCwd,
-                  agent,
-                  prompt: '',
-                  permissionMode,
-                  ...(selectedModel ? { model: selectedModel } : {}),
-                  ...(activeEffort ? { effort: activeEffort } : {}),
-                },
-              });
-              onClose();
-            };
-            return (
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => openSchedule(false)}
-                  className="min-h-10 inline-flex items-center gap-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] px-3 text-xs font-medium text-zinc-200 transition-colors"
-                >
-                  <Clock className="w-3.5 h-3.5" />
-                  Schedule chat
-                </button>
-                {depleted && (
-                  <button
-                    type="button"
-                    onClick={() => openSchedule(true)}
-                    className="min-h-10 inline-flex items-center gap-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 px-3 text-xs font-medium text-amber-200 transition-colors"
-                  >
-                    <Clock className="w-3.5 h-3.5" />
-                    {depleted.label}
-                  </button>
-                )}
-              </div>
-            );
-          })()}
 
           <button
             type="submit"

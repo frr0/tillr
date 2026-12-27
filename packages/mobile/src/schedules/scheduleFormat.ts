@@ -273,6 +273,27 @@ export interface DepletedQuotaInfo {
   resetsAt?: string;
 }
 
+export interface QuickScheduleTriggerOptions {
+  quotaReset?: boolean;
+  bucket?: QuotaBucketId;
+  minFiveHourPct?: number;
+  now?: number;
+}
+
+export function buildQuickScheduleTrigger(opts: QuickScheduleTriggerOptions): ScheduleTrigger {
+  if (opts.quotaReset) {
+    return {
+      kind: 'quota_ready',
+      bucket: opts.bucket ?? 'agy:gemini',
+      minFiveHourPct: opts.minFiveHourPct ?? 20,
+      requireWeeklyAvailable: true,
+      waitForReset: true,
+    };
+  }
+  const base = opts.now ?? Date.now();
+  return { kind: 'at', runAt: new Date(base + 30 * 60_000).toISOString() };
+}
+
 export function getDepletedQuota(
   agent: AgentType,
   quota: AgentQuota | QuotaResponse | null | undefined,

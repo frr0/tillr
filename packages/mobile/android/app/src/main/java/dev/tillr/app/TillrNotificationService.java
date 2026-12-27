@@ -454,6 +454,7 @@ public class TillrNotificationService extends Service {
         String cwd = item.optString("cwd", "");
         String preview = item.optString("preview", "");
         String kind = item.optString("kind", "");
+        String scheduleId = optNullableString(item, "scheduleId");
 
         if (id.isEmpty()) return;
         if (TillrNotificationPlugin.shouldSuppress(sessionId, conversationId)) {
@@ -471,11 +472,17 @@ public class TillrNotificationService extends Service {
 
         int notifId = MinimalWebSocketClient.notificationIntId(id);
 
-        String suffix = "error".equals(kind)
-                ? " (Error)"
-                : ("question".equals(kind) ? " (Question)" : "");
+        boolean isSchedule = TillrNotificationPlugin.isScheduleKind(kind)
+                || (scheduleId != null && !scheduleId.isEmpty());
+        String suffix = notificationKindSuffix(kind);
         String agentLabel = agent.isEmpty() ? "AGENT" : agent.toUpperCase(Locale.US);
-        String title = agentLabel + " · " + projectName + suffix;
+        String title;
+        if (isSchedule) {
+            String targetName = (projectName != null && !projectName.isEmpty()) ? projectName : agentLabel;
+            title = "Schedule · " + targetName + suffix;
+        } else {
+            title = agentLabel + " · " + projectName + suffix;
+        }
 
         String body;
         if (preview != null && !preview.isEmpty()) {
@@ -484,6 +491,12 @@ public class TillrNotificationService extends Service {
             body = "Agent encountered an error.";
         } else if ("question".equals(kind)) {
             body = "Agent is waiting for your choice.";
+        } else if ("schedule_started".equals(kind)) {
+            body = "Scheduled job started.";
+        } else if ("schedule_completed".equals(kind)) {
+            body = "Scheduled job completed.";
+        } else if ("schedule_failed".equals(kind)) {
+            body = "Scheduled job failed.";
         } else {
             body = "Response ready.";
         }
@@ -499,6 +512,12 @@ public class TillrNotificationService extends Service {
         tapIntent.putExtra(TillrNotificationPlugin.EXTRA_AGENT, agent);
         tapIntent.putExtra(TillrNotificationPlugin.EXTRA_CWD, cwd);
         tapIntent.putExtra(TillrNotificationPlugin.EXTRA_PROJECT_NAME, projectName);
+        if (!kind.isEmpty()) {
+            tapIntent.putExtra(TillrNotificationPlugin.EXTRA_KIND, kind);
+        }
+        if (scheduleId != null) {
+            tapIntent.putExtra(TillrNotificationPlugin.EXTRA_SCHEDULE_ID, scheduleId);
+        }
 
         PendingIntent pendingIntent = PendingIntent.getActivity(
                 this,
@@ -520,6 +539,15 @@ public class TillrNotificationService extends Service {
                 .build();
 
         nm.notify(notifId, notification);
+    }
+
+    static String notificationKindSuffix(String kind) {
+        if ("error".equals(kind)) return " (Error)";
+        if ("question".equals(kind)) return " (Question)";
+        if ("schedule_started".equals(kind)) return " (Schedule started)";
+        if ("schedule_completed".equals(kind)) return " (Schedule completed)";
+        if ("schedule_failed".equals(kind)) return " (Schedule failed)";
+        return "";
     }
 
     private Notification buildForegroundNotification() {

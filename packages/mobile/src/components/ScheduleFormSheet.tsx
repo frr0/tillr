@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type {
   AgentType,
   ClaudePermissionMode,
-  ConversationSummary,
   CreateScheduleRequest,
   EffortLevel,
   ModelsResponse,
+  NativeBillingMode,
   ProjectInfo,
   QuotaBucketId,
   ScheduleAction,
@@ -43,11 +43,47 @@ export interface ScheduleFormSheetProps {
   initial?: ScheduleFormInitial | null;
   projects: ProjectInfo[];
   generalDir?: string;
-  conversations: ConversationSummary[];
+  activeSessionId?: string | null;
+  activeSessionTitle?: string;
   onListModels?: (agent: AgentType) => Promise<ModelsResponse>;
   onCreate: (req: CreateScheduleRequest) => Promise<ScheduleJob>;
   onUpdate: (id: string, req: UpdateScheduleRequest) => Promise<ScheduleJob>;
   onSaved?: (job: ScheduleJob) => void;
+}
+
+interface HiddenActionFields {
+  safeMode?: boolean;
+  worktree?: boolean;
+  browserTools?: boolean;
+  disableSkills?: boolean;
+  billingMode?: NativeBillingMode;
+}
+
+interface TriggerSnapshot {
+  triggerTab: TriggerTab;
+  bucket: QuotaBucketId;
+  minFiveHourPct: string;
+  requireWeeklyAvailable: boolean | undefined;
+  waitForReset: boolean | undefined;
+  runAtLocal: string;
+  recurringMode: RecurringMode;
+  intervalMinutes: string;
+  cronExpression: string;
+  cronTimezone: string;
+}
+
+interface ActionSnapshot {
+  actionTab: ActionTab;
+  agent: AgentType;
+  cwd: string;
+  model: string;
+  effort: EffortLevel | '';
+  permissionMode: ClaudePermissionMode;
+  prompt: string;
+  followUpSessionId: string;
+  shellCommand: string;
+  shellTimeoutSec: string;
+  hiddenFields: HiddenActionFields;
 }
 
 type TriggerTab = 'quota_ready' | 'at' | 'recurring';
@@ -70,6 +106,58 @@ function defaultRunAtLocal(): string {
   return addMinutesLocalInput(30);
 }
 
+function extractHiddenActionFields(action?: Partial<ScheduleAction> & { kind: ScheduleAction['kind'] }): HiddenActionFields {
+  if (!action || action.kind !== 'new_session') return {};
+  return {
+    ...(action.safeMode !== undefined ? { safeMode: action.safeMode } : {}),
+    ...(action.worktree !== undefined ? { worktree: action.worktree } : {}),
+    ...(action.browserTools !== undefined ? { browserTools: action.browserTools } : {}),
+    ...(action.disableSkills !== undefined ? { disableSkills: action.disableSkills } : {}),
+    ...(action.billingMode !== undefined ? { billingMode: action.billingMode } : {}),
+  };
+}
+
+function hiddenFieldsEqual(a: HiddenActionFields, b: HiddenActionFields): boolean {
+  return (
+    a.safeMode === b.safeMode &&
+    a.worktree === b.worktree &&
+    a.browserTools === b.browserTools &&
+    a.disableSkills === b.disableSkills &&
+    a.billingMode === b.billingMode
+  );
+}
+
+function triggerSnapshotsEqual(a: TriggerSnapshot, b: TriggerSnapshot): boolean {
+  return (
+    a.triggerTab === b.triggerTab &&
+    a.bucket === b.bucket &&
+    a.minFiveHourPct.trim() === b.minFiveHourPct.trim() &&
+    a.requireWeeklyAvailable === b.requireWeeklyAvailable &&
+    a.waitForReset === b.waitForReset &&
+    a.runAtLocal === b.runAtLocal &&
+    a.recurringMode === b.recurringMode &&
+    a.intervalMinutes.trim() === b.intervalMinutes.trim() &&
+    a.cronExpression.trim() === b.cronExpression.trim() &&
+    a.cronTimezone.trim() === b.cronTimezone.trim()
+  );
+}
+
+function actionSnapshotsEqual(a: ActionSnapshot, b: ActionSnapshot): boolean {
+  return (
+    a.actionTab === b.actionTab &&
+    a.agent === b.agent &&
+    a.cwd.trim() === b.cwd.trim() &&
+    a.model.trim() === b.model.trim() &&
+    a.effort === b.effort &&
+    a.permissionMode === b.permissionMode &&
+    a.prompt.trim() === b.prompt.trim() &&
+    a.followUpSessionId.trim() === b.followUpSessionId.trim() &&
+    a.shellCommand.trim() === b.shellCommand.trim() &&
+    a.shellTimeoutSec.trim() === b.shellTimeoutSec.trim() &&
+    hiddenFieldsEqual(a.hiddenFields, b.hiddenFields)
+  );
+}
+
 export function ScheduleFormSheet({
   open,
   onClose,
@@ -77,20 +165,26 @@ export function ScheduleFormSheet({
   initial,
   projects,
   generalDir,
-  conversations,
+  activeSessionId,
+  activeSessionTitle,
   onListModels,
   onCreate,
   onUpdate,
   onSaved,
 }: ScheduleFormSheetProps) {
   const defaultCwd = generalDir ?? projects[0]?.path ?? '';
+  const defaultCwdRef = useRef(defaultCwd);
+  defaultCwdRef.current = defaultCwd;
+
+  const initialTriggerRef = useRef<TriggerSnapshot | null>(null);
+  const initialActionRef = useRef<ActionSnapshot | null>(null);
 
   const [name, setName] = useState('');
   const [triggerTab, setTriggerTab] = useState<TriggerTab>('quota_ready');
   const [bucket, setBucket] = useState<QuotaBucketId>('agy:gemini');
   const [minFiveHourPct, setMinFiveHourPct] = useState('20');
-  const [requireWeeklyAvailable, setRequireWeeklyAvailable] = useState(true);
-  const [waitForReset, setWaitForReset] = useState(true);
+  const [requireWeeklyAvailable, setRequireWeeklyAvailable] = useState<boolean | undefined>(true);
+  const [waitForReset, setWaitForReset] = useState<boolean | undefined>(true);
   const [runAtLocal, setRunAtLocal] = useState(defaultRunAtLocal);
   const [recurringMode, setRecurringMode] = useState<RecurringMode>('interval');
   const [intervalMinutes, setIntervalMinutes] = useState('60');
@@ -103,6 +197,7 @@ export function ScheduleFormSheet({
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState<EffortLevel | ''>('');
   const [permissionMode, setPermissionMode] = useState<ClaudePermissionMode>('auto');
+  const [hiddenActionFields, setHiddenActionFields] = useState<HiddenActionFields>({});
   const [prompt, setPrompt] = useState('');
   const [followUpSessionId, setFollowUpSessionId] = useState('');
   const [shellCommand, setShellCommand] = useState('');
@@ -118,88 +213,127 @@ export function ScheduleFormSheet({
     setError(null);
     setSubmitting(false);
 
+    const fallbackCwd = defaultCwdRef.current;
     const sourceTrigger = editingJob?.trigger ?? initial?.trigger;
     const sourceAction = editingJob?.action ?? initial?.action;
     const sourceName = editingJob?.name ?? initial?.name ?? '';
     const sourceMissed = editingJob?.missedPolicy ?? initial?.missedPolicy ?? 'skip';
 
-    setName(sourceName);
-    setMissedPolicy(sourceMissed);
+    const nextRunAtDefault = defaultRunAtLocal();
+    const triggerSnap: TriggerSnapshot = {
+      triggerTab: 'quota_ready',
+      bucket: 'agy:gemini',
+      minFiveHourPct: '20',
+      requireWeeklyAvailable: true,
+      waitForReset: true,
+      runAtLocal: nextRunAtDefault,
+      recurringMode: 'interval',
+      intervalMinutes: '60',
+      cronExpression: '30 8 * * *',
+      cronTimezone: '',
+    };
 
     if (!sourceTrigger || sourceTrigger.kind === 'quota_ready') {
-      setTriggerTab('quota_ready');
-      setBucket(
-        sourceTrigger?.kind === 'quota_ready' && sourceTrigger.bucket
-          ? sourceTrigger.bucket
-          : 'agy:gemini',
-      );
-      setMinFiveHourPct(
-        sourceTrigger?.kind === 'quota_ready' && sourceTrigger.minFiveHourPct !== undefined
-          ? String(sourceTrigger.minFiveHourPct)
-          : '20',
-      );
-      setRequireWeeklyAvailable(
-        sourceTrigger?.kind === 'quota_ready' && sourceTrigger.requireWeeklyAvailable !== undefined
+      triggerSnap.triggerTab = 'quota_ready';
+      if (sourceTrigger?.kind === 'quota_ready') {
+        triggerSnap.bucket = sourceTrigger.bucket || 'agy:gemini';
+        triggerSnap.minFiveHourPct =
+          sourceTrigger.minFiveHourPct !== undefined
+            ? String(sourceTrigger.minFiveHourPct)
+            : editingJob
+              ? ''
+              : '20';
+        triggerSnap.requireWeeklyAvailable = editingJob
           ? sourceTrigger.requireWeeklyAvailable
-          : true,
-      );
-      setWaitForReset(
-        sourceTrigger?.kind === 'quota_ready' && sourceTrigger.waitForReset !== undefined
+          : sourceTrigger.requireWeeklyAvailable ?? true;
+        triggerSnap.waitForReset = editingJob
           ? sourceTrigger.waitForReset
-          : true,
-      );
-      setRunAtLocal(defaultRunAtLocal());
-      setRecurringMode('interval');
-      setIntervalMinutes('60');
-      setCronExpression('30 8 * * *');
-      setCronTimezone('');
+          : sourceTrigger.waitForReset ?? true;
+      }
     } else if (sourceTrigger.kind === 'at') {
-      setTriggerTab('at');
-      setRunAtLocal(
-        sourceTrigger.runAt ? formatDateTimeLocalInput(sourceTrigger.runAt) || defaultRunAtLocal() : defaultRunAtLocal(),
-      );
+      triggerSnap.triggerTab = 'at';
+      triggerSnap.runAtLocal = sourceTrigger.runAt
+        ? formatDateTimeLocalInput(sourceTrigger.runAt) || nextRunAtDefault
+        : nextRunAtDefault;
     } else if (sourceTrigger.kind === 'interval') {
-      setTriggerTab('recurring');
-      setRecurringMode('interval');
-      setIntervalMinutes(
-        sourceTrigger.everyMs ? String(Math.max(1, Math.round(sourceTrigger.everyMs / 60_000))) : '60',
-      );
+      triggerSnap.triggerTab = 'recurring';
+      triggerSnap.recurringMode = 'interval';
+      triggerSnap.intervalMinutes = sourceTrigger.everyMs
+        ? String(Math.max(1, Math.round(sourceTrigger.everyMs / 60_000)))
+        : '60';
     } else {
-      setTriggerTab('recurring');
-      setRecurringMode('cron');
-      setCronExpression(sourceTrigger.expression ?? '30 8 * * *');
-      setCronTimezone(sourceTrigger.timezone ?? '');
+      triggerSnap.triggerTab = 'recurring';
+      triggerSnap.recurringMode = 'cron';
+      triggerSnap.cronExpression = sourceTrigger.expression ?? '30 8 * * *';
+      triggerSnap.cronTimezone = sourceTrigger.timezone ?? '';
     }
 
+    const actionSnap: ActionSnapshot = {
+      actionTab: 'new_session',
+      agent: 'agy',
+      cwd: fallbackCwd,
+      model: '',
+      effort: '',
+      permissionMode: 'auto',
+      prompt: '',
+      followUpSessionId: '',
+      shellCommand: '',
+      shellTimeoutSec: '300',
+      hiddenFields: {},
+    };
+
     if (!sourceAction || sourceAction.kind === 'new_session') {
-      setActionTab('new_session');
-      setAgent(sourceAction?.kind === 'new_session' && sourceAction.agent ? sourceAction.agent : 'agy');
-      setCwd(sourceAction?.kind === 'new_session' && sourceAction.cwd ? sourceAction.cwd : defaultCwd);
-      setModel(sourceAction?.kind === 'new_session' ? sourceAction.model ?? '' : '');
-      setEffort(sourceAction?.kind === 'new_session' ? sourceAction.effort ?? '' : '');
-      setPermissionMode(
-        sourceAction?.kind === 'new_session' && sourceAction.permissionMode
-          ? sourceAction.permissionMode
-          : 'auto',
-      );
-      setPrompt(sourceAction?.kind === 'new_session' ? sourceAction.prompt ?? '' : '');
-      setFollowUpSessionId('');
-      setShellCommand('');
-      setShellTimeoutSec('300');
+      actionSnap.actionTab = 'new_session';
+      if (sourceAction?.kind === 'new_session') {
+        actionSnap.agent = sourceAction.agent || 'agy';
+        actionSnap.cwd = sourceAction.cwd || fallbackCwd;
+        actionSnap.model = sourceAction.model ?? '';
+        actionSnap.effort = sourceAction.effort ?? '';
+        actionSnap.permissionMode = sourceAction.permissionMode ?? 'auto';
+        actionSnap.prompt = sourceAction.prompt ?? '';
+        actionSnap.hiddenFields = extractHiddenActionFields(sourceAction);
+      }
     } else if (sourceAction.kind === 'follow_up') {
-      setActionTab('follow_up');
-      setFollowUpSessionId(sourceAction.sessionId ?? '');
-      setPrompt(sourceAction.prompt ?? '');
-      setCwd(defaultCwd);
+      actionSnap.actionTab = 'follow_up';
+      actionSnap.followUpSessionId = sourceAction.sessionId ?? '';
+      actionSnap.prompt = sourceAction.prompt ?? '';
     } else {
-      setActionTab('shell');
-      setCwd(sourceAction.cwd ?? defaultCwd);
-      setShellCommand(sourceAction.command ?? '');
-      setShellTimeoutSec(
-        sourceAction.timeoutMs ? String(Math.max(1, Math.round(sourceAction.timeoutMs / 1000))) : '300',
-      );
+      actionSnap.actionTab = 'shell';
+      actionSnap.cwd = sourceAction.cwd ?? fallbackCwd;
+      actionSnap.shellCommand = sourceAction.command ?? '';
+      actionSnap.shellTimeoutSec = sourceAction.timeoutMs
+        ? String(Math.max(1, Math.round(sourceAction.timeoutMs / 1000)))
+        : '300';
     }
-  }, [open, editingJob, initial, defaultCwd]);
+
+    initialTriggerRef.current = editingJob ? triggerSnap : null;
+    initialActionRef.current = editingJob ? actionSnap : null;
+
+    setName(sourceName);
+    setMissedPolicy(sourceMissed);
+    setTriggerTab(triggerSnap.triggerTab);
+    setBucket(triggerSnap.bucket);
+    setMinFiveHourPct(triggerSnap.minFiveHourPct);
+    setRequireWeeklyAvailable(triggerSnap.requireWeeklyAvailable);
+    setWaitForReset(triggerSnap.waitForReset);
+    setRunAtLocal(triggerSnap.runAtLocal);
+    setRecurringMode(triggerSnap.recurringMode);
+    setIntervalMinutes(triggerSnap.intervalMinutes);
+    setCronExpression(triggerSnap.cronExpression);
+    setCronTimezone(triggerSnap.cronTimezone);
+
+    setActionTab(actionSnap.actionTab);
+    setAgent(actionSnap.agent);
+    setCwd(actionSnap.cwd);
+    setModel(actionSnap.model);
+    setEffort(actionSnap.effort);
+    setPermissionMode(actionSnap.permissionMode);
+    setHiddenActionFields(actionSnap.hiddenFields);
+    setPrompt(actionSnap.prompt);
+    setFollowUpSessionId(actionSnap.followUpSessionId);
+    setShellCommand(actionSnap.shellCommand);
+    setShellTimeoutSec(actionSnap.shellTimeoutSec);
+  }, [open, editingJob, initial]);
 
   useEffect(() => {
     if (!open || actionTab !== 'new_session' || !onListModels || modelsByAgent[agent]) return;
@@ -222,20 +356,52 @@ export function ScheduleFormSheet({
       ? []
       : effortsFor(modelOptions, model || undefined);
 
-  const showPermissionWarning = permissionMode === 'auto' || (permissionMode as string) === 'ask';
+  const showPermissionWarning = permissionMode === 'auto';
+
+  const currentTriggerSnapshot: TriggerSnapshot = {
+    triggerTab,
+    bucket,
+    minFiveHourPct,
+    requireWeeklyAvailable,
+    waitForReset,
+    runAtLocal,
+    recurringMode,
+    intervalMinutes,
+    cronExpression,
+    cronTimezone,
+  };
+
+  const currentActionSnapshot: ActionSnapshot = {
+    actionTab,
+    agent,
+    cwd,
+    model,
+    effort,
+    permissionMode,
+    prompt,
+    followUpSessionId,
+    shellCommand,
+    shellTimeoutSec,
+    hiddenFields: hiddenActionFields,
+  };
 
   const buildTrigger = (): ScheduleTrigger | string => {
     if (triggerTab === 'quota_ready') {
-      const pct = Number(minFiveHourPct);
-      if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
-        return 'Minimum 5h quota must be between 0 and 100%.';
+      const trimmedPct = minFiveHourPct.trim();
+      let parsedPct: number | undefined;
+      if (trimmedPct !== '') {
+        const pct = Number(trimmedPct);
+        if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+          return 'Minimum 5h quota must be between 0 and 100%.';
+        }
+        parsedPct = pct;
       }
       return {
         kind: 'quota_ready',
         bucket,
-        minFiveHourPct: pct,
-        requireWeeklyAvailable,
-        waitForReset,
+        ...(parsedPct !== undefined ? { minFiveHourPct: parsedPct } : {}),
+        ...(requireWeeklyAvailable !== undefined ? { requireWeeklyAvailable } : {}),
+        ...(waitForReset !== undefined ? { waitForReset } : {}),
       };
     }
     if (triggerTab === 'at') {
@@ -271,6 +437,21 @@ export function ScheduleFormSheet({
         permissionMode,
         ...(model.trim() ? { model: model.trim() } : {}),
         ...(effort && availableEfforts.includes(effort) ? { effort } : {}),
+        ...(hiddenActionFields.safeMode !== undefined
+          ? { safeMode: hiddenActionFields.safeMode }
+          : {}),
+        ...(hiddenActionFields.worktree !== undefined
+          ? { worktree: hiddenActionFields.worktree }
+          : {}),
+        ...(hiddenActionFields.browserTools !== undefined
+          ? { browserTools: hiddenActionFields.browserTools }
+          : {}),
+        ...(hiddenActionFields.disableSkills !== undefined
+          ? { disableSkills: hiddenActionFields.disableSkills }
+          : {}),
+        ...(agent === 'native' && hiddenActionFields.billingMode !== undefined
+          ? { billingMode: hiddenActionFields.billingMode }
+          : {}),
       };
     }
     if (actionTab === 'follow_up') {
@@ -302,23 +483,60 @@ export function ScheduleFormSheet({
       setError('Schedule name is required.');
       return;
     }
-    const trigger = buildTrigger();
-    if (typeof trigger === 'string') {
-      setError(trigger);
-      return;
+
+    const triggerChanged =
+      !editingJob ||
+      !initialTriggerRef.current ||
+      !triggerSnapshotsEqual(currentTriggerSnapshot, initialTriggerRef.current);
+    const actionChanged =
+      !editingJob ||
+      !initialActionRef.current ||
+      !actionSnapshotsEqual(currentActionSnapshot, initialActionRef.current);
+
+    let trigger: ScheduleTrigger | undefined;
+    if (triggerChanged) {
+      const builtTrigger = buildTrigger();
+      if (typeof builtTrigger === 'string') {
+        setError(builtTrigger);
+        return;
+      }
+      trigger = builtTrigger;
     }
-    const action = buildAction();
-    if (typeof action === 'string') {
-      setError(action);
-      return;
+
+    let action: ScheduleAction | undefined;
+    if (actionChanged) {
+      const builtAction = buildAction();
+      if (typeof builtAction === 'string') {
+        setError(builtAction);
+        return;
+      }
+      action = builtAction;
     }
 
     setSubmitting(true);
     setError(null);
     try {
-      const saved = editingJob
-        ? await onUpdate(editingJob.id, { name: trimmedName, trigger, action, missedPolicy })
-        : await onCreate({ name: trimmedName, trigger, action, missedPolicy });
+      let saved: ScheduleJob;
+      if (editingJob) {
+        const patch: UpdateScheduleRequest = {};
+        if (trimmedName !== editingJob.name) patch.name = trimmedName;
+        if (triggerChanged && trigger) patch.trigger = trigger;
+        if (actionChanged && action) patch.action = action;
+        if (missedPolicy !== editingJob.missedPolicy) patch.missedPolicy = missedPolicy;
+        if (Object.keys(patch).length === 0) {
+          onSaved?.(editingJob);
+          onClose();
+          return;
+        }
+        saved = await onUpdate(editingJob.id, patch);
+      } else {
+        saved = await onCreate({
+          name: trimmedName,
+          trigger: trigger!,
+          action: action!,
+          missedPolicy,
+        });
+      }
       onSaved?.(saved);
       onClose();
     } catch (err) {
@@ -437,6 +655,7 @@ export function ScheduleFormSheet({
                 max={100}
                 value={minFiveHourPct}
                 onChange={(e) => setMinFiveHourPct(e.target.value)}
+                placeholder="20"
                 className={INPUT_CLASS}
               />
             </div>
@@ -447,9 +666,9 @@ export function ScheduleFormSheet({
                 <p className="text-[11px] text-zinc-500">Wait if the 7-day limit is exhausted.</p>
               </div>
               <ToggleSwitch
-                checked={requireWeeklyAvailable}
+                checked={requireWeeklyAvailable !== false}
                 label="Require weekly quota available"
-                onClick={() => setRequireWeeklyAvailable((v) => !v)}
+                onClick={() => setRequireWeeklyAvailable((v) => !(v !== false))}
               />
             </div>
 
@@ -461,9 +680,9 @@ export function ScheduleFormSheet({
                 </p>
               </div>
               <ToggleSwitch
-                checked={waitForReset}
+                checked={waitForReset !== false}
                 label="Wait for reset"
-                onClick={() => setWaitForReset((v) => !v)}
+                onClick={() => setWaitForReset((v) => !(v !== false))}
               />
             </div>
           </div>
@@ -671,7 +890,19 @@ export function ScheduleFormSheet({
                 <select
                   id="schedule-agent"
                   value={agent}
-                  onChange={(e) => setAgent(e.target.value as AgentType)}
+                  onChange={(e) => {
+                    const nextAgent = e.target.value as AgentType;
+                    setAgent(nextAgent);
+                    setModel('');
+                    setEffort('');
+                    if (nextAgent !== 'native') {
+                      setHiddenActionFields((prev) => {
+                        if (prev.billingMode === undefined) return prev;
+                        const { billingMode: _dropped, ...rest } = prev;
+                        return rest;
+                      });
+                    }
+                  }}
                   className={INPUT_CLASS}
                 >
                   {AGENT_ORDER.map((a) => (
@@ -787,26 +1018,26 @@ export function ScheduleFormSheet({
                 placeholder="Active session ID"
                 className={`${INPUT_CLASS} font-mono`}
               />
-              {conversations.length > 0 && (
-                <div className="max-h-36 overflow-y-auto rounded-xl bg-[#0a0a0b] border border-white/[0.06] divide-y divide-white/[0.04]">
-                  {conversations.slice(0, 12).map((conv) => (
-                    <button
-                      key={`${conv.agent}-${conv.id}`}
-                      type="button"
-                      onClick={() => setFollowUpSessionId(conv.id)}
-                      className={`w-full min-h-10 flex items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors ${
-                        followUpSessionId === conv.id
-                          ? 'bg-accent/15 text-accent-soft'
-                          : 'text-zinc-300 hover:bg-white/[0.04]'
-                      }`}
-                    >
-                      <span className="truncate">{conv.title}</span>
-                      <span className="text-[10px] text-zinc-500 shrink-0">
-                        {agentMeta(conv.agent).label}
-                      </span>
-                    </button>
-                  ))}
-                </div>
+              <p className="text-[11px] text-zinc-500">
+                Enter an active live session ID (not a saved conversation history ID).
+              </p>
+              {activeSessionId && (
+                <button
+                  type="button"
+                  onClick={() => setFollowUpSessionId(activeSessionId)}
+                  className={`w-full min-h-10 flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs transition-colors ${
+                    followUpSessionId === activeSessionId
+                      ? 'bg-accent/15 border-accent/40 text-accent-soft'
+                      : 'bg-[#0a0a0b] border-white/[0.08] text-zinc-300 hover:bg-white/[0.04]'
+                  }`}
+                >
+                  <span className="truncate">
+                    Use current session: {activeSessionTitle || activeSessionId}
+                  </span>
+                  <span className="text-[10px] font-mono text-zinc-500 shrink-0">
+                    {activeSessionId.slice(0, 12)}
+                  </span>
+                </button>
               )}
             </div>
 

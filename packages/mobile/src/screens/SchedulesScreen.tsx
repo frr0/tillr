@@ -1,7 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   AgentType,
-  ConversationSummary,
   CreateScheduleRequest,
   ModelsResponse,
   ProjectInfo,
@@ -32,9 +31,11 @@ export interface SchedulesScreenProps {
   error?: string | null;
   projects: ProjectInfo[];
   generalDir?: string;
-  conversations: ConversationSummary[];
+  activeSessionId?: string | null;
+  activeSessionTitle?: string;
   initialSelectedJobId?: string | null;
   onInitialSelectedConsumed?: () => void;
+  onBackHandlerChange?: (handler: (() => boolean) | null) => void;
   onOpenDrawer: () => void;
   onRefresh: () => Promise<void> | void;
   onListModels?: (agent: AgentType) => Promise<ModelsResponse>;
@@ -55,9 +56,11 @@ export function SchedulesScreen({
   error,
   projects,
   generalDir,
-  conversations,
+  activeSessionId,
+  activeSessionTitle,
   initialSelectedJobId,
   onInitialSelectedConsumed,
+  onBackHandlerChange,
   onOpenDrawer,
   onRefresh,
   onListModels,
@@ -71,17 +74,31 @@ export function SchedulesScreen({
   onOpenSession,
 }: SchedulesScreenProps) {
   const [filter, setFilter] = useState<FilterTab>('active');
-  const [selectedJobId, setSelectedJobId] = useState<string | null>(initialSelectedJobId ?? null);
+  const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [editingJob, setEditingJob] = useState<ScheduleJob | null>(null);
   const [formInitial, setFormInitial] = useState<ScheduleFormInitial | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [loadingRunsId, setLoadingRunsId] = useState<string | null>(null);
 
-  if (initialSelectedJobId && selectedJobId !== initialSelectedJobId) {
+  useEffect(() => {
+    if (!initialSelectedJobId) return;
     setSelectedJobId(initialSelectedJobId);
     onInitialSelectedConsumed?.();
-  }
+  }, [initialSelectedJobId, onInitialSelectedConsumed]);
+
+  const handleLoadRuns = useCallback(
+    async (id: string) => {
+      setLoadingRunsId(id);
+      try {
+        return await onLoadRuns(id);
+      } finally {
+        setLoadingRunsId((prev) => (prev === id ? null : prev));
+      }
+    },
+    [onLoadRuns],
+  );
 
   const counts = useMemo(
     () => ({
@@ -110,6 +127,25 @@ export function SchedulesScreen({
     () => jobs.find((j) => j.id === selectedJobId) ?? null,
     [jobs, selectedJobId],
   );
+
+  useEffect(() => {
+    if (!onBackHandlerChange) return;
+    const handler = () => {
+      if (showForm) {
+        setShowForm(false);
+        setEditingJob(null);
+        setFormInitial(null);
+        return true;
+      }
+      if (selectedJob) {
+        setSelectedJobId(null);
+        return true;
+      }
+      return false;
+    };
+    onBackHandlerChange(handler);
+    return () => onBackHandlerChange(null);
+  }, [onBackHandlerChange, showForm, selectedJob]);
 
   const openCreate = () => {
     setEditingJob(null);
@@ -328,8 +364,9 @@ export function SchedulesScreen({
         open={Boolean(selectedJob)}
         job={selectedJob}
         runs={selectedJob ? (runsByJob[selectedJob.id] ?? []) : []}
+        loadingRuns={Boolean(selectedJob && loadingRunsId === selectedJob.id)}
         onClose={() => setSelectedJobId(null)}
-        onLoadRuns={onLoadRuns}
+        onLoadRuns={handleLoadRuns}
         onEdit={openEdit}
         onPause={onPause}
         onResume={onResume}
@@ -347,7 +384,8 @@ export function SchedulesScreen({
         initial={formInitial}
         projects={projects}
         generalDir={generalDir}
-        conversations={conversations}
+        activeSessionId={activeSessionId}
+        activeSessionTitle={activeSessionTitle}
         onListModels={onListModels}
         onClose={() => {
           setShowForm(false);

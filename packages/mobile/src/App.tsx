@@ -29,6 +29,7 @@ import type { ComposerDraft } from './components/Composer';
 import { ChatsDrawer } from './components/ChatsDrawer';
 import { ScheduleFormSheet, type ScheduleFormInitial } from './components/ScheduleFormSheet';
 import { useSchedules } from './hooks/useSchedules';
+import { buildQuickScheduleTrigger } from './schedules/scheduleFormat';
 import {
   dismissSyncedNotifications,
   initNotifications,
@@ -107,6 +108,13 @@ export function App() {
 
   const inForegroundRef = useRef(typeof document !== 'undefined' ? !document.hidden : true);
   const tapRequestSeqRef = useRef(0);
+  const schedulesBackHandlerRef = useRef<(() => boolean) | null>(null);
+  const handleSchedulesBackHandlerChange = useCallback((handler: (() => boolean) | null) => {
+    schedulesBackHandlerRef.current = handler;
+  }, []);
+  const handleInitialSelectedScheduleConsumed = useCallback(() => {
+    setSelectedScheduleId(null);
+  }, []);
   const stateRef = useRef({
     activeChat,
     showSetup,
@@ -195,6 +203,9 @@ export function App() {
         return;
       }
       if (schedulesOpen) {
+        if (schedulesBackHandlerRef.current?.()) {
+          return;
+        }
         setShowSchedules(false);
         return;
       }
@@ -302,6 +313,7 @@ export function App() {
       if (target.conversationId) {
         const convId = target.conversationId;
         setError(null);
+        setShowSchedules(false);
         try {
           const [history, session] = await Promise.all([
             c.getConversation(target.agent, convId),
@@ -622,18 +634,69 @@ export function App() {
     return true;
   };
 
-  const handleOpenScheduleSession = (sessionId: string, job: ScheduleJob) => {
-    const agent = job.action.kind === 'new_session' ? job.action.agent : 'native';
-    const cwd =
-      job.action.kind === 'new_session' || job.action.kind === 'shell'
-        ? job.action.cwd
-        : generalDir ?? projects[0]?.path ?? '';
+  useEffect(() => {
+    if (!scheduleToast) return;
+    const timer = window.setTimeout(() => {
+      setScheduleToast(null);
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [scheduleToast]);
+
+  const handleOpenScheduleSession = async (sessionId: string, job: ScheduleJob) => {
+    const seq = ++tapRequestSeqRef.current;
     setShowSchedules(false);
+    const currentChat = stateRef.current.activeChat;
+    if (currentChat && currentChat.sessionId === sessionId) {
+      return;
+    }
+
+    let agent: AgentType = 'native';
+    let cwd = generalDir ?? projects[0]?.path ?? '';
+    let model: string | undefined;
+    let conversationId: string | undefined;
+    let title = job.name;
+
+    if (job.action.kind === 'new_session') {
+      agent = job.action.agent;
+      cwd = job.action.cwd;
+      model = job.action.model;
+    } else if (job.action.kind === 'shell') {
+      cwd = job.action.cwd;
+    } else {
+      const pickBestNotif = (items: NotificationItem[]) =>
+        items.find((n) => n.sessionId === sessionId && n.agent !== 'native') ??
+        items.find((n) => n.sessionId === sessionId);
+
+      let matchedNotif = pickBestNotif(unreadNotifications);
+      if (!matchedNotif && client && typeof client.getNotifications === 'function') {
+        try {
+          const res = await client.getNotifications();
+          matchedNotif = pickBestNotif(res.notifications);
+        } catch {
+          // Fall back gracefully when notification history is unavailable.
+        }
+      }
+      if (seq !== tapRequestSeqRef.current) return;
+      if (matchedNotif) {
+        agent = matchedNotif.agent;
+        if (matchedNotif.cwd) cwd = matchedNotif.cwd;
+        conversationId = matchedNotif.conversationId;
+        const matchedConv = conversationId
+          ? stateRef.current.conversations.find(
+              (c) => c.agent === matchedNotif.agent && c.id === conversationId,
+            )
+          : undefined;
+        if (matchedConv?.title) title = matchedConv.title;
+      }
+    }
+
     setActiveChat({
       sessionId,
+      conversationId,
       agent,
       cwd,
-      title: job.name,
+      title,
+      model,
       initialMessages: [],
       initialSinceSeq: 0,
     });
@@ -778,9 +841,11 @@ export function App() {
           error={schedules.error}
           projects={projects}
           generalDir={generalDir}
-          conversations={conversations}
+          activeSessionId={activeChat?.sessionId ?? null}
+          activeSessionTitle={activeChat?.title}
           initialSelectedJobId={selectedScheduleId}
-          onInitialSelectedConsumed={() => setSelectedScheduleId(null)}
+          onInitialSelectedConsumed={handleInitialSelectedScheduleConsumed}
+          onBackHandlerChange={handleSchedulesBackHandlerChange}
           onOpenDrawer={openDrawer}
           onRefresh={schedules.refresh}
           onListModels={(agent) => client.listModels(agent)}
@@ -839,15 +904,10 @@ export function App() {
           onOpenSettings={openSettings}
           onScheduleFollowUp={(draft, opts) =>
             openQuickSchedule({
-              trigger: opts?.quotaReset
-                ? {
-                    kind: 'quota_ready',
-                    bucket: opts.bucket ?? 'agy:gemini',
-                    minFiveHourPct: 20,
-                    requireWeeklyAvailable: true,
-                    waitForReset: true,
-                  }
-                : { kind: 'at', runAt: new Date(Date.now() + 30 * 60_000).toISOString() },
+              trigger: buildQuickScheduleTrigger({
+                quotaReset: opts?.quotaReset,
+                bucket: opts?.bucket,
+              }),
               action: {
                 kind: 'follow_up',
                 sessionId: activeChat.sessionId,
@@ -931,7 +991,8 @@ export function App() {
         initial={quickScheduleInitial}
         projects={projects}
         generalDir={generalDir}
-        conversations={conversations}
+        activeSessionId={activeChat?.sessionId ?? null}
+        activeSessionTitle={activeChat?.title}
         onListModels={(agent) => client.listModels(agent)}
         onClose={() => {
           setShowQuickScheduleForm(false);

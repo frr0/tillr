@@ -11,7 +11,7 @@ import { Composer } from '../src/components/Composer';
 import { ScheduleFormSheet } from '../src/components/ScheduleFormSheet';
 import { SchedulesScreen } from '../src/screens/SchedulesScreen';
 import { NewChatPage } from '../src/screens/NewChatPage';
-import { useSchedules } from '../src/hooks/useSchedules';
+import { sortJobs, useSchedules } from '../src/hooks/useSchedules';
 import type { TillrClient } from '../src/api/client';
 
 const projects = [{ name: 'shellgui', path: '/home/u/shellgui' }];
@@ -110,6 +110,48 @@ describe('useSchedules', () => {
     unmount();
     expect(close).toHaveBeenCalledTimes(1);
   });
+
+  it('sortJobs sorts active upcoming jobs ascending by nextRunAt and history/paused descending', () => {
+    const soon = makeJob({
+      id: 'soon',
+      status: 'scheduled',
+      nextRunAt: '2026-12-27T11:00:00Z',
+      updatedAt: '2026-12-27T08:00:00Z',
+    });
+    const later = makeJob({
+      id: 'later',
+      status: 'scheduled',
+      nextRunAt: '2026-12-27T14:00:00Z',
+      updatedAt: '2026-12-27T09:00:00Z',
+    });
+    const untimedActive = makeJob({
+      id: 'untimed',
+      status: 'waiting_quota',
+      nextRunAt: undefined,
+      updatedAt: '2026-12-27T10:00:00Z',
+    });
+    const olderPaused = makeJob({
+      id: 'paused-old',
+      status: 'paused',
+      lastRunAt: '2026-12-26T08:00:00Z',
+      updatedAt: '2026-12-26T08:00:00Z',
+    });
+    const newerDone = makeJob({
+      id: 'done-new',
+      status: 'completed',
+      lastRunAt: '2026-12-27T09:30:00Z',
+      updatedAt: '2026-12-27T09:30:00Z',
+    });
+
+    const sorted = sortJobs([olderPaused, later, untimedActive, newerDone, soon]);
+    expect(sorted.map((j) => j.id)).toEqual([
+      'soon',
+      'later',
+      'untimed',
+      'done-new',
+      'paused-old',
+    ]);
+  });
 });
 
 describe('ChatsDrawer Schedules section', () => {
@@ -174,7 +216,6 @@ describe('ScheduleFormSheet', () => {
         open
         onClose={onClose}
         projects={projects}
-        conversations={conversations}
         onCreate={onCreate}
         onUpdate={vi.fn()}
       />,
@@ -226,7 +267,8 @@ describe('ScheduleFormSheet', () => {
         open
         onClose={() => {}}
         projects={projects}
-        conversations={conversations}
+        activeSessionId="sess-live-42"
+        activeSessionTitle="Live Refactor"
         onCreate={onCreate}
         onUpdate={vi.fn()}
       />,
@@ -255,11 +297,13 @@ describe('ScheduleFormSheet', () => {
       }),
     );
 
-    // Interval + follow_up
+    // Interval + follow_up (uses real active live session ID, never conversation ID)
     fireEvent.click(screen.getByRole('button', { name: 'Interval' }));
     fireEvent.click(screen.getByRole('button', { name: '15m' }));
     fireEvent.click(screen.getByRole('tab', { name: 'Follow-up' }));
-    fireEvent.click(screen.getByRole('button', { name: /Fix scheduler bug/ }));
+    expect(screen.queryByRole('button', { name: /Fix scheduler bug/ })).not.toBeInTheDocument();
+    expect(screen.getByText(/active live session ID/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Use current session: Live Refactor/i }));
     fireEvent.change(screen.getByLabelText('Follow-up prompt'), { target: { value: 'Continue' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create schedule' }));
 
@@ -267,7 +311,7 @@ describe('ScheduleFormSheet', () => {
       expect(onCreate).toHaveBeenLastCalledWith(
         expect.objectContaining({
           trigger: { kind: 'interval', everyMs: 900_000 },
-          action: { kind: 'follow_up', sessionId: 'conv-1', prompt: 'Continue' },
+          action: { kind: 'follow_up', sessionId: 'sess-live-42', prompt: 'Continue' },
         }),
       );
     });
@@ -283,6 +327,106 @@ describe('ScheduleFormSheet', () => {
         }),
       );
     });
+  });
+
+  it('edit mode preserves hidden action fields and omits unchanged trigger/action on PATCH', async () => {
+    const onUpdate = vi.fn(async (_id, req) => makeJob({ ...req }));
+    const editingJob = makeJob({
+      id: 'job-edit',
+      name: 'Original Name',
+      status: 'completed',
+      trigger: {
+        kind: 'quota_ready',
+        bucket: 'agy:claude',
+        minFiveHourPct: undefined,
+        requireWeeklyAvailable: true,
+        waitForReset: true,
+      },
+      action: {
+        kind: 'new_session',
+        cwd: '/home/u/shellgui',
+        agent: 'native',
+        prompt: 'Original prompt',
+        permissionMode: 'auto',
+        safeMode: true,
+        worktree: true,
+        browserTools: true,
+        disableSkills: true,
+        billingMode: 'local',
+      },
+    });
+
+    const { rerender } = render(
+      <ScheduleFormSheet
+        open
+        editingJob={editingJob}
+        onClose={() => {}}
+        projects={projects}
+        onCreate={vi.fn()}
+        onUpdate={onUpdate}
+      />,
+    );
+
+    // Rename only: trigger and action must both be omitted
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Renamed job' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => {
+      expect(onUpdate).toHaveBeenCalledWith('job-edit', { name: 'Renamed job' });
+    });
+
+    // Edit prompt + bucket: hidden fields preserved, minFiveHourPct stays undefined
+    onUpdate.mockClear();
+    rerender(
+      <ScheduleFormSheet
+        open={false}
+        editingJob={editingJob}
+        onClose={() => {}}
+        projects={projects}
+        onCreate={vi.fn()}
+        onUpdate={onUpdate}
+      />,
+    );
+    rerender(
+      <ScheduleFormSheet
+        open
+        editingJob={editingJob}
+        onClose={() => {}}
+        projects={projects}
+        onCreate={vi.fn()}
+        onUpdate={onUpdate}
+      />,
+    );
+
+    expect(screen.getByLabelText('Minimum 5h quota remaining (%)')).toHaveValue(null);
+    fireEvent.change(screen.getByLabelText('Quota bucket'), { target: { value: 'claude' } });
+    fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: 'Updated prompt' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => {
+      expect(onUpdate).toHaveBeenCalledWith('job-edit', {
+        trigger: {
+          kind: 'quota_ready',
+          bucket: 'claude',
+          requireWeeklyAvailable: true,
+          waitForReset: true,
+        },
+        action: {
+          kind: 'new_session',
+          cwd: '/home/u/shellgui',
+          agent: 'native',
+          prompt: 'Updated prompt',
+          permissionMode: 'auto',
+          safeMode: true,
+          worktree: true,
+          browserTools: true,
+          disableSkills: true,
+          billingMode: 'local',
+        },
+      });
+    });
+    const sentTrigger = onUpdate.mock.calls[0][1].trigger;
+    expect(sentTrigger).not.toHaveProperty('minFiveHourPct');
   });
 });
 
@@ -314,7 +458,6 @@ describe('SchedulesScreen', () => {
         runsByJob={runsByJob}
         loading={false}
         projects={projects}
-        conversations={conversations}
         onOpenDrawer={() => {}}
         onRefresh={() => {}}
         onCreate={vi.fn()}
@@ -368,6 +511,65 @@ describe('SchedulesScreen', () => {
     await waitFor(() => {
       expect(onDelete).toHaveBeenCalledWith('j-done');
     });
+  });
+
+  it('closes a preselected initialSelectedJobId detail sheet once without reopening', async () => {
+    const job = makeJob({ id: 'j-pre', name: 'Preselected Job', status: 'scheduled' });
+    let initialId: string | null = 'j-pre';
+    const onConsumed = vi.fn(() => {
+      initialId = null;
+    });
+
+    const { rerender } = render(
+      <SchedulesScreen
+        jobs={[job]}
+        runsByJob={{}}
+        loading={false}
+        projects={projects}
+        initialSelectedJobId={initialId}
+        onInitialSelectedConsumed={onConsumed}
+        onOpenDrawer={() => {}}
+        onRefresh={() => {}}
+        onCreate={vi.fn()}
+        onUpdate={vi.fn()}
+        onDelete={vi.fn()}
+        onPause={vi.fn()}
+        onResume={vi.fn()}
+        onRunNow={vi.fn()}
+        onLoadRuns={vi.fn(async () => [])}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: 'Preselected Job' });
+    expect(onConsumed).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <SchedulesScreen
+        jobs={[job]}
+        runsByJob={{}}
+        loading={false}
+        projects={projects}
+        initialSelectedJobId={initialId}
+        onInitialSelectedConsumed={onConsumed}
+        onOpenDrawer={() => {}}
+        onRefresh={() => {}}
+        onCreate={vi.fn()}
+        onUpdate={vi.fn()}
+        onDelete={vi.fn()}
+        onPause={vi.fn()}
+        onResume={vi.fn()}
+        onRunNow={vi.fn()}
+        onLoadRuns={vi.fn(async () => [])}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Preselected Job' })).not.toBeInTheDocument();
+    });
+    expect(onConsumed).toHaveBeenCalledTimes(1);
   });
 });
 

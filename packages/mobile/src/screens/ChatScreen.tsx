@@ -310,6 +310,7 @@ export function ChatScreen({
   initialNotice,
   onScheduleFollowUp,
 }: ChatScreenProps) {
+  const [currentModel, setCurrentModel] = useState(initialModel);
   const browser = useSessionBrowser(client, sessionId);
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
   const messagesRef = useRef(messages);
@@ -1771,13 +1772,13 @@ export function ChatScreen({
           onScheduleFollowUp
             ? (draft) =>
                 onScheduleFollowUp(draft, {
-                  bucket: quotaBucketForAgent(agent, initialModel),
+                  bucket: quotaBucketForAgent(agent, currentModel),
                 })
             : undefined
         }
         quotaDepletedAction={(() => {
           if (!onScheduleFollowUp) return null;
-          const depleted = getDepletedQuota(agent, quota, initialModel);
+          const depleted = getDepletedQuota(agent, quota, currentModel);
           if (!depleted) return null;
           return {
             label: depleted.label,
@@ -1793,6 +1794,7 @@ export function ChatScreen({
             agent={agent}
             projectName={projectName}
             initialModel={initialModel}
+            onModelChange={setCurrentModel}
             initialChrome={initialChrome}
             initialEffort={initialEffort}
             initialDisableSkills={initialDisableSkills}

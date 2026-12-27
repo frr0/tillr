@@ -55,7 +55,11 @@ import {
 } from '../nativeBilling';
 import { Composer } from '../components/Composer';
 import type { ScheduleFormInitial } from '../components/ScheduleFormSheet';
-import { getDepletedQuota, quotaBucketForAgent } from '../schedules/scheduleFormat';
+import {
+  buildQuickScheduleTrigger,
+  getDepletedQuota,
+  quotaBucketForAgent,
+} from '../schedules/scheduleFormat';
 import { TillrWordmark } from '../components/TillrLogo';
 import {
   ChatQuotaSummary,
@@ -445,15 +449,10 @@ export function NewChatPage({
   const depletedQuota = getDepletedQuota(agent, quota, selectedModel);
 
   const buildSchedulePrefill = (draft: string, useQuotaReset: boolean): ScheduleFormInitial => ({
-    trigger: useQuotaReset
-      ? {
-          kind: 'quota_ready',
-          bucket: depletedQuota?.bucket ?? quotaBucketForAgent(agent, selectedModel),
-          minFiveHourPct: 20,
-          requireWeeklyAvailable: true,
-          waitForReset: true,
-        }
-      : { kind: 'at', runAt: new Date(Date.now() + 30 * 60_000).toISOString() },
+    trigger: buildQuickScheduleTrigger({
+      quotaReset: useQuotaReset,
+      bucket: depletedQuota?.bucket ?? quotaBucketForAgent(agent, selectedModel),
+    }),
     action: {
       kind: 'new_session',
       cwd: cwd.trim() || defaultCwd,
@@ -462,6 +461,10 @@ export function NewChatPage({
       permissionMode,
       ...(selectedModel ? { model: selectedModel } : {}),
       ...(activeEffort ? { effort: activeEffort } : {}),
+      ...(disableSkills ? { disableSkills: true } : {}),
+      ...(agent !== 'opencode' && safeMode ? { safeMode: true } : {}),
+      ...(worktree ? { worktree: true } : {}),
+      ...(agent === 'native' ? { billingMode: nativeBillingMode } : {}),
     },
   });
 

@@ -860,4 +860,81 @@ describe('App notification tap routing', () => {
       ],
     });
   });
+
+  it('closes SchedulesScreen when tapping a conversationId notification', async () => {
+    const { App } = await import('../src/App');
+    let onTap: ((target: unknown) => void) | null = null;
+
+    mocks.isNativePlatform.mockReturnValue(true);
+    mocks.isPluginAvailable.mockReturnValue(true);
+    mocks.nativeAddListener.mockImplementation(async (_name: string, fn: (t: unknown) => void) => {
+      onTap = fn;
+      return { remove: vi.fn(async () => {}) };
+    });
+    mocks.nativeConsumePendingTap.mockResolvedValue({ target: null });
+    mocks.nativeStartService.mockResolvedValue({ running: true });
+    mocks.nativeSetAppState.mockResolvedValue(undefined);
+    mocks.localAddListener.mockResolvedValue({ remove: vi.fn(async () => {}) });
+    mocks.localCheckPermissions.mockResolvedValue({ display: 'granted' });
+    mocks.localCreateChannel.mockResolvedValue(undefined);
+    mocks.appAddListener.mockResolvedValue({ remove: vi.fn(async () => {}) });
+    mocks.loadConnectionConfig.mockResolvedValue({
+      host: '100.64.0.1',
+      port: 3000,
+      token: 'tok',
+    });
+    mocks.clientMethods.listConversations.mockResolvedValue([
+      {
+        id: 'conv-42',
+        agent: 'claude',
+        title: 'Target Chat',
+        cwd: '/home/u/proj',
+        updatedAt: '2026-12-27T10:00:00Z',
+        running: false,
+      },
+    ]);
+    mocks.clientMethods.listProjects.mockResolvedValue([{ name: 'proj', path: '/home/u/proj' }]);
+    mocks.clientMethods.health.mockResolvedValue({ ok: true, generalDir: '/home/u/proj' });
+    mocks.clientMethods.getQuota.mockResolvedValue({});
+    mocks.clientMethods.connectNotifications.mockReturnValue({ close: vi.fn() });
+    mocks.clientMethods.getConversation.mockResolvedValue([]);
+    mocks.clientMethods.createSession.mockResolvedValue({
+      sessionId: 'sess-42',
+      agent: 'claude',
+      cwd: '/home/u/proj',
+      resumeFromSeq: 0,
+    });
+    mocks.clientMethods.markNotificationsRead.mockResolvedValue({ ok: true, ids: [] });
+
+    render(React.createElement(App));
+    await waitFor(() => expect(onTap).not.toBeNull());
+
+    // First open SchedulesScreen via a schedule notification without sessionId/conversationId
+    await act(async () => {
+      onTap?.({
+        notificationId: 'n-open-sched',
+        scheduleId: 'job-99',
+        kind: 'schedule_failed',
+        agent: 'native',
+        cwd: '',
+      });
+    });
+    expect(await screen.findByRole('heading', { name: 'Schedules' })).toBeInTheDocument();
+
+    // Now tap a conversationId notification — SchedulesScreen must close and ChatScreen must open
+    await act(async () => {
+      onTap?.({
+        notificationId: 'n-conv-42',
+        conversationId: 'conv-42',
+        agent: 'claude',
+        cwd: '/home/u/proj',
+        projectName: 'proj',
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByRole('heading', { name: 'Schedules' })).not.toBeInTheDocument();
+      expect(screen.getByTestId('chat-screen')).toHaveTextContent('Target Chat');
+    });
+  });
 });

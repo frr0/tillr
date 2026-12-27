@@ -6,6 +6,7 @@ import type {
   UpdateScheduleRequest,
 } from '@tillr/shared';
 import type { TillrClient, StreamConnectionStatus } from '../api/client';
+import { isActiveScheduleStatus } from '../schedules/scheduleFormat';
 
 export interface UseSchedulesResult {
   jobs: ScheduleJob[];
@@ -39,10 +40,30 @@ function upsertRun(list: ScheduleRun[], run: ScheduleRun): ScheduleRun[] {
   return next;
 }
 
-function sortJobs(jobs: ScheduleJob[]): ScheduleJob[] {
+export function sortJobs(jobs: ScheduleJob[]): ScheduleJob[] {
   return jobs.slice().sort((a, b) => {
-    const aTime = Date.parse(a.nextRunAt ?? a.updatedAt) || 0;
-    const bTime = Date.parse(b.nextRunAt ?? b.updatedAt) || 0;
+    const aActive = isActiveScheduleStatus(a.status);
+    const bActive = isActiveScheduleStatus(b.status);
+    if (aActive !== bActive) {
+      return aActive ? -1 : 1;
+    }
+    if (aActive) {
+      const aNext = a.nextRunAt ? Date.parse(a.nextRunAt) : Number.NaN;
+      const bNext = b.nextRunAt ? Date.parse(b.nextRunAt) : Number.NaN;
+      const aHasNext = Number.isFinite(aNext);
+      const bHasNext = Number.isFinite(bNext);
+      if (aHasNext && bHasNext && aNext !== bNext) {
+        return aNext - bNext;
+      }
+      if (aHasNext !== bHasNext) {
+        return aHasNext ? -1 : 1;
+      }
+      const aUpd = Date.parse(a.updatedAt) || 0;
+      const bUpd = Date.parse(b.updatedAt) || 0;
+      return bUpd - aUpd;
+    }
+    const aTime = Date.parse(a.lastRunAt ?? a.updatedAt) || 0;
+    const bTime = Date.parse(b.lastRunAt ?? b.updatedAt) || 0;
     return bTime - aTime;
   });
 }
