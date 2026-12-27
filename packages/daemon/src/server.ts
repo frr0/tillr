@@ -17,7 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TerminalManager } from './terminals.js';
-import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify';
+import Fastify, { type FastifyError, type FastifyInstance, type FastifyReply } from 'fastify';
 import cors from '@fastify/cors';
 import websocket from '@fastify/websocket';
 import type {
@@ -35,6 +35,8 @@ import type {
   ExecResponse,
   HandoffConfig,
   HandoffConfigResponse,
+  TranscribeResponse,
+  UpdateTranscriptionConfigRequest,
   HandoffRequest,
   HandoffResponse,
   HealthResponse,
@@ -61,7 +63,16 @@ import type {
   SessionSupervisorSettings,
 } from '@tillr/shared';
 import { NATIVE_BILLING_MODES, type ExtensionItem, type ExtensionsCatalog } from '@tillr/shared';
-import { defaultConfigPath, normalizeHandoffConfig, saveConfigAtomic, type DaemonConfig, type NativeConfig } from './config.js';
+import {
+  defaultConfigPath,
+  isTranscriptionLanguage,
+  normalizeHandoffConfig,
+  normalizeTranscriptionConfig,
+  saveConfigAtomic,
+  type DaemonConfig,
+  type NativeConfig,
+} from './config.js';
+import { MAX_WAV_BYTES, MAX_DURATION_SEC, TranscriptionError, TranscriptionManager } from './transcription.js';
 import { isAllowedOrigin, TicketStore, verifyBearerToken } from './auth.js';
 import { isValidExtensionId, listExtensions, toggleExtension } from './extensions.js';
 import { InvalidCwdError, createProject, listProjects, validateProjectCwd } from './projects.js';
@@ -167,6 +178,7 @@ export interface ServerDeps {
   sideAgentManager?: Pick<SideAgentManager, 'start' | 'cancel' | 'diff' | 'discard' | 'knows'>;
   browserBridge?: BrowserBridge;
   handoffManager?: HandoffManager;
+  transcriptionManager?: TranscriptionManager;
   schedulerService?: SchedulerService;
   /** When true, a default SchedulerService is not started automatically on buildServer(). */
   disableScheduler?: boolean;
@@ -256,6 +268,13 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     },
   });
   const handoffManager = deps.handoffManager ?? new HandoffManager({ manager: sessionManager, getConfig: () => config });
+  const transcriptionManager = deps.transcriptionManager ?? new TranscriptionManager({
+    getConfig: () => normalizeTranscriptionConfig(config.transcription),
+  });
+  // Before the server waits for open requests to end, so a running transcription does not delay shutdown.
+  app.addHook('preClose', async () => {
+    await transcriptionManager.close();
+  });
   const ownsScheduler = !deps.schedulerService;
   const schedulerService = deps.schedulerService ?? new SchedulerService({
     storePath: path.join(path.dirname(configPath), 'schedules.json'),
@@ -627,6 +646,83 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     saveConfigAtomic(configPath, { ...config, handoff: next });
     config.handoff = next;
     return handoffConfigInfo();
+  });
+
+  app.get('/api/transcription', async () => transcriptionManager.info());
+
+  app.put('/api/transcription/config', async (request, reply) => {
+    const body = request.body as Partial<UpdateTranscriptionConfigRequest> | undefined;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return reply.code(400).send({ error: 'Body must be an object' });
+    }
+    const unknown = Object.keys(body).filter((k) => k !== 'model' && k !== 'language');
+    if (unknown.length > 0) return reply.code(400).send({ error: `Unknown field: ${unknown[0]}` });
+    if (body.model !== undefined && body.model !== 'base' && body.model !== 'small') {
+      return reply.code(400).send({ error: 'Invalid model (base | small)' });
+    }
+    if (body.language !== undefined && !isTranscriptionLanguage(body.language)) {
+      return reply.code(400).send({ error: 'Invalid language (auto or a Whisper language code)' });
+    }
+    const current = normalizeTranscriptionConfig(config.transcription);
+    if (body.model !== undefined && body.model !== current.model && transcriptionManager.downloading) {
+      return reply.code(409).send({ error: 'Cancel the running download before changing the model.' });
+    }
+    const next = normalizeTranscriptionConfig({ ...current, ...body });
+    saveConfigAtomic(configPath, { ...config, transcription: next });
+    config.transcription = next;
+    return transcriptionManager.info();
+  });
+
+  app.post('/api/transcription/install', async (_request, reply) => {
+    try {
+      return transcriptionManager.install();
+    } catch (err) {
+      if (!(err instanceof TranscriptionError)) throw err;
+      return reply.code(err.statusCode).send({ error: err.message });
+    }
+  });
+
+  app.delete('/api/transcription/install', async () => transcriptionManager.remove());
+
+  // Encapsulated so that only this route accepts raw audio bodies.
+  app.register(async (audioApp) => {
+    audioApp.addContentTypeParser('audio/wav', { parseAs: 'buffer' }, (_request, body, done) => done(null, body));
+    audioApp.post(
+      '/api/transcribe',
+      {
+        bodyLimit: MAX_WAV_BYTES,
+        errorHandler: (err: FastifyError, _request, reply) => {
+          const status = err.statusCode ?? 500;
+          const message =
+            status === 413
+              ? `The recording is too long (maximum ${MAX_DURATION_SEC} seconds).`
+              : status < 500
+                ? 'Invalid audio: send a WAV file as audio/wav.'
+                : 'Transcription failed.';
+          return reply.code(status).send({ error: message });
+        },
+      },
+      async (request, reply): Promise<TranscribeResponse | FastifyReply> => {
+        if (!Buffer.isBuffer(request.body)) {
+          return reply.code(400).send({ error: 'Invalid audio: send a WAV file as audio/wav.' });
+        }
+        // The request 'close' event fires once the body is read, so watch the response instead.
+        const abort = new AbortController();
+        const onClose = () => {
+          if (!reply.raw.writableFinished) abort.abort();
+        };
+        reply.raw.once('close', onClose);
+        if (reply.raw.destroyed || request.raw.socket.destroyed) abort.abort();
+        try {
+          return { text: await transcriptionManager.transcribe(request.body, abort.signal) };
+        } catch (err) {
+          if (!(err instanceof TranscriptionError)) throw err;
+          return reply.code(err.statusCode).send({ error: err.message });
+        } finally {
+          reply.raw.off('close', onClose);
+        }
+      },
+    );
   });
 
   app.put('/api/native/config', async (request, reply) => {
