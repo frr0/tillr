@@ -17,6 +17,18 @@ export const ORCH_BINARY_NOT_FOUND_ERROR =
   'orch binary not found in PATH. Install orch before scheduling orchestrator runs.';
 export const ORCH_CONFIG_PATH = '.agents/orchestrator.toml';
 export const ORCH_START_TIMEOUT_MS = 30_000;
+export const ORCH_LOCK_MESSAGE_RE = /another orch run is active/i;
+export const SAFE_SYSTEMD_ENV_KEYS = [
+  'PATH',
+  'HOME',
+  'USER',
+  'LOGNAME',
+  'XDG_CONFIG_HOME',
+  'XDG_CACHE_HOME',
+  'XDG_DATA_HOME',
+  'XDG_STATE_HOME',
+  'TILLR_ORCH_BIN',
+] as const;
 const GIT_TIMEOUT_MS = 15_000;
 const SYSTEMD_START_TIMEOUT_MS = 5_000;
 const TRUNCATION_PREFIX = '... [output truncated]\n';
@@ -92,6 +104,79 @@ export interface SpawnDetachedOrchOptions {
   existingRunDirs?: string[];
   previousStatus?: ActiveOrchRunRecord['previousStatus'];
   triggeredBySchedule?: boolean;
+  env?: NodeJS.ProcessEnv;
+}
+
+export interface TrySpawnSystemdOptions {
+  spawnFn?: typeof spawn;
+  isUnitActiveFn?: (unitName: string) => Promise<boolean>;
+  timeoutMs?: number;
+  env?: NodeJS.ProcessEnv;
+  pidPath?: string;
+  exitPath?: string;
+}
+
+export function buildSystemdRunArgs(
+  unitName: string,
+  cwd: string,
+  runnerCmd: string[],
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const args = [
+    '--user',
+    '--quiet',
+    '--collect',
+    `--unit=${unitName}`,
+    `--working-directory=${cwd}`,
+  ];
+  for (const key of SAFE_SYSTEMD_ENV_KEYS) {
+    const val = env[key];
+    if (typeof val === 'string' && val.length > 0) {
+      args.push(`--setenv=${key}=${val}`);
+    }
+  }
+  args.push('--', ...runnerCmd);
+  return args;
+}
+
+export function sanitizeOrchRunId(runId: string): string {
+  return runId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || 'run';
+}
+
+export function prepareOrchRunRecord(options: {
+  runId: string;
+  jobId: string;
+  cwd: string;
+  maxIssues: number;
+  stateRoot?: string;
+  useSystemdRun?: boolean;
+  startedAt?: string;
+  existingRunDirs?: string[];
+  previousStatus?: ActiveOrchRunRecord['previousStatus'];
+  triggeredBySchedule?: boolean;
+}): ActiveOrchRunRecord {
+  const stateRoot = options.stateRoot ?? defaultOrchStateRoot();
+  const safeRunId = sanitizeOrchRunId(options.runId);
+  const stateDir = path.join(stateRoot, safeRunId);
+  const startedAt = options.startedAt ?? new Date().toISOString();
+  const existingRunDirs = options.existingRunDirs ?? listOrchRunDirs(options.cwd);
+  const shouldUseSystemd = options.useSystemdRun ?? process.platform === 'linux';
+  const unitName = shouldUseSystemd ? `tillr-orch-${safeRunId}` : undefined;
+
+  return {
+    runId: options.runId,
+    jobId: options.jobId,
+    cwd: options.cwd,
+    maxIssues: options.maxIssues,
+    stateDir,
+    startedAt,
+    existingRunDirs,
+    ...(unitName ? { unitName } : {}),
+    ...(options.previousStatus !== undefined ? { previousStatus: options.previousStatus } : {}),
+    ...(options.triggeredBySchedule !== undefined
+      ? { triggeredBySchedule: options.triggeredBySchedule }
+      : {}),
+  };
 }
 
 export function defaultOrchStateRoot(): string {
@@ -157,8 +242,8 @@ async function resolveOriginDefaultBranch(cwd: string, gitRunner: GitRunner): Pr
   const sym = await gitRunner(['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'], cwd);
   if (sym.exitCode === 0) {
     const ref = sym.stdout.trim();
-    const parts = ref.split('/').filter(Boolean);
-    const branch = parts[parts.length - 1];
+    const prefix = 'refs/remotes/origin/';
+    const branch = ref.startsWith(prefix) ? ref.slice(prefix.length) : '';
     if (branch && !branch.startsWith('-')) {
       return branch;
     }
@@ -338,6 +423,16 @@ function mapSummaryEntry(
   };
 }
 
+function formatExitFallbackError(exitCode: number | null, signal: string | null): string {
+  if (exitCode !== null && exitCode !== 0) {
+    return `orch exited with code ${exitCode}`;
+  }
+  if (signal) {
+    return `orch terminated by signal ${signal}`;
+  }
+  return 'orch run failed';
+}
+
 export function parseOrchRunOutcome(input: {
   exitCode: number | null;
   signal: string | null;
@@ -357,7 +452,7 @@ export function parseOrchRunOutcome(input: {
     };
   }
 
-  if (exitCode === 2) {
+  if (exitCode === 2 && ORCH_LOCK_MESSAGE_RE.test(output)) {
     return {
       runStatus: 'completed',
       orchOutcome: 'deferred_locked',
@@ -413,12 +508,7 @@ export function parseOrchRunOutcome(input: {
       (item) => (item.outcome === 'error' || item.outcome === 'review_error') && item.reason,
     )?.reason;
     const tailLine = lastNonEmptyLine(output);
-    const fallbackError =
-      exitCode !== null && exitCode !== 0
-        ? `orch exited with code ${exitCode}`
-        : signal
-          ? `orch terminated by signal ${signal}`
-          : 'orch run failed';
+    const fallbackError = formatExitFallbackError(exitCode, signal);
     return {
       runStatus: 'failed',
       orchOutcome,
@@ -428,12 +518,7 @@ export function parseOrchRunOutcome(input: {
   }
 
   const tailLine = lastNonEmptyLine(output);
-  const baseError =
-    exitCode !== null && exitCode !== 0
-      ? `orch exited with code ${exitCode}`
-      : signal
-        ? `orch terminated by signal ${signal}`
-        : 'orch run failed';
+  const baseError = formatExitFallbackError(exitCode, signal);
   return {
     runStatus: 'failed',
     orchOutcome: 'error',
@@ -486,13 +571,17 @@ export function findNewOrchSummary(
 
   if (entries.length === 0) return null;
 
-  // Prefer directories whose mtime matches the run window; sort newest-first.
-  entries.sort((a, b) => {
-    if (b.name !== a.name) return b.name.localeCompare(a.name);
-    return b.mtimeMs - a.mtimeMs;
+  // Prefer entries matching the run window, sorted newest-first by mtime (name tiebreak).
+  const matchingWindow = hasStartBound
+    ? entries.filter((e) => e.mtimeMs >= startedAtMs - 5_000)
+    : entries;
+  const candidates = matchingWindow.length > 0 ? matchingWindow : entries;
+  candidates.sort((a, b) => {
+    if (b.mtimeMs !== a.mtimeMs) return b.mtimeMs - a.mtimeMs;
+    return b.name.localeCompare(a.name);
   });
 
-  for (const entry of entries) {
+  for (const entry of candidates) {
     const summaryPath = path.join(runsDir, entry.name, 'summary.json');
     try {
       const raw = fs.readFileSync(summaryPath, 'utf8');
@@ -695,7 +784,17 @@ function defaultRunnerCommand(specPath: string): string[] {
   return [process.execPath, indexJs, 'orch-runner', specPath];
 }
 
-function trySpawnViaSystemd(unitName: string, cwd: string, runnerCmd: string[]): Promise<boolean> {
+export function trySpawnViaSystemd(
+  unitName: string,
+  cwd: string,
+  runnerCmd: string[],
+  options?: TrySpawnSystemdOptions,
+): Promise<boolean> {
+  const spawnFn = options?.spawnFn ?? spawn;
+  const isUnitActiveFn = options?.isUnitActiveFn ?? isSystemdUnitActive;
+  const timeoutMs = options?.timeoutMs ?? SYSTEMD_START_TIMEOUT_MS;
+  const args = buildSystemdRunArgs(unitName, cwd, runnerCmd, options?.env ?? process.env);
+
   return new Promise((resolve) => {
     let settled = false;
     const done = (ok: boolean): void => {
@@ -705,27 +804,33 @@ function trySpawnViaSystemd(unitName: string, cwd: string, runnerCmd: string[]):
       resolve(ok);
     };
 
-    const args = [
-      '--user',
-      '--quiet',
-      '--collect',
-      `--unit=${unitName}`,
-      `--working-directory=${cwd}`,
-      '--',
-      ...runnerCmd,
-    ];
-
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn('systemd-run', args, { stdio: 'ignore' });
+      child = spawnFn('systemd-run', args, { stdio: 'ignore' });
     } catch {
       done(false);
       return;
     }
 
     const timer = setTimeout(() => {
-      done(false);
-    }, SYSTEMD_START_TIMEOUT_MS);
+      if (settled) return;
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // Ignore if already exited.
+      }
+      // Verify whether the transient unit or runner files already appeared before falling back.
+      const hasRunnerState =
+        (options?.pidPath ? fs.existsSync(options.pidPath) : false) ||
+        (options?.exitPath ? fs.existsSync(options.exitPath) : false);
+      if (hasRunnerState) {
+        done(true);
+        return;
+      }
+      isUnitActiveFn(unitName)
+        .then((active) => done(active))
+        .catch(() => done(false));
+    }, timeoutMs);
     timer.unref?.();
 
     child.once('error', () => done(false));
@@ -733,25 +838,26 @@ function trySpawnViaSystemd(unitName: string, cwd: string, runnerCmd: string[]):
   });
 }
 
-export async function spawnDetachedOrch(
-  options: SpawnDetachedOrchOptions,
-): Promise<ActiveOrchRunRecord> {
-  const stateRoot = options.stateRoot ?? defaultOrchStateRoot();
-  const safeRunId = options.runId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || 'run';
-  const stateDir = path.join(stateRoot, safeRunId);
-  fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+export async function launchPreparedOrchRun(
+  record: ActiveOrchRunRecord,
+  options: {
+    binary: string;
+    runnerCommand?: (specPath: string) => string[];
+    env?: NodeJS.ProcessEnv;
+    trySystemd?: typeof trySpawnViaSystemd;
+  },
+): Promise<{ record: ActiveOrchRunRecord; usedSystemd: boolean }> {
+  fs.mkdirSync(record.stateDir, { recursive: true, mode: 0o700 });
 
-  const specPath = path.join(stateDir, 'spec.json');
-  const outputPath = path.join(stateDir, 'output.log');
-  const exitPath = path.join(stateDir, 'exit.json');
-  const pidPath = path.join(stateDir, 'pid.json');
-  const startedAt = options.startedAt ?? new Date().toISOString();
-  const existingRunDirs = options.existingRunDirs ?? listOrchRunDirs(options.cwd);
+  const specPath = path.join(record.stateDir, 'spec.json');
+  const outputPath = path.join(record.stateDir, 'output.log');
+  const exitPath = path.join(record.stateDir, 'exit.json');
+  const pidPath = path.join(record.stateDir, 'pid.json');
 
   const spec: OrchRunnerSpec = {
     binary: options.binary,
-    args: ['run', '--max', String(options.maxIssues)],
-    cwd: options.cwd,
+    args: ['run', '--max', String(record.maxIssues)],
+    cwd: record.cwd,
     outputPath,
     exitPath,
     pidPath,
@@ -762,40 +868,40 @@ export async function spawnDetachedOrch(
     ? options.runnerCommand(specPath)
     : defaultRunnerCommand(specPath);
 
-  const shouldUseSystemd = options.useSystemdRun ?? process.platform === 'linux';
-  let unitName: string | undefined;
-
-  if (shouldUseSystemd) {
-    const candidateUnit = `tillr-orch-${safeRunId}`;
-    const launched = await trySpawnViaSystemd(candidateUnit, options.cwd, runnerCmd);
-    if (launched) {
-      unitName = candidateUnit;
-    }
+  let usedSystemd = false;
+  if (record.unitName) {
+    const systemdLauncher = options.trySystemd ?? trySpawnViaSystemd;
+    usedSystemd = await systemdLauncher(record.unitName, record.cwd, runnerCmd, {
+      env: options.env ?? process.env,
+      pidPath,
+      exitPath,
+    });
   }
 
-  if (!unitName) {
+  if (!usedSystemd) {
     const child = spawn(runnerCmd[0], runnerCmd.slice(1), {
-      cwd: options.cwd,
+      cwd: record.cwd,
       detached: true,
       stdio: 'ignore',
     });
     child.unref();
+    const { unitName: _drop, ...withoutUnit } = record;
+    return { record: withoutUnit, usedSystemd: false };
   }
 
-  return {
-    runId: options.runId,
-    jobId: options.jobId,
-    cwd: options.cwd,
-    maxIssues: options.maxIssues,
-    stateDir,
-    startedAt,
-    existingRunDirs,
-    ...(unitName ? { unitName } : {}),
-    ...(options.previousStatus !== undefined ? { previousStatus: options.previousStatus } : {}),
-    ...(options.triggeredBySchedule !== undefined
-      ? { triggeredBySchedule: options.triggeredBySchedule }
-      : {}),
-  };
+  return { record, usedSystemd: true };
+}
+
+export async function spawnDetachedOrch(
+  options: SpawnDetachedOrchOptions,
+): Promise<ActiveOrchRunRecord> {
+  const prepared = prepareOrchRunRecord(options);
+  const { record } = await launchPreparedOrchRun(prepared, {
+    binary: options.binary,
+    runnerCommand: options.runnerCommand,
+    env: options.env,
+  });
+  return record;
 }
 
 function isPidAlive(pid: number | null | undefined): boolean {
@@ -856,11 +962,17 @@ async function buildDoneResultFromExit(
 
 export async function pollOrchRunStatus(
   record: ActiveOrchRunRecord,
-  options?: { nowMs?: number; startTimeoutMs?: number; gitRunner?: GitRunner },
+  options?: {
+    nowMs?: number;
+    startTimeoutMs?: number;
+    gitRunner?: GitRunner;
+    isUnitActiveFn?: (unitName: string) => Promise<boolean>;
+  },
 ): Promise<OrchPollResult> {
   const exitPath = path.join(record.stateDir, 'exit.json');
   const pidPath = path.join(record.stateDir, 'pid.json');
   const outputPath = path.join(record.stateDir, 'output.log');
+  const isUnitActiveFn = options?.isUnitActiveFn ?? isSystemdUnitActive;
 
   const exit = readJsonSafe<OrchExitFile>(exitPath);
   if (exit) {
@@ -869,6 +981,27 @@ export async function pollOrchRunStatus(
 
   const pidInfo = readJsonSafe<OrchPidFile>(pidPath);
   if (pidInfo) {
+    // Prefer systemd unit liveness over bare PID checks to avoid PID reuse false positives.
+    if (record.unitName) {
+      const unitActive = await isUnitActiveFn(record.unitName);
+      if (unitActive) {
+        return { done: false };
+      }
+      const exitRetry = readJsonSafe<OrchExitFile>(exitPath);
+      if (exitRetry) {
+        return buildDoneResultFromExit(record, exitRetry, outputPath, options?.gitRunner);
+      }
+      return {
+        done: true,
+        runStatus: 'failed',
+        orchOutcome: 'error',
+        orchItems: [],
+        exitCode: null,
+        output: readTailFile(outputPath, MAX_SHELL_OUTPUT_BYTES),
+        error: 'orch process terminated unexpectedly',
+      };
+    }
+
     if (!isPidAlive(pidInfo.wrapperPid) && !isPidAlive(pidInfo.childPid)) {
       // Re-check exit.json once to avoid missing an atomic rename right before wrapper exit.
       const exitRetry = readJsonSafe<OrchExitFile>(exitPath);
@@ -893,7 +1026,7 @@ export async function pollOrchRunStatus(
   const startedAtMs = Date.parse(record.startedAt);
   if (Number.isFinite(startedAtMs) && nowMs - startedAtMs >= startTimeoutMs) {
     if (record.unitName) {
-      const active = await isSystemdUnitActive(record.unitName);
+      const active = await isUnitActiveFn(record.unitName);
       if (active) return { done: false };
     }
     return {
@@ -917,5 +1050,24 @@ export function cleanupOrchStateDir(stateDir: string): void {
     fs.rmSync(stateDir, { recursive: true, force: true });
   } catch {
     // Best-effort cleanup.
+  }
+}
+
+export function pruneOrphanedOrchStateDirs(
+  stateRoot: string,
+  activeStateDirs: ReadonlySet<string>,
+): void {
+  const normalizedActive = new Set([...activeStateDirs].map((p) => path.resolve(p)));
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(stateRoot, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const fullPath = path.resolve(stateRoot, entry.name);
+    if (normalizedActive.has(fullPath)) continue;
+    cleanupOrchStateDir(fullPath);
   }
 }

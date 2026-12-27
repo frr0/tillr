@@ -26,10 +26,13 @@ import { createIssueWorkerPreflight, isIssueWorkerEnabled } from './issueWorker.
 import {
   checkOrchRepoConfig,
   cleanupOrchStateDir,
+  defaultOrchStateRoot,
+  launchPreparedOrchRun,
   listOrchRunDirs,
   pollOrchRunStatus,
+  prepareOrchRunRecord,
+  pruneOrphanedOrchStateDirs,
   resolveOrchBinary,
-  spawnDetachedOrch,
   type GitRunner,
 } from './orchRunner.js';
 import {
@@ -592,6 +595,7 @@ export class SchedulerService {
     //    except detached orch runs which we reattach to.
     const jobsById = new Map(this.state.jobs.map((j) => [j.id, j]));
     const reattachOrch: ActiveOrchRunRecord[] = [];
+    const reattachRunIds = new Set<string>();
     const reattachJobIds = new Set<string>();
     const activeOrchMap = this.state.activeOrchRuns;
     for (const runs of Object.values(this.state.runs)) {
@@ -600,6 +604,7 @@ export class SchedulerService {
           const orchRecord = activeOrchMap?.[run.id];
           if (orchRecord && jobsById.has(run.jobId)) {
             reattachOrch.push(orchRecord);
+            reattachRunIds.add(run.id);
             reattachJobIds.add(run.jobId);
             continue;
           }
@@ -614,6 +619,24 @@ export class SchedulerService {
         }
       }
     }
+    // Prune any activeOrchRuns entries whose run is no longer running.
+    if (activeOrchMap) {
+      for (const runId of Object.keys(activeOrchMap)) {
+        if (!reattachRunIds.has(runId)) {
+          delete activeOrchMap[runId];
+          changed = true;
+        }
+      }
+    }
+    // Every reattached orch job stays in activeJobs regardless of job.status (e.g. paused),
+    // preventing resumeJob()/runNow() from launching a concurrent orch run.
+    for (const jobId of reattachJobIds) {
+      this.activeJobs.add(jobId);
+    }
+    pruneOrphanedOrchStateDirs(
+      this.orchStateRoot ?? defaultOrchStateRoot(),
+      new Set(reattachOrch.map((r) => r.stateDir)),
+    );
 
     const toRunNow: Array<{ jobId: string; reason: string }> = [];
 
@@ -2400,6 +2423,7 @@ export class SchedulerService {
       this.activeJobs.delete(job.id);
       return;
     }
+    let persistedRecord: ActiveOrchRunRecord | undefined;
     try {
       if (!this.started) {
         throw new Error('Cancelled: scheduler stopped');
@@ -2419,30 +2443,51 @@ export class SchedulerService {
       }
       const maxIssues = job.action.maxIssues ?? DEFAULT_ORCH_MAX_ISSUES;
       const existingRunDirs = listOrchRunDirs(cwd);
-      const record = await spawnDetachedOrch({
+      // Record startedAt AFTER preflight so slow git checks don't eat into the start timeout.
+      const prepared = prepareOrchRunRecord({
         runId: run.id,
         jobId: job.id,
-        binary,
         cwd,
         maxIssues,
         stateRoot: this.orchStateRoot,
         useSystemdRun: this.orchUseSystemdRun,
-        runnerCommand: this.orchRunnerCommand,
-        startedAt: run.triggeredAt,
+        startedAt: new Date(this.now()).toISOString(),
         existingRunDirs,
         previousStatus,
         triggeredBySchedule,
       });
-      if (!this.findJob(job.id)) {
-        this.activeJobs.delete(job.id);
-        return;
-      }
+      // Persist the active record BEFORE spawning so a crash right after spawn still reattaches.
       const map = (this.state.activeOrchRuns ??= Object.create(null) as Record<
         string,
         ActiveOrchRunRecord
       >);
-      map[record.runId] = record;
-      this.persist();
+      map[prepared.runId] = prepared;
+      try {
+        this.persist();
+      } catch (persistErr) {
+        delete map[prepared.runId];
+        throw persistErr;
+      }
+      persistedRecord = prepared;
+
+      const { record, usedSystemd } = await launchPreparedOrchRun(prepared, {
+        binary,
+        runnerCommand: this.orchRunnerCommand,
+      });
+      if (!usedSystemd && prepared.unitName) {
+        if (this.state.activeOrchRuns?.[record.runId]) {
+          this.state.activeOrchRuns[record.runId] = record;
+          this.persist();
+        }
+      }
+      if (!this.findJob(job.id)) {
+        if (this.state.activeOrchRuns) {
+          delete this.state.activeOrchRuns[record.runId];
+          this.persist();
+        }
+        this.activeJobs.delete(job.id);
+        return;
+      }
       if (this.started) {
         this.attachOrchWatcher(record, { immediate: false });
       } else {
@@ -2450,7 +2495,12 @@ export class SchedulerService {
       }
     } catch (err) {
       this.activeJobs.delete(job.id);
-      if (this.state.activeOrchRuns) {
+      if (persistedRecord) {
+        if (this.state.activeOrchRuns) {
+          delete this.state.activeOrchRuns[persistedRecord.runId];
+        }
+        cleanupOrchStateDir(persistedRecord.stateDir);
+      } else if (this.state.activeOrchRuns) {
         delete this.state.activeOrchRuns[run.id];
       }
       run.status = 'failed';
@@ -2555,8 +2605,6 @@ export class SchedulerService {
       delete this.state.activeOrchRuns[record.runId];
     }
 
-    cleanupOrchStateDir(record.stateDir);
-
     const doneMs = this.now();
     const doneIso = new Date(doneMs).toISOString();
     const runList = this.state.runs[record.jobId];
@@ -2565,6 +2613,7 @@ export class SchedulerService {
 
     if (!run) {
       this.persist();
+      cleanupOrchStateDir(record.stateDir);
       return true;
     }
 
@@ -2583,6 +2632,7 @@ export class SchedulerService {
 
     if (!job) {
       this.persist();
+      cleanupOrchStateDir(record.stateDir);
       this.broadcast({ type: 'run_updated', run: cloneRun(run) });
       return true;
     }
@@ -2595,6 +2645,7 @@ export class SchedulerService {
       doneMs,
       doneIso,
     );
+    cleanupOrchStateDir(record.stateDir);
     return true;
   }
 

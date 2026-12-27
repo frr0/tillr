@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -5,6 +6,7 @@ import path from 'node:path';
 import type { ScheduleNotification } from '../src/notifications.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  buildSystemdRunArgs,
   checkOrchRepoConfig,
   DEFAULT_ORCH_MAX_ISSUES,
   findNewOrchSummary,
@@ -12,10 +14,13 @@ import {
   ORCH_BINARY_NOT_FOUND_ERROR,
   parseGitHubRepoFromRemote,
   parseOrchRunOutcome,
+  pollOrchRunStatus,
   readTailFile,
   resolveOrchBinary,
+  ScheduleBusyError,
   SchedulerService,
   ScheduleStore,
+  trySpawnViaSystemd,
   validateAction,
   validateCreateScheduleRequest,
 } from '../src/scheduler/index.js';
@@ -217,6 +222,115 @@ describe('orch preflight helpers', () => {
     if (!res.ok) {
       expect(res.error).toContain('Cannot determine origin default branch');
     }
+  });
+
+  it('preserves slash-containing origin default branch names like release/1.0', async () => {
+    const res = await checkOrchRepoConfig('/fake/repo', {
+      gitRunner: async (args) => {
+        if (args[0] === 'symbolic-ref') {
+          return { exitCode: 0, stdout: 'refs/remotes/origin/release/1.0\n', stderr: '' };
+        }
+        if (args[0] === 'show' && args[1] === 'origin/release/1.0:.agents/orchestrator.toml') {
+          return { exitCode: 0, stdout: '[orchestrator]\nmax_issues = 4\n', stderr: '' };
+        }
+        return { exitCode: 1, stdout: '', stderr: 'unexpected args' };
+      },
+    });
+    expect(res).toEqual({
+      ok: true,
+      branch: 'release/1.0',
+      configText: '[orchestrator]\nmax_issues = 4\n',
+    });
+  });
+});
+
+describe('systemd-run launcher helpers', () => {
+  it('passes safe env vars via --setenv and excludes secrets', () => {
+    const args = buildSystemdRunArgs('tillr-orch-abc', '/repo', ['/usr/bin/node', 'index.js'], {
+      PATH: '/custom/bin:/usr/bin',
+      HOME: '/home/dev',
+      USER: 'dev',
+      XDG_CONFIG_HOME: '/home/dev/.config',
+      TILLR_ORCH_BIN: '/opt/bin/orch',
+      GITHUB_TOKEN: 'ghp_secret',
+      ANTHROPIC_API_KEY: 'sk-ant-secret',
+      OPENAI_API_KEY: 'sk-secret',
+      EMPTY_VAR: '',
+    });
+    expect(args).toContain('--setenv=PATH=/custom/bin:/usr/bin');
+    expect(args).toContain('--setenv=HOME=/home/dev');
+    expect(args).toContain('--setenv=USER=dev');
+    expect(args).toContain('--setenv=XDG_CONFIG_HOME=/home/dev/.config');
+    expect(args).toContain('--setenv=TILLR_ORCH_BIN=/opt/bin/orch');
+    expect(args.some((a) => a.includes('GITHUB_TOKEN') || a.includes('ghp_secret'))).toBe(false);
+    expect(args.some((a) => a.includes('ANTHROPIC_API_KEY') || a.includes('sk-ant-secret'))).toBe(false);
+    expect(args.some((a) => a.includes('OPENAI_API_KEY'))).toBe(false);
+    expect(args.slice(-3)).toEqual(['--', '/usr/bin/node', 'index.js']);
+  });
+
+  it('kills systemd-run on timeout and avoids fallback if unit is already active', async () => {
+    let killedSignal: string | undefined;
+    const fakeChild = Object.assign(new EventEmitter(), {
+      kill: (sig: string) => {
+        killedSignal = sig;
+        return true;
+      },
+    });
+    const ok = await trySpawnViaSystemd('tillr-orch-test', '/repo', ['node', 'run.js'], {
+      timeoutMs: 25,
+      spawnFn: (() => fakeChild) as unknown as typeof import('node:child_process').spawn,
+      isUnitActiveFn: async () => true,
+      env: { PATH: '/usr/bin' },
+    });
+    expect(killedSignal).toBe('SIGTERM');
+    expect(ok).toBe(true);
+  });
+
+  it('kills systemd-run on timeout and avoids fallback when pid.json already exists', async () => {
+    const dir = makeTempDir('tillr-systemd-pid-');
+    const pidPath = path.join(dir, 'pid.json');
+    fs.writeFileSync(pidPath, JSON.stringify({ wrapperPid: 1, childPid: 2, startedAt: new Date().toISOString() }));
+    let killed = false;
+    const fakeChild = Object.assign(new EventEmitter(), {
+      kill: () => {
+        killed = true;
+        return true;
+      },
+    });
+    const ok = await trySpawnViaSystemd('tillr-orch-pid', '/repo', ['node', 'run.js'], {
+      timeoutMs: 25,
+      pidPath,
+      spawnFn: (() => fakeChild) as unknown as typeof import('node:child_process').spawn,
+      isUnitActiveFn: async () => false,
+    });
+    expect(killed).toBe(true);
+    expect(ok).toBe(true);
+  });
+
+  it('falls back when systemd-run times out and unit is inactive or errors', async () => {
+    let killed = false;
+    const fakeChild = Object.assign(new EventEmitter(), {
+      kill: () => {
+        killed = true;
+        return true;
+      },
+    });
+    const timedOut = await trySpawnViaSystemd('tillr-orch-dead', '/repo', ['node', 'run.js'], {
+      timeoutMs: 25,
+      spawnFn: (() => fakeChild) as unknown as typeof import('node:child_process').spawn,
+      isUnitActiveFn: async () => false,
+    });
+    expect(killed).toBe(true);
+    expect(timedOut).toBe(false);
+
+    const erroredChild = Object.assign(new EventEmitter(), { kill: () => true });
+    const erroredPromise = trySpawnViaSystemd('tillr-orch-err', '/repo', ['node', 'run.js'], {
+      timeoutMs: 500,
+      spawnFn: (() => erroredChild) as unknown as typeof import('node:child_process').spawn,
+      isUnitActiveFn: async () => false,
+    });
+    erroredChild.emit('error', new Error('ENOENT'));
+    expect(await erroredPromise).toBe(false);
   });
 });
 
@@ -490,12 +604,74 @@ describe('parseOrchRunOutcome', () => {
         exitCode: 2,
         signal: null,
         summaryJson: null,
-        output: 'another orch holds lock',
+        output: 'deferred: another orch run is active',
       }),
     ).toEqual({
       runStatus: 'completed',
       orchOutcome: 'deferred_locked',
       orchItems: [],
+    });
+
+    expect(
+      parseOrchRunOutcome({
+        exitCode: 2,
+        signal: null,
+        summaryJson: null,
+        output: 'usage: orch run [-h]\norch run: error: unrecognized arguments: --bad',
+      }),
+    ).toMatchObject({
+      runStatus: 'failed',
+      orchOutcome: 'error',
+      orchItems: [],
+      error: 'orch exited with code 2: orch run: error: unrecognized arguments: --bad',
+    });
+  });
+
+  it('detects runner death without exit.json via dead PID and inactive systemd unit', async () => {
+    const stateDir = makeTempDir('tillr-dead-runner-');
+    fs.writeFileSync(
+      path.join(stateDir, 'pid.json'),
+      JSON.stringify({ wrapperPid: 999_999, childPid: 999_998, startedAt: new Date().toISOString() }),
+    );
+    const deadPidResult = await pollOrchRunStatus({
+      runId: 'r1',
+      jobId: 'j1',
+      cwd: stateDir,
+      maxIssues: 1,
+      stateDir,
+      startedAt: new Date().toISOString(),
+      existingRunDirs: [],
+    });
+    expect(deadPidResult).toMatchObject({
+      done: true,
+      runStatus: 'failed',
+      orchOutcome: 'error',
+      error: 'orch process terminated unexpectedly',
+    });
+
+    // Even when PID is alive (process.pid), inactive systemd unit must win to avoid PID reuse bugs.
+    fs.writeFileSync(
+      path.join(stateDir, 'pid.json'),
+      JSON.stringify({ wrapperPid: process.pid, childPid: process.pid, startedAt: new Date().toISOString() }),
+    );
+    const inactiveUnitResult = await pollOrchRunStatus(
+      {
+        runId: 'r2',
+        jobId: 'j2',
+        cwd: stateDir,
+        maxIssues: 1,
+        stateDir,
+        startedAt: new Date().toISOString(),
+        existingRunDirs: [],
+        unitName: 'tillr-orch-r2',
+      },
+      { isUnitActiveFn: async () => false },
+    );
+    expect(inactiveUnitResult).toMatchObject({
+      done: true,
+      runStatus: 'failed',
+      orchOutcome: 'error',
+      error: 'orch process terminated unexpectedly',
     });
   });
 
@@ -610,7 +786,7 @@ describe('SchedulerService detached orch execution & restart reattachment', () =
       },
     ]);
     expect(scheduler2.getJob(job.id)?.lastError).toBeUndefined();
-    expect(new ScheduleStore(storePath).listActiveOrchRuns()).toEqual([]);
+    expect(new ScheduleStore(storePath).load().activeOrchRuns ?? {}).toEqual({});
 
     scheduler2.stop();
   });
@@ -659,7 +835,7 @@ describe('SchedulerService detached orch execution & restart reattachment', () =
     });
     const run = await scheduler1.runNow(job.id);
     await waitForCondition(() => fs.existsSync(startedFile));
-    const activeRecord = new ScheduleStore(storePath).getActiveOrchRun(run.id);
+    const activeRecord = new ScheduleStore(storePath).load().activeOrchRuns?.[run.id];
     expect(activeRecord).toBeDefined();
 
     scheduler1.stop();
@@ -696,7 +872,7 @@ describe('SchedulerService detached orch execution & restart reattachment', () =
     const notifications: Array<Omit<ScheduleNotification, 'id' | 'createdAt' | 'read'>> = [];
 
     const lockedOrch = writeFakeOrchScript(`
-      process.stdout.write('locked\\n');
+      process.stdout.write('another orch run is active\\n');
       process.exit(2);
     `);
     const idleOrch = writeFakeOrchScript(`
@@ -778,5 +954,162 @@ describe('SchedulerService detached orch execution & restart reattachment', () =
     expect(scheduler.getJob(job.id)?.lastError).toContain('.agents/orchestrator.toml');
     expect(notifications.some((n) => n.kind === 'schedule_failed')).toBe(true);
     scheduler.stop();
+  });
+
+  it('keeps paused reattached orch job in activeJobs so resumeJob/runNow throw ScheduleBusyError', async () => {
+    const { repoDir } = createGitRepoWithOrigin({ withRemoteConfig: true });
+    const storeDir = makeTempDir('tillr-orch-pause-');
+    const storePath = path.join(storeDir, 'schedules.json');
+    const stateRoot = path.join(storeDir, 'orch-runs');
+    const markerDir = makeTempDir('tillr-orch-pause-markers-');
+    const startedFile = path.join(markerDir, 'started');
+    const releaseFile = path.join(markerDir, 'release');
+
+    const fakeOrch = writeFakeOrchScript(`
+      const fs = require('node:fs');
+      fs.writeFileSync(${JSON.stringify(startedFile)}, '1');
+      const check = () => {
+        if (!fs.existsSync(${JSON.stringify(releaseFile)})) {
+          setTimeout(check, 20);
+          return;
+        }
+        process.exit(0);
+      };
+      check();
+    `);
+
+    const s1 = new SchedulerService({
+      storePath,
+      orchBinary: fakeOrch,
+      orchStateRoot: stateRoot,
+      orchPollIntervalMs: 30,
+      orchUseSystemdRun: false,
+    });
+    s1.start();
+    const job = await s1.createJob({
+      name: 'Orch Paused Reattach',
+      trigger: { kind: 'interval', everyMs: 60_000 },
+      action: { kind: 'orch', cwd: repoDir },
+    });
+    await s1.runNow(job.id);
+    await waitForCondition(() => fs.existsSync(startedFile));
+    s1.pauseJob(job.id);
+    s1.stop();
+
+    const s2 = new SchedulerService({
+      storePath,
+      orchBinary: fakeOrch,
+      orchStateRoot: stateRoot,
+      orchPollIntervalMs: 30,
+      orchUseSystemdRun: false,
+    });
+    s2.start();
+    expect(s2.getJob(job.id)?.status).toBe('paused');
+    expect(() => s2.resumeJob(job.id)).toThrow(ScheduleBusyError);
+    await expect(s2.runNow(job.id)).rejects.toThrow(ScheduleBusyError);
+
+    fs.writeFileSync(releaseFile, 'go\n', 'utf8');
+    await waitForCondition(() => s2.getRuns(job.id)[0]?.status === 'completed');
+    expect(s2.getJob(job.id)?.status).toBe('paused');
+    s2.stop();
+  });
+
+  it('stops watching and drops activeOrchRuns on deleteJob without killing detached orch', async () => {
+    const { repoDir } = createGitRepoWithOrigin({ withRemoteConfig: true });
+    const storeDir = makeTempDir('tillr-orch-delete-');
+    const storePath = path.join(storeDir, 'schedules.json');
+    const stateRoot = path.join(storeDir, 'orch-runs');
+    const orphanDir = path.join(stateRoot, 'stale-orphan-dir');
+    fs.mkdirSync(orphanDir, { recursive: true });
+    const markerDir = makeTempDir('tillr-orch-delete-markers-');
+    const startedFile = path.join(markerDir, 'started.json');
+    const releaseFile = path.join(markerDir, 'release');
+
+    const fakeOrch = writeFakeOrchScript(`
+      const fs = require('node:fs');
+      fs.writeFileSync(${JSON.stringify(startedFile)}, JSON.stringify({ pid: process.pid }));
+      const check = () => {
+        if (!fs.existsSync(${JSON.stringify(releaseFile)})) {
+          setTimeout(check, 20);
+          return;
+        }
+        process.exit(0);
+      };
+      check();
+    `);
+
+    const s = new SchedulerService({
+      storePath,
+      orchBinary: fakeOrch,
+      orchStateRoot: stateRoot,
+      orchPollIntervalMs: 30,
+      orchUseSystemdRun: false,
+    });
+    s.start();
+    // Orphan dir not referenced by any activeOrchRuns entry is pruned at startup.
+    expect(fs.existsSync(orphanDir)).toBe(false);
+
+    const job = await s.createJob({
+      name: 'Orch Delete Active',
+      trigger: { kind: 'interval', everyMs: 60_000 },
+      action: { kind: 'orch', cwd: repoDir },
+    });
+    await s.runNow(job.id);
+    await waitForCondition(() => fs.existsSync(startedFile));
+    const started = JSON.parse(fs.readFileSync(startedFile, 'utf8')) as { pid: number };
+
+    s.deleteJob(job.id);
+    expect(new ScheduleStore(storePath).load().activeOrchRuns ?? {}).toEqual({});
+    await new Promise((r) => setTimeout(r, 80));
+    expect(isPidAlive(started.pid)).toBe(true);
+
+    fs.writeFileSync(releaseFile, 'go\n', 'utf8');
+    await waitForCondition(() => !isPidAlive(started.pid));
+    s.stop();
+  });
+
+  it('records startedAt on ActiveOrchRunRecord after preflight rather than run.triggeredAt', async () => {
+    const storeDir = makeTempDir('tillr-orch-clock-');
+    const storePath = path.join(storeDir, 'schedules.json');
+    const stateRoot = path.join(storeDir, 'orch-runs');
+    const markerDir = makeTempDir('tillr-orch-clock-markers-');
+    const startedFile = path.join(markerDir, 'started');
+    let clock = Date.parse('2026-12-27T22:00:00.000Z');
+    const fakeOrch = writeFakeOrchScript(`
+      require('node:fs').writeFileSync(${JSON.stringify(startedFile)}, '1');
+      process.exit(0);
+    `);
+
+    const s = new SchedulerService({
+      storePath,
+      now: () => clock,
+      orchBinary: fakeOrch,
+      orchStateRoot: stateRoot,
+      orchPollIntervalMs: 5_000,
+      orchUseSystemdRun: false,
+      orchGitRunner: async (args) => {
+        if (args[0] === 'symbolic-ref') {
+          // Simulate slow preflight advancing clock by 25 seconds.
+          clock += 25_000;
+          return { exitCode: 0, stdout: 'refs/remotes/origin/main\n', stderr: '' };
+        }
+        if (args[0] === 'show') {
+          return { exitCode: 0, stdout: '[orchestrator]\n', stderr: '' };
+        }
+        return { exitCode: 1, stdout: '', stderr: '' };
+      },
+    });
+    s.start();
+    const job = await s.createJob({
+      name: 'Orch Clock',
+      trigger: { kind: 'interval', everyMs: 60_000 },
+      action: { kind: 'orch', cwd: storeDir },
+    });
+    const run = await s.runNow(job.id);
+    await waitForCondition(() => fs.existsSync(startedFile));
+    const record = new ScheduleStore(storePath).load().activeOrchRuns?.[run.id];
+    expect(record?.startedAt).toBe('2026-12-27T22:00:25.000Z');
+    expect(run.triggeredAt).toBe('2026-12-27T22:00:00.000Z');
+    s.stop();
   });
 });

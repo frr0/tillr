@@ -243,29 +243,4 @@ export class ScheduleStore {
       throw err;
     }
   }
-
-  getActiveOrchRun(runId: string): ActiveOrchRunRecord | undefined {
-    const state = this.load();
-    const record = state.activeOrchRuns?.[runId];
-    return record ? structuredClone(record) : undefined;
-  }
-
-  listActiveOrchRuns(): ActiveOrchRunRecord[] {
-    const state = this.load();
-    return Object.values(state.activeOrchRuns ?? {}).map((r) => structuredClone(r));
-  }
-
-  setActiveOrchRun(record: ActiveOrchRunRecord): void {
-    const state = this.load();
-    const map = (state.activeOrchRuns ??= Object.create(null) as Record<string, ActiveOrchRunRecord>);
-    map[record.runId] = structuredClone(record);
-    this.save(state);
-  }
-
-  deleteActiveOrchRun(runId: string): void {
-    const state = this.load();
-    if (!state.activeOrchRuns || !(runId in state.activeOrchRuns)) return;
-    delete state.activeOrchRuns[runId];
-    this.save(state);
-  }
 }
