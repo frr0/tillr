@@ -549,16 +549,10 @@ impl App {
 
     /// Rows of the `/options` popup; empty when the daemon reports no browser support.
     pub fn browser_option_rows(&self) -> Vec<PopupItem> {
-        let item = |label: String, kind: ItemKind| PopupItem {
-            label,
-            value: None,
-            kind,
-            search: None,
-            hidden_unfiltered: false,
-        };
-        let info = |label: String| item(label, ItemKind::Action("browser-info".to_string()));
+        let item = |desc: &str, kind: ItemKind| PopupItem::new("Browser", kind).with_desc(desc);
+        let info = |label: String| PopupItem::action(label, "browser-info");
         if self.active_session.as_ref().is_some_and(|s| s.draft) {
-            return vec![info("Browser · available after the first message".into())];
+            return vec![info("Browser".into()).with_desc("available after the first message")];
         }
         let Some(b) = self.browser_status() else {
             return Vec::new();
@@ -571,14 +565,18 @@ impl App {
         let mut rows = Vec::new();
         if b.available || b.enabled {
             rows.push(item(
-                format!("Browser · {chrome}"),
+                chrome,
                 ItemKind::Toggle {
                     id: "browser".to_string(),
                     on: b.enabled,
                 },
             ));
         } else {
-            rows.push(info("Browser · unavailable".into()).with_value("off"));
+            rows.push(
+                info("Browser".into())
+                    .with_desc("unavailable")
+                    .with_value("off"),
+            );
         }
         if !b.available {
             let reason = b.unavailable_reason.as_deref().unwrap_or("Not available");

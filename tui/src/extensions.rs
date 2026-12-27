@@ -1,7 +1,7 @@
 //! Settings › Extensions: one list of MCP servers, plugins and skills for an engine, plus
 //! management of the tillr-managed MCP servers. Pure builders and parsers; the app wires I/O.
 
-use crate::popup::{ItemKind, Popup, PopupItem};
+use crate::popup::{ItemKind, Mark, Popup, PopupItem};
 use crate::protocol::{
     AgentType, ExtensionItem, ExtensionsCatalog, ManagedMcpConfig, ManagedMcpServer,
     SharedExtensionItem, SharedExtensionsResponse,
@@ -223,14 +223,6 @@ pub fn format_target(s: &ManagedMcpServer) -> String {
             .map(|w| quote_word(&w))
             .collect::<Vec<_>>()
             .join(" "),
-    }
-}
-
-fn type_label(kind: &str) -> &'static str {
-    match kind {
-        "mcp" => "MCP",
-        "plugin" => "Plugin",
-        _ => "Skill",
     }
 }
 
@@ -533,36 +525,25 @@ fn wrap(text: &str) -> Vec<String> {
     lines
 }
 
-/// Width of the name column: fits the longest name of the view, within limits.
-fn name_width<'a>(rows: impl Iterator<Item = &'a ExtRow>) -> usize {
-    rows.map(|r| r.name.chars().count())
-        .max()
-        .unwrap_or(0)
-        .clamp(16, 32)
-}
-
 /// A plain toggle, or a submenu when the row also has actions or reasons to show.
-fn popup_row(row: &ExtRow, cfg: Option<&ManagedMcpConfig>, name_w: usize) -> PopupItem {
+fn popup_row(row: &ExtRow, cfg: Option<&ManagedMcpConfig>) -> PopupItem {
     let mark = match (row.switch, row.enabled) {
-        (Switch::None, _) => "-",
-        (_, true) => "●",
-        (_, false) => "○",
+        (Switch::None, _) => Mark::Fixed,
+        (_, true) => Mark::On,
+        (_, false) => Mark::Off,
     };
-    let label = format!("{mark} {:<name_w$} {}", row.name, type_label(row.kind));
+    let desc = match row.kind {
+        "mcp" => "MCP",
+        kind => kind,
+    };
     let toggle_id = match row.switch {
         Switch::None => None,
         Switch::Engine => Some(format!("ext:{}:{}", row.kind, row.id)),
         Switch::Shared => Some(format!("extshared:{}:{}", row.kind, row.id)),
     };
-    let toggle = |label: String, id: String| PopupItem {
-        label,
-        value: None,
-        kind: ItemKind::Toggle {
-            id,
-            on: row.enabled,
-        },
-        search: None,
-        hidden_unfiltered: false,
+    let toggle = |label: &str, id: String| {
+        let on = row.enabled;
+        PopupItem::new(label, ItemKind::Toggle { id, on })
     };
     let mut kids = Vec::new();
     if let Some(scope) = &row.scope {
@@ -586,27 +567,31 @@ fn popup_row(row: &ExtRow, cfg: Option<&ManagedMcpConfig>, name_w: usize) -> Pop
             .map(|line| PopupItem::action(line, "noop")),
     );
     if kids.is_empty() {
-        return match toggle_id {
-            Some(id) => toggle(label, id).with_value(row.info.clone()),
-            None => PopupItem::action(label, "noop").with_value(row.info.clone()),
+        let item = match toggle_id {
+            Some(id) => toggle(&row.name, id),
+            None => PopupItem {
+                mark: Some(mark),
+                ..PopupItem::action(&row.name, "noop")
+            },
         };
+        return item.with_desc(desc).with_value(row.info.clone());
     }
     if let Some(id) = toggle_id {
-        kids.insert(0, toggle("Enabled".to_string(), id));
+        kids.insert(0, toggle("Enabled", id));
     }
     PopupItem {
-        label,
-        value: Some(row.info.clone()),
-        kind: ItemKind::Submenu(kids),
-        search: None,
-        hidden_unfiltered: false,
+        mark: Some(mark),
+        key_hint: row.scope.is_some().then_some("e edit"),
+        ..PopupItem::new(&row.name, ItemKind::Submenu(kids))
     }
+    .with_desc(desc)
+    .with_value(row.info.clone())
 }
 
 pub const OLD_DAEMON: &str = "Update the daemon to see shared extensions.";
 
 /// Footer of the Extensions list.
-pub const LIST_HINT: &str = " space on/off · e edit · a add MCP · s new skill · tab view";
+pub const LIST_HINT: &str = "enter open · space toggle · tab view · / search · esc back";
 
 /// Views of `/extensions`; Browse is its own modal, the others are the settings submenu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -616,9 +601,12 @@ pub enum ExtView {
     Engine,
 }
 
-/// Header of the Extensions list, with the selected view in brackets.
-pub fn view_title(view: ExtView, agent: AgentType) -> String {
-    let tabs = [
+/// Title of the Extensions panel; every switch there applies to all chats.
+pub const TITLE: &str = "Extensions · all chats";
+
+/// View switcher of Extensions and Browse, with the selected view flagged.
+pub fn view_tabs(view: ExtView, agent: AgentType) -> Vec<(String, bool)> {
+    [
         ("All", view == ExtView::All),
         ("Browse", view == ExtView::Browse),
     ]
@@ -628,16 +616,8 @@ pub fn view_title(view: ExtView, agent: AgentType) -> String {
             .iter()
             .map(|a| (a.as_str(), view == ExtView::Engine && *a == agent)),
     )
-    .map(|(name, selected)| {
-        if selected {
-            format!("[{name}]")
-        } else {
-            name.to_string()
-        }
-    })
-    .collect::<Vec<_>>()
-    .join(" ");
-    format!("Extensions   {tabs}")
+    .map(|(name, on)| (name.to_string(), on))
+    .collect()
 }
 
 /// Tab order: All, Browse, then each engine, then All again.
@@ -667,8 +647,7 @@ pub fn extensions_menu(d: &ExtensionsData) -> PopupItem {
             Some(s) => {
                 let rows = all_rows(s, d.config);
                 count = rows.len();
-                let name_w = name_width(rows.iter());
-                items.extend(rows.iter().map(|r| popup_row(r, d.config, name_w)));
+                items.extend(rows.iter().map(|r| popup_row(r, d.config)));
                 if rows.is_empty() {
                     items.push(message("No shared extensions"));
                 }
@@ -683,62 +662,55 @@ pub fn extensions_menu(d: &ExtensionsData) -> PopupItem {
         let catalog = d.catalog.filter(|c| c.agent == d.agent);
         let (common, only) = engine_rows(catalog, d.config, shared, d.agent);
         count = common.len() + only.len();
-        let name_w = name_width(common.iter().chain(&only));
         for (title, rows) in [
             ("Shared".to_string(), common),
             (format!("{} only", engine_title(d.agent)), only),
         ] {
             if !rows.is_empty() {
                 items.push(message(&title));
-                items.extend(rows.iter().map(|r| popup_row(r, d.config, name_w)));
+                items.extend(rows.iter().map(|r| popup_row(r, d.config)));
             }
         }
         if catalog.is_none() {
             items.push(message("Loading..."));
+        } else if items.is_empty() {
+            items.push(message("No extensions"));
         }
     }
     let view = if d.all { "All" } else { d.agent.as_str() };
-    items.push(PopupItem::action("View (Enter: next)", "ext:view").with_value(view));
+    items.push(PopupItem::separator());
     let add_common = PopupItem::action("Add MCP server (all engines)", format!("ext:add:{COMMON}"));
     items.push(if d.all {
-        add_common
-    } else {
         PopupItem {
             label: ADD_MCP.to_string(),
-            value: None,
-            kind: ItemKind::Submenu(vec![
-                add_common,
-                PopupItem::action(
-                    format!("Add MCP server ({} only)", d.agent.as_str()),
-                    format!("ext:add:{}", d.agent.as_str()),
-                ),
-            ]),
-            search: None,
-            hidden_unfiltered: false,
+            ..add_common
         }
+        .with_value("a")
+    } else {
+        let scopes = vec![
+            add_common,
+            PopupItem::action(
+                format!("Add MCP server ({} only)", d.agent.as_str()),
+                format!("ext:add:{}", d.agent.as_str()),
+            ),
+        ];
+        PopupItem::new(ADD_MCP, ItemKind::Submenu(scopes)).with_value("a")
     });
-    items.push(PopupItem::action("New skill", "ext:skill"));
-    PopupItem {
-        label: "Extensions".to_string(),
-        search: None,
-        hidden_unfiltered: false,
-        value: Some(format!("{view} · {count}")),
-        kind: ItemKind::Submenu(items),
-    }
+    items.push(PopupItem::action("+ New skill", "ext:skill").with_value("s"));
+    PopupItem::new("Extensions", ItemKind::Submenu(items)).with_value(format!("{view} · {count}"))
 }
 
 /// First item row of the Extensions list, skipping headers; 0 when there is none.
 pub fn first_row(items: &[PopupItem]) -> usize {
+    // Headers and messages have no value; the actions follow the separator.
     items
         .iter()
-        .position(|i| {
-            // Headers and messages have no value; "View" is an action, not an item.
-            i.value.is_some() && !matches!(&i.kind, ItemKind::Action(id) if id == "ext:view")
-        })
+        .take_while(|i| !matches!(i.kind, ItemKind::Separator))
+        .position(|i| i.value.is_some())
         .unwrap_or(0)
 }
 
-const ADD_MCP: &str = "Add MCP server";
+const ADD_MCP: &str = "+ Add MCP server";
 
 /// Shortcut of the Extensions list that the generic popup does not handle.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -761,8 +733,12 @@ pub fn list_key(popup: &Popup, key: KeyEvent) -> Option<ListKey> {
     {
         return None;
     }
+    // While searching, letters and spaces belong to the query.
+    if popup.filter().is_some() && !matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
+        return None;
+    }
     let items = popup.items();
-    let children = || match items.get(popup.selected).map(|i| &i.kind) {
+    let children = || match popup.selected_item().map(|i| &i.kind) {
         Some(ItemKind::Submenu(c)) => c.as_slice(),
         _ => &[],
     };
@@ -927,13 +903,19 @@ mod tests {
         }
     }
 
-    /// `(label, value)` with the column padding collapsed.
+    /// `(mark label kind, value)` of each row.
     fn rows(menu: &PopupItem) -> Vec<(String, String)> {
         children(menu)
             .iter()
             .map(|i| {
+                let mark = match (&i.kind, i.mark) {
+                    (ItemKind::Toggle { on: true, .. }, _) | (_, Some(Mark::On)) => "● ",
+                    (ItemKind::Toggle { on: false, .. }, _) | (_, Some(Mark::Off)) => "○ ",
+                    _ => "",
+                };
+                let desc = i.desc.as_deref().map(|d| format!(" {d}"));
                 (
-                    i.label.split_whitespace().collect::<Vec<_>>().join(" "),
+                    format!("{mark}{}{}", i.label, desc.unwrap_or_default()),
                     i.value.clone().unwrap_or_default(),
                 )
             })
@@ -1001,7 +983,7 @@ mod tests {
             [
                 pair("● context7 MCP", "all engines"),
                 pair("○ playwright MCP", "off for all engines"),
-                pair("● team-lead Skill", "not on codex"),
+                pair("● team-lead skill", "not on codex"),
             ]
         );
         // Reasons are reachable in the row's submenu, next to its switch.
@@ -1019,8 +1001,21 @@ mod tests {
             shared_item("skill", "verification-before-completion", true, &[]),
         ]);
         let menu = extensions_menu(&data(true, None, None, Some(&s)));
-        let rows = children(&menu);
-        assert_eq!(rows[0].label.find("MCP"), rows[1].label.find("Skill"));
+        let p = open_list(menu).with_slash_search();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| {
+            crate::panel::draw_popup(f, &p);
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        let column = |word: &str| {
+            (0..24).find_map(|y| {
+                let line: String = (0..80).map(|x| buf[(x, y)].symbol()).collect();
+                line.find(word).map(|b| line[..b].chars().count())
+            })
+        };
+        assert!(column("MCP").is_some());
+        assert_eq!(column("MCP"), column("skill"));
     }
 
     #[test]
@@ -1055,10 +1050,10 @@ mod tests {
             [
                 pair("Shared", ""),
                 pair("● gh MCP", "all engines"),
-                pair("● sk Skill", "all engines"),
+                pair("● sk skill", "all engines"),
                 pair("Claude only", ""),
                 pair("○ fs MCP", "Claude only"),
-                pair("● p Plugin", "plugin"),
+                pair("● p plugin", "plugin"),
             ]
         );
         let toggle_id = |i: usize| match &children(&menu)[i].kind {
@@ -1096,6 +1091,23 @@ mod tests {
     }
 
     #[test]
+    fn empty_engine_view_does_not_start_with_a_separator() {
+        let cat = ExtensionsCatalog {
+            agent: AgentType::Claude,
+            mcps: vec![],
+            plugins: vec![],
+            skills: vec![],
+        };
+        let menu = extensions_menu(&data(false, Some(&cat), None, None));
+        let items = children(&menu);
+        assert_eq!(items[0].label, "No extensions");
+        let mut popup = open_list(menu.clone());
+        popup.restore(vec![0], first_row(items));
+        let selected = popup.selected_item().expect("a row is selected");
+        assert!(!matches!(selected.kind, ItemKind::Separator));
+    }
+
+    #[test]
     fn view_cycle_and_title() {
         let mut view = (ExtView::All, AgentType::Claude);
         let mut seen = Vec::new();
@@ -1117,13 +1129,17 @@ mod tests {
             cycle_view(ExtView::Engine, AgentType::ALL[0], true).0,
             ExtView::Browse
         );
+        let names = |view, agent| {
+            view_tabs(view, agent)
+                .into_iter()
+                .map(|(n, on)| if on { format!("[{n}]") } else { n })
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert!(names(ExtView::All, AgentType::Claude).starts_with("[All] Browse agy"));
+        assert!(names(ExtView::Browse, AgentType::Claude).contains("All [Browse] agy"));
         assert!(
-            view_title(ExtView::All, AgentType::Claude)
-                .starts_with("Extensions   [All] Browse agy")
-        );
-        assert!(view_title(ExtView::Browse, AgentType::Claude).contains("All [Browse] agy"));
-        assert!(
-            view_title(ExtView::Engine, AgentType::Codex)
+            names(ExtView::Engine, AgentType::Codex)
                 .contains("All Browse agy claude opencode [codex]")
         );
     }
