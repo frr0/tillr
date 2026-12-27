@@ -514,8 +514,13 @@ function consumeTomlValue(
         return { inlineTable: table, next: text[i] === '}' ? i + 1 : i };
       }
       const valRes = consumeTomlValue(text, keyRes.next + 1);
+      const prefix = keyRes.parts.join('.');
       if (valRes.stringValue !== undefined) {
-        table[keyRes.parts.join('.')] = valRes.stringValue;
+        table[prefix] = valRes.stringValue;
+      } else if (valRes.inlineTable) {
+        for (const [subKey, subVal] of Object.entries(valRes.inlineTable)) {
+          table[`${prefix}.${subKey}`] = subVal;
+        }
       }
       i = skipTomlHorizontalWs(text, valRes.next);
       if (text[i] === ',') {
@@ -632,6 +637,28 @@ export function parseOrchWorkerRole(tomlText: string): OrchWorkerRole {
         if (keyPath[1] === 'engine' && valRes.stringValue !== undefined) {
           rawEngine = valRes.stringValue.trim();
         } else if (keyPath[1] === 'model' && valRes.stringValue !== undefined) {
+          rawModel = valRes.stringValue.trim();
+        }
+      }
+    } else if (currentSection.length === 0) {
+      if (keyPath.length === 1 && keyPath[0] === 'roles' && valRes.inlineTable) {
+        if (valRes.inlineTable['worker.engine'] !== undefined) {
+          rawEngine = valRes.inlineTable['worker.engine'].trim();
+        }
+        if (valRes.inlineTable['worker.model'] !== undefined) {
+          rawModel = valRes.inlineTable['worker.model'].trim();
+        }
+      } else if (keyPath.length === 2 && keyPath[0] === 'roles' && keyPath[1] === 'worker' && valRes.inlineTable) {
+        if (valRes.inlineTable.engine !== undefined) {
+          rawEngine = valRes.inlineTable.engine.trim();
+        }
+        if (valRes.inlineTable.model !== undefined) {
+          rawModel = valRes.inlineTable.model.trim();
+        }
+      } else if (keyPath.length === 3 && keyPath[0] === 'roles' && keyPath[1] === 'worker') {
+        if (keyPath[2] === 'engine' && valRes.stringValue !== undefined) {
+          rawEngine = valRes.stringValue.trim();
+        } else if (keyPath[2] === 'model' && valRes.stringValue !== undefined) {
           rawModel = valRes.stringValue.trim();
         }
       }

@@ -1156,7 +1156,7 @@ describe('SchedulerService detached orch execution & restart reattachment', () =
     });
     s2.start();
     expect(s2.getJob(job.id)?.status).toBe('paused');
-    expect(() => s2.resumeJob(job.id)).toThrow(ScheduleBusyError);
+    await expect(s2.resumeJob(job.id)).rejects.toThrow(ScheduleBusyError);
     await expect(s2.runNow(job.id)).rejects.toThrow(ScheduleBusyError);
 
     fs.writeFileSync(releaseFile, 'go\n', 'utf8');
@@ -1165,7 +1165,7 @@ describe('SchedulerService detached orch execution & restart reattachment', () =
     s2.stop();
   });
 
-  it('stops watching and drops activeOrchRuns on deleteJob without killing detached orch', async () => {
+  it('keeps tracking detached activeOrchRuns on deleteJob until exit without killing orch', async () => {
     const { repoDir } = createGitRepoWithOrigin({ withRemoteConfig: true });
     const storeDir = makeTempDir('tillr-orch-delete-');
     const storePath = path.join(storeDir, 'schedules.json');
@@ -1210,12 +1210,17 @@ describe('SchedulerService detached orch execution & restart reattachment', () =
     const started = JSON.parse(fs.readFileSync(startedFile, 'utf8')) as { pid: number };
 
     s.deleteJob(job.id);
-    expect(new ScheduleStore(storePath).load().activeOrchRuns ?? {}).toEqual({});
+    // Keep tracking detached orch until it finishes so overlap/concurrency guards hold.
+    const trackedAfterDelete = new ScheduleStore(storePath).load().activeOrchRuns ?? {};
+    expect(Object.keys(trackedAfterDelete)).toHaveLength(1);
+    const trackedStateDir = Object.values(trackedAfterDelete)[0].stateDir;
     await new Promise((r) => setTimeout(r, 80));
     expect(isPidAlive(started.pid)).toBe(true);
 
     fs.writeFileSync(releaseFile, 'go\n', 'utf8');
     await waitForCondition(() => !isPidAlive(started.pid));
+    await waitForCondition(() => Object.keys(new ScheduleStore(storePath).load().activeOrchRuns ?? {}).length === 0);
+    expect(fs.existsSync(trackedStateDir)).toBe(false);
     s.stop();
   });
 

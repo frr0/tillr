@@ -194,13 +194,34 @@ describe('TOML worker role resolution', () => {
       `),
     ).toEqual({ engine: 'agy', model: 'claude-sonnet-4-6' });
 
-    expect(
-      parseOrchWorkerRole(`
-        [roles.worker]
-        engine = 'claude'
-        model = 'opus'
-      `),
-    ).toEqual({ engine: 'claude', model: 'opus' });
+      expect(
+        parseOrchWorkerRole(`
+          [roles.worker]
+          engine = 'claude'
+          model = 'opus'
+        `),
+      ).toEqual({ engine: 'claude', model: 'opus' });
+
+      expect(
+        parseOrchWorkerRole(`
+          roles.worker.engine = "agy"
+          roles.worker.model = "gemini-3-flash"
+        `),
+      ).toEqual({ engine: 'agy', model: 'gemini-3-flash' });
+
+      expect(
+        parseOrchWorkerRole(`
+          roles = { worker = { engine = "agy", model = "claude-sonnet-4-6" } }
+        `),
+      ).toEqual({ engine: 'agy', model: 'claude-sonnet-4-6' });
+
+      expect(
+        parseOrchWorkerRole(`
+          [roles]
+          worker.engine = "agy"
+          worker.model = "gemini-3-pro"
+        `),
+      ).toEqual({ engine: 'agy', model: 'gemini-3-pro' });
   });
 
   it('ignores fake [roles.worker] headers inside comments and multiline strings', () => {
@@ -640,8 +661,12 @@ describe('same-repository overlap guard (orch <-> issueWorker)', () => {
       });
 
       // Resuming or runNow on paused issueWorker now fails while orch is active.
-      expect(() => s.resumeJob(iwJob.id)).toThrow(ScheduleValidationError);
+      await expect(s.resumeJob(iwJob.id)).rejects.toThrow(ScheduleValidationError);
       await expect(s.runNow(iwJob.id)).rejects.toThrow(/orch schedule "Orch After Pause"/i);
+
+      // Renaming or changing missedPolicy on an active conflicting job is never blocked.
+      const renamed = await s.updateJob(orchJob.id, { name: 'Orch Renamed', missedPolicy: 'run_now' });
+      expect(renamed.name).toBe('Orch Renamed');
 
       // Updating active orch schedule to point to a different repo is allowed; updating back conflicts.
       const dirC = makeTempDir('tillr-overlap-c-');
@@ -663,6 +688,337 @@ describe('same-repository overlap guard (orch <-> issueWorker)', () => {
       expect(iwC.status).toBe('waiting_quota');
     } finally {
       s.stop();
+    }
+  });
+
+  it('blocks reactivating completed/failed jobs via updateJob({ trigger }), serializes concurrent creates, and guards live deleted orch runs', async () => {
+    const dir = makeTempDir('tillr-overlap-edge-');
+    const storePath = path.join(dir, 'schedules.json');
+    const releaseFile = path.join(dir, 'release');
+    const fakeOrch = writeFakeOrchScript(`
+      const fs = require('node:fs');
+      const tick = () => {
+        if (!fs.existsSync(${JSON.stringify(releaseFile)})) {
+          setTimeout(tick, 20);
+          return;
+        }
+        process.exit(0);
+      };
+      tick();
+    `);
+    const gitRunner = async (args: string[]) => {
+      if (args[0] === 'symbolic-ref') {
+        return { exitCode: 0, stdout: 'refs/remotes/origin/main\n', stderr: '' };
+      }
+      if (args[0] === 'show') {
+        return { exitCode: 0, stdout: '[roles.worker]\nengine = "claude"\nmodel = "sonnet"\n', stderr: '' };
+      }
+      return { exitCode: 1, stdout: '', stderr: '' };
+    };
+
+    // 1. Concurrent createJob calls for opposite kinds on same repo: exactly one succeeds.
+    const sRace = new SchedulerService({
+      storePath: path.join(dir, 'race.json'),
+      resolveRepo: async () => ({ owner: 'acme', repo: 'race' }),
+    });
+    sRace.start();
+    try {
+      const results = await Promise.allSettled([
+        sRace.createJob({
+          name: 'Orch Race',
+          trigger: { kind: 'quota_paced', buckets: [] },
+          action: { kind: 'orch', cwd: dir },
+        }),
+        sRace.createJob({
+          name: 'IW Race',
+          trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }] },
+          action: {
+            kind: 'new_session',
+            cwd: dir,
+            agent: 'claude',
+            prompt: '',
+            issueWorker: { enabled: true },
+          },
+        }),
+      ]);
+      const fulfilled = results.filter((r) => r.status === 'fulfilled');
+      const rejected = results.filter((r) => r.status === 'rejected');
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(1);
+      expect((rejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(ScheduleValidationError);
+    } finally {
+      sRace.stop();
+    }
+
+    // 2. Reactivating completed or failed orch job via updateJob({ trigger }) is blocked when IW is active.
+    const storeReactivate = path.join(dir, 'reactivate.json');
+    const nowIso = new Date().toISOString();
+    new ScheduleStore(storeReactivate).save({
+      version: 1,
+      jobs: [
+        {
+          id: 'done-orch',
+          name: 'Done Orch',
+          trigger: { kind: 'at', runAt: '2026-12-01T00:00:00.000Z' },
+          action: { kind: 'orch', cwd: dir },
+          missedPolicy: 'skip',
+          status: 'completed',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          runCount: 1,
+        },
+        {
+          id: 'failed-orch',
+          name: 'Failed Orch',
+          trigger: { kind: 'at', runAt: '2026-12-01T00:00:00.000Z' },
+          action: { kind: 'orch', cwd: dir },
+          missedPolicy: 'skip',
+          status: 'failed',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          runCount: 1,
+        },
+      ],
+      runs: {},
+      quotaWaitMeta: {},
+    });
+    const sReact = new SchedulerService({
+      storePath: storeReactivate,
+      resolveRepo: async () => ({ owner: 'acme', repo: 'react' }),
+    });
+    sReact.start();
+    try {
+      await sReact.createJob({
+        name: 'IW Active',
+        trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }] },
+        action: {
+          kind: 'new_session',
+          cwd: dir,
+          agent: 'claude',
+          prompt: '',
+          issueWorker: { enabled: true },
+        },
+      });
+      await expect(
+        sReact.updateJob('done-orch', { trigger: { kind: 'interval', everyMs: 60_000 } }),
+      ).rejects.toThrow(ScheduleValidationError);
+      await expect(
+        sReact.updateJob('failed-orch', { trigger: { kind: 'quota_paced', buckets: [] } }),
+      ).rejects.toThrow(ScheduleValidationError);
+    } finally {
+      sReact.stop();
+    }
+
+    // 3. Pausing or deleting a running orch job still blocks issueWorker until orch finishes.
+    const sLive = new SchedulerService({
+      storePath,
+      orchBinary: fakeOrch,
+      orchStateRoot: path.join(dir, 'orch-runs'),
+      orchPollIntervalMs: 30,
+      orchUseSystemdRun: false,
+      orchGitRunner: gitRunner,
+      resolveRepo: async () => ({ owner: 'acme', repo: 'live' }),
+    });
+    sLive.start();
+    try {
+      const orchJob = await sLive.createJob({
+        name: 'Orch Live',
+        trigger: { kind: 'quota_paced', buckets: [] },
+        action: { kind: 'orch', cwd: dir },
+      });
+      const run = await sLive.runNow(orchJob.id);
+      expect(run.selectedBucket).toBe('claude');
+      await waitForCondition(() => Object.keys(new ScheduleStore(storePath).load().activeOrchRuns ?? {}).length === 1);
+
+      sLive.pauseJob(orchJob.id);
+      await expect(
+        sLive.createJob({
+          name: 'IW Blocked While Paused Orch Runs',
+          trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }] },
+          action: {
+            kind: 'new_session',
+            cwd: dir,
+            agent: 'claude',
+            prompt: '',
+            issueWorker: { enabled: true },
+          },
+        }),
+      ).rejects.toThrow(ScheduleValidationError);
+
+      sLive.deleteJob(orchJob.id);
+      await expect(
+        sLive.createJob({
+          name: 'IW Blocked While Deleted Orch Runs',
+          trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }] },
+          action: {
+            kind: 'new_session',
+            cwd: dir,
+            agent: 'claude',
+            prompt: '',
+            issueWorker: { enabled: true },
+          },
+        }),
+      ).rejects.toThrow(ScheduleValidationError);
+
+      fs.writeFileSync(releaseFile, 'go\n', 'utf8');
+      await waitForCondition(() => Object.keys(new ScheduleStore(storePath).load().activeOrchRuns ?? {}).length === 0);
+
+      const allowedIw = await sLive.createJob({
+        name: 'IW Allowed After Orch Exit',
+        trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }] },
+        action: {
+          kind: 'new_session',
+          cwd: dir,
+          agent: 'claude',
+          prompt: '',
+          issueWorker: { enabled: true },
+        },
+      });
+      expect(allowedIw.status).toBe('waiting_quota');
+    } finally {
+      fs.writeFileSync(releaseFile, 'go\n', 'utf8');
+      sLive.stop();
+    }
+  });
+
+  it('runNow on quota_paced orch throws ScheduleValidationError on invalid worker config and never launches orch', async () => {
+    const dir = makeTempDir('tillr-qp-orch-runnow-');
+    const markerFile = path.join(dir, 'ran');
+    const fakeOrch = writeFakeOrchScript(`require('node:fs').writeFileSync(${JSON.stringify(markerFile)}, '1');`);
+    const s = new SchedulerService({
+      storePath: path.join(dir, 'schedules.json'),
+      orchBinary: fakeOrch,
+      orchStateRoot: path.join(dir, 'orch-runs'),
+      orchUseSystemdRun: false,
+      orchGitRunner: async (args) => {
+        if (args[0] === 'symbolic-ref') {
+          return { exitCode: 0, stdout: 'refs/remotes/origin/main\n', stderr: '' };
+        }
+        if (args[0] === 'show') {
+          return { exitCode: 0, stdout: '[roles.worker]\nengine = "invalid"\n', stderr: '' };
+        }
+        return { exitCode: 1, stdout: '', stderr: '' };
+      },
+    });
+    s.start();
+    try {
+      const job = await s.createJob({
+        name: 'Orch Bad Config',
+        trigger: { kind: 'quota_paced', buckets: [] },
+        action: { kind: 'orch', cwd: dir },
+      });
+      await expect(s.runNow(job.id)).rejects.toThrow(ScheduleValidationError);
+      expect(fs.existsSync(markerFile)).toBe(false);
+      expect(s.getRuns(job.id)).toHaveLength(0);
+    } finally {
+      s.stop();
+    }
+  });
+
+  it('clears stale lastError when orch binary/config recover even if quota is depleted, and blocks pre-existing conflicts at poll', async () => {
+    const dir = makeTempDir('tillr-qp-orch-recover-');
+    let configOk = false;
+    const fakeOrch = writeFakeOrchScript('process.exit(0);');
+    const storePath = path.join(dir, 'schedules.json');
+    const s = new SchedulerService({
+      storePath,
+      orchBinary: fakeOrch,
+      orchConfigCacheTtlMs: 0,
+      orchGitRunner: async (args) => {
+        if (args[0] === 'symbolic-ref') {
+          return configOk
+            ? { exitCode: 0, stdout: 'refs/remotes/origin/main\n', stderr: '' }
+            : { exitCode: 1, stdout: '', stderr: 'no origin' };
+        }
+        if (args[0] === 'show') {
+          return { exitCode: 0, stdout: '[roles.worker]\nengine = "claude"\nmodel = "sonnet"\n', stderr: '' };
+        }
+        return { exitCode: 1, stdout: '', stderr: '' };
+      },
+      quotaService: { getQuota: async () => makeQuota({ claudeFiveHourUsed: 100 }) },
+      resolveRepo: async () => ({ owner: 'acme', repo: 'recover' }),
+    });
+    s.start();
+    try {
+      const job = await s.createJob({
+        name: 'Orch Recover',
+        trigger: { kind: 'quota_paced', buckets: [] },
+        action: { kind: 'orch', cwd: dir },
+      });
+      await s.pollQuotaNow();
+      expect(s.getJob(job.id)?.lastError).toMatch(/origin default branch/i);
+
+      configOk = true;
+      await s.pollQuotaNow();
+      expect(s.getJob(job.id)?.lastError).toBeUndefined();
+      expect(s.getRuns(job.id)).toHaveLength(0);
+    } finally {
+      s.stop();
+    }
+
+    // Pre-existing conflict loaded straight from disk must be deferred at poll time.
+    const conflictStore = path.join(dir, 'preexisting.json');
+    const nowIso = new Date().toISOString();
+    new ScheduleStore(conflictStore).save({
+      version: 1,
+      jobs: [
+        {
+          id: 'pre-orch',
+          name: 'Pre Orch',
+          trigger: { kind: 'quota_paced', buckets: [] },
+          action: { kind: 'orch', cwd: dir },
+          missedPolicy: 'skip',
+          status: 'waiting_quota',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          runCount: 0,
+        },
+        {
+          id: 'pre-iw',
+          name: 'Pre IW',
+          trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }] },
+          action: {
+            kind: 'new_session',
+            cwd: dir,
+            agent: 'claude',
+            prompt: '',
+            issueWorker: { enabled: true },
+          },
+          missedPolicy: 'skip',
+          status: 'waiting_quota',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          runCount: 0,
+        },
+      ],
+      runs: {},
+      quotaWaitMeta: {},
+    });
+    const sPre = new SchedulerService({
+      storePath: conflictStore,
+      orchBinary: fakeOrch,
+      orchGitRunner: async (args) => {
+        if (args[0] === 'symbolic-ref') {
+          return { exitCode: 0, stdout: 'refs/remotes/origin/main\n', stderr: '' };
+        }
+        if (args[0] === 'show') {
+          return { exitCode: 0, stdout: '[roles.worker]\nengine = "claude"\nmodel = "sonnet"\n', stderr: '' };
+        }
+        return { exitCode: 1, stdout: '', stderr: '' };
+      },
+      quotaService: { getQuota: async () => makeQuota() },
+      resolveRepo: async () => ({ owner: 'acme', repo: 'pre' }),
+      now: () => Date.parse('2026-12-27T12:00:00Z'),
+    });
+    sPre.start();
+    try {
+      await sPre.pollQuotaNow();
+      expect(sPre.getRuns('pre-orch')).toHaveLength(0);
+      expect(sPre.getRuns('pre-iw')).toHaveLength(0);
+      expect(sPre.getJob('pre-orch')?.lastError).toMatch(/issue-worker schedule "Pre IW"/i);
+      expect(sPre.getJob('pre-iw')?.lastError).toMatch(/orch schedule "Pre Orch"/i);
+    } finally {
+      sPre.stop();
     }
   });
 
