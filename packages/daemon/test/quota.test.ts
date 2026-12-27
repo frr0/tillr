@@ -134,12 +134,15 @@ describe('QuotaService Claude data', () => {
   });
 
   it('receives the limits recorded from Claude streams once subscribed', async () => {
+    // Never run the real script: it records limits in the user's cache.
+    vi.stubEnv('USAGE_LINE_BIN', '/nonexistent/usage-line');
     const service = make();
     const unsubscribe = service.listenForClaudeLimits();
     await recordClaudeLimits(limits(0.1, 0.2));
     unsubscribe();
     await recordClaudeLimits(limits(0.9, 0.9));
     expect((await service.getQuota(true)).claude.fiveHourRemaining).toBe(90);
+    vi.unstubAllEnvs();
   });
 
   it('does not call the CLI while the snapshot is fresh', async () => {

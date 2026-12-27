@@ -52,7 +52,8 @@ function readingFromEvent(rateLimitInfo: unknown): Reading {
   for (const [key, name] of [['fiveHour', 'five_hour'], ['weekly', 'seven_day']] as const) {
     const win = windows?.[name];
     if (!Number.isFinite(win?.utilization)) continue;
-    const resetsAtMs = Number.isFinite(win.resetsAt) ? win.resetsAt * 1000 : undefined;
+    const validReset = win.resetsAt > 0 && Number.isFinite(new Date(win.resetsAt * 1000).getTime());
+    const resetsAtMs = validReset ? win.resetsAt * 1000 : undefined;
     reading[key] = {
       remaining: Math.max(0, Math.min(100, Math.round(100 - win.utilization * 100))),
       ...(resetsAtMs !== undefined ? { resets: formatReset(resetsAtMs), resetsAtMs } : {}),

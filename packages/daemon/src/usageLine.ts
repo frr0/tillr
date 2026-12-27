@@ -45,7 +45,13 @@ export function onClaudeLimits(listener: ClaudeLimitsListener): () => void {
  * them from the stream; otherwise the usage line would show stale percentages.
  */
 export async function recordClaudeLimits(rateLimitInfo: unknown): Promise<void> {
-  for (const listener of claudeLimitsListeners) listener(rateLimitInfo);
+  for (const listener of claudeLimitsListeners) {
+    try {
+      listener(rateLimitInfo);
+    } catch (err) {
+      console.warn(`[quota] claude limits listener failed: ${(err as Error).message}`);
+    }
+  }
   const windows = (rateLimitInfo as { unifiedWindows?: unknown } | undefined)?.unifiedWindows;
   if (!windows || typeof windows !== 'object') return;
   const limits: Record<string, unknown> = {};
