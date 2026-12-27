@@ -111,11 +111,10 @@ pub fn row_line(row: Row, label_w: usize, width: usize, selected: bool) -> Line<
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
-    let gap = usize::from(!row.value.is_empty() && !suffix.is_empty());
-    // A long value yields to the label, down to half of the row.
-    let value_room =
-        room.saturating_sub(row.label.width().min(room / 2) + suffix.width() + gap + 2);
+    // A long value yields to the label, down to half of the row (one column of it is the gap).
+    let value_room = room.saturating_sub(row.label.width().min(room / 2) + suffix.width() + 3);
     let value = truncate(row.value, value_room);
+    let gap = usize::from(!value.is_empty() && !suffix.is_empty());
     let right = format!("{value}{}{suffix}", " ".repeat(gap));
     let left = room.saturating_sub(right.width() + 2);
     let marker = if selected { " > " } else { "   " };
@@ -217,4 +216,44 @@ pub fn draw_popup(frame: &mut Frame, popup: &Popup) -> Rect {
         area,
     );
     area
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncate_counts_display_columns() {
+        assert_eq!(truncate("abc", 3), "abc");
+        assert_eq!(truncate("abcd", 3), "ab…");
+        assert_eq!(truncate("漢字漢字", 5), "漢字…");
+        assert_eq!(truncate("abc", 0), "");
+    }
+
+    #[test]
+    fn fit_hint_keeps_the_first_and_last_hints() {
+        let hint = "enter open · space toggle · / search · esc back";
+        assert_eq!(fit_hint(hint, 80), hint);
+        assert_eq!(fit_hint(hint, 24), "enter open · esc back");
+    }
+
+    fn text(row: Row, width: usize) -> String {
+        let line = row_line(row, 0, width, false);
+        line.spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn row_line_fills_the_width_and_drops_the_gap_of_an_empty_value() {
+        let row = Row {
+            label: "label",
+            desc: None,
+            value: "value",
+            mark: Some(Mark::On),
+            arrow: false,
+        };
+        assert!(text(row, 30).ends_with("value [x] "));
+        assert_eq!(text(row, 30).width(), 30);
+        // No room for the value: nothing is left of its separating space.
+        assert_eq!(text(row, 10), "   …  [x] ");
+    }
 }

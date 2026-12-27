@@ -38,6 +38,8 @@ pub struct PopupItem {
     pub search: Option<String>,
     /// Only listed once a filter is typed (reachable by search, not by scrolling).
     pub hidden_unfiltered: bool,
+    /// Extra footer hint while this row is selected in a shared panel.
+    pub key_hint: Option<&'static str>,
 }
 
 impl PopupItem {
@@ -50,6 +52,7 @@ impl PopupItem {
             kind,
             search: None,
             hidden_unfiltered: false,
+            key_hint: None,
         }
     }
 
@@ -177,10 +180,27 @@ impl Popup {
         self.slash_search
     }
 
-    /// Keeps the query typed into `old` when a popup is rebuilt.
+    /// Keeps the query typed into `old` when a popup is rebuilt; call after `restore`.
     pub fn keep_search_of(&mut self, old: &Popup) {
-        if old.slash_search {
-            self.filter.clone_from(&old.filter);
+        if !old.slash_search || old.filter.is_none() || self.path != old.path {
+            return;
+        }
+        self.filter.clone_from(&old.filter);
+        // `old.selected` indexes the matches, which the rebuild may have shrunk.
+        let matches = self.visible_indices().len();
+        self.selected = old.selected.min(matches.saturating_sub(1));
+        self.leave_separator();
+    }
+
+    /// An unfiltered list never rests on a separator.
+    fn leave_separator(&mut self) {
+        let rows = self.visible_indices();
+        let on_separator = |at: usize| {
+            rows.get(at)
+                .is_some_and(|&i| matches!(self.items()[i].kind, ItemKind::Separator))
+        };
+        if on_separator(self.selected) {
+            self.selected = self.selected.saturating_sub(1);
         }
     }
 
@@ -203,15 +223,9 @@ impl Popup {
         let hint = self
             .current_hint()
             .unwrap_or("enter open · space toggle · / search · esc back");
-        let editable = matches!(
-            self.selected_item().map(|i| &i.kind),
-            Some(ItemKind::Submenu(c)) if c.iter().any(
-                |c| matches!(&c.kind, ItemKind::Action(id) if id.starts_with("ext:edit:")))
-        );
-        if editable {
-            hint.replace("esc back", "e edit · esc back")
-        } else {
-            hint.to_string()
+        match self.selected_item().and_then(|i| i.key_hint) {
+            Some(extra) => hint.replace("esc back", &format!("{extra} · esc back")),
+            None => hint.to_string(),
         }
     }
 
@@ -310,12 +324,7 @@ impl Popup {
             }
         }
         self.selected = selected.min(self.items().len().saturating_sub(1));
-        if matches!(
-            self.items().get(self.selected).map(|it| &it.kind),
-            Some(ItemKind::Separator)
-        ) {
-            self.selected = self.selected.saturating_sub(1);
-        }
+        self.leave_separator();
     }
 
     /// Moves one row up or down, stepping over separators.
@@ -523,6 +532,7 @@ mod tests {
                     mark: None,
                     search: None,
                     hidden_unfiltered: false,
+                    key_hint: None,
                     value: Some("high".into()),
                     kind: ItemKind::Submenu(vec![
                         PopupItem::action("low", "effort:low"),
@@ -535,6 +545,7 @@ mod tests {
                     mark: None,
                     search: None,
                     hidden_unfiltered: false,
+                    key_hint: None,
                     value: None,
                     kind: ItemKind::Toggle {
                         id: "skills".into(),
@@ -544,6 +555,43 @@ mod tests {
                 PopupItem::action("Run", "run"),
             ],
         )
+    }
+
+    #[test]
+    fn rebuild_with_fewer_matches_keeps_the_selection_valid() {
+        let build = |values: [&str; 3]| {
+            let mut items: Vec<PopupItem> = values
+                .iter()
+                .enumerate()
+                .map(|(i, v)| PopupItem::action(format!("row{i}"), format!("r{i}")).with_value(*v))
+                .collect();
+            items.insert(2, PopupItem::separator());
+            Popup::new("T", items).with_slash_search()
+        };
+        let mut old = build(["off", "off", "off"]);
+        for code in [
+            KeyCode::Char('/'),
+            KeyCode::Char('o'),
+            KeyCode::Char('f'),
+            KeyCode::Char('f'),
+            KeyCode::Down,
+            KeyCode::Down,
+        ] {
+            old.handle_key(k(code));
+        }
+        for (values, label) in [
+            // Nothing changed: same row.
+            (["off", "off", "off"], "row2"),
+            // Fewer matches than the selected index.
+            (["off", "on", "on"], "row0"),
+            (["off", "off", "on"], "row1"),
+        ] {
+            let mut new = build(values);
+            let (path, sel) = old.position();
+            new.restore(path, sel);
+            new.keep_search_of(&old);
+            assert_eq!(new.selected_item().map(|i| i.label.as_str()), Some(label));
+        }
     }
 
     #[test]
@@ -613,6 +661,7 @@ mod tests {
                         mark: None,
                         search: None,
                         hidden_unfiltered: false,
+                        key_hint: None,
                         value: None,
                         kind: ItemKind::Submenu(
                             (0..sub_len)

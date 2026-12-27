@@ -581,6 +581,7 @@ fn popup_row(row: &ExtRow, cfg: Option<&ManagedMcpConfig>) -> PopupItem {
     }
     PopupItem {
         mark: Some(mark),
+        key_hint: row.scope.is_some().then_some("e edit"),
         ..PopupItem::new(&row.name, ItemKind::Submenu(kids))
     }
     .with_desc(desc)
@@ -672,6 +673,8 @@ pub fn extensions_menu(d: &ExtensionsData) -> PopupItem {
         }
         if catalog.is_none() {
             items.push(message("Loading..."));
+        } else if items.is_empty() {
+            items.push(message("No extensions"));
         }
     }
     let view = if d.all { "All" } else { d.agent.as_str() };
@@ -1085,6 +1088,23 @@ mod tests {
             (common[0].id.as_str(), common[0].switch),
             ("gh", Switch::None)
         );
+    }
+
+    #[test]
+    fn empty_engine_view_does_not_start_with_a_separator() {
+        let cat = ExtensionsCatalog {
+            agent: AgentType::Claude,
+            mcps: vec![],
+            plugins: vec![],
+            skills: vec![],
+        };
+        let menu = extensions_menu(&data(false, Some(&cat), None, None));
+        let items = children(&menu);
+        assert_eq!(items[0].label, "No extensions");
+        let mut popup = open_list(menu.clone());
+        popup.restore(vec![0], first_row(items));
+        let selected = popup.selected_item().expect("a row is selected");
+        assert!(!matches!(selected.kind, ItemKind::Separator));
     }
 
     #[test]

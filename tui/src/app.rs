@@ -689,6 +689,7 @@ pub enum AppAction {
         result: Result<ModelsResponse, String>,
     },
     OptionsRefreshed {
+        agent: AgentType,
         extensions: ExtensionsResponse,
     },
     OptionsLoaded {
@@ -3828,7 +3829,7 @@ impl App {
         let tx = self.action_tx.clone();
         tokio::spawn(async move {
             if let Ok(extensions) = client.get_extensions(agent).await {
-                let _ = tx.send(AppAction::OptionsRefreshed { extensions });
+                let _ = tx.send(AppAction::OptionsRefreshed { agent, extensions });
             }
         });
     }
@@ -5977,7 +5978,11 @@ impl App {
                 result,
             } => self.on_effort_updated(&session_id, sent, result),
             AppAction::EffortModelsLoaded { agent, result } => self.on_effort_models(agent, result),
-            AppAction::OptionsRefreshed { extensions } => {
+            AppAction::OptionsRefreshed { agent, extensions } => {
+                // The chat may have changed while the list was loading.
+                if self.active_session.as_ref().map(|s| s.agent) != Some(agent) {
+                    return;
+                }
                 self.extensions_cache = Some(extensions);
                 self.refresh_options_popup();
             }
@@ -12526,7 +12531,6 @@ mod tests {
             }),
         });
         let browse = screen_text(&mut app);
-        println!("{options}\n{extensions}\n{browse}");
         for (text, expected) in [
             (
                 &options,
@@ -12860,6 +12864,24 @@ mod tests {
         app.handle_action(loaded(AgentType::Claude));
         assert!(matches!(app.modal, Some(Modal::Popup(_))));
         assert!(app.status_banner.is_empty());
+    }
+
+    #[test]
+    fn options_refresh_for_another_agent_is_ignored() {
+        let mut app = mk_app();
+        app.active_session = Some(idle_claude());
+        let refreshed = |agent| AppAction::OptionsRefreshed {
+            agent,
+            extensions: ExtensionsResponse {
+                agent,
+                mcps: vec![],
+                plugins: vec![],
+            },
+        };
+        app.handle_action(refreshed(AgentType::Opencode));
+        assert!(app.extensions_cache.is_none());
+        app.handle_action(refreshed(AgentType::Claude));
+        assert!(app.extensions_cache.is_some());
     }
 
     #[test]
