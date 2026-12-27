@@ -49,9 +49,16 @@ interface SetupScreenProps {
   onClose?: () => void;
   /** Section to open directly (e.g. /extensions from chat). */
   initialSection?: SettingsSection | null;
+  onBackHandlerChange?: (handler: (() => boolean) | null) => void;
 }
 
-export function SetupScreen({ initialConfig, onConnected, onClose, initialSection }: SetupScreenProps) {
+export function SetupScreen({
+  initialConfig,
+  onConnected,
+  onClose,
+  initialSection,
+  onBackHandlerChange,
+}: SetupScreenProps) {
   const [activeSection, setActiveSection] = useState<SettingsSection | null>(() =>
     initialSection ?? (onClose ? null : 'remote'),
   );
@@ -68,6 +75,8 @@ export function SetupScreen({ initialConfig, onConnected, onClose, initialSectio
   const [notifStatus, setNotifStatus] = useState<{ ok: boolean; message: string } | null>(null);
   const [daemonVersion, setDaemonVersion] = useState<string | null>(null);
   const [mcpCount, setMcpCount] = useState<number | null>(null);
+  // The catalog sub-view brings its own back control and title.
+  const [catalogOpen, setCatalogOpen] = useState(false);
 
   useEffect(() => {
     getNotificationPermission().then(setNotifPerm);
@@ -174,7 +183,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose, initialSectio
   return (
     <div className="h-full overflow-y-auto px-5 py-6 safe-top safe-bottom bg-surface-base">
       <div className="max-w-md w-full mx-auto space-y-5">
-        <div className="flex items-center justify-between gap-2 min-h-[36px]">
+        <div className={catalogOpen ? 'hidden' : 'flex items-center justify-between gap-2 min-h-[36px]'}>
           {currentSectionMeta ? (
             <button
               type="button"
@@ -258,7 +267,12 @@ export function SetupScreen({ initialConfig, onConnected, onClose, initialSectio
         )}
 
         {activeSection === 'extensions' && (
-          <ExtensionsSettingsCard config={initialConfig} onCountChange={setMcpCount} />
+          <ExtensionsSettingsCard
+            config={initialConfig}
+            onCountChange={setMcpCount}
+            onCatalogOpenChange={setCatalogOpen}
+            onBackHandlerChange={onBackHandlerChange}
+          />
         )}
 
         {activeSection === 'handoff' && <HandoffSettingsCard config={initialConfig} />}

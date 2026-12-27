@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Plus } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download } from 'lucide-react';
 import type {
   AgentType,
   ExtensionItem,
@@ -22,8 +22,10 @@ import { CARD_RADIUS, COMPACT_BUTTON, CONTROL, tabClass } from './shapes';
 
 export const EXTENSION_ENGINES: readonly AgentType[] = ['claude', 'agy', 'opencode', 'codex', 'copilot', 'kimi', 'native'];
 
-type Tab = 'all' | 'browse' | AgentType;
-const TABS: readonly Tab[] = ['all', 'browse', ...EXTENSION_ENGINES];
+type Tab = 'all' | AgentType;
+const TABS: readonly Tab[] = ['all', ...EXTENSION_ENGINES];
+
+const CATALOG_TITLE = 'Install skills & MCP servers';
 
 /** Engine name as used in "<Engine> only". */
 const engineName = (a: AgentType) => (a === 'claude' ? 'Claude' : AGENT_META[a].label);
@@ -35,6 +37,9 @@ export function catalogCount(c: ExtensionsCatalog): number {
 interface Props {
   config: ConnectionConfig | null;
   onCountChange?: (count: number) => void;
+  onCatalogOpenChange?: (open: boolean) => void;
+  /** Registers the hardware back handler while the catalog is open; it returns true when it consumed the press. */
+  onBackHandlerChange?: (handler: (() => boolean) | null) => void;
 }
 
 const SOURCE_LABEL: Record<string, string> = {
@@ -148,10 +153,20 @@ function ExtensionList({
   );
 }
 
-export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
+export function ExtensionsSettingsCard({
+  config,
+  onCountChange,
+  onCatalogOpenChange,
+  onBackHandlerChange,
+}: Props) {
   const [tab, setTab] = useState<Tab>('all');
-  const agent = tab === 'all' || tab === 'browse' ? null : tab;
-  const browsing = tab === 'browse';
+  const agent = tab === 'all' ? null : tab;
+  // The catalog is a sub-view on top of the current tab, which it returns to.
+  const [browsing, setBrowsing] = useState(false);
+  const previewBackRef = useRef<(() => boolean) | null>(null);
+  const installButtonRef = useRef<HTMLButtonElement>(null);
+  const backButtonRef = useRef<HTMLButtonElement>(null);
+  const wasBrowsingRef = useRef(false);
   const [shared, setShared] = useState<SharedExtensionsResponse | null>(null);
   // Daemon without the shared endpoints.
   const [sharedUnsupported, setSharedUnsupported] = useState(false);
@@ -228,8 +243,8 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
       };
     }
     setError(null);
-    // The Browse tab loads its own data.
-    if (tab === 'browse') {
+    // The catalog loads its own data; leaving it reruns this and fetches fresh lists.
+    if (browsing) {
       setLoading(false);
       return () => {
         genRef.current += 1;
@@ -281,21 +296,59 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
     return () => {
       genRef.current += 1;
     };
-  }, [config, tab, reload]);
+  }, [config, tab, reload, browsing]);
 
-  const changeTab = (next: Tab) => {
-    if (next === tab) return;
-    // Drop the previous tab's data right away so it can never be toggled under the new one.
+  // Drop the current data right away so it can never be toggled under another view.
+  const dropLists = () => {
     genRef.current += 1;
     setCatalog(null);
     setShared(null);
     setError(null);
-    if (next === 'browse') {
-      setForm(null);
-      setSkillForm(false);
-    }
+  };
+
+  const changeTab = (next: Tab) => {
+    if (next === tab) return;
+    dropLists();
     setTab(next);
   };
+
+  const openCatalog = () => {
+    dropLists();
+    setForm(null);
+    setSkillForm(false);
+    setBrowsing(true);
+  };
+
+  const closeCatalog = useCallback(() => {
+    genRef.current += 1;
+    setCatalog(null);
+    setShared(null);
+    setBrowsing(false);
+  }, []);
+
+  useEffect(() => {
+    if (browsing) backButtonRef.current?.focus();
+    else if (wasBrowsingRef.current) installButtonRef.current?.focus();
+    wasBrowsingRef.current = browsing;
+  }, [browsing]);
+
+  const onCatalogOpenRef = useRef(onCatalogOpenChange);
+  onCatalogOpenRef.current = onCatalogOpenChange;
+  useEffect(() => {
+    if (!browsing) return;
+    onCatalogOpenRef.current?.(true);
+    return () => onCatalogOpenRef.current?.(false);
+  }, [browsing]);
+
+  useEffect(() => {
+    if (!browsing || !onBackHandlerChange) return;
+    onBackHandlerChange(() => {
+      // An open preview closes before the catalog does.
+      if (!previewBackRef.current?.()) closeCatalog();
+      return true;
+    });
+    return () => onBackHandlerChange(null);
+  }, [browsing, onBackHandlerChange, closeCatalog]);
 
   // Keeps the config used by the edit form in step with the daemon's enabled states.
   const refreshMcpCfg = useCallback(async () => {
@@ -471,6 +524,48 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
     />
   );
 
+  if (browsing && config) {
+    return (
+      <div className="space-y-3">
+        <button
+          ref={backButtonRef}
+          type="button"
+          onClick={closeCatalog}
+          className={`inline-flex ${CONTROL} items-center gap-1 -ml-1.5 pl-1.5 pr-3 text-sm text-zinc-300 hover:bg-white/[0.06]`}
+        >
+          <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+          Extensions
+        </button>
+        <h2 className="text-base font-semibold text-[#f4f4f5]">{CATALOG_TITLE}</h2>
+        {error && (
+          <p role="alert" className="text-xs text-red-400">
+            {error}
+          </p>
+        )}
+        <BrowsePanel
+          config={config}
+          backRef={previewBackRef}
+          onChanged={(kind) => {
+            // The panel may outlive its config: never load another daemon's servers.
+            if (configRef.current !== config) return;
+            setReload((n) => n + 1);
+            // Saving the old config would drop the server that was just added.
+            if (kind === 'mcp') void refreshMcpCfg();
+          }}
+          onInstalled={(res) => {
+            setShared(res);
+            setSharedUnsupported(false);
+          }}
+        />
+        {mcpError && (
+          <p role="alert" className="text-[11px] text-red-400">
+            {mcpError}
+          </p>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
       <div role="tablist" aria-label="Extensions scope" className="flex gap-1 overflow-x-auto">
@@ -494,38 +589,32 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
             }}
             className={tabClass(tab === t)}
           >
-            {t === 'all' ? 'All' : t === 'browse' ? 'Browse' : AGENT_META[t].label}
+            {t === 'all' ? 'All' : AGENT_META[t].label}
           </button>
         ))}
       </div>
       <div role="tabpanel" id="ext-panel" aria-labelledby={`ext-tab-${tab}`} className="space-y-4">
-        {browsing && connected && config && (
-          <BrowsePanel
-            config={config}
-            onChanged={(kind) => {
-              // The panel may outlive its config: never load another daemon's servers.
-              if (configRef.current !== config) return;
-              setReload((n) => n + 1);
-              // Saving the old config would drop the server that was just added.
-              if (kind === 'mcp') void refreshMcpCfg();
-            }}
-            onInstalled={(res) => {
-              setShared(res);
-              setSharedUnsupported(false);
-            }}
-          />
+        {connected && (
+          <button
+            ref={installButtonRef}
+            type="button"
+            onClick={openCatalog}
+            className={`flex w-full ${CONTROL} items-center gap-3 border border-white/[0.14] bg-white/[0.08] px-4 text-left text-sm font-medium text-[#f4f4f5] hover:bg-white/[0.12]`}
+          >
+            <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 flex-1">{CATALOG_TITLE}</span>
+            <ChevronRight className="w-4 h-4 shrink-0 text-zinc-500" aria-hidden="true" />
+          </button>
         )}
-        <div className={browsing ? 'hidden' : 'flex gap-2'}>
-          {!browsing && mcpCfg && !form && (
-            <button type="button" aria-label="Add MCP server" onClick={() => openMcpForm(null)} className={addButton}>
-              <Plus className="w-3.5 h-3.5" />
-              MCP
+        <div className="flex flex-wrap gap-2">
+          {mcpCfg && !form && (
+            <button type="button" onClick={() => openMcpForm(null)} className={addButton}>
+              + Custom MCP
             </button>
           )}
-          {!browsing && connected && !sharedUnsupported && !skillForm && (
-            <button type="button" aria-label="Add skill" onClick={openSkillForm} className={addButton}>
-              <Plus className="w-3.5 h-3.5" />
-              Skill
+          {connected && !sharedUnsupported && !skillForm && (
+            <button type="button" onClick={openSkillForm} className={addButton}>
+              + Custom skill
             </button>
           )}
         </div>

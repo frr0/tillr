@@ -1,5 +1,5 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within, act } from '@testing-library/react';
 import type { BrowseItem, BrowsePreview, BrowseResponse } from '@tillr/shared';
 import { BrowseInstallSheet } from '../src/components/BrowseInstallSheet';
 import { ExtensionsSettingsCard } from '../src/components/ExtensionsSettingsCard';
@@ -65,8 +65,11 @@ function stub(handlers: { list?: Handler; preview?: Handler; install?: Handler }
 
 function openBrowse() {
   render(<ExtensionsSettingsCard config={CONFIG} />);
-  fireEvent.click(screen.getByRole('tab', { name: 'Browse' }));
+  fireEvent.click(screen.getByRole('button', { name: ACTION }));
 }
+
+const ACTION = 'Install skills & MCP servers';
+const back = () => fireEvent.click(screen.getByRole('button', { name: 'Extensions' }));
 
 const installRow = async () => fireEvent.click(await screen.findByRole('button', { name: 'Install notes' }));
 const confirmButton = async () => within(await screen.findByRole('dialog')).findByRole('button', { name: 'Install' });
@@ -77,15 +80,15 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('Browse tab', () => {
+describe('Extensions catalog', () => {
   it('opens on Skills without the add buttons', async () => {
     stub();
     openBrowse();
     expect(screen.getByRole('tab', { name: 'Skills' })).toHaveAttribute('aria-selected', 'true');
     expect(await screen.findByText('notes')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Awesome Skills' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Add skill' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Add MCP server' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '+ Custom skill' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '+ Custom MCP' })).not.toBeInTheDocument();
     expect(screen.queryByRole('region', { name: 'Shared' })).not.toBeInTheDocument();
   });
 
@@ -190,14 +193,14 @@ describe('Browse tab', () => {
     expect(within(screen.getByTestId('browse-notes')).getByText('Installed')).toBeInTheDocument();
   });
 
-  it('reloads the open list when an install finishes after leaving Browse', async () => {
+  it('reloads the open list when an install finishes after leaving the catalog', async () => {
     let release: (r: Response) => void = () => {};
     const calls = stub({ install: () => new Promise<Response>((r) => (release = r)) });
     openBrowse();
     fireEvent.click(screen.getByRole('tab', { name: 'MCP' }));
     await installRow();
     fireEvent.click(await confirmButton());
-    fireEvent.click(screen.getByRole('tab', { name: 'All', hidden: true }));
+    back();
     const loads = (path: string) => calls.filter((c) => c.path === path).length;
     await waitFor(() => expect(loads('/api/extensions/shared')).toBe(2));
     expect(loads('/api/mcp/servers')).toBe(1);
@@ -531,5 +534,68 @@ describe('Browse tab', () => {
     const nextInput = screen.getByLabelText(/^API_KEY/);
     expect(nextInput).toHaveValue('new');
     expect(nextInput).toHaveAttribute('type', 'password');
+  });
+});
+
+describe('Extensions install action', () => {
+  const tabNames = () => screen.getAllByRole('tab').map((t) => t.textContent);
+
+  it('sits outside the tab row in All and in every engine view', () => {
+    stub();
+    render(<ExtensionsSettingsCard config={CONFIG} />);
+    expect(tabNames()).not.toContain('Browse');
+    const tablist = screen.getByRole('tablist', { name: 'Extensions scope' });
+    for (const tab of screen.getAllByRole('tab')) {
+      fireEvent.click(tab);
+      const action = screen.getByRole('button', { name: ACTION });
+      expect(tablist).not.toContainElement(action);
+      expect(action).not.toHaveAttribute('role', 'tab');
+      expect(action).toHaveClass('min-h-11');
+    }
+  });
+
+  it.each(['All', 'Claude Code', 'Codex'])('returns from the catalog to %s', async (name) => {
+    stub();
+    render(<ExtensionsSettingsCard config={CONFIG} />);
+    fireEvent.click(screen.getByRole('tab', { name }));
+    fireEvent.click(screen.getByRole('button', { name: ACTION }));
+    expect(screen.getByRole('heading', { name: ACTION })).toBeInTheDocument();
+    expect(screen.queryByRole('tablist', { name: 'Extensions scope' })).not.toBeInTheDocument();
+    const backButton = screen.getByRole('button', { name: 'Extensions' });
+    expect(backButton).toHaveFocus();
+    expect(backButton).toHaveClass('min-h-11');
+    back();
+    expect(screen.getByRole('tab', { name })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('button', { name: ACTION })).toHaveFocus();
+  });
+
+  it('fetches fresh lists after an install', async () => {
+    const calls = stub();
+    const loads = () => calls.filter((c) => c.path === '/api/extensions/shared').length;
+    render(<ExtensionsSettingsCard config={CONFIG} />);
+    await waitFor(() => expect(loads()).toBe(1));
+    fireEvent.click(screen.getByRole('button', { name: ACTION }));
+    await installRow();
+    fireEvent.click(await confirmButton());
+    expect(await screen.findByRole('status')).toHaveTextContent('Installed notes');
+    expect(loads()).toBe(1);
+    back();
+    await waitFor(() => expect(loads()).toBe(2));
+  });
+
+  it('closes the preview first and then the catalog on hardware back', async () => {
+    stub();
+    let handler: (() => boolean) | null = null;
+    render(<ExtensionsSettingsCard config={CONFIG} onBackHandlerChange={(h) => (handler = h)} />);
+    expect(handler).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: ACTION }));
+    await installRow();
+    await screen.findByRole('dialog');
+    act(() => void expect(handler!()).toBe(true));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: ACTION })).toBeInTheDocument();
+    act(() => void expect(handler!()).toBe(true));
+    expect(screen.queryByRole('heading', { name: ACTION })).not.toBeInTheDocument();
+    expect(handler).toBeNull();
   });
 });

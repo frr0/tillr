@@ -113,6 +113,10 @@ export function App() {
   const handleSchedulesBackHandlerChange = useCallback((handler: (() => boolean) | null) => {
     schedulesBackHandlerRef.current = handler;
   }, []);
+  const settingsBackHandlerRef = useRef<(() => boolean) | null>(null);
+  const handleSettingsBackHandlerChange = useCallback((handler: (() => boolean) | null) => {
+    settingsBackHandlerRef.current = handler;
+  }, []);
   const handleInitialSelectedScheduleConsumed = useCallback(() => {
     setSelectedScheduleId(null);
   }, []);
@@ -197,6 +201,10 @@ export function App() {
       }
       if (drawer) {
         setShowDrawer(false);
+        return;
+      }
+      // A settings sub-view (the extensions catalog) closes before Settings itself.
+      if (settingsBackHandlerRef.current?.()) {
         return;
       }
       if (setup && c) {
@@ -773,6 +781,7 @@ export function App() {
         onConnected={handleConnected}
         onClose={client ? closeSettings : undefined}
         initialSection={setupSection}
+        onBackHandlerChange={handleSettingsBackHandlerChange}
       />
     );
   }
