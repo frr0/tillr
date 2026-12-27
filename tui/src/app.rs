@@ -11,6 +11,10 @@ use crate::commands::{
 use crate::extensions::{self, ExtView};
 use crate::popup::{ItemKind, Popup, PopupItem, PopupOutcome};
 use crate::protocol::*;
+use crate::schedules::{
+    self, ScheduleAction, ScheduleAppAction, ScheduleCommand, ScheduleCommandContext,
+    ScheduleDefaults, ScheduleJob, SchedulesModalState, SchedulesState,
+};
 use crate::selection::{ChatText, Point, Selection};
 use crate::settings::{self, InputKind, InputModal, InputOutcome, InputSubmit, SettingsData};
 use chrono::Utc;
@@ -487,6 +491,7 @@ pub enum Modal {
     SideDiff(crate::side_agent::SideDiffModal),
     SideDiscard(crate::side_agent::SideDiscardConfirm),
     Browse(Box<BrowseState>),
+    Schedules(Box<SchedulesModalState>),
 }
 
 #[derive(Debug)]
@@ -677,6 +682,7 @@ pub enum AppAction {
         result: Result<SharedExtensionsResponse, BrowseError>,
     },
     NotificationEvent(NotificationStreamEvent),
+    Schedule(ScheduleAppAction),
     CheckpointsLoaded {
         session_id: String,
         req: u64,
@@ -856,6 +862,7 @@ pub struct App {
     settings_req_counter: u64,
     pub spinner_tick: usize,
     pub unread_notifications: Vec<NotificationItem>,
+    pub schedules: SchedulesState,
     pub terminal_focused: bool,
 
     /// Checkpoints of the active session, ascending by seq (empty: no git repo / none yet).
@@ -989,6 +996,7 @@ impl App {
             settings_req_counter: 0,
             spinner_tick: 0,
             unread_notifications: Vec::new(),
+            schedules: SchedulesState::default(),
             terminal_focused: true,
             checkpoints: Vec::new(),
             msg_seq: HashMap::new(),
@@ -1645,6 +1653,18 @@ impl App {
             }
         });
         self.bg_handles.extend([stream, forwarder]);
+
+        let (sched_tx, mut sched_rx) = mpsc::unbounded_channel();
+        let sched_stream = self.client.spawn_schedules_stream(sched_tx);
+        let sched_action_tx = self.action_tx.clone();
+        let sched_forwarder = tokio::spawn(async move {
+            while let Some(ev) = sched_rx.recv().await {
+                let _ =
+                    sched_action_tx.send(AppAction::Schedule(ScheduleAppAction::StreamEvent(ev)));
+            }
+        });
+        self.bg_handles.extend([sched_stream, sched_forwarder]);
+        self.fetch_schedules();
     }
 
     pub fn set_terminal_focused(&mut self, focused: bool) {
@@ -1869,6 +1889,18 @@ impl App {
                 self.stop_and_send_text_with_images(arg, images_opt);
                 return;
             }
+            if cmd == TillrCommand::Schedules {
+                let arg = text
+                    .split_once(char::is_whitespace)
+                    .map(|(_, rest)| rest.trim().to_string())
+                    .unwrap_or_default();
+                if !self.handle_schedules_command(&arg) {
+                    // Preserve the user's draft so parse/validation typos are easy to fix.
+                    self.composer = text;
+                    self.composer_cursor = self.composer.chars().count();
+                }
+                return;
+            }
             self.execute_tillr_command(cmd);
             return;
         }
@@ -2014,6 +2046,10 @@ impl App {
         }
         if let Some(Modal::Browse(m)) = self.modal.as_mut() {
             m.paste(&text);
+            return;
+        }
+        if let Some(Modal::Schedules(m)) = self.modal.as_mut() {
+            m.handle_paste(&text);
             return;
         }
         if self.modal.is_some() {
@@ -3302,6 +3338,7 @@ impl App {
             TillrCommand::StopSend => {
                 self.status_banner = "Usage: /stop-send <message>".to_string();
             }
+            TillrCommand::Schedules => self.open_schedules_modal(false),
             TillrCommand::System => {
                 self.fetch_system();
                 self.modal = Some(Modal::SystemDetail);
@@ -3633,6 +3670,388 @@ impl App {
         self.modal_scroll = 0;
         self.modal = Some(Modal::Browse(state));
         self.run_browse_effect(effect);
+    }
+
+    fn schedule_defaults(&self) -> ScheduleDefaults {
+        if let Some(s) = &self.active_session {
+            ScheduleDefaults {
+                cwd: s.cwd.clone(),
+                agent: s.agent,
+                model: s.model.clone(),
+                effort: schedules::agent_supports_effort(s.agent)
+                    .then_some(s.effort)
+                    .flatten(),
+                // ONLY live active session IDs are valid for follow_up — never ConversationSummary.id.
+                live_session_id: (!s.draft && !s.session_id.is_empty())
+                    .then(|| s.session_id.clone()),
+            }
+        } else {
+            ScheduleDefaults {
+                cwd: self.launch_cwd.clone(),
+                agent: self.last_agent,
+                model: None,
+                effort: None,
+                live_session_id: None,
+            }
+        }
+    }
+
+    pub fn fetch_schedules(&mut self) {
+        self.schedules.list_loading = true;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let result = client.list_schedules().await.map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::Schedule(ScheduleAppAction::ListLoaded(result)));
+        });
+    }
+
+    fn fetch_schedule_runs(&mut self, job_id: String) {
+        self.schedules.runs_loading.insert(job_id.clone());
+        self.schedules.runs_error.remove(&job_id);
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let result = client
+                .list_schedule_runs(&job_id)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::Schedule(ScheduleAppAction::RunsLoaded {
+                job_id,
+                result,
+            }));
+        });
+    }
+
+    pub fn open_schedules_modal(&mut self, create_mode: bool) {
+        self.schedules.invalidate_submit();
+        let defaults = self.schedule_defaults();
+        let modal = if create_mode {
+            SchedulesModalState::new_create(&defaults)
+        } else {
+            SchedulesModalState::new_list(&defaults)
+        };
+        self.modal = Some(Modal::Schedules(Box::new(modal)));
+        if !create_mode {
+            self.fetch_schedules();
+        }
+    }
+
+    /// Returns `false` when `/schedules` argument parsing or validation fails so the caller
+    /// can restore the composer text for editing.
+    fn handle_schedules_command(&mut self, raw_args: &str) -> bool {
+        let defaults = self.schedule_defaults();
+        let ctx = ScheduleCommandContext {
+            cwd: defaults.cwd.clone(),
+            agent: defaults.agent,
+            model: defaults.model.clone(),
+            effort: defaults.effort,
+            live_session_id: defaults.live_session_id.clone(),
+        };
+        match schedules::parse_schedule_command(raw_args, &ctx, Utc::now()) {
+            ScheduleCommand::OpenManager => {
+                self.open_schedules_modal(false);
+                true
+            }
+            ScheduleCommand::OpenCreate => {
+                self.open_schedules_modal(true);
+                true
+            }
+            ScheduleCommand::List => {
+                self.status_banner = schedules::format_schedule_list_summary(&self.schedules.jobs);
+                self.fetch_schedules();
+                true
+            }
+            ScheduleCommand::Help => {
+                self.status_banner = "Usage: /schedules [list|add [flags] <prompt>|pause|resume|run|delete <id-or-prefix>] (alias: /sched)".to_string();
+                true
+            }
+            ScheduleCommand::Error(err) => {
+                self.status_banner = err;
+                false
+            }
+            ScheduleCommand::Add(req) => {
+                let req_id = self.schedules.next_submit_req();
+                let auto_warn = matches!(
+                    req.action,
+                    ScheduleAction::NewSession {
+                        permission_mode: Some(ClaudePermissionMode::Auto),
+                        ..
+                    }
+                );
+                self.status_banner = if auto_warn {
+                    format!(
+                        "Scheduling \"{}\" (auto mode may pause for approval if unattended)...",
+                        req.name
+                    )
+                } else {
+                    format!("Scheduling \"{}\"...", req.name)
+                };
+                let client = self.client.clone();
+                let tx = self.action_tx.clone();
+                tokio::spawn(async move {
+                    let result = client
+                        .create_schedule(&req)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(AppAction::Schedule(ScheduleAppAction::Created {
+                        req_id,
+                        result,
+                    }));
+                });
+                true
+            }
+            ScheduleCommand::Pause(prefix) => {
+                self.dispatch_schedule_prefix_op(&prefix, schedules::Effect::Pause)
+            }
+            ScheduleCommand::Resume(prefix) => {
+                self.dispatch_schedule_prefix_op(&prefix, schedules::Effect::Resume)
+            }
+            ScheduleCommand::Run(prefix) => {
+                self.dispatch_schedule_prefix_op(&prefix, schedules::Effect::RunNow)
+            }
+            ScheduleCommand::Delete(prefix) => {
+                self.dispatch_schedule_prefix_op(&prefix, schedules::Effect::Delete)
+            }
+        }
+    }
+
+    fn dispatch_schedule_prefix_op<F>(&mut self, prefix: &str, make_effect: F) -> bool
+    where
+        F: FnOnce(String) -> schedules::Effect,
+    {
+        if self.schedules.op_busy {
+            self.status_banner = "Another schedule operation is already in progress.".to_string();
+            return false;
+        }
+        match schedules::resolve_job_id_prefix(&self.schedules.jobs, prefix) {
+            Ok(id) => {
+                self.schedules.op_busy = true;
+                self.run_schedules_effect(make_effect(id));
+                true
+            }
+            Err(err) => {
+                self.status_banner = err;
+                false
+            }
+        }
+    }
+
+    fn handle_schedules_key(&mut self, mut state: Box<SchedulesModalState>, key: KeyEvent) {
+        let defaults = self.schedule_defaults();
+        let effect = state.handle_key(key, &mut self.schedules, &defaults);
+        if effect == schedules::Effect::Close {
+            self.modal = None;
+            return;
+        }
+        self.modal = Some(Modal::Schedules(state));
+        self.run_schedules_effect(effect);
+    }
+
+    fn run_schedules_effect(&mut self, effect: schedules::Effect) {
+        use schedules::Effect;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        match effect {
+            Effect::None => {}
+            Effect::Close => self.modal = None,
+            Effect::RefreshList => self.fetch_schedules(),
+            Effect::FetchRuns(job_id) => self.fetch_schedule_runs(job_id),
+            Effect::SubmitCreate { req_id, req } => {
+                tokio::spawn(async move {
+                    let result = client
+                        .create_schedule(&req)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(AppAction::Schedule(ScheduleAppAction::Created {
+                        req_id,
+                        result,
+                    }));
+                });
+            }
+            Effect::SubmitUpdate {
+                req_id,
+                job_id,
+                req,
+            } => {
+                tokio::spawn(async move {
+                    let result = client
+                        .update_schedule(&job_id, &req)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(AppAction::Schedule(ScheduleAppAction::Updated {
+                        req_id,
+                        job_id,
+                        result,
+                    }));
+                });
+            }
+            Effect::Pause(id) => {
+                tokio::spawn(async move {
+                    let result = client.pause_schedule(&id).await.map_err(|e| e.to_string());
+                    let _ = tx.send(AppAction::Schedule(ScheduleAppAction::Toggled(result)));
+                });
+            }
+            Effect::Resume(id) => {
+                tokio::spawn(async move {
+                    let result = client.resume_schedule(&id).await.map_err(|e| e.to_string());
+                    let _ = tx.send(AppAction::Schedule(ScheduleAppAction::Toggled(result)));
+                });
+            }
+            Effect::RunNow(id) => {
+                tokio::spawn(async move {
+                    let result = client.run_schedule(&id).await.map_err(|e| e.to_string());
+                    let _ = tx.send(AppAction::Schedule(ScheduleAppAction::RanNow(result)));
+                });
+            }
+            Effect::Delete(id) => {
+                tokio::spawn(async move {
+                    let result = client.delete_schedule(&id).await.map_err(|e| e.to_string());
+                    let _ = tx.send(AppAction::Schedule(ScheduleAppAction::Deleted {
+                        id,
+                        result,
+                    }));
+                });
+            }
+            Effect::OpenSession { session_id, job_id } => {
+                let job = self.schedules.job_by_id(&job_id).cloned();
+                self.open_schedule_run_session(session_id, job.as_ref());
+            }
+        }
+    }
+
+    pub fn open_schedule_run_session(&mut self, session_id: String, job: Option<&ScheduleJob>) {
+        if self
+            .active_session
+            .as_ref()
+            .is_some_and(|s| !s.draft && s.session_id == session_id)
+        {
+            self.modal = None;
+            self.mark_notifications_read(MarkNotificationsReadRequest {
+                session_id: Some(session_id),
+                ..Default::default()
+            });
+            return;
+        }
+        let job_meta = job.and_then(|j| match &j.action {
+            ScheduleAction::NewSession {
+                cwd,
+                agent,
+                model,
+                effort,
+                ..
+            } => Some((cwd.clone(), agent.known(), model.clone(), *effort)),
+            _ => None,
+        });
+        let notif_match = self
+            .unread_notifications
+            .iter()
+            .find(|n| n.session_id == session_id);
+        let conv_match = self.conversations.iter().find(|c| {
+            c.id == session_id
+                || notif_match
+                    .and_then(|n| n.conversation_id.as_deref())
+                    .is_some_and(|cid| cid == c.id)
+        });
+        let mut guessed = false;
+        let (agent, cwd, title, model, effort) = if let Some(n) = notif_match {
+            let title = job
+                .map(|j| j.name.clone())
+                .unwrap_or_else(|| n.project_name.clone());
+            // Keep model/effort from the new_session job even when a notification matches!
+            let (model, effort) = match &job_meta {
+                Some((_, _, m, e)) => (m.clone(), *e),
+                None => (None, None),
+            };
+            let resolved_agent = n
+                .agent
+                .known()
+                .or_else(|| conv_match.map(|c| c.agent))
+                .or_else(|| job_meta.as_ref().and_then(|(_, a, _, _)| *a))
+                .unwrap_or_else(|| {
+                    guessed = true;
+                    self.last_agent
+                });
+            let resolved_cwd = if !n.cwd.is_empty() {
+                n.cwd.clone()
+            } else if let Some(c) = conv_match {
+                c.cwd.clone()
+            } else if let Some((cwd, _, _, _)) = &job_meta {
+                cwd.clone()
+            } else {
+                guessed = true;
+                self.launch_cwd.clone()
+            };
+            (resolved_agent, resolved_cwd, title, model, effort)
+        } else if let Some(c) = conv_match {
+            let title = job
+                .map(|j| j.name.clone())
+                .unwrap_or_else(|| c.title.clone());
+            let (model, effort) = match &job_meta {
+                Some((_, _, m, e)) => (m.clone(), *e),
+                None => (None, None),
+            };
+            (c.agent, c.cwd.clone(), title, model, effort)
+        } else if let Some((cwd, agent_opt, model, effort)) = job_meta {
+            let title = job
+                .map(|j| j.name.clone())
+                .unwrap_or_else(|| "Scheduled session".to_string());
+            let resolved_agent = agent_opt.unwrap_or_else(|| {
+                guessed = true;
+                self.last_agent
+            });
+            (resolved_agent, cwd, title, model, effort)
+        } else {
+            guessed = true;
+            let cwd = self
+                .active_session
+                .as_ref()
+                .map(|s| s.cwd.clone())
+                .unwrap_or_else(|| self.launch_cwd.clone());
+            let title = job
+                .map(|j| j.name.clone())
+                .unwrap_or_else(|| "Scheduled session".to_string());
+            (self.last_agent, cwd, title, None, None)
+        };
+
+        self.mark_notifications_read(MarkNotificationsReadRequest {
+            session_id: Some(session_id.clone()),
+            ..Default::default()
+        });
+        let mut s = ActiveSession::new_draft(agent, cwd, None);
+        s.draft = false;
+        s.session_id = session_id.clone();
+        s.title = title.clone();
+        s.model = model;
+        s.effort = effort;
+        s.status = SessionStatus::Idle;
+        self.open_req_id = self.open_req_id.wrapping_add(1);
+        self.lost_reopen = None;
+        self.reopen_base_len = None;
+        self.active_session = Some(s);
+        self.handoff_busy = false;
+        self.handoff_suggestion = None;
+        self.handoff_continued = None;
+        self.reset_rewind_state();
+        self.reset_activity_state();
+        self.messages.clear();
+        self.reset_item_state();
+        self.start_new_assistant = true;
+        self.auto_scroll = true;
+        self.chat_scroll = 0;
+        self.sync_approvals();
+        self.fetch_checkpoints();
+        self.connect_stream(session_id, 0);
+        self.composer_mode = ComposerMode::Insert;
+        self.modal = None;
+        self.status_banner = if guessed {
+            format!(
+                "Opened scheduled session (origin metadata unavailable; defaulted to {}): {title}",
+                agent.label()
+            )
+        } else {
+            format!("Opened scheduled session: {title}")
+        };
     }
 
     fn handle_browse_key(&mut self, mut state: Box<BrowseState>, key: KeyEvent) {
@@ -4557,6 +4976,7 @@ impl App {
         self.clear_approvals();
         self.reset_browser();
         self.unread_notifications.clear();
+        self.schedules.reset_for_connection();
         self.daemon_online = false;
         self.daemon_version = None;
         self.projects_root = cfg.projects_root.clone();
@@ -5454,6 +5874,17 @@ impl App {
                 self.apply_notification_event(ev);
                 self.refresh_settings_popup();
             }
+            AppAction::Schedule(ev) => {
+                let msg = match self.modal.as_mut() {
+                    Some(Modal::Schedules(m)) => {
+                        schedules::apply_schedule_action(&mut self.schedules, Some(m), ev)
+                    }
+                    _ => schedules::apply_schedule_action(&mut self.schedules, None, ev),
+                };
+                if let Some(m) = msg {
+                    self.status_banner = m;
+                }
+            }
             AppAction::CheckpointsLoaded {
                 session_id,
                 req,
@@ -6234,7 +6665,8 @@ impl App {
                 | Modal::NewChat(_)
                 | Modal::ModelPicker(_)
                 | Modal::Handoff(_)
-                | Modal::Browse(_),
+                | Modal::Browse(_)
+                | Modal::Schedules(_),
             ) => self.handle_modal_key(arrow),
             _ => {}
         }
@@ -7319,6 +7751,7 @@ impl App {
                     | Modal::SideDiscard(_)
                     | Modal::Approval(_)
                     | Modal::Browse(_)
+                    | Modal::Schedules(_)
             )
         {
             return;
@@ -7423,6 +7856,7 @@ impl App {
             }
             Modal::Input(m) => self.handle_input_key(m, key),
             Modal::Browse(m) => self.handle_browse_key(m, key),
+            Modal::Schedules(m) => self.handle_schedules_key(m, key),
             Modal::Remote(m) => self.handle_remote_key(m, key),
             Modal::Question(m) => self.handle_question_key(m, key),
             Modal::Approval(m) => self.handle_approval_key(m, key),
@@ -8005,6 +8439,9 @@ pub fn fire_desktop_notification(item: &NotificationItem) {
         NotificationKind::TurnComplete => "",
         NotificationKind::Error => " (Error)",
         NotificationKind::Question => " (Question)",
+        NotificationKind::ScheduleStarted => " (Schedule started)",
+        NotificationKind::ScheduleCompleted => " (Schedule completed)",
+        NotificationKind::ScheduleFailed => " (Schedule failed)",
     };
     let title = format!(
         "{} · {}{}",
@@ -8013,7 +8450,7 @@ pub fn fire_desktop_notification(item: &NotificationItem) {
         suffix
     );
     let urgency = match item.kind {
-        NotificationKind::Error => "critical",
+        NotificationKind::Error | NotificationKind::ScheduleFailed => "critical",
         _ => "normal",
     };
     let _ = crate::sys_notify::send(&title, &item.preview, urgency, Some(&item.id.to_string()));
@@ -9691,7 +10128,8 @@ mod tests {
             id: "n1".into(),
             session_id: "s1".into(),
             conversation_id: Some("2".into()),
-            agent: crate::protocol::AgentType::Claude,
+            schedule_id: None,
+            agent: crate::protocol::AgentType::Claude.into(),
             project_name: "a".into(),
             cwd: "/work/a".into(),
             preview: String::new(),
@@ -9706,6 +10144,138 @@ mod tests {
         let labels: Vec<_> = st.popup.items().iter().map(|i| i.label.as_str()).collect();
         assert!(labels.contains(&"✉ chat 2"));
         assert!(labels.contains(&"chat 1"));
+    }
+
+    #[test]
+    fn schedule_notifications_deserialize_with_schedule_id() {
+        for (wire, expected) in [
+            ("schedule_started", NotificationKind::ScheduleStarted),
+            ("schedule_completed", NotificationKind::ScheduleCompleted),
+            ("schedule_failed", NotificationKind::ScheduleFailed),
+        ] {
+            let json = format!(
+                r#"{{
+                    "id":"n-1",
+                    "sessionId":"s-9",
+                    "scheduleId":"job-42",
+                    "agent":"claude",
+                    "projectName":"repo",
+                    "cwd":"/repo",
+                    "preview":"done",
+                    "kind":"{wire}",
+                    "createdAt":"2026-12-27T09:00:00Z",
+                    "read":false
+                }}"#
+            );
+            let item: NotificationItem = serde_json::from_str(&json).unwrap();
+            assert_eq!(item.kind, expected);
+            assert_eq!(item.schedule_id.as_deref(), Some("job-42"));
+        }
+
+        // Daemon emits `agent: "native"` for shell and follow_up schedule notifications.
+        let created_json = r#"{"type":"created","notification":{
+            "id":"n-nat","sessionId":"s-nat","scheduleId":"j-shell","agent":"native",
+            "projectName":"repo","cwd":"/repo","preview":"shell failed","kind":"schedule_failed",
+            "createdAt":"2026-12-27T09:00:00Z","read":false
+        }}"#;
+        let created: NotificationStreamEvent = serde_json::from_str(created_json).unwrap();
+        assert!(matches!(
+            created,
+            NotificationStreamEvent::Created { notification }
+                if notification.agent.as_str() == "native"
+                    && notification.kind == NotificationKind::ScheduleFailed
+        ));
+
+        let snap_json = r#"{"type":"snapshot","notifications":[{
+            "id":"n-nat2","sessionId":"s-nat2","scheduleId":"j-fu","agent":"native",
+            "projectName":"repo","cwd":"/repo","preview":"done","kind":"schedule_completed",
+            "createdAt":"2026-12-27T09:00:00Z","read":false
+        }]}"#;
+        let snap: NotificationStreamEvent = serde_json::from_str(snap_json).unwrap();
+        assert!(matches!(
+            snap,
+            NotificationStreamEvent::Snapshot { notifications }
+                if notifications.len() == 1
+                    && notifications[0].agent.as_str() == "native"
+                    && notifications[0].kind == NotificationKind::ScheduleCompleted
+        ));
+    }
+
+    #[test]
+    fn schedules_command_error_restores_composer_text() {
+        let mut app = mk_app_with_cwd("/work/a", None);
+        app.composer = "/schedules add --every 1h --shell cargo test".into();
+        app.composer_cursor = app.composer.chars().count();
+        app.send_composer_message();
+        assert_eq!(app.composer, "/schedules add --every 1h --shell cargo test");
+        assert!(app.status_banner.contains("--shell"));
+    }
+
+    #[tokio::test]
+    async fn open_schedule_run_session_preserves_job_model_and_effort_with_notification() {
+        let mut app = mk_app_with_cwd("/work/a", None);
+        app.unread_notifications = vec![NotificationItem {
+            id: "n-sched".into(),
+            session_id: "sess-sched".into(),
+            conversation_id: None,
+            schedule_id: Some("j1".into()),
+            agent: AgentType::Claude.into(),
+            project_name: "proj".into(),
+            cwd: "/work/from-notif".into(),
+            preview: "started".into(),
+            kind: NotificationKind::ScheduleStarted,
+            created_at: String::new(),
+            read: false,
+        }];
+        let job = ScheduleJob {
+            id: "j1".into(),
+            name: "Nightly".into(),
+            trigger: schedules::ScheduleTrigger::Interval { every_ms: 60_000 },
+            action: ScheduleAction::NewSession {
+                cwd: "/work/from-job".into(),
+                agent: schedules::ScheduleAgent::Known(AgentType::Agy),
+                prompt: "go".into(),
+                model: Some("claude-sonnet-4".into()),
+                effort: Some(EffortLevel::High),
+                permission_mode: Some(ClaudePermissionMode::Auto),
+                safe_mode: None,
+                worktree: None,
+                browser_tools: None,
+                disable_skills: None,
+                billing_mode: None,
+            },
+            missed_policy: schedules::ScheduleMissedPolicy::Skip,
+            status: schedules::ScheduleJobStatus::Running,
+            created_at: String::new(),
+            updated_at: String::new(),
+            next_run_at: None,
+            last_run_at: None,
+            last_run_id: None,
+            last_error: None,
+            quota_status: None,
+            run_count: 1,
+        };
+        app.lost_reopen = Some((mk_conv("c-old", "/work/old"), 2));
+        app.reopen_base_len = Some(4);
+        app.handoff_continued = Some(HandoffTarget {
+            agent: AgentType::Claude,
+            session_id: "h-1".into(),
+            model: None,
+        });
+        app.open_schedule_run_session("sess-sched".into(), Some(&job));
+        assert!(app.lost_reopen.is_none());
+        assert!(app.reopen_base_len.is_none());
+        assert!(app.handoff_continued.is_none());
+        let s = app.active_session.as_ref().unwrap();
+        assert_eq!(s.session_id, "sess-sched");
+        assert_eq!(s.agent, AgentType::Claude);
+        assert_eq!(s.cwd, "/work/from-notif");
+        assert_eq!(s.model.as_deref(), Some("claude-sonnet-4"));
+        assert_eq!(s.effort, Some(EffortLevel::High));
+        assert!(app.modal.is_none());
+        if let Some(h) = app.stream_handle.take() {
+            h.abort();
+        }
     }
 
     #[test]

@@ -15,6 +15,8 @@ mod notify_claim;
 mod popup;
 mod protocol;
 mod remote;
+mod schedules;
+mod schedules_ui;
 mod selection;
 mod settings;
 mod side_agent;

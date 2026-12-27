@@ -1303,6 +1303,60 @@ pub enum NotificationKind {
     TurnComplete,
     Error,
     Question,
+    ScheduleStarted,
+    ScheduleCompleted,
+    ScheduleFailed,
+}
+
+/// Agent identifier carried on notifications; preserves unknown daemon engines such as `"native"` or `"kimi"`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotificationAgent {
+    Known(AgentType),
+    Other(String),
+}
+
+impl NotificationAgent {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Known(a) => a.as_str(),
+            Self::Other(s) => s.as_str(),
+        }
+    }
+
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Known(a) => a.label(),
+            Self::Other(s) => s.as_str(),
+        }
+    }
+
+    pub fn known(&self) -> Option<AgentType> {
+        match self {
+            Self::Known(a) => Some(*a),
+            Self::Other(_) => None,
+        }
+    }
+}
+
+impl From<AgentType> for NotificationAgent {
+    fn from(agent: AgentType) -> Self {
+        Self::Known(agent)
+    }
+}
+
+impl<'de> Deserialize<'de> for NotificationAgent {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        Ok(AgentType::parse(&s)
+            .map(Self::Known)
+            .unwrap_or(Self::Other(s)))
+    }
+}
+
+impl Serialize for NotificationAgent {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1311,7 +1365,9 @@ pub struct NotificationItem {
     pub id: String,
     pub session_id: String,
     pub conversation_id: Option<String>,
-    pub agent: AgentType,
+    #[serde(default)]
+    pub schedule_id: Option<String>,
+    pub agent: NotificationAgent,
     pub project_name: String,
     #[allow(dead_code)]
     pub cwd: String,

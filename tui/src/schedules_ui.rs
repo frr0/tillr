@@ -1,0 +1,796 @@
+//! Ratatui modal renderer for `/schedules` (`List`, `Create`/`Edit`, `History`, `DeleteConfirm`).
+
+use crate::schedules::{
+    AT_PRESETS, FormField, LIVE_SESSION_ONLY_HINT, ScheduleJob, ScheduleJobStatus,
+    ScheduleModalView, ScheduleRunStatus, SchedulesModalState, SchedulesState, SchedulesTab,
+    format_action_summary, format_schedule_subtitle, format_timestamp, format_trigger_summary,
+    permission_mode_warning, visible_form_fields,
+};
+use crate::theme;
+use chrono::Utc;
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+
+fn modal_rect(area: Rect, max_w: u16, max_h: u16) -> Rect {
+    let w = area
+        .width
+        .saturating_sub(4)
+        .min(max_w)
+        .max(20.min(area.width));
+    let h = area
+        .height
+        .saturating_sub(2)
+        .min(max_h)
+        .max(10.min(area.height));
+    let x = area.x + (area.width.saturating_sub(w)) / 2;
+    let y = area.y + (area.height.saturating_sub(h)) / 2;
+    Rect::new(x, y, w, h)
+}
+
+fn status_color(status: ScheduleJobStatus) -> Color {
+    match status {
+        ScheduleJobStatus::Scheduled | ScheduleJobStatus::Completed => theme::EMERALD_SOFT,
+        ScheduleJobStatus::WaitingQuota | ScheduleJobStatus::Running => theme::AMBER_SOFT,
+        ScheduleJobStatus::Failed => theme::RED,
+        ScheduleJobStatus::Paused | ScheduleJobStatus::Cancelled => theme::TEXT_DIM,
+    }
+}
+
+fn run_status_color(status: ScheduleRunStatus) -> Color {
+    match status {
+        ScheduleRunStatus::Completed => theme::EMERALD_SOFT,
+        ScheduleRunStatus::Running => theme::AMBER_SOFT,
+        ScheduleRunStatus::Failed => theme::RED,
+        ScheduleRunStatus::Cancelled => theme::TEXT_DIM,
+    }
+}
+
+pub fn draw(frame: &mut Frame, modal: &SchedulesModalState, state: &SchedulesState) -> Rect {
+    let rect = modal_rect(frame.area(), 96, 30);
+    frame.render_widget(Clear, rect);
+
+    let title = match &modal.view {
+        ScheduleModalView::List => " Schedules ",
+        ScheduleModalView::Create => " Schedules · New ",
+        ScheduleModalView::Edit { .. } => " Schedules · Edit ",
+        ScheduleModalView::History { .. } => " Schedules · Run History ",
+        ScheduleModalView::DeleteConfirm { .. } => " Schedules · Delete ",
+    };
+
+    let block = Block::default()
+        .title(Span::styled(
+            title,
+            Style::default()
+                .fg(theme::TEXT_ACCENT)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::BORDER_STRONG))
+        .style(Style::default().bg(theme::BG_POPUP).fg(theme::TEXT_BODY));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+
+    match &modal.view {
+        ScheduleModalView::List => draw_list(frame, inner, modal, state),
+        ScheduleModalView::Create => draw_form(frame, inner, modal, state, false),
+        ScheduleModalView::Edit { .. } => draw_form(frame, inner, modal, state, true),
+        ScheduleModalView::History {
+            job_id,
+            selected_run,
+            output_scroll,
+        } => draw_history(
+            frame,
+            inner,
+            modal,
+            state,
+            job_id,
+            *selected_run,
+            *output_scroll,
+        ),
+        ScheduleModalView::DeleteConfirm { job_name, .. } => {
+            draw_delete_confirm(frame, inner, job_name, state.op_busy)
+        }
+    }
+
+    rect
+}
+
+fn draw_status_footer(frame: &mut Frame, area: Rect, modal: &SchedulesModalState, hints: &str) {
+    let mut lines = Vec::new();
+    if let Some(err) = &modal.error {
+        lines.push(Line::from(Span::styled(
+            err.clone(),
+            Style::default().fg(theme::RED),
+        )));
+    } else if let Some(notice) = &modal.notice {
+        lines.push(Line::from(Span::styled(
+            notice.clone(),
+            Style::default().fg(theme::EMERALD_SOFT),
+        )));
+    } else {
+        lines.push(Line::from(Span::styled(
+            hints.to_string(),
+            Style::default().fg(theme::TEXT_DIM),
+        )));
+    }
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
+}
+
+fn draw_list(frame: &mut Frame, area: Rect, modal: &SchedulesModalState, state: &SchedulesState) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(2),
+            Constraint::Min(3),
+            Constraint::Length(2),
+        ])
+        .split(area);
+
+    // Tabs bar
+    let counts = state.tab_counts();
+    let mut tab_spans = Vec::new();
+    for (idx, tab) in SchedulesTab::ALL.iter().enumerate() {
+        let active = *tab == modal.tab;
+        let style = if active {
+            Style::default()
+                .fg(theme::TEXT_PRIMARY)
+                .bg(theme::BG_SURFACE)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme::TEXT_MUTED)
+        };
+        tab_spans.push(Span::styled(
+            format!(" {} ({}) ", tab.label(), counts[idx]),
+            style,
+        ));
+        tab_spans.push(Span::raw(" "));
+    }
+    if state.list_loading {
+        tab_spans.push(Span::styled(
+            "loading…",
+            Style::default().fg(theme::AMBER_SOFT),
+        ));
+    } else if state.op_busy {
+        tab_spans.push(Span::styled(
+            "working…",
+            Style::default().fg(theme::AMBER_SOFT),
+        ));
+    }
+    frame.render_widget(Paragraph::new(Line::from(tab_spans)), chunks[0]);
+
+    // Job list
+    let jobs: Vec<&ScheduleJob> = state.jobs_for_tab(modal.tab);
+    let now = Utc::now();
+    if jobs.is_empty() {
+        let msg = if let Some(err) = &state.list_error {
+            format!("Failed to load schedules: {err}")
+        } else {
+            "No schedules in this tab. Press n to create one.".to_string()
+        };
+        frame.render_widget(
+            Paragraph::new(Span::styled(msg, Style::default().fg(theme::TEXT_DIM))),
+            chunks[1],
+        );
+    } else {
+        let visible_rows = (chunks[1].height as usize / 2).max(1);
+        let sel = modal.selected.min(jobs.len().saturating_sub(1));
+        let start = sel.saturating_sub(visible_rows.saturating_sub(1));
+        let mut lines = Vec::new();
+        for (i, job) in jobs.iter().enumerate().skip(start).take(visible_rows) {
+            let is_sel = i == sel;
+            let row_bg = if is_sel {
+                theme::BG_SURFACE
+            } else {
+                theme::BG_POPUP
+            };
+            let marker = if is_sel { "▸ " } else { "  " };
+            let short_id: String = job.id.chars().take(8).collect();
+            let line1 = Line::from(vec![
+                Span::styled(marker, Style::default().fg(theme::TEXT_ACCENT).bg(row_bg)),
+                Span::styled(
+                    job.name.clone(),
+                    Style::default()
+                        .fg(if is_sel {
+                            theme::TEXT_PRIMARY
+                        } else {
+                            theme::TEXT_BODY
+                        })
+                        .bg(row_bg)
+                        .add_modifier(if is_sel {
+                            Modifier::BOLD
+                        } else {
+                            Modifier::empty()
+                        }),
+                ),
+                Span::styled(
+                    format!("  [{}]  ", job.status.label()),
+                    Style::default().fg(status_color(job.status)).bg(row_bg),
+                ),
+                Span::styled(short_id, Style::default().fg(theme::TEXT_DIM).bg(row_bg)),
+            ]);
+            let subtitle = format!(
+                "   {} · {} · {}",
+                format_trigger_summary(&job.trigger),
+                format_action_summary(&job.action),
+                format_schedule_subtitle(job, now)
+            );
+            let line2 = Line::from(Span::styled(
+                subtitle,
+                Style::default().fg(theme::TEXT_MUTED).bg(row_bg),
+            ));
+            lines.push(line1);
+            lines.push(line2);
+        }
+        frame.render_widget(Paragraph::new(lines), chunks[1]);
+    }
+
+    draw_status_footer(
+        frame,
+        chunks[2],
+        modal,
+        "j/k Move  Tab Filter  n New  e Edit  p Pause/Resume  r Run  h/Enter History  d Delete  R Refresh  Esc Close",
+    );
+}
+
+fn draw_form(
+    frame: &mut Frame,
+    area: Rect,
+    modal: &SchedulesModalState,
+    state: &SchedulesState,
+    is_edit: bool,
+) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(4), Constraint::Length(2)])
+        .split(area);
+
+    let fields = visible_form_fields(&modal.form);
+    let sel = modal.form_field_idx.min(fields.len().saturating_sub(1));
+    let mut lines = Vec::new();
+    let mut sel_line = 0usize;
+
+    for (idx, field) in fields.iter().enumerate() {
+        let is_sel = idx == sel;
+        if is_sel {
+            sel_line = lines.len();
+        }
+        let is_edit_text = is_sel && modal.form_editing && field.is_text();
+        let bg = if is_sel {
+            theme::BG_SURFACE
+        } else {
+            theme::BG_POPUP
+        };
+        let marker = if is_sel { "▸ " } else { "  " };
+        let cursor = if is_edit_text { "▌" } else { "" };
+
+        let (label, value) = match field {
+            FormField::Name => ("Name", format!("{}{cursor}", modal.form.name)),
+            FormField::TriggerKind => (
+                "Trigger",
+                format!("‹ {} ›", modal.form.trigger_kind.label()),
+            ),
+            FormField::AtPreset => (
+                "Preset",
+                format!(
+                    "‹ {} › (Enter/Space applies)",
+                    AT_PRESETS[modal.at_preset_idx].0
+                ),
+            ),
+            FormField::AtInput => ("Run at", format!("{}{cursor}", modal.form.at_input)),
+            FormField::IntervalValue => ("Every", format!("{}{cursor}", modal.form.interval_value)),
+            FormField::IntervalUnit => {
+                ("Unit", format!("‹ {} ›", modal.form.interval_unit.label()))
+            }
+            FormField::CronExpression => {
+                ("Cron", format!("{}{cursor}", modal.form.cron_expression))
+            }
+            FormField::CronTimezone => (
+                "Timezone",
+                format!(
+                    "{}{cursor}",
+                    if modal.form.cron_timezone.is_empty() && !is_edit_text {
+                        "(local)"
+                    } else {
+                        modal.form.cron_timezone.as_str()
+                    }
+                ),
+            ),
+            FormField::QuotaBucket => ("Bucket", format!("‹ {} ›", modal.form.quota_bucket)),
+            FormField::QuotaMinPct => (
+                "Min 5h %",
+                format!(
+                    "{}{cursor}",
+                    if modal.form.min_five_hour_pct.is_empty() && !is_edit_text {
+                        "(daemon default)"
+                    } else {
+                        modal.form.min_five_hour_pct.as_str()
+                    }
+                ),
+            ),
+            FormField::QuotaRequireWeekly => (
+                "Require weekly",
+                if modal.form.require_weekly_available {
+                    "[x] yes".to_string()
+                } else {
+                    "[ ] no".to_string()
+                },
+            ),
+            FormField::QuotaWaitReset => (
+                "Wait for reset",
+                if modal.form.wait_for_reset {
+                    "[x] yes".to_string()
+                } else {
+                    "[ ] no".to_string()
+                },
+            ),
+            FormField::ActionKind => ("Action", format!("‹ {} ›", modal.form.action_kind.label())),
+            FormField::Agent => ("Agent", format!("‹ {} ›", modal.form.agent.label())),
+            FormField::Cwd => ("Cwd", format!("{}{cursor}", modal.form.cwd)),
+            FormField::Model => (
+                "Model",
+                format!(
+                    "{}{cursor}",
+                    if modal.form.model.is_empty() && !is_edit_text {
+                        "(default)"
+                    } else {
+                        modal.form.model.as_str()
+                    }
+                ),
+            ),
+            FormField::Effort => (
+                "Effort",
+                format!(
+                    "‹ {} ›",
+                    modal.form.effort.map_or("default", |e| e.as_str())
+                ),
+            ),
+            FormField::PermissionMode => (
+                "Permission",
+                format!("‹ {} ›", modal.form.permission_mode.label()),
+            ),
+            FormField::SessionId => (
+                "Live session ID",
+                format!(
+                    "{}{cursor}",
+                    if modal.form.session_id.is_empty() && !is_edit_text {
+                        "(none — press l to fill live session)"
+                    } else {
+                        modal.form.session_id.as_str()
+                    }
+                ),
+            ),
+            FormField::Prompt => (
+                "Prompt",
+                format!("{}{cursor}", modal.form.prompt.replace('\n', " ↵ ")),
+            ),
+            FormField::ShellCommand => (
+                "Command",
+                format!("{}{cursor}", modal.form.shell_command.replace('\n', " ↵ ")),
+            ),
+            FormField::ShellTimeoutMs => (
+                "Timeout (ms)",
+                format!(
+                    "{}{cursor}",
+                    if modal.form.shell_timeout_ms.is_empty() && !is_edit_text {
+                        "(default)"
+                    } else {
+                        modal.form.shell_timeout_ms.as_str()
+                    }
+                ),
+            ),
+            FormField::MissedPolicy => (
+                "Missed policy",
+                format!("‹ {} ›", modal.form.missed_policy.label()),
+            ),
+            FormField::Submit => {
+                let text = if state.submit_busy {
+                    "Saving…"
+                } else if is_edit {
+                    "[ Save changes ]"
+                } else {
+                    "[ Create schedule ]"
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(marker, Style::default().fg(theme::TEXT_ACCENT).bg(bg)),
+                    Span::styled(
+                        text,
+                        Style::default()
+                            .fg(if state.submit_busy {
+                                theme::AMBER_SOFT
+                            } else {
+                                theme::EMERALD_SOFT
+                            })
+                            .bg(bg)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ]));
+                continue;
+            }
+        };
+
+        lines.push(Line::from(vec![
+            Span::styled(marker, Style::default().fg(theme::TEXT_ACCENT).bg(bg)),
+            Span::styled(
+                format!("{label:<16}"),
+                Style::default().fg(theme::TEXT_MUTED).bg(bg),
+            ),
+            Span::styled(
+                value,
+                Style::default()
+                    .fg(if is_sel {
+                        theme::TEXT_PRIMARY
+                    } else {
+                        theme::TEXT_BODY
+                    })
+                    .bg(bg),
+            ),
+        ]));
+
+        if *field == FormField::PermissionMode
+            && let Some(warn) = permission_mode_warning(modal.form.permission_mode)
+        {
+            lines.push(Line::from(Span::styled(
+                format!("    {warn}"),
+                Style::default().fg(theme::AMBER_SOFT),
+            )));
+        }
+        if *field == FormField::SessionId {
+            lines.push(Line::from(Span::styled(
+                format!("    {LIVE_SESSION_ONLY_HINT}"),
+                Style::default().fg(theme::TEXT_DIM),
+            )));
+        }
+    }
+
+    let h = chunks[0].height as usize;
+    let w = chunks[0].width.max(1) as usize;
+    let mut rendered_rows = 0usize;
+    let mut sel_row_start = 0usize;
+    let mut sel_row_len = 1usize;
+    for (i, line) in lines.iter().enumerate() {
+        let len = line.width().max(1);
+        let wrapped = len.div_ceil(w);
+        if i == sel_line {
+            sel_row_start = rendered_rows;
+            sel_row_len = wrapped;
+        }
+        rendered_rows += wrapped;
+    }
+    let scroll = (sel_row_start + sel_row_len)
+        .saturating_sub(h)
+        .min(u16::MAX as usize) as u16;
+    frame.render_widget(
+        Paragraph::new(lines)
+            .scroll((scroll, 0))
+            .wrap(Wrap { trim: false }),
+        chunks[0],
+    );
+
+    let hints = if modal.form_editing {
+        "Type to edit  Ctrl+U Clear  Enter/Esc Done editing  Tab Next field  Ctrl+S Save"
+    } else {
+        "j/k/Tab Field  Enter Edit/Apply  ←/→/Space Cycle  Ctrl+S Save  Esc Back"
+    };
+    draw_status_footer(frame, chunks[1], modal, hints);
+}
+
+fn draw_history(
+    frame: &mut Frame,
+    area: Rect,
+    modal: &SchedulesModalState,
+    state: &SchedulesState,
+    job_id: &str,
+    selected_run: usize,
+    output_scroll: usize,
+) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(2),
+            Constraint::Percentage(45),
+            Constraint::Min(4),
+            Constraint::Length(2),
+        ])
+        .split(area);
+
+    let job_title = state
+        .job_by_id(job_id)
+        .map(|j| format!("{}  [{}]", j.name, j.status.label()))
+        .unwrap_or_else(|| job_id.to_string());
+    let loading_tag = if state.runs_loading.contains(job_id) {
+        "  loading…"
+    } else {
+        ""
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                job_title,
+                Style::default()
+                    .fg(theme::TEXT_PRIMARY)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(loading_tag, Style::default().fg(theme::AMBER_SOFT)),
+        ])),
+        chunks[0],
+    );
+
+    let runs = state
+        .runs_by_job
+        .get(job_id)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    if let Some(err) = state.runs_error.get(job_id) {
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                format!("Failed to load runs: {err}"),
+                Style::default().fg(theme::RED),
+            )),
+            chunks[1],
+        );
+    } else if runs.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                "No runs recorded yet. Press r to run now.",
+                Style::default().fg(theme::TEXT_DIM),
+            )),
+            chunks[1],
+        );
+    } else {
+        let sel = selected_run.min(runs.len().saturating_sub(1));
+        let vis = chunks[1].height as usize;
+        let start = sel.saturating_sub(vis.saturating_sub(1));
+        let mut lines = Vec::new();
+        for (i, run) in runs.iter().enumerate().skip(start).take(vis) {
+            let is_sel = i == sel;
+            let bg = if is_sel {
+                theme::BG_SURFACE
+            } else {
+                theme::BG_POPUP
+            };
+            let exit = run
+                .exit_code
+                .map(|c| format!(" exit={c}"))
+                .unwrap_or_default();
+            let sess = run
+                .session_id
+                .as_deref()
+                .map(|s| format!(" sess={}", s.chars().take(8).collect::<String>()))
+                .unwrap_or_default();
+            lines.push(Line::from(vec![
+                Span::styled(
+                    if is_sel { "▸ " } else { "  " },
+                    Style::default().fg(theme::TEXT_ACCENT).bg(bg),
+                ),
+                Span::styled(
+                    format!("{:<10}", run.status.label()),
+                    Style::default().fg(run_status_color(run.status)).bg(bg),
+                ),
+                Span::styled(
+                    format!(
+                        " {}  {}{exit}{sess}",
+                        format_timestamp(Some(&run.triggered_at)),
+                        run.trigger_reason
+                    ),
+                    Style::default().fg(theme::TEXT_BODY).bg(bg),
+                ),
+            ]));
+        }
+        frame.render_widget(Paragraph::new(lines), chunks[1]);
+    }
+
+    // Scrollable detail / shell output pane for selected run
+    let detail_block = Block::default()
+        .title(Span::styled(
+            " Output / Details (J/K or PgUp/PgDn scroll) ",
+            Style::default().fg(theme::TEXT_MUTED),
+        ))
+        .borders(Borders::TOP)
+        .border_style(Style::default().fg(theme::BORDER));
+    let detail_inner = detail_block.inner(chunks[2]);
+    frame.render_widget(detail_block, chunks[2]);
+
+    if let Some(run) = runs.get(selected_run.min(runs.len().saturating_sub(1))) {
+        let mut lines = Vec::new();
+        if let Some(err) = &run.error {
+            lines.push(Line::from(Span::styled(
+                format!("Error: {err}"),
+                Style::default().fg(theme::RED),
+            )));
+        }
+        if let Some(sid) = &run.session_id {
+            lines.push(Line::from(Span::styled(
+                format!("Session: {sid}  (press Enter to open)"),
+                Style::default().fg(theme::EMERALD_SOFT),
+            )));
+        }
+        if let Some(out) = &run.output
+            && !out.is_empty()
+        {
+            for l in out.lines() {
+                lines.push(Line::from(Span::styled(
+                    l.to_string(),
+                    Style::default().fg(theme::TEXT_BODY),
+                )));
+            }
+        } else if run.error.is_none() && run.session_id.is_none() {
+            lines.push(Line::from(Span::styled(
+                "(no output)",
+                Style::default().fg(theme::TEXT_DIM),
+            )));
+        }
+        frame.render_widget(
+            Paragraph::new(lines)
+                .scroll((output_scroll.min(u16::MAX as usize) as u16, 0))
+                .wrap(Wrap { trim: false }),
+            detail_inner,
+        );
+    }
+
+    draw_status_footer(
+        frame,
+        chunks[3],
+        modal,
+        "j/k Run  J/K/PgUp/PgDn Output  Enter Open session  e Edit  r Run now  R Refresh  Esc Back",
+    );
+}
+
+fn draw_delete_confirm(frame: &mut Frame, area: Rect, job_name: &str, busy: bool) {
+    let text = vec![
+        Line::from(""),
+        Line::from(Span::styled(
+            format!("Delete schedule \"{job_name}\"?"),
+            Style::default()
+                .fg(theme::TEXT_PRIMARY)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+        Line::from(Span::styled(
+            "This removes the schedule permanently from the daemon.",
+            Style::default().fg(theme::TEXT_MUTED),
+        )),
+        Line::from(""),
+        Line::from(Span::styled(
+            if busy {
+                "Deleting…"
+            } else {
+                "y / Enter Confirm   ·   n / Esc Cancel"
+            },
+            Style::default().fg(if busy { theme::AMBER_SOFT } else { theme::RED }),
+        )),
+    ];
+    frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }), area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{AgentType, ClaudePermissionMode, EffortLevel};
+    use crate::schedules::{
+        ScheduleAction, ScheduleAgent, ScheduleDefaults, ScheduleMissedPolicy, ScheduleRun,
+        ScheduleTrigger,
+    };
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    fn sample_state() -> (SchedulesState, ScheduleDefaults) {
+        let mut state = SchedulesState::default();
+        state.jobs.push(ScheduleJob {
+            id: "job-123456".into(),
+            name: "Nightly build".into(),
+            trigger: ScheduleTrigger::Interval {
+                every_ms: 3_600_000,
+            },
+            action: ScheduleAction::NewSession {
+                cwd: "/repo".into(),
+                agent: ScheduleAgent::Known(AgentType::Claude),
+                prompt: "Check CI and report failures".into(),
+                model: Some("claude-sonnet-4".into()),
+                effort: Some(EffortLevel::High),
+                permission_mode: Some(ClaudePermissionMode::Auto),
+                safe_mode: None,
+                worktree: None,
+                browser_tools: None,
+                disable_skills: None,
+                billing_mode: None,
+            },
+            missed_policy: ScheduleMissedPolicy::Skip,
+            status: ScheduleJobStatus::Scheduled,
+            created_at: "2026-12-27T08:00:00Z".into(),
+            updated_at: "2026-12-27T08:00:00Z".into(),
+            next_run_at: Some("2026-12-27T09:00:00Z".into()),
+            last_run_at: None,
+            last_run_id: None,
+            last_error: None,
+            quota_status: None,
+            run_count: 1,
+        });
+        state.runs_by_job.insert(
+            "job-123456".into(),
+            vec![ScheduleRun {
+                id: "run-1".into(),
+                job_id: "job-123456".into(),
+                status: ScheduleRunStatus::Completed,
+                triggered_at: "2026-12-27T08:00:00Z".into(),
+                completed_at: Some("2026-12-27T08:01:00Z".into()),
+                trigger_reason: "manual".into(),
+                session_id: Some("sess-1".into()),
+                exit_code: Some(0),
+                output: Some("line 1\nline 2\nline 3".into()),
+                error: None,
+            }],
+        );
+        let defaults = ScheduleDefaults {
+            cwd: "/repo".into(),
+            agent: AgentType::Agy,
+            model: None,
+            effort: None,
+            live_session_id: Some("live-1".into()),
+        };
+        (state, defaults)
+    }
+
+    #[test]
+    fn renders_all_views_on_standard_and_small_terminals() {
+        let (state, defaults) = sample_state();
+        for (w, h) in [(100u16, 32u16), (60u16, 18u16)] {
+            let backend = TestBackend::new(w, h);
+            let mut terminal = Terminal::new(backend).unwrap();
+
+            let mut modal = SchedulesModalState::new_list(&defaults);
+            terminal
+                .draw(|f| {
+                    draw(f, &modal, &state);
+                })
+                .unwrap();
+
+            modal.view = ScheduleModalView::Create;
+            modal.form_field_idx = crate::schedules::visible_form_fields(&modal.form).len() - 1;
+            terminal
+                .draw(|f| {
+                    draw(f, &modal, &state);
+                })
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            let text: String = buf.content().iter().map(|c| c.symbol()).collect();
+            assert!(
+                text.contains("Create schedule"),
+                "Submit row must remain visible at {w}x{h}"
+            );
+
+            modal.view = ScheduleModalView::Edit {
+                job_id: "job-123456".into(),
+            };
+            modal.form_field_idx = 0;
+            terminal
+                .draw(|f| {
+                    draw(f, &modal, &state);
+                })
+                .unwrap();
+
+            modal.view = ScheduleModalView::History {
+                job_id: "job-123456".into(),
+                selected_run: 0,
+                output_scroll: 0,
+            };
+            terminal
+                .draw(|f| {
+                    draw(f, &modal, &state);
+                })
+                .unwrap();
+
+            modal.view = ScheduleModalView::DeleteConfirm {
+                job_id: "job-123456".into(),
+                job_name: "Nightly build".into(),
+            };
+            terminal
+                .draw(|f| {
+                    draw(f, &modal, &state);
+                })
+                .unwrap();
+        }
+    }
+}
