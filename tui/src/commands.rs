@@ -29,6 +29,8 @@ pub enum TillrCommand {
     Side,
     /// TUI-local: explicitly interrupt the running turn and send a message.
     StopSend,
+    /// TUI-local: view, create, edit, pause, resume, run, and delete schedules (alias `/sched`).
+    Schedules,
 }
 
 /// Shared registry (`packages/shared/src/commands.json`): name, description and the clients
@@ -66,7 +68,7 @@ const HANDLERS: [(&str, TillrCommand); 19] = [
 ];
 
 /// Commands implemented locally in the TUI without altering the shared registry.
-const LOCAL_COMMANDS: [(&str, &str, TillrCommand); 2] = [
+const LOCAL_COMMANDS: [(&str, &str, TillrCommand); 3] = [
     (
         "side",
         "Manage parallel side agents (stop, diff, discard)",
@@ -76,6 +78,11 @@ const LOCAL_COMMANDS: [(&str, &str, TillrCommand); 2] = [
         "stop-send",
         "Stop the running turn and send message now",
         TillrCommand::StopSend,
+    ),
+    (
+        "schedules",
+        "Manage scheduled runs and quota triggers (/sched)",
+        TillrCommand::Schedules,
     ),
 ];
 
@@ -373,6 +380,9 @@ pub fn parse_submission(text: &str) -> Parsed {
         return Parsed::Passthrough;
     };
     let name = rest.split_whitespace().next().unwrap_or("");
+    if name.eq_ignore_ascii_case("sched") {
+        return Parsed::Tillr(TillrCommand::Schedules);
+    }
     tillr_commands()
         .iter()
         .copied()
@@ -515,6 +525,27 @@ mod tests {
             parse_submission("/stop-send fix it"),
             Parsed::Tillr(TillrCommand::StopSend)
         );
+        assert_eq!(
+            parse_submission("/schedules"),
+            Parsed::Tillr(TillrCommand::Schedules)
+        );
+        assert_eq!(
+            parse_submission("/sched list"),
+            Parsed::Tillr(TillrCommand::Schedules)
+        );
+        assert_eq!(
+            parse_submission("/SCHED add --every 1h ping"),
+            Parsed::Tillr(TillrCommand::Schedules)
+        );
+        assert_eq!(parse_submission("/schedule"), Parsed::Passthrough);
+        assert!(
+            agent_commands(AgentType::Agy)
+                .iter()
+                .any(|c| c.id == "schedule")
+        );
+        let g = filter_commands(Some(AgentType::Agy), "sched");
+        let tillr_labels: Vec<_> = g[0].entries.iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(tillr_labels, vec!["/schedules"]);
         assert_eq!(parse_submission("/compact"), Parsed::Passthrough);
         assert_eq!(parse_submission("/xyz arg"), Parsed::Passthrough);
         assert_eq!(parse_submission("/"), Parsed::Passthrough);

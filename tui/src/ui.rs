@@ -73,6 +73,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             Modal::Browse(ref m) => {
                 crate::browse::draw(frame, m, app.ext_agent, &mut app.modal_scroll)
             }
+            Modal::Schedules(ref m) => crate::schedules_ui::draw(frame, m, &app.schedules),
         };
         app.layout.modal = Some(modal_rect);
     }

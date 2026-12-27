@@ -1,0 +1,3553 @@
+//! Scheduler wire types, validation, form & minimal PATCH builder, slash-command parser,
+//! and keyboard-first modal state machine for `lazytillr`.
+
+use crate::protocol::{AgentType, ClaudePermissionMode, EffortLevel};
+use chrono::{DateTime, Duration, Local, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
+pub const KNOWN_QUOTA_BUCKETS: [&str; 3] = ["agy:gemini", "agy:claude", "claude"];
+
+pub const MAX_NAME_LEN: usize = 120;
+pub const MIN_INTERVAL_MS: u64 = 60_000;
+pub const MAX_INTERVAL_MS: u64 = 365 * 24 * 60 * 60_000;
+pub const MIN_SHELL_TIMEOUT_MS: u64 = 1_000;
+pub const MAX_SHELL_TIMEOUT_MS: u64 = 1_800_000;
+
+pub const UNATTENDED_AUTO_PERMISSION_WARNING: &str = "Warning: auto mode may block waiting for approval during unattended runs. Use bypassPermissions only for trusted prompts, or plan for read-only runs.";
+pub const UNATTENDED_PLAN_PERMISSION_WARNING: &str =
+    "Note: plan mode is read-only and may pause waiting for confirmation in unattended runs.";
+pub const LIVE_SESSION_ONLY_HINT: &str =
+    "Requires a live active session ID (saved conversation history IDs are not valid).";
+
+pub fn agent_supports_effort(agent: AgentType) -> bool {
+    matches!(agent, AgentType::Agy | AgentType::Claude | AgentType::Codex)
+}
+
+pub fn permission_mode_warning(mode: ClaudePermissionMode) -> Option<&'static str> {
+    match mode {
+        ClaudePermissionMode::Auto => Some(UNATTENDED_AUTO_PERMISSION_WARNING),
+        ClaudePermissionMode::Plan => Some(UNATTENDED_PLAN_PERMISSION_WARNING),
+        ClaudePermissionMode::BypassPermissions => None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleJobStatus {
+    Scheduled,
+    WaitingQuota,
+    Running,
+    Completed,
+    Failed,
+    Paused,
+    Cancelled,
+}
+
+impl ScheduleJobStatus {
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Scheduled | Self::WaitingQuota | Self::Running)
+    }
+
+    pub fn is_history(self) -> bool {
+        matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Scheduled => "Scheduled",
+            Self::WaitingQuota => "Waiting quota",
+            Self::Running => "Running",
+            Self::Completed => "Completed",
+            Self::Failed => "Failed",
+            Self::Paused => "Paused",
+            Self::Cancelled => "Cancelled",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleRunStatus {
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+impl ScheduleRunStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Running => "Running",
+            Self::Completed => "Completed",
+            Self::Failed => "Failed",
+            Self::Cancelled => "Cancelled",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleMissedPolicy {
+    Skip,
+    RunNow,
+}
+
+impl ScheduleMissedPolicy {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Skip => "Skip missed",
+            Self::RunNow => "Run immediately",
+        }
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Skip => Self::RunNow,
+            Self::RunNow => Self::Skip,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ScheduleTrigger {
+    #[serde(rename_all = "camelCase")]
+    At { run_at: String },
+    #[serde(rename_all = "camelCase")]
+    Interval { every_ms: u64 },
+    #[serde(rename_all = "camelCase")]
+    Cron {
+        expression: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        timezone: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    QuotaReady {
+        bucket: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        min_five_hour_pct: Option<f64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        require_weekly_available: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        wait_for_reset: Option<bool>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ScheduleAction {
+    #[serde(rename_all = "camelCase")]
+    NewSession {
+        cwd: String,
+        agent: AgentType,
+        prompt: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        effort: Option<EffortLevel>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        permission_mode: Option<ClaudePermissionMode>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        safe_mode: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        worktree: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        browser_tools: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        disable_skills: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        billing_mode: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    FollowUp { session_id: String, prompt: String },
+    #[serde(rename_all = "camelCase")]
+    Shell {
+        cwd: String,
+        command: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        timeout_ms: Option<u64>,
+    },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleQuotaStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_five_hour_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_weekly_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_check_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleRun {
+    pub id: String,
+    pub job_id: String,
+    pub status: ScheduleRunStatus,
+    pub triggered_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<String>,
+    pub trigger_reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleJob {
+    pub id: String,
+    pub name: String,
+    pub trigger: ScheduleTrigger,
+    pub action: ScheduleAction,
+    pub missed_policy: ScheduleMissedPolicy,
+    pub status: ScheduleJobStatus,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_run_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_status: Option<ScheduleQuotaStatus>,
+    #[serde(default)]
+    pub run_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateScheduleRequest {
+    pub name: String,
+    pub trigger: ScheduleTrigger,
+    pub action: ScheduleAction,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missed_policy: Option<ScheduleMissedPolicy>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateScheduleRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<ScheduleTrigger>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<ScheduleAction>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missed_policy: Option<ScheduleMissedPolicy>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleListResponse {
+    pub jobs: Vec<ScheduleJob>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleRunsResponse {
+    pub runs: Vec<ScheduleRun>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ScheduleStreamEvent {
+    Snapshot { jobs: Vec<ScheduleJob> },
+    JobUpdated { job: Box<ScheduleJob> },
+    JobDeleted { id: String },
+    RunUpdated { run: ScheduleRun },
+}
+
+#[derive(Debug)]
+pub enum ScheduleAppAction {
+    StreamEvent(ScheduleStreamEvent),
+    ListLoaded(Result<Vec<ScheduleJob>, String>),
+    RunsLoaded {
+        job_id: String,
+        result: Result<Vec<ScheduleRun>, String>,
+    },
+    Created {
+        req_id: u64,
+        result: Result<ScheduleJob, String>,
+    },
+    Updated {
+        req_id: u64,
+        job_id: String,
+        result: Result<ScheduleJob, String>,
+    },
+    Deleted {
+        id: String,
+        result: Result<(), String>,
+    },
+    Toggled(Result<ScheduleJob, String>),
+    RanNow {
+        id: String,
+        result: Result<ScheduleRun, String>,
+    },
+}
+
+// ---------------------------------------------------------------------------
+// Formatting & time helpers
+// ---------------------------------------------------------------------------
+
+pub fn quota_bucket_for_agent(agent: AgentType, model: Option<&str>) -> String {
+    match agent {
+        AgentType::Claude => "claude".to_string(),
+        AgentType::Agy => {
+            if model.is_some_and(|m| m.to_ascii_lowercase().contains("claude")) {
+                "agy:claude".to_string()
+            } else {
+                "agy:gemini".to_string()
+            }
+        }
+        _ => "agy:gemini".to_string(),
+    }
+}
+
+pub fn format_duration_ms(ms: u64) -> String {
+    if ms == 0 {
+        return "0m".to_string();
+    }
+    let total_seconds = (ms as f64 / 1000.0).round() as u64;
+    if total_seconds < 60 {
+        return format!("{total_seconds}s");
+    }
+    let total_minutes = (total_seconds as f64 / 60.0).round() as u64;
+    if total_minutes < 60 {
+        return format!("{total_minutes}m");
+    }
+    if total_minutes.is_multiple_of(1440) {
+        return format!("{}d", total_minutes / 1440);
+    }
+    let h = total_minutes / 60;
+    let m = total_minutes % 60;
+    if m == 0 {
+        format!("{h}h")
+    } else {
+        format!("{h}h {m}m")
+    }
+}
+
+pub fn format_clock_time(iso: &str) -> Option<String> {
+    let dt = DateTime::parse_from_rfc3339(iso).ok()?;
+    Some(dt.with_timezone(&Local).format("%H:%M").to_string())
+}
+
+pub fn format_timestamp(iso: Option<&str>) -> String {
+    let Some(iso) = iso else {
+        return "—".to_string();
+    };
+    match DateTime::parse_from_rfc3339(iso) {
+        Ok(dt) => dt.with_timezone(&Local).format("%d/%m %H:%M").to_string(),
+        Err(_) => iso.to_string(),
+    }
+}
+
+pub fn format_relative_time_from_now(iso: &str, now: DateTime<Utc>) -> String {
+    let Ok(dt) = DateTime::parse_from_rfc3339(iso) else {
+        return String::new();
+    };
+    let diff_ms = dt
+        .with_timezone(&Utc)
+        .signed_duration_since(now)
+        .num_milliseconds();
+    let abs_min = (diff_ms.unsigned_abs() as f64 / 60_000.0).round() as u64;
+    if abs_min < 1 {
+        return if diff_ms >= 0 {
+            "in <1m".to_string()
+        } else {
+            "just now".to_string()
+        };
+    }
+    if abs_min < 60 {
+        return if diff_ms >= 0 {
+            format!("in {abs_min}m")
+        } else {
+            format!("{abs_min}m ago")
+        };
+    }
+    let abs_hr = abs_min / 60;
+    let rem_min = abs_min % 60;
+    if abs_hr < 24 {
+        let label = if rem_min > 0 {
+            format!("{abs_hr}h {rem_min}m")
+        } else {
+            format!("{abs_hr}h")
+        };
+        return if diff_ms >= 0 {
+            format!("in {label}")
+        } else {
+            format!("{label} ago")
+        };
+    }
+    let abs_days = abs_hr / 24;
+    if diff_ms >= 0 {
+        format!("in {abs_days}d")
+    } else {
+        format!("{abs_days}d ago")
+    }
+}
+
+pub fn format_trigger_summary(trigger: &ScheduleTrigger) -> String {
+    match trigger {
+        ScheduleTrigger::At { run_at } => format!("Once · {}", format_timestamp(Some(run_at))),
+        ScheduleTrigger::Interval { every_ms } => {
+            format!("Every {}", format_duration_ms(*every_ms))
+        }
+        ScheduleTrigger::Cron {
+            expression,
+            timezone,
+        } => match timezone.as_deref().filter(|t| !t.trim().is_empty()) {
+            Some(tz) => format!("Cron {expression} ({tz})"),
+            None => format!("Cron {expression}"),
+        },
+        ScheduleTrigger::QuotaReady {
+            bucket,
+            min_five_hour_pct,
+            ..
+        } => match min_five_hour_pct {
+            Some(pct) => format!("Quota {bucket} >= {}%", pct.round() as i64),
+            None => format!("Quota {bucket}"),
+        },
+    }
+}
+
+pub fn format_schedule_subtitle(job: &ScheduleJob, now: DateTime<Utc>) -> String {
+    if job.status == ScheduleJobStatus::Running {
+        return "Running now".to_string();
+    }
+    if let ScheduleTrigger::QuotaReady {
+        bucket,
+        min_five_hour_pct,
+        ..
+    } = &job.trigger
+    {
+        let mut parts = vec![bucket.clone()];
+        if let Some(qs) = &job.quota_status {
+            if let Some(resets) = &qs.resets_at {
+                match format_clock_time(resets) {
+                    Some(clock) => parts.push(format!("resets ~{clock}")),
+                    None => parts.push(format!("resets {resets}")),
+                }
+            } else if let Some(pct) = qs.remaining_five_hour_pct {
+                parts.push(format!("{}% 5h left", pct.round() as i64));
+            } else if let Some(note) = &qs.note {
+                parts.push(note.clone());
+            } else if let Some(min_pct) = min_five_hour_pct {
+                parts.push(format!("waits for >={}%", min_pct.round() as i64));
+            }
+        } else if let Some(min_pct) = min_five_hour_pct {
+            parts.push(format!("waits for >={}%", min_pct.round() as i64));
+        }
+        return parts.join(" · ");
+    }
+    if let Some(next) = &job.next_run_at
+        && matches!(
+            job.status,
+            ScheduleJobStatus::Scheduled | ScheduleJobStatus::Paused
+        )
+    {
+        let rel = format_relative_time_from_now(next, now);
+        return match format_clock_time(next) {
+            Some(clock) => format!("{rel} ({clock})"),
+            None => rel,
+        };
+    }
+    if job.status == ScheduleJobStatus::Paused {
+        return format!("Paused · {}", format_trigger_summary(&job.trigger));
+    }
+    if let Some(last) = &job.last_run_at {
+        return format!(
+            "{} · {}",
+            job.status.label(),
+            format_relative_time_from_now(last, now)
+        );
+    }
+    format_trigger_summary(&job.trigger)
+}
+
+pub fn format_action_summary(action: &ScheduleAction) -> String {
+    match action {
+        ScheduleAction::NewSession { cwd, agent, .. } => {
+            let folder = cwd
+                .split(['/', '\\'])
+                .rfind(|s| !s.is_empty())
+                .unwrap_or(cwd.as_str());
+            format!("New {} in {folder}", agent.label())
+        }
+        ScheduleAction::FollowUp { session_id, .. } => {
+            let short: String = session_id.chars().take(12).collect();
+            format!("Follow-up · {short}")
+        }
+        ScheduleAction::Shell { command, .. } => {
+            let short: String = command.trim().chars().take(48).collect();
+            format!("Shell · {short}")
+        }
+    }
+}
+
+pub fn format_datetime_local_input(dt: DateTime<Local>) -> String {
+    dt.format("%Y-%m-%dT%H:%M").to_string()
+}
+
+pub fn format_iso_to_local_input(iso: &str) -> String {
+    DateTime::parse_from_rfc3339(iso)
+        .map(|dt| {
+            let local = dt.with_timezone(&Local);
+            if local.second() != 0 {
+                local.format("%Y-%m-%dT%H:%M:%S").to_string()
+            } else {
+                format_datetime_local_input(local)
+            }
+        })
+        .unwrap_or_else(|_| iso.to_string())
+}
+
+pub fn add_minutes_local_input(minutes: i64, now: DateTime<Local>) -> String {
+    format_datetime_local_input(now + Duration::minutes(minutes))
+}
+
+pub fn tomorrow_at_local_input(hour: u32, minute: u32, now: DateTime<Local>) -> String {
+    let tomorrow = now.date_naive() + Duration::days(1);
+    let time = NaiveTime::from_hms_opt(hour, minute, 0).expect("valid preset time");
+    let naive = tomorrow.and_time(time);
+    let dt = Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .unwrap_or_else(|| now + Duration::hours(24));
+    format_datetime_local_input(dt)
+}
+
+pub fn parse_datetime_local_to_iso(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return Some(dt.with_timezone(&Utc).to_rfc3339());
+    }
+    for fmt in [
+        "%Y-%m-%dT%H:%M",
+        "%Y-%m-%d %H:%M",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d %H:%M:%S",
+    ] {
+        if let Ok(naive) = NaiveDateTime::parse_from_str(trimmed, fmt) {
+            let dt = Local.from_local_datetime(&naive).earliest()?;
+            return Some(dt.with_timezone(&Utc).to_rfc3339());
+        }
+    }
+    None
+}
+
+pub fn parse_duration_ms(raw: &str) -> Result<u64, String> {
+    let s = raw.trim().to_ascii_lowercase();
+    if s.is_empty() {
+        return Err("Duration cannot be empty.".to_string());
+    }
+    let (num_str, mult) = if let Some(n) = s.strip_suffix("ms") {
+        (n, 1u64)
+    } else if let Some(n) = s.strip_suffix('s') {
+        (n, 1_000u64)
+    } else if let Some(n) = s.strip_suffix('m') {
+        (n, 60_000u64)
+    } else if let Some(n) = s.strip_suffix('h') {
+        (n, 3_600_000u64)
+    } else if let Some(n) = s.strip_suffix('d') {
+        (n, 86_400_000u64)
+    } else {
+        return Err(format!(
+            "Invalid duration '{raw}': use e.g. 30m, 2h, 1d, or 90s."
+        ));
+    };
+    let n: u64 = num_str
+        .trim()
+        .parse()
+        .map_err(|_| format!("Invalid duration number in '{raw}'."))?;
+    if n == 0 {
+        return Err("Duration must be greater than 0.".to_string());
+    }
+    n.checked_mul(mult)
+        .ok_or_else(|| format!("Duration '{raw}' is too large."))
+}
+
+pub fn parse_at_arg(raw: &str, now: DateTime<Utc>) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if let Some(rel) = trimmed.strip_prefix('+') {
+        let ms = parse_duration_ms(rel)?;
+        let secs = ms / 1_000;
+        let rem_ms = ms % 1_000;
+        let delta = Duration::seconds(secs as i64) + Duration::milliseconds(rem_ms as i64);
+        return Ok((now + delta).to_rfc3339());
+    }
+    parse_datetime_local_to_iso(trimmed).ok_or_else(|| {
+        format!("Invalid --at value '{raw}': use +30m, +2h, YYYY-MM-DD HH:MM, or RFC 3339.")
+    })
+}
+
+pub fn parse_timeout_arg(raw: &str) -> Result<u64, String> {
+    let s = raw.trim().to_ascii_lowercase();
+    let ms = if s.chars().all(|c| c.is_ascii_digit()) {
+        s.parse::<u64>()
+            .map_err(|_| format!("Invalid timeout '{raw}'."))?
+    } else {
+        parse_duration_ms(&s)?
+    };
+    if !(MIN_SHELL_TIMEOUT_MS..=MAX_SHELL_TIMEOUT_MS).contains(&ms) {
+        return Err(format!(
+            "Timeout must be between {MIN_SHELL_TIMEOUT_MS} and {MAX_SHELL_TIMEOUT_MS} ms (1s–30m)."
+        ));
+    }
+    Ok(ms)
+}
+
+// ---------------------------------------------------------------------------
+// Slash command parser
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct ScheduleCommandContext {
+    pub cwd: String,
+    pub agent: AgentType,
+    pub model: Option<String>,
+    pub effort: Option<EffortLevel>,
+    pub live_session_id: Option<String>,
+}
+
+impl Default for ScheduleCommandContext {
+    fn default() -> Self {
+        Self {
+            cwd: String::new(),
+            agent: AgentType::Agy,
+            model: None,
+            effort: None,
+            live_session_id: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ScheduleCommand {
+    OpenManager,
+    List,
+    OpenCreate,
+    Add(Box<CreateScheduleRequest>),
+    Pause(String),
+    Resume(String),
+    Run(String),
+    Delete(String),
+    Help,
+    Error(String),
+}
+
+fn tokenize_args(input: &str) -> Result<Vec<String>, String> {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let mut in_token = false;
+    let mut quote: Option<char> = None;
+    let mut chars = input.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                } else if c == '\\' && q == '"' {
+                    if let Some(next) = chars.next() {
+                        cur.push(next);
+                    } else {
+                        return Err("Trailing backslash in quoted argument.".to_string());
+                    }
+                } else {
+                    cur.push(c);
+                }
+            }
+            None => match c {
+                '\'' | '"' => {
+                    quote = Some(c);
+                    in_token = true;
+                }
+                '\\' => {
+                    in_token = true;
+                    if let Some(next) = chars.next() {
+                        cur.push(next);
+                    } else {
+                        return Err("Trailing backslash in arguments.".to_string());
+                    }
+                }
+                c if c.is_whitespace() => {
+                    if in_token {
+                        tokens.push(std::mem::take(&mut cur));
+                        in_token = false;
+                    }
+                }
+                _ => {
+                    cur.push(c);
+                    in_token = true;
+                }
+            },
+        }
+    }
+    if let Some(q) = quote {
+        return Err(format!("Unterminated {q} quote in arguments."));
+    }
+    if in_token {
+        tokens.push(cur);
+    }
+    Ok(tokens)
+}
+
+fn parse_permission_flag(raw: &str) -> Result<ClaudePermissionMode, String> {
+    match raw.trim() {
+        "auto" => Ok(ClaudePermissionMode::Auto),
+        "bypassPermissions" | "bypass" => Ok(ClaudePermissionMode::BypassPermissions),
+        "plan" => Ok(ClaudePermissionMode::Plan),
+        other => Err(format!(
+            "Invalid --permission '{other}': expected auto, bypassPermissions, or plan."
+        )),
+    }
+}
+
+fn parse_effort_flag(raw: &str) -> Result<EffortLevel, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "low" => Ok(EffortLevel::Low),
+        "medium" => Ok(EffortLevel::Medium),
+        "high" => Ok(EffortLevel::High),
+        "xhigh" => Ok(EffortLevel::Xhigh),
+        "max" => Ok(EffortLevel::Max),
+        other => Err(format!(
+            "Invalid --effort '{other}': expected low, medium, high, xhigh, or max."
+        )),
+    }
+}
+
+fn parse_missed_flag(raw: &str) -> Result<ScheduleMissedPolicy, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "skip" => Ok(ScheduleMissedPolicy::Skip),
+        "run_now" | "run-now" => Ok(ScheduleMissedPolicy::RunNow),
+        other => Err(format!(
+            "Invalid --missed '{other}': expected skip or run_now."
+        )),
+    }
+}
+
+pub fn parse_schedule_command(
+    args: &str,
+    ctx: &ScheduleCommandContext,
+    now: DateTime<Utc>,
+) -> ScheduleCommand {
+    let trimmed = args.trim();
+    if trimmed.is_empty() {
+        return ScheduleCommand::OpenManager;
+    }
+    let tokens = match tokenize_args(trimmed) {
+        Ok(t) => t,
+        Err(e) => return ScheduleCommand::Error(e),
+    };
+    if tokens.is_empty() {
+        return ScheduleCommand::OpenManager;
+    }
+    match tokens[0].to_ascii_lowercase().as_str() {
+        "help" | "-h" | "--help" => ScheduleCommand::Help,
+        "list" | "ls" => {
+            if tokens.len() > 1 {
+                ScheduleCommand::Error("Usage: /schedules list".to_string())
+            } else {
+                ScheduleCommand::List
+            }
+        }
+        "pause" | "resume" | "run" | "delete" => {
+            let verb = tokens[0].to_ascii_lowercase();
+            if tokens.len() != 2 {
+                return ScheduleCommand::Error(format!("Usage: /schedules {verb} <id-or-prefix>"));
+            }
+            let target = tokens[1].clone();
+            match verb.as_str() {
+                "pause" => ScheduleCommand::Pause(target),
+                "resume" => ScheduleCommand::Resume(target),
+                "run" => ScheduleCommand::Run(target),
+                _ => ScheduleCommand::Delete(target),
+            }
+        }
+        "add" => {
+            if tokens.len() == 1 {
+                return ScheduleCommand::OpenCreate;
+            }
+            if tokens[1..].iter().any(|t| t == "--help" || t == "-h") {
+                return ScheduleCommand::Help;
+            }
+            match parse_add_args(&tokens[1..], ctx, now) {
+                Ok(req) => ScheduleCommand::Add(Box::new(req)),
+                Err(e) => ScheduleCommand::Error(e),
+            }
+        }
+        other => ScheduleCommand::Error(format!(
+            "Unknown /schedules subcommand '{other}'. Run `/schedules --help` for usage."
+        )),
+    }
+}
+
+fn looks_like_session_id(tok: &str) -> bool {
+    !tok.is_empty()
+        && tok
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && tok
+            .bytes()
+            .any(|b| b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+fn next_flag_value(tokens: &[String], i: &mut usize, flag: &str) -> Result<String, String> {
+    *i += 1;
+    tokens
+        .get(*i)
+        .cloned()
+        .ok_or_else(|| format!("Flag {flag} requires a value."))
+}
+
+fn parse_add_args(
+    tokens: &[String],
+    ctx: &ScheduleCommandContext,
+    now: DateTime<Utc>,
+) -> Result<CreateScheduleRequest, String> {
+    let mut name: Option<String> = None;
+    let mut missed_policy: Option<ScheduleMissedPolicy> = None;
+
+    let mut trigger_at: Option<String> = None;
+    let mut trigger_every: Option<u64> = None;
+    let mut trigger_cron: Option<String> = None;
+    let mut cron_tz: Option<String> = None;
+    let mut trigger_quota: Option<String> = None;
+    let mut min_pct: Option<f64> = None;
+    let mut wait_reset = false;
+    let mut no_weekly = false;
+
+    let mut agent_opt: Option<AgentType> = None;
+    let mut cwd_opt: Option<String> = None;
+    let mut model_opt: Option<String> = None;
+    let mut effort_opt: Option<EffortLevel> = None;
+    let mut permission_mode = ClaudePermissionMode::Auto;
+
+    let mut follow_up: Option<Option<String>> = None;
+    let mut shell_cmd: Option<String> = None;
+    let mut timeout_ms: Option<u64> = None;
+
+    let mut prompt_parts: Vec<String> = Vec::new();
+    let mut end_of_flags = false;
+
+    let mut i = 0;
+    while i < tokens.len() {
+        let tok = &tokens[i];
+        if !end_of_flags && tok == "--" {
+            end_of_flags = true;
+            i += 1;
+            continue;
+        }
+        if !end_of_flags && let Some(sid) = tok.strip_prefix("--follow-up=") {
+            if sid.trim().is_empty() {
+                return Err("Session ID for --follow-up= cannot be empty.".to_string());
+            }
+            follow_up = Some(Some(sid.trim().to_string()));
+            i += 1;
+            continue;
+        }
+        if !end_of_flags && tok.starts_with("--") {
+            match tok.as_str() {
+                "--at" => {
+                    let v = next_flag_value(tokens, &mut i, "--at")?;
+                    trigger_at = Some(parse_at_arg(&v, now)?);
+                }
+                "--every" => {
+                    let v = next_flag_value(tokens, &mut i, "--every")?;
+                    let ms = parse_duration_ms(&v)?;
+                    if !(MIN_INTERVAL_MS..=MAX_INTERVAL_MS).contains(&ms) {
+                        return Err("Interval must be between 60s and 365 days.".to_string());
+                    }
+                    trigger_every = Some(ms);
+                }
+                "--cron" => {
+                    let v = next_flag_value(tokens, &mut i, "--cron")?;
+                    if v.split_whitespace().count() != 5 {
+                        return Err("Cron expression must have 5 space-separated fields.".into());
+                    }
+                    trigger_cron = Some(v.trim().to_string());
+                }
+                "--tz" | "--timezone" => {
+                    let v = next_flag_value(tokens, &mut i, tok)?;
+                    if !v.trim().is_empty() {
+                        cron_tz = Some(v.trim().to_string());
+                    }
+                }
+                "--quota" => {
+                    let v = next_flag_value(tokens, &mut i, "--quota")?;
+                    if v.trim().is_empty() {
+                        return Err("Quota bucket cannot be empty.".to_string());
+                    }
+                    trigger_quota = Some(v.trim().to_string());
+                }
+                "--min-pct" => {
+                    let v = next_flag_value(tokens, &mut i, "--min-pct")?;
+                    let pct: f64 = v
+                        .trim()
+                        .parse()
+                        .map_err(|_| format!("Invalid --min-pct value '{v}'."))?;
+                    if !(0.0..=100.0).contains(&pct) {
+                        return Err("--min-pct must be between 0 and 100.".to_string());
+                    }
+                    min_pct = Some(pct);
+                }
+                "--wait-reset" => wait_reset = true,
+                "--no-weekly" => no_weekly = true,
+                "--agent" => {
+                    let v = next_flag_value(tokens, &mut i, "--agent")?;
+                    let parsed = AgentType::parse(&v).ok_or_else(|| {
+                        format!("Invalid --agent '{v}': expected agy, claude, opencode, codex, or copilot.")
+                    })?;
+                    agent_opt = Some(parsed);
+                }
+                "--cwd" => {
+                    let v = next_flag_value(tokens, &mut i, "--cwd")?;
+                    cwd_opt = Some(v);
+                }
+                "--model" => {
+                    let v = next_flag_value(tokens, &mut i, "--model")?;
+                    model_opt = Some(v);
+                }
+                "--effort" => {
+                    let v = next_flag_value(tokens, &mut i, "--effort")?;
+                    effort_opt = Some(parse_effort_flag(&v)?);
+                }
+                "--permission" => {
+                    let v = next_flag_value(tokens, &mut i, "--permission")?;
+                    permission_mode = parse_permission_flag(&v)?;
+                }
+                "--follow-up" => {
+                    // Optional session ID: consume only when a prompt follows AND the token looks
+                    // like a live session ID (digits, `-`, or `_`), so `--follow-up resume now`
+                    // keeps "resume now" as the prompt. Use `--follow-up=<id>` for arbitrary IDs.
+                    let opt_id = if let Some(next) = tokens.get(i + 1)
+                        && !next.starts_with('-')
+                        && tokens.get(i + 2).is_some()
+                        && looks_like_session_id(next)
+                    {
+                        i += 1;
+                        Some(next.clone())
+                    } else {
+                        None
+                    };
+                    follow_up = Some(opt_id);
+                }
+                "--shell" => {
+                    let v = next_flag_value(tokens, &mut i, "--shell")?;
+                    shell_cmd = Some(v);
+                }
+                "--timeout" => {
+                    let v = next_flag_value(tokens, &mut i, "--timeout")?;
+                    timeout_ms = Some(parse_timeout_arg(&v)?);
+                }
+                "--name" => {
+                    let v = next_flag_value(tokens, &mut i, "--name")?;
+                    name = Some(v);
+                }
+                "--missed" => {
+                    let v = next_flag_value(tokens, &mut i, "--missed")?;
+                    missed_policy = Some(parse_missed_flag(&v)?);
+                }
+                other => return Err(format!("Unknown flag '{other}'.")),
+            }
+        } else {
+            prompt_parts.push(tok.clone());
+        }
+        i += 1;
+    }
+
+    let trigger_count = usize::from(trigger_at.is_some())
+        + usize::from(trigger_every.is_some())
+        + usize::from(trigger_cron.is_some())
+        + usize::from(trigger_quota.is_some());
+    if trigger_count == 0 {
+        return Err("Specify a trigger: --at, --every, --cron, or --quota.".to_string());
+    }
+    if trigger_count > 1 {
+        return Err("Specify only one trigger (--at, --every, --cron, or --quota).".to_string());
+    }
+    if cron_tz.is_some() && trigger_cron.is_none() {
+        return Err("--tz can only be used with --cron.".to_string());
+    }
+    if (min_pct.is_some() || wait_reset || no_weekly) && trigger_quota.is_none() {
+        return Err("--min-pct, --wait-reset, and --no-weekly require --quota.".to_string());
+    }
+    if follow_up.is_some() && shell_cmd.is_some() {
+        return Err("Cannot combine --follow-up and --shell.".to_string());
+    }
+    if timeout_ms.is_some() && shell_cmd.is_none() {
+        return Err("--timeout can only be used with --shell.".to_string());
+    }
+
+    let (trigger, default_missed) = if let Some(run_at) = trigger_at {
+        (ScheduleTrigger::At { run_at }, ScheduleMissedPolicy::RunNow)
+    } else if let Some(every_ms) = trigger_every {
+        (
+            ScheduleTrigger::Interval { every_ms },
+            ScheduleMissedPolicy::Skip,
+        )
+    } else if let Some(expression) = trigger_cron {
+        (
+            ScheduleTrigger::Cron {
+                expression,
+                timezone: cron_tz,
+            },
+            ScheduleMissedPolicy::Skip,
+        )
+    } else {
+        let bucket = trigger_quota.unwrap();
+        (
+            ScheduleTrigger::QuotaReady {
+                bucket,
+                min_five_hour_pct: min_pct,
+                require_weekly_available: no_weekly.then_some(false).or(Some(true)),
+                wait_for_reset: wait_reset.then_some(true),
+            },
+            ScheduleMissedPolicy::Skip,
+        )
+    };
+
+    let prompt = prompt_parts.join(" ").trim().to_string();
+    let action = if let Some(command) = shell_cmd {
+        let cwd = cwd_opt.unwrap_or_else(|| ctx.cwd.clone());
+        if cwd.trim().is_empty() {
+            return Err("Working directory is required (--cwd).".to_string());
+        }
+        if command.trim().is_empty() {
+            return Err("Shell command cannot be empty.".to_string());
+        }
+        ScheduleAction::Shell {
+            cwd: cwd.trim().to_string(),
+            command: command.trim().to_string(),
+            timeout_ms,
+        }
+    } else if let Some(opt_sid) = follow_up {
+        let session_id = opt_sid
+            .or_else(|| ctx.live_session_id.clone())
+            .ok_or_else(|| {
+                "No live active session to follow up; pass --follow-up <sessionId> or start a session first."
+                    .to_string()
+            })?;
+        if session_id.trim().is_empty() {
+            return Err("Session ID cannot be empty.".to_string());
+        }
+        if prompt.is_empty() {
+            return Err("Prompt is required for --follow-up.".to_string());
+        }
+        ScheduleAction::FollowUp {
+            session_id: session_id.trim().to_string(),
+            prompt,
+        }
+    } else {
+        let agent = agent_opt.unwrap_or(ctx.agent);
+        let cwd = cwd_opt.unwrap_or_else(|| ctx.cwd.clone());
+        if cwd.trim().is_empty() {
+            return Err("Working directory is required (--cwd).".to_string());
+        }
+        if prompt.is_empty() {
+            return Err("Prompt is required for scheduled session.".to_string());
+        }
+        let same_agent = agent == ctx.agent;
+        let model = model_opt
+            .or_else(|| same_agent.then(|| ctx.model.clone()).flatten())
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty());
+        let effort = if agent_supports_effort(agent) {
+            effort_opt.or_else(|| same_agent.then_some(ctx.effort).flatten())
+        } else {
+            None
+        };
+        ScheduleAction::NewSession {
+            cwd: cwd.trim().to_string(),
+            agent,
+            prompt,
+            model,
+            effort,
+            permission_mode: Some(permission_mode),
+            safe_mode: None,
+            worktree: None,
+            browser_tools: None,
+            disable_skills: None,
+            billing_mode: None,
+        }
+    };
+
+    let effective_name = match name.as_deref().map(str::trim) {
+        Some(n) if !n.is_empty() => {
+            if n.chars().count() > MAX_NAME_LEN {
+                return Err(format!(
+                    "Schedule name must not exceed {MAX_NAME_LEN} characters."
+                ));
+            }
+            n.to_string()
+        }
+        _ => derive_default_name(&action),
+    };
+
+    Ok(CreateScheduleRequest {
+        name: effective_name,
+        trigger,
+        action,
+        missed_policy: Some(missed_policy.unwrap_or(default_missed)),
+    })
+}
+
+pub fn resolve_job_id_prefix(jobs: &[ScheduleJob], query: &str) -> Result<String, String> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Err("Schedule ID or prefix cannot be empty.".to_string());
+    }
+    if let Some(exact) = jobs.iter().find(|j| j.id == q) {
+        return Ok(exact.id.clone());
+    }
+    let matches: Vec<&ScheduleJob> = jobs.iter().filter(|j| j.id.starts_with(q)).collect();
+    match matches.len() {
+        0 => Err(format!("No schedule found matching '{q}'.")),
+        1 => Ok(matches[0].id.clone()),
+        _ => {
+            let names: Vec<String> = matches
+                .iter()
+                .take(4)
+                .map(|j| format!("{} ({})", &j.id[..j.id.len().min(8)], j.name))
+                .collect();
+            Err(format!(
+                "Ambiguous schedule prefix '{q}': {}",
+                names.join(", ")
+            ))
+        }
+    }
+}
+
+pub fn format_schedule_list_summary(jobs: &[ScheduleJob]) -> String {
+    if jobs.is_empty() {
+        return "No schedules configured. Use /schedules add to create one.".to_string();
+    }
+    let now = Utc::now();
+    let lines: Vec<String> = jobs
+        .iter()
+        .take(6)
+        .map(|j| {
+            let short_id: String = j.id.chars().take(8).collect();
+            format!(
+                "[{short_id}] {} ({}) — {}",
+                j.name,
+                j.status.label(),
+                format_schedule_subtitle(j, now)
+            )
+        })
+        .collect();
+    let more = if jobs.len() > 6 {
+        format!(" (+{} more — open /schedules)", jobs.len() - 6)
+    } else {
+        String::new()
+    };
+    format!("{} schedule(s): {}{more}", jobs.len(), lines.join(" | "))
+}
+
+// ---------------------------------------------------------------------------
+// Form & minimal PATCH builder
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchedulesTab {
+    All,
+    Active,
+    Paused,
+    History,
+}
+
+impl SchedulesTab {
+    pub const ALL: [Self; 4] = [Self::All, Self::Active, Self::Paused, Self::History];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Active => "Active",
+            Self::Paused => "Paused",
+            Self::History => "History",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        let i = Self::ALL.iter().position(|t| *t == self).unwrap_or(0);
+        Self::ALL[(i + 1) % Self::ALL.len()]
+    }
+
+    pub fn prev(self) -> Self {
+        let i = Self::ALL.iter().position(|t| *t == self).unwrap_or(0);
+        Self::ALL[(i + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriggerKind {
+    QuotaReady,
+    At,
+    Interval,
+    Cron,
+}
+
+impl TriggerKind {
+    pub const ALL: [Self; 4] = [Self::QuotaReady, Self::At, Self::Interval, Self::Cron];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::QuotaReady => "Quota reset",
+            Self::At => "At time",
+            Self::Interval => "Interval",
+            Self::Cron => "Cron",
+        }
+    }
+
+    pub fn cycle(self, forward: bool) -> Self {
+        let i = Self::ALL.iter().position(|k| *k == self).unwrap_or(0);
+        if forward {
+            Self::ALL[(i + 1) % Self::ALL.len()]
+        } else {
+            Self::ALL[(i + Self::ALL.len() - 1) % Self::ALL.len()]
+        }
+    }
+
+    pub fn default_missed_policy(self) -> ScheduleMissedPolicy {
+        match self {
+            Self::At => ScheduleMissedPolicy::RunNow,
+            Self::Interval | Self::Cron | Self::QuotaReady => ScheduleMissedPolicy::Skip,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionKind {
+    NewSession,
+    FollowUp,
+    Shell,
+}
+
+impl ActionKind {
+    pub const ALL: [Self; 3] = [Self::NewSession, Self::FollowUp, Self::Shell];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NewSession => "New session",
+            Self::FollowUp => "Follow-up",
+            Self::Shell => "Shell",
+        }
+    }
+
+    pub fn cycle(self, forward: bool) -> Self {
+        let i = Self::ALL.iter().position(|k| *k == self).unwrap_or(0);
+        if forward {
+            Self::ALL[(i + 1) % Self::ALL.len()]
+        } else {
+            Self::ALL[(i + Self::ALL.len() - 1) % Self::ALL.len()]
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntervalUnit {
+    Seconds,
+    Minutes,
+    Hours,
+}
+
+impl IntervalUnit {
+    pub const ALL: [Self; 3] = [Self::Seconds, Self::Minutes, Self::Hours];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Seconds => "seconds",
+            Self::Minutes => "minutes",
+            Self::Hours => "hours",
+        }
+    }
+
+    pub fn cycle(self, forward: bool) -> Self {
+        let i = Self::ALL.iter().position(|u| *u == self).unwrap_or(0);
+        if forward {
+            Self::ALL[(i + 1) % Self::ALL.len()]
+        } else {
+            Self::ALL[(i + Self::ALL.len() - 1) % Self::ALL.len()]
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TriggerSnapshot {
+    kind: TriggerKind,
+    at_input: String,
+    interval_value: String,
+    interval_unit: IntervalUnit,
+    cron_expression: String,
+    cron_timezone: String,
+    quota_bucket: String,
+    min_five_hour_pct: String,
+    require_weekly_available: bool,
+    wait_for_reset: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ActionSnapshot {
+    kind: ActionKind,
+    cwd: String,
+    agent: AgentType,
+    prompt: String,
+    model: String,
+    effort: Option<EffortLevel>,
+    permission_mode: ClaudePermissionMode,
+    safe_mode: bool,
+    worktree: bool,
+    browser_tools: bool,
+    disable_skills: bool,
+    billing_mode: Option<String>,
+    session_id: String,
+    shell_command: String,
+    shell_timeout_ms: String,
+}
+
+#[derive(Debug, Clone)]
+struct FormSnapshot {
+    name: String,
+    missed_policy: ScheduleMissedPolicy,
+    trigger: TriggerSnapshot,
+    action: ActionSnapshot,
+}
+
+#[derive(Debug, Clone)]
+pub struct ScheduleDefaults {
+    pub cwd: String,
+    pub agent: AgentType,
+    pub model: Option<String>,
+    pub effort: Option<EffortLevel>,
+    pub live_session_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ScheduleForm {
+    pub name: String,
+    pub trigger_kind: TriggerKind,
+    pub action_kind: ActionKind,
+    pub missed_policy: ScheduleMissedPolicy,
+    pub missed_policy_touched: bool,
+    // Trigger: at
+    pub at_input: String,
+    // Trigger: interval
+    pub interval_value: String,
+    pub interval_unit: IntervalUnit,
+    // Trigger: cron
+    pub cron_expression: String,
+    pub cron_timezone: String,
+    // Trigger: quota_ready
+    pub quota_bucket: String,
+    pub min_five_hour_pct: String,
+    pub require_weekly_available: bool,
+    pub wait_for_reset: bool,
+    // Action: new_session
+    pub cwd: String,
+    pub agent: AgentType,
+    pub prompt: String,
+    pub model: String,
+    pub effort: Option<EffortLevel>,
+    pub permission_mode: ClaudePermissionMode,
+    pub safe_mode: bool,
+    pub worktree: bool,
+    pub browser_tools: bool,
+    pub disable_skills: bool,
+    pub billing_mode: Option<String>,
+    // Action: follow_up (ONLY ever prefilled with live active_session.session_id)
+    pub session_id: String,
+    // Action: shell
+    pub shell_command: String,
+    pub shell_timeout_ms: String,
+    // Snapshot captured by `from_job` for minimal PATCH diff.
+    original: Option<FormSnapshot>,
+}
+
+impl ScheduleForm {
+    pub fn new_default(defaults: &ScheduleDefaults) -> Self {
+        let trigger_kind = TriggerKind::At;
+        Self {
+            name: String::new(),
+            trigger_kind,
+            action_kind: ActionKind::NewSession,
+            missed_policy: trigger_kind.default_missed_policy(),
+            missed_policy_touched: false,
+            at_input: add_minutes_local_input(30, Local::now()),
+            interval_value: "60".to_string(),
+            interval_unit: IntervalUnit::Minutes,
+            cron_expression: "0 9 * * 1-5".to_string(),
+            cron_timezone: String::new(),
+            quota_bucket: quota_bucket_for_agent(defaults.agent, defaults.model.as_deref()),
+            min_five_hour_pct: String::new(),
+            require_weekly_available: true,
+            wait_for_reset: false,
+            cwd: defaults.cwd.clone(),
+            agent: defaults.agent,
+            prompt: String::new(),
+            model: defaults.model.clone().unwrap_or_default(),
+            effort: if agent_supports_effort(defaults.agent) {
+                defaults.effort
+            } else {
+                None
+            },
+            permission_mode: ClaudePermissionMode::Auto,
+            safe_mode: false,
+            worktree: false,
+            browser_tools: false,
+            disable_skills: false,
+            billing_mode: None,
+            session_id: defaults.live_session_id.clone().unwrap_or_default(),
+            shell_command: String::new(),
+            shell_timeout_ms: String::new(),
+            original: None,
+        }
+    }
+
+    pub fn from_job(job: &ScheduleJob) -> Self {
+        let defaults = ScheduleDefaults {
+            cwd: String::new(),
+            agent: AgentType::Agy,
+            model: None,
+            effort: None,
+            live_session_id: None,
+        };
+        let mut form = Self::new_default(&defaults);
+        form.name = job.name.clone();
+        form.missed_policy = job.missed_policy;
+        form.missed_policy_touched = true;
+        match &job.trigger {
+            ScheduleTrigger::At { run_at } => {
+                form.trigger_kind = TriggerKind::At;
+                form.at_input = format_iso_to_local_input(run_at);
+            }
+            ScheduleTrigger::Interval { every_ms } => {
+                form.trigger_kind = TriggerKind::Interval;
+                if *every_ms >= 3_600_000 && every_ms.is_multiple_of(3_600_000) {
+                    form.interval_value = (every_ms / 3_600_000).to_string();
+                    form.interval_unit = IntervalUnit::Hours;
+                } else if *every_ms >= 60_000 && every_ms.is_multiple_of(60_000) {
+                    form.interval_value = (every_ms / 60_000).to_string();
+                    form.interval_unit = IntervalUnit::Minutes;
+                } else {
+                    form.interval_value = (*every_ms / 1_000).max(1).to_string();
+                    form.interval_unit = IntervalUnit::Seconds;
+                }
+            }
+            ScheduleTrigger::Cron {
+                expression,
+                timezone,
+            } => {
+                form.trigger_kind = TriggerKind::Cron;
+                form.cron_expression = expression.clone();
+                form.cron_timezone = timezone.clone().unwrap_or_default();
+            }
+            ScheduleTrigger::QuotaReady {
+                bucket,
+                min_five_hour_pct,
+                require_weekly_available,
+                wait_for_reset,
+            } => {
+                form.trigger_kind = TriggerKind::QuotaReady;
+                form.quota_bucket = bucket.clone();
+                form.min_five_hour_pct = min_five_hour_pct
+                    .map(|v| {
+                        if v.fract() == 0.0 {
+                            format!("{}", v as i64)
+                        } else {
+                            v.to_string()
+                        }
+                    })
+                    .unwrap_or_default();
+                form.require_weekly_available = require_weekly_available.unwrap_or(true);
+                form.wait_for_reset = wait_for_reset.unwrap_or(false);
+            }
+        }
+        match &job.action {
+            ScheduleAction::NewSession {
+                cwd,
+                agent,
+                prompt,
+                model,
+                effort,
+                permission_mode,
+                safe_mode,
+                worktree,
+                browser_tools,
+                disable_skills,
+                billing_mode,
+            } => {
+                form.action_kind = ActionKind::NewSession;
+                form.cwd = cwd.clone();
+                form.agent = *agent;
+                form.prompt = prompt.clone();
+                form.model = model.clone().unwrap_or_default();
+                form.effort = *effort;
+                form.permission_mode = permission_mode.unwrap_or(ClaudePermissionMode::Auto);
+                form.safe_mode = safe_mode.unwrap_or(false);
+                form.worktree = worktree.unwrap_or(false);
+                form.browser_tools = browser_tools.unwrap_or(false);
+                form.disable_skills = disable_skills.unwrap_or(false);
+                form.billing_mode = billing_mode.clone();
+                form.session_id.clear();
+            }
+            ScheduleAction::FollowUp { session_id, prompt } => {
+                form.action_kind = ActionKind::FollowUp;
+                form.session_id = session_id.clone();
+                form.prompt = prompt.clone();
+            }
+            ScheduleAction::Shell {
+                cwd,
+                command,
+                timeout_ms,
+            } => {
+                form.action_kind = ActionKind::Shell;
+                form.cwd = cwd.clone();
+                form.shell_command = command.clone();
+                form.shell_timeout_ms = timeout_ms.map(|v| v.to_string()).unwrap_or_default();
+                form.session_id.clear();
+            }
+        }
+        form.original = Some(FormSnapshot {
+            name: form.name.trim().to_string(),
+            missed_policy: form.missed_policy,
+            trigger: form.trigger_snapshot(),
+            action: form.action_snapshot(),
+        });
+        form
+    }
+
+    fn trigger_snapshot(&self) -> TriggerSnapshot {
+        match self.trigger_kind {
+            TriggerKind::At => TriggerSnapshot {
+                kind: TriggerKind::At,
+                at_input: self.at_input.trim().to_string(),
+                interval_value: String::new(),
+                interval_unit: IntervalUnit::Minutes,
+                cron_expression: String::new(),
+                cron_timezone: String::new(),
+                quota_bucket: String::new(),
+                min_five_hour_pct: String::new(),
+                require_weekly_available: false,
+                wait_for_reset: false,
+            },
+            TriggerKind::Interval => TriggerSnapshot {
+                kind: TriggerKind::Interval,
+                at_input: String::new(),
+                interval_value: self.interval_value.trim().to_string(),
+                interval_unit: self.interval_unit,
+                cron_expression: String::new(),
+                cron_timezone: String::new(),
+                quota_bucket: String::new(),
+                min_five_hour_pct: String::new(),
+                require_weekly_available: false,
+                wait_for_reset: false,
+            },
+            TriggerKind::Cron => TriggerSnapshot {
+                kind: TriggerKind::Cron,
+                at_input: String::new(),
+                interval_value: String::new(),
+                interval_unit: IntervalUnit::Minutes,
+                cron_expression: self.cron_expression.trim().to_string(),
+                cron_timezone: self.cron_timezone.trim().to_string(),
+                quota_bucket: String::new(),
+                min_five_hour_pct: String::new(),
+                require_weekly_available: false,
+                wait_for_reset: false,
+            },
+            TriggerKind::QuotaReady => TriggerSnapshot {
+                kind: TriggerKind::QuotaReady,
+                at_input: String::new(),
+                interval_value: String::new(),
+                interval_unit: IntervalUnit::Minutes,
+                cron_expression: String::new(),
+                cron_timezone: String::new(),
+                quota_bucket: self.quota_bucket.trim().to_string(),
+                min_five_hour_pct: self.min_five_hour_pct.trim().to_string(),
+                require_weekly_available: self.require_weekly_available,
+                wait_for_reset: self.wait_for_reset,
+            },
+        }
+    }
+
+    fn action_snapshot(&self) -> ActionSnapshot {
+        match self.action_kind {
+            ActionKind::NewSession => ActionSnapshot {
+                kind: ActionKind::NewSession,
+                cwd: self.cwd.trim().to_string(),
+                agent: self.agent,
+                prompt: self.prompt.trim().to_string(),
+                model: self.model.trim().to_string(),
+                effort: if agent_supports_effort(self.agent) {
+                    self.effort
+                } else {
+                    None
+                },
+                permission_mode: self.permission_mode,
+                safe_mode: self.safe_mode,
+                worktree: self.worktree,
+                browser_tools: self.browser_tools,
+                disable_skills: self.disable_skills,
+                billing_mode: self.billing_mode.clone(),
+                session_id: String::new(),
+                shell_command: String::new(),
+                shell_timeout_ms: String::new(),
+            },
+            ActionKind::FollowUp => ActionSnapshot {
+                kind: ActionKind::FollowUp,
+                cwd: String::new(),
+                agent: AgentType::Agy,
+                prompt: self.prompt.trim().to_string(),
+                model: String::new(),
+                effort: None,
+                permission_mode: ClaudePermissionMode::Auto,
+                safe_mode: false,
+                worktree: false,
+                browser_tools: false,
+                disable_skills: false,
+                billing_mode: None,
+                session_id: self.session_id.trim().to_string(),
+                shell_command: String::new(),
+                shell_timeout_ms: String::new(),
+            },
+            ActionKind::Shell => ActionSnapshot {
+                kind: ActionKind::Shell,
+                cwd: self.cwd.trim().to_string(),
+                agent: AgentType::Agy,
+                prompt: String::new(),
+                model: String::new(),
+                effort: None,
+                permission_mode: ClaudePermissionMode::Auto,
+                safe_mode: false,
+                worktree: false,
+                browser_tools: false,
+                disable_skills: false,
+                billing_mode: None,
+                session_id: String::new(),
+                shell_command: self.shell_command.trim().to_string(),
+                shell_timeout_ms: self.shell_timeout_ms.trim().to_string(),
+            },
+        }
+    }
+
+    pub fn set_agent(&mut self, agent: AgentType) {
+        if self.agent != agent {
+            self.agent = agent;
+            self.model.clear();
+            self.effort = None;
+            self.billing_mode = None;
+        }
+    }
+
+    pub fn set_trigger_kind(&mut self, kind: TriggerKind) {
+        self.trigger_kind = kind;
+        if !self.missed_policy_touched {
+            self.missed_policy = kind.default_missed_policy();
+        }
+    }
+
+    pub fn build_create_request(&self) -> Result<CreateScheduleRequest, String> {
+        let name = self.name.trim();
+        if name.chars().count() > MAX_NAME_LEN {
+            return Err(format!(
+                "Schedule name must not exceed {MAX_NAME_LEN} characters."
+            ));
+        }
+        let trigger = self.build_trigger()?;
+        let action = self.build_action()?;
+        let effective_name = if name.is_empty() {
+            derive_default_name(&action)
+        } else {
+            name.to_string()
+        };
+        Ok(CreateScheduleRequest {
+            name: effective_name,
+            trigger,
+            action,
+            missed_policy: Some(self.missed_policy),
+        })
+    }
+
+    pub fn build_update_request(&self) -> Result<UpdateScheduleRequest, String> {
+        let name = self.name.trim();
+        if name.is_empty() {
+            return Err("Schedule name is required.".to_string());
+        }
+        if name.chars().count() > MAX_NAME_LEN {
+            return Err(format!(
+                "Schedule name must not exceed {MAX_NAME_LEN} characters."
+            ));
+        }
+        let Some(orig) = &self.original else {
+            return Ok(UpdateScheduleRequest {
+                name: Some(name.to_string()),
+                trigger: Some(self.build_trigger()?),
+                action: Some(self.build_action()?),
+                missed_policy: Some(self.missed_policy),
+            });
+        };
+        let name_field = (name != orig.name).then(|| name.to_string());
+        let trigger_field = if self.trigger_snapshot() != orig.trigger {
+            Some(self.build_trigger()?)
+        } else {
+            None
+        };
+        let action_field = if self.action_snapshot() != orig.action {
+            Some(self.build_action()?)
+        } else {
+            None
+        };
+        let missed_field = (self.missed_policy != orig.missed_policy).then_some(self.missed_policy);
+        Ok(UpdateScheduleRequest {
+            name: name_field,
+            trigger: trigger_field,
+            action: action_field,
+            missed_policy: missed_field,
+        })
+    }
+
+    fn build_trigger(&self) -> Result<ScheduleTrigger, String> {
+        match self.trigger_kind {
+            TriggerKind::At => {
+                let run_at = parse_datetime_local_to_iso(&self.at_input).ok_or_else(|| {
+                    "Enter a valid date/time (e.g. YYYY-MM-DD HH:MM or RFC 3339).".to_string()
+                })?;
+                Ok(ScheduleTrigger::At { run_at })
+            }
+            TriggerKind::Interval => {
+                let value: u64 = self
+                    .interval_value
+                    .trim()
+                    .parse()
+                    .map_err(|_| "Interval must be a positive whole number.".to_string())?;
+                if value == 0 {
+                    return Err("Interval must be greater than 0.".to_string());
+                }
+                let every_ms = match self.interval_unit {
+                    IntervalUnit::Seconds => value.saturating_mul(1_000),
+                    IntervalUnit::Minutes => value.saturating_mul(60_000),
+                    IntervalUnit::Hours => value.saturating_mul(3_600_000),
+                };
+                if !(MIN_INTERVAL_MS..=MAX_INTERVAL_MS).contains(&every_ms) {
+                    return Err("Interval must be between 60 seconds and 365 days.".to_string());
+                }
+                Ok(ScheduleTrigger::Interval { every_ms })
+            }
+            TriggerKind::Cron => {
+                let expression = self.cron_expression.trim();
+                if expression.split_whitespace().count() != 5 {
+                    return Err("Cron expression must have 5 space-separated fields.".to_string());
+                }
+                let tz = self.cron_timezone.trim();
+                Ok(ScheduleTrigger::Cron {
+                    expression: expression.to_string(),
+                    timezone: (!tz.is_empty()).then(|| tz.to_string()),
+                })
+            }
+            TriggerKind::QuotaReady => {
+                let bucket = self.quota_bucket.trim();
+                if bucket.is_empty() {
+                    return Err("Quota bucket is required.".to_string());
+                }
+                let min_pct_raw = self.min_five_hour_pct.trim();
+                let min_five_hour_pct = if min_pct_raw.is_empty() {
+                    None
+                } else {
+                    let parsed: f64 = min_pct_raw
+                        .parse()
+                        .map_err(|_| "Minimum 5h quota % must be a number.".to_string())?;
+                    if !(0.0..=100.0).contains(&parsed) {
+                        return Err("Minimum 5h quota % must be between 0 and 100.".to_string());
+                    }
+                    Some(parsed)
+                };
+                Ok(ScheduleTrigger::QuotaReady {
+                    bucket: bucket.to_string(),
+                    min_five_hour_pct,
+                    require_weekly_available: Some(self.require_weekly_available),
+                    wait_for_reset: Some(self.wait_for_reset),
+                })
+            }
+        }
+    }
+
+    fn build_action(&self) -> Result<ScheduleAction, String> {
+        match self.action_kind {
+            ActionKind::NewSession => {
+                let cwd = self.cwd.trim();
+                if cwd.is_empty() {
+                    return Err("Working directory is required.".to_string());
+                }
+                let prompt = self.prompt.trim();
+                if prompt.is_empty() {
+                    return Err("Prompt is required.".to_string());
+                }
+                let model = self.model.trim();
+                Ok(ScheduleAction::NewSession {
+                    cwd: cwd.to_string(),
+                    agent: self.agent,
+                    prompt: prompt.to_string(),
+                    model: (!model.is_empty()).then(|| model.to_string()),
+                    effort: if agent_supports_effort(self.agent) {
+                        self.effort
+                    } else {
+                        None
+                    },
+                    permission_mode: Some(self.permission_mode),
+                    safe_mode: self.safe_mode.then_some(true),
+                    worktree: self.worktree.then_some(true),
+                    browser_tools: self.browser_tools.then_some(true),
+                    disable_skills: self.disable_skills.then_some(true),
+                    billing_mode: self.billing_mode.clone(),
+                })
+            }
+            ActionKind::FollowUp => {
+                let session_id = self.session_id.trim();
+                if session_id.is_empty() {
+                    return Err("Live session ID is required for follow-up.".to_string());
+                }
+                let prompt = self.prompt.trim();
+                if prompt.is_empty() {
+                    return Err("Prompt is required.".to_string());
+                }
+                Ok(ScheduleAction::FollowUp {
+                    session_id: session_id.to_string(),
+                    prompt: prompt.to_string(),
+                })
+            }
+            ActionKind::Shell => {
+                let cwd = self.cwd.trim();
+                if cwd.is_empty() {
+                    return Err("Working directory is required.".to_string());
+                }
+                let command = self.shell_command.trim();
+                if command.is_empty() {
+                    return Err("Shell command is required.".to_string());
+                }
+                let timeout_raw = self.shell_timeout_ms.trim();
+                let timeout_ms = if timeout_raw.is_empty() {
+                    None
+                } else {
+                    let v: u64 = timeout_raw
+                        .parse()
+                        .map_err(|_| "Timeout (ms) must be a positive integer.".to_string())?;
+                    if !(MIN_SHELL_TIMEOUT_MS..=MAX_SHELL_TIMEOUT_MS).contains(&v) {
+                        return Err(format!(
+                            "Timeout must be between {MIN_SHELL_TIMEOUT_MS} and {MAX_SHELL_TIMEOUT_MS} ms (1s–30m)."
+                        ));
+                    }
+                    Some(v)
+                };
+                Ok(ScheduleAction::Shell {
+                    cwd: cwd.to_string(),
+                    command: command.to_string(),
+                    timeout_ms,
+                })
+            }
+        }
+    }
+}
+
+fn derive_default_name(action: &ScheduleAction) -> String {
+    let raw = match action {
+        ScheduleAction::NewSession { prompt, .. } | ScheduleAction::FollowUp { prompt, .. } => {
+            prompt.lines().next().unwrap_or("Scheduled chat").trim()
+        }
+        ScheduleAction::Shell { command, .. } => {
+            command.lines().next().unwrap_or("Scheduled command").trim()
+        }
+    };
+    let clipped: String = raw.chars().take(48).collect();
+    if clipped.is_empty() {
+        "Scheduled job".to_string()
+    } else {
+        clipped
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Persistent daemon schedule state (lives on App so stream updates persist)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Default, Clone)]
+pub struct SchedulesState {
+    pub jobs: Vec<ScheduleJob>,
+    pub runs_by_job: HashMap<String, Vec<ScheduleRun>>,
+    pub runs_loading: HashSet<String>,
+    pub runs_error: HashMap<String, String>,
+    pub submit_req_id: u64,
+    pub submit_busy: bool,
+    pub op_busy: bool,
+    pub list_loading: bool,
+    pub list_error: Option<String>,
+}
+
+impl SchedulesState {
+    pub fn reset_for_connection(&mut self) {
+        self.jobs.clear();
+        self.runs_by_job.clear();
+        self.runs_loading.clear();
+        self.runs_error.clear();
+        self.submit_req_id = self.submit_req_id.wrapping_add(1);
+        self.submit_busy = false;
+        self.op_busy = false;
+        self.list_loading = false;
+        self.list_error = None;
+    }
+
+    pub fn invalidate_submit(&mut self) -> u64 {
+        self.submit_req_id = self.submit_req_id.wrapping_add(1);
+        self.submit_busy = false;
+        self.submit_req_id
+    }
+
+    pub fn next_submit_req(&mut self) -> u64 {
+        self.submit_req_id = self.submit_req_id.wrapping_add(1);
+        self.submit_busy = true;
+        self.submit_req_id
+    }
+
+    pub fn upsert_job(&mut self, job: ScheduleJob) {
+        if let Some(existing) = self.jobs.iter_mut().find(|j| j.id == job.id) {
+            *existing = job;
+        } else {
+            self.jobs.push(job);
+        }
+        self.sort_jobs();
+    }
+
+    pub fn upsert_run(&mut self, run: ScheduleRun) {
+        let list = self.runs_by_job.entry(run.job_id.clone()).or_default();
+        if let Some(existing) = list.iter_mut().find(|r| r.id == run.id) {
+            *existing = run;
+        } else {
+            list.push(run);
+        }
+        list.sort_by(|a, b| b.triggered_at.cmp(&a.triggered_at));
+    }
+
+    pub fn sort_jobs(&mut self) {
+        self.jobs.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    }
+
+    pub fn job_by_id(&self, id: &str) -> Option<&ScheduleJob> {
+        self.jobs.iter().find(|j| j.id == id)
+    }
+
+    pub fn jobs_for_tab(&self, tab: SchedulesTab) -> Vec<&ScheduleJob> {
+        self.jobs
+            .iter()
+            .filter(|j| match tab {
+                SchedulesTab::All => true,
+                SchedulesTab::Active => j.status.is_active(),
+                SchedulesTab::Paused => j.status == ScheduleJobStatus::Paused,
+                SchedulesTab::History => j.status.is_history(),
+            })
+            .collect()
+    }
+
+    pub fn tab_counts(&self) -> [usize; 4] {
+        let mut active = 0;
+        let mut paused = 0;
+        let mut history = 0;
+        for j in &self.jobs {
+            if j.status.is_active() {
+                active += 1;
+            } else if j.status == ScheduleJobStatus::Paused {
+                paused += 1;
+            } else if j.status.is_history() {
+                history += 1;
+            }
+        }
+        [self.jobs.len(), active, paused, history]
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Interactive modal state machine
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScheduleModalView {
+    List,
+    Create,
+    Edit {
+        job_id: String,
+    },
+    History {
+        job_id: String,
+        selected_run: usize,
+        output_scroll: usize,
+    },
+    DeleteConfirm {
+        job_id: String,
+        job_name: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormField {
+    Name,
+    TriggerKind,
+    AtPreset,
+    AtInput,
+    IntervalValue,
+    IntervalUnit,
+    CronExpression,
+    CronTimezone,
+    QuotaBucket,
+    QuotaMinPct,
+    QuotaRequireWeekly,
+    QuotaWaitReset,
+    ActionKind,
+    Agent,
+    Cwd,
+    Model,
+    Effort,
+    PermissionMode,
+    SessionId,
+    Prompt,
+    ShellCommand,
+    ShellTimeoutMs,
+    MissedPolicy,
+    Submit,
+}
+
+impl FormField {
+    pub fn is_text(self) -> bool {
+        matches!(
+            self,
+            Self::Name
+                | Self::AtInput
+                | Self::IntervalValue
+                | Self::CronExpression
+                | Self::CronTimezone
+                | Self::QuotaBucket
+                | Self::QuotaMinPct
+                | Self::Cwd
+                | Self::Model
+                | Self::SessionId
+                | Self::Prompt
+                | Self::ShellCommand
+                | Self::ShellTimeoutMs
+        )
+    }
+}
+
+pub fn visible_form_fields(form: &ScheduleForm) -> Vec<FormField> {
+    let mut f = vec![FormField::Name, FormField::TriggerKind];
+    match form.trigger_kind {
+        TriggerKind::At => {
+            f.push(FormField::AtPreset);
+            f.push(FormField::AtInput);
+        }
+        TriggerKind::Interval => {
+            f.push(FormField::IntervalValue);
+            f.push(FormField::IntervalUnit);
+        }
+        TriggerKind::Cron => {
+            f.push(FormField::CronExpression);
+            f.push(FormField::CronTimezone);
+        }
+        TriggerKind::QuotaReady => {
+            f.push(FormField::QuotaBucket);
+            f.push(FormField::QuotaMinPct);
+            f.push(FormField::QuotaRequireWeekly);
+            f.push(FormField::QuotaWaitReset);
+        }
+    }
+    f.push(FormField::ActionKind);
+    match form.action_kind {
+        ActionKind::NewSession => {
+            f.push(FormField::Agent);
+            f.push(FormField::Cwd);
+            f.push(FormField::Model);
+            if agent_supports_effort(form.agent) {
+                f.push(FormField::Effort);
+            }
+            f.push(FormField::PermissionMode);
+            f.push(FormField::Prompt);
+        }
+        ActionKind::FollowUp => {
+            f.push(FormField::SessionId);
+            f.push(FormField::Prompt);
+        }
+        ActionKind::Shell => {
+            f.push(FormField::Cwd);
+            f.push(FormField::ShellCommand);
+            f.push(FormField::ShellTimeoutMs);
+        }
+    }
+    f.push(FormField::MissedPolicy);
+    f.push(FormField::Submit);
+    f
+}
+
+pub const AT_PRESETS: [(&str, i64); 3] = [("+30m", 30), ("+2h", 120), ("tomorrow 09:00", -1)];
+
+#[derive(Debug, Clone)]
+pub struct SchedulesModalState {
+    pub view: ScheduleModalView,
+    pub tab: SchedulesTab,
+    pub selected: usize,
+    pub form: ScheduleForm,
+    pub form_field_idx: usize,
+    pub form_editing: bool,
+    pub at_preset_idx: usize,
+    pub notice: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Effect {
+    None,
+    Close,
+    RefreshList,
+    FetchRuns(String),
+    SubmitCreate {
+        req_id: u64,
+        req: Box<CreateScheduleRequest>,
+    },
+    SubmitUpdate {
+        req_id: u64,
+        job_id: String,
+        req: Box<UpdateScheduleRequest>,
+    },
+    Pause(String),
+    Resume(String),
+    RunNow(String),
+    Delete(String),
+    OpenSession {
+        session_id: String,
+        job_id: String,
+    },
+}
+
+impl SchedulesModalState {
+    pub fn new_list(defaults: &ScheduleDefaults) -> Self {
+        Self {
+            view: ScheduleModalView::List,
+            tab: SchedulesTab::All,
+            selected: 0,
+            form: ScheduleForm::new_default(defaults),
+            form_field_idx: 0,
+            form_editing: false,
+            at_preset_idx: 0,
+            notice: None,
+            error: None,
+        }
+    }
+
+    pub fn new_create(defaults: &ScheduleDefaults) -> Self {
+        let mut s = Self::new_list(defaults);
+        s.view = ScheduleModalView::Create;
+        s
+    }
+
+    pub fn return_to_list(&mut self, state: &mut SchedulesState) {
+        state.invalidate_submit();
+        self.view = ScheduleModalView::List;
+        self.form_editing = false;
+        self.error = None;
+    }
+
+    pub fn clamp_selection(&mut self, state: &SchedulesState) {
+        let len = state.jobs_for_tab(self.tab).len();
+        if len == 0 {
+            self.selected = 0;
+        } else if self.selected >= len {
+            self.selected = len - 1;
+        }
+    }
+
+    pub fn close_if_job_missing(&mut self, state: &mut SchedulesState) {
+        let missing = match &self.view {
+            ScheduleModalView::Edit { job_id }
+            | ScheduleModalView::History { job_id, .. }
+            | ScheduleModalView::DeleteConfirm { job_id, .. } => state.job_by_id(job_id).is_none(),
+            ScheduleModalView::List | ScheduleModalView::Create => false,
+        };
+        if missing {
+            self.return_to_list(state);
+            self.notice = Some("Schedule was removed.".to_string());
+        }
+    }
+
+    fn selected_job<'a>(&self, state: &'a SchedulesState) -> Option<&'a ScheduleJob> {
+        let jobs = state.jobs_for_tab(self.tab);
+        jobs.get(self.selected).copied()
+    }
+
+    pub fn active_form_field(&self) -> FormField {
+        let fields = visible_form_fields(&self.form);
+        fields
+            .get(self.form_field_idx.min(fields.len().saturating_sub(1)))
+            .copied()
+            .unwrap_or(FormField::Name)
+    }
+
+    fn active_field_text_mut(&mut self) -> Option<&mut String> {
+        match self.active_form_field() {
+            FormField::Name => Some(&mut self.form.name),
+            FormField::AtInput => Some(&mut self.form.at_input),
+            FormField::IntervalValue => Some(&mut self.form.interval_value),
+            FormField::CronExpression => Some(&mut self.form.cron_expression),
+            FormField::CronTimezone => Some(&mut self.form.cron_timezone),
+            FormField::QuotaBucket => Some(&mut self.form.quota_bucket),
+            FormField::QuotaMinPct => Some(&mut self.form.min_five_hour_pct),
+            FormField::Cwd => Some(&mut self.form.cwd),
+            FormField::Model => Some(&mut self.form.model),
+            FormField::SessionId => Some(&mut self.form.session_id),
+            FormField::Prompt => Some(&mut self.form.prompt),
+            FormField::ShellCommand => Some(&mut self.form.shell_command),
+            FormField::ShellTimeoutMs => Some(&mut self.form.shell_timeout_ms),
+            _ => None,
+        }
+    }
+
+    pub fn handle_paste(&mut self, text: &str) -> bool {
+        if !matches!(
+            self.view,
+            ScheduleModalView::Create | ScheduleModalView::Edit { .. }
+        ) || !self.form_editing
+        {
+            return false;
+        }
+        let field = self.active_form_field();
+        if let Some(target) = self.active_field_text_mut() {
+            if matches!(field, FormField::Prompt | FormField::ShellCommand) {
+                target.push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
+            } else {
+                target.push_str(&text.replace(['\r', '\n'], " "));
+            }
+            return true;
+        }
+        false
+    }
+
+    pub fn handle_key(
+        &mut self,
+        key: KeyEvent,
+        state: &mut SchedulesState,
+        defaults: &ScheduleDefaults,
+    ) -> Effect {
+        match self.view.clone() {
+            ScheduleModalView::List => self.handle_list_key(key, state, defaults),
+            ScheduleModalView::Create => self.handle_form_key(key, state, defaults, None),
+            ScheduleModalView::Edit { job_id } => {
+                self.handle_form_key(key, state, defaults, Some(job_id))
+            }
+            ScheduleModalView::History {
+                job_id,
+                selected_run,
+                output_scroll,
+            } => self.handle_history_key(key, state, job_id, selected_run, output_scroll),
+            ScheduleModalView::DeleteConfirm { job_id, .. } => {
+                self.handle_delete_confirm_key(key, state, job_id)
+            }
+        }
+    }
+
+    fn handle_list_key(
+        &mut self,
+        key: KeyEvent,
+        state: &mut SchedulesState,
+        defaults: &ScheduleDefaults,
+    ) -> Effect {
+        self.clamp_selection(state);
+        match key.code {
+            KeyCode::Esc => Effect::Close,
+            KeyCode::Tab => {
+                self.tab = self.tab.next();
+                self.selected = 0;
+                self.error = None;
+                Effect::None
+            }
+            KeyCode::BackTab => {
+                self.tab = self.tab.prev();
+                self.selected = 0;
+                self.error = None;
+                Effect::None
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                let len = state.jobs_for_tab(self.tab).len();
+                if len > 0 {
+                    self.selected = (self.selected + 1).min(len - 1);
+                }
+                Effect::None
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.selected = self.selected.saturating_sub(1);
+                Effect::None
+            }
+            KeyCode::Char('n') => {
+                state.invalidate_submit();
+                self.form = ScheduleForm::new_default(defaults);
+                self.form_field_idx = 0;
+                self.form_editing = false;
+                self.at_preset_idx = 0;
+                self.error = None;
+                self.notice = None;
+                self.view = ScheduleModalView::Create;
+                Effect::None
+            }
+            KeyCode::Char('e') => {
+                let Some(job) = self.selected_job(state).cloned() else {
+                    return Effect::None;
+                };
+                state.invalidate_submit();
+                self.form = ScheduleForm::from_job(&job);
+                self.form_field_idx = 0;
+                self.form_editing = false;
+                self.error = None;
+                self.notice = None;
+                self.view = ScheduleModalView::Edit { job_id: job.id };
+                Effect::None
+            }
+            KeyCode::Char('p') => {
+                if state.op_busy {
+                    return Effect::None;
+                }
+                let Some(job) = self.selected_job(state) else {
+                    return Effect::None;
+                };
+                let id = job.id.clone();
+                if job.status == ScheduleJobStatus::Paused {
+                    state.op_busy = true;
+                    Effect::Resume(id)
+                } else if job.status.is_active() {
+                    state.op_busy = true;
+                    Effect::Pause(id)
+                } else {
+                    self.notice = Some("Only active or paused jobs can be toggled.".to_string());
+                    Effect::None
+                }
+            }
+            KeyCode::Char('r') => {
+                if state.op_busy {
+                    return Effect::None;
+                }
+                let Some(id) = self.selected_job(state).map(|j| j.id.clone()) else {
+                    return Effect::None;
+                };
+                state.op_busy = true;
+                Effect::RunNow(id)
+            }
+            KeyCode::Char('R') => Effect::RefreshList,
+            KeyCode::Char('h') | KeyCode::Enter => {
+                let Some(job) = self.selected_job(state) else {
+                    return Effect::None;
+                };
+                let job_id = job.id.clone();
+                self.error = None;
+                self.notice = None;
+                self.view = ScheduleModalView::History {
+                    job_id: job_id.clone(),
+                    selected_run: 0,
+                    output_scroll: 0,
+                };
+                Effect::FetchRuns(job_id)
+            }
+            KeyCode::Char('d') => {
+                let Some(job) = self.selected_job(state) else {
+                    return Effect::None;
+                };
+                self.error = None;
+                self.view = ScheduleModalView::DeleteConfirm {
+                    job_id: job.id.clone(),
+                    job_name: job.name.clone(),
+                };
+                Effect::None
+            }
+            _ => Effect::None,
+        }
+    }
+
+    fn handle_delete_confirm_key(
+        &mut self,
+        key: KeyEvent,
+        state: &mut SchedulesState,
+        job_id: String,
+    ) -> Effect {
+        match key.code {
+            KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
+                if state.op_busy {
+                    return Effect::None;
+                }
+                state.op_busy = true;
+                Effect::Delete(job_id)
+            }
+            KeyCode::Char('n' | 'N') | KeyCode::Esc => {
+                self.view = ScheduleModalView::List;
+                Effect::None
+            }
+            _ => Effect::None,
+        }
+    }
+
+    fn handle_history_key(
+        &mut self,
+        key: KeyEvent,
+        state: &mut SchedulesState,
+        job_id: String,
+        mut selected_run: usize,
+        mut output_scroll: usize,
+    ) -> Effect {
+        let runs_len = state.runs_by_job.get(&job_id).map_or(0, Vec::len);
+        if runs_len == 0 {
+            selected_run = 0;
+        } else if selected_run >= runs_len {
+            selected_run = runs_len - 1;
+        }
+
+        match key.code {
+            KeyCode::Esc => {
+                self.view = ScheduleModalView::List;
+                self.error = None;
+                Effect::None
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                if runs_len > 0 {
+                    let next = (selected_run + 1).min(runs_len - 1);
+                    if next != selected_run {
+                        output_scroll = 0;
+                    }
+                    selected_run = next;
+                }
+                self.view = ScheduleModalView::History {
+                    job_id,
+                    selected_run,
+                    output_scroll,
+                };
+                Effect::None
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                let next = selected_run.saturating_sub(1);
+                if next != selected_run {
+                    output_scroll = 0;
+                }
+                self.view = ScheduleModalView::History {
+                    job_id,
+                    selected_run: next,
+                    output_scroll,
+                };
+                Effect::None
+            }
+            KeyCode::Char('J') | KeyCode::PageDown => {
+                let step = if matches!(key.code, KeyCode::PageDown) {
+                    8
+                } else {
+                    3
+                };
+                self.view = ScheduleModalView::History {
+                    job_id,
+                    selected_run,
+                    output_scroll: output_scroll.saturating_add(step),
+                };
+                Effect::None
+            }
+            KeyCode::Char('K') | KeyCode::PageUp => {
+                let step = if matches!(key.code, KeyCode::PageUp) {
+                    8
+                } else {
+                    3
+                };
+                self.view = ScheduleModalView::History {
+                    job_id,
+                    selected_run,
+                    output_scroll: output_scroll.saturating_sub(step),
+                };
+                Effect::None
+            }
+            KeyCode::Enter => {
+                if let Some(session_id) = state
+                    .runs_by_job
+                    .get(&job_id)
+                    .and_then(|runs| runs.get(selected_run))
+                    .and_then(|r| r.session_id.clone())
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    Effect::OpenSession { session_id, job_id }
+                } else {
+                    self.notice = Some("Selected run has no linked session.".to_string());
+                    Effect::None
+                }
+            }
+            KeyCode::Char('e') => {
+                if let Some(job) = state.job_by_id(&job_id).cloned() {
+                    state.invalidate_submit();
+                    self.form = ScheduleForm::from_job(&job);
+                    self.form_field_idx = 0;
+                    self.form_editing = false;
+                    self.error = None;
+                    self.view = ScheduleModalView::Edit { job_id: job.id };
+                }
+                Effect::None
+            }
+            KeyCode::Char('r') => {
+                if state.op_busy {
+                    return Effect::None;
+                }
+                state.op_busy = true;
+                Effect::RunNow(job_id)
+            }
+            KeyCode::Char('R') => Effect::FetchRuns(job_id),
+            _ => Effect::None,
+        }
+    }
+
+    fn handle_form_key(
+        &mut self,
+        key: KeyEvent,
+        state: &mut SchedulesState,
+        defaults: &ScheduleDefaults,
+        edit_job_id: Option<String>,
+    ) -> Effect {
+        // Ctrl+S submits from anywhere in the form.
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char('s' | 'S'))
+        {
+            return self.try_submit_form(state, edit_job_id);
+        }
+
+        let fields = visible_form_fields(&self.form);
+        if self.form_field_idx >= fields.len() {
+            self.form_field_idx = fields.len().saturating_sub(1);
+        }
+        let field = fields[self.form_field_idx];
+
+        // Tab / BackTab always move focus between fields.
+        if key.code == KeyCode::Tab {
+            self.form_editing = false;
+            self.form_field_idx = (self.form_field_idx + 1) % fields.len();
+            return Effect::None;
+        }
+        if key.code == KeyCode::BackTab {
+            self.form_editing = false;
+            self.form_field_idx = (self.form_field_idx + fields.len() - 1) % fields.len();
+            return Effect::None;
+        }
+
+        if self.form_editing {
+            match key.code {
+                KeyCode::Esc | KeyCode::Enter => {
+                    self.form_editing = false;
+                }
+                KeyCode::Backspace => {
+                    if let Some(target) = self.active_field_text_mut() {
+                        target.pop();
+                    }
+                }
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    if let Some(target) = self.active_field_text_mut() {
+                        target.clear();
+                    }
+                }
+                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    if let Some(target) = self.active_field_text_mut() {
+                        target.push(c);
+                    }
+                }
+                _ => {}
+            }
+            return Effect::None;
+        }
+
+        match key.code {
+            KeyCode::Esc => {
+                self.return_to_list(state);
+                Effect::None
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.form_field_idx = (self.form_field_idx + 1) % fields.len();
+                Effect::None
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.form_field_idx = (self.form_field_idx + fields.len() - 1) % fields.len();
+                Effect::None
+            }
+            KeyCode::Left => {
+                self.cycle_field(field, false);
+                Effect::None
+            }
+            KeyCode::Right | KeyCode::Char(' ') => {
+                if field == FormField::SessionId {
+                    self.prefill_live_session(defaults);
+                } else {
+                    self.cycle_field(field, true);
+                }
+                Effect::None
+            }
+            KeyCode::Char('l') if field == FormField::SessionId => {
+                self.prefill_live_session(defaults);
+                Effect::None
+            }
+            KeyCode::Enter => {
+                if field == FormField::Submit {
+                    self.try_submit_form(state, edit_job_id)
+                } else if field.is_text() {
+                    self.form_editing = true;
+                    Effect::None
+                } else {
+                    self.cycle_field(field, true);
+                    Effect::None
+                }
+            }
+            _ => Effect::None,
+        }
+    }
+
+    fn prefill_live_session(&mut self, defaults: &ScheduleDefaults) {
+        if let Some(sid) = &defaults.live_session_id {
+            self.form.session_id = sid.clone();
+            self.notice = Some("Filled with current live session ID.".to_string());
+        } else {
+            self.error = Some("No live active session available.".to_string());
+        }
+    }
+
+    fn cycle_field(&mut self, field: FormField, forward: bool) {
+        match field {
+            FormField::TriggerKind => {
+                let next = self.form.trigger_kind.cycle(forward);
+                self.form.set_trigger_kind(next);
+            }
+            FormField::AtPreset => {
+                let len = AT_PRESETS.len();
+                self.at_preset_idx = if forward {
+                    (self.at_preset_idx + 1) % len
+                } else {
+                    (self.at_preset_idx + len - 1) % len
+                };
+                let (_, mins) = AT_PRESETS[self.at_preset_idx];
+                self.form.at_input = if mins < 0 {
+                    tomorrow_at_local_input(9, 0, Local::now())
+                } else {
+                    add_minutes_local_input(mins, Local::now())
+                };
+            }
+            FormField::IntervalUnit => {
+                self.form.interval_unit = self.form.interval_unit.cycle(forward);
+            }
+            FormField::QuotaBucket => {
+                let cur = KNOWN_QUOTA_BUCKETS
+                    .iter()
+                    .position(|b| *b == self.form.quota_bucket.as_str())
+                    .unwrap_or(0);
+                let len = KNOWN_QUOTA_BUCKETS.len();
+                let next = if forward {
+                    (cur + 1) % len
+                } else {
+                    (cur + len - 1) % len
+                };
+                self.form.quota_bucket = KNOWN_QUOTA_BUCKETS[next].to_string();
+            }
+            FormField::QuotaRequireWeekly => {
+                self.form.require_weekly_available = !self.form.require_weekly_available;
+            }
+            FormField::QuotaWaitReset => {
+                self.form.wait_for_reset = !self.form.wait_for_reset;
+            }
+            FormField::ActionKind => {
+                self.form.action_kind = self.form.action_kind.cycle(forward);
+            }
+            FormField::Agent => {
+                let next = if forward {
+                    self.form.agent.next()
+                } else {
+                    self.form.agent.prev()
+                };
+                self.form.set_agent(next);
+            }
+            FormField::Effort => {
+                const OPTS: [Option<EffortLevel>; 6] = [
+                    None,
+                    Some(EffortLevel::Low),
+                    Some(EffortLevel::Medium),
+                    Some(EffortLevel::High),
+                    Some(EffortLevel::Xhigh),
+                    Some(EffortLevel::Max),
+                ];
+                let cur = OPTS
+                    .iter()
+                    .position(|o| *o == self.form.effort)
+                    .unwrap_or(0);
+                let next = if forward {
+                    (cur + 1) % OPTS.len()
+                } else {
+                    (cur + OPTS.len() - 1) % OPTS.len()
+                };
+                self.form.effort = OPTS[next];
+            }
+            FormField::PermissionMode => {
+                let all = ClaudePermissionMode::ALL;
+                let cur = all
+                    .iter()
+                    .position(|m| *m == self.form.permission_mode)
+                    .unwrap_or(0);
+                let next = if forward {
+                    (cur + 1) % all.len()
+                } else {
+                    (cur + all.len() - 1) % all.len()
+                };
+                self.form.permission_mode = all[next];
+            }
+            FormField::MissedPolicy => {
+                self.form.missed_policy = self.form.missed_policy.toggle();
+                self.form.missed_policy_touched = true;
+            }
+            _ => {}
+        }
+        // Keep focus index in bounds when visible fields shrink/grow.
+        let len = visible_form_fields(&self.form).len();
+        if self.form_field_idx >= len {
+            self.form_field_idx = len.saturating_sub(1);
+        }
+    }
+
+    fn try_submit_form(
+        &mut self,
+        state: &mut SchedulesState,
+        edit_job_id: Option<String>,
+    ) -> Effect {
+        if state.submit_busy {
+            return Effect::None;
+        }
+        self.error = None;
+        self.notice = None;
+        match edit_job_id {
+            None => match self.form.build_create_request() {
+                Ok(req) => {
+                    let req_id = state.next_submit_req();
+                    Effect::SubmitCreate {
+                        req_id,
+                        req: Box::new(req),
+                    }
+                }
+                Err(e) => {
+                    self.error = Some(e);
+                    Effect::None
+                }
+            },
+            Some(job_id) => match self.form.build_update_request() {
+                Ok(req) => {
+                    if req == UpdateScheduleRequest::default() {
+                        self.notice = Some("No changes to save.".to_string());
+                        return Effect::None;
+                    }
+                    let req_id = state.next_submit_req();
+                    Effect::SubmitUpdate {
+                        req_id,
+                        job_id,
+                        req: Box::new(req),
+                    }
+                }
+                Err(e) => {
+                    self.error = Some(e);
+                    Effect::None
+                }
+            },
+        }
+    }
+}
+
+/// Applies an async `ScheduleAppAction` to `state` (and optional open `modal`).
+/// Returns an optional status banner update.
+pub fn apply_schedule_action(
+    state: &mut SchedulesState,
+    mut modal: Option<&mut SchedulesModalState>,
+    action: ScheduleAppAction,
+) -> Option<String> {
+    match action {
+        ScheduleAppAction::StreamEvent(ev) => {
+            match ev {
+                ScheduleStreamEvent::Snapshot { jobs } => {
+                    state.jobs = jobs;
+                    state.sort_jobs();
+                    if let Some(m) = modal.as_deref_mut() {
+                        m.clamp_selection(state);
+                        m.close_if_job_missing(state);
+                    }
+                }
+                ScheduleStreamEvent::JobUpdated { job } => {
+                    state.upsert_job(*job);
+                    if let Some(m) = modal.as_deref_mut() {
+                        m.clamp_selection(state);
+                    }
+                }
+                ScheduleStreamEvent::JobDeleted { id } => {
+                    state.jobs.retain(|j| j.id != id);
+                    state.runs_by_job.remove(&id);
+                    state.runs_loading.remove(&id);
+                    state.runs_error.remove(&id);
+                    if let Some(m) = modal.as_deref_mut() {
+                        m.clamp_selection(state);
+                        m.close_if_job_missing(state);
+                    }
+                }
+                ScheduleStreamEvent::RunUpdated { run } => {
+                    state.upsert_run(run);
+                }
+            }
+            None
+        }
+        ScheduleAppAction::ListLoaded(res) => {
+            state.list_loading = false;
+            match res {
+                Ok(jobs) => {
+                    state.jobs = jobs;
+                    state.sort_jobs();
+                    state.list_error = None;
+                    if let Some(m) = modal.as_deref_mut() {
+                        m.clamp_selection(state);
+                        m.close_if_job_missing(state);
+                    }
+                    None
+                }
+                Err(e) => {
+                    state.list_error = Some(e.clone());
+                    if let Some(m) = modal.as_deref_mut() {
+                        m.error = Some(e.clone());
+                    }
+                    Some(format!("Schedules error: {e}"))
+                }
+            }
+        }
+        ScheduleAppAction::RunsLoaded { job_id, result } => {
+            state.runs_loading.remove(&job_id);
+            match result {
+                Ok(mut runs) => {
+                    runs.sort_by(|a, b| b.triggered_at.cmp(&a.triggered_at));
+                    state.runs_by_job.insert(job_id.clone(), runs);
+                    state.runs_error.remove(&job_id);
+                    None
+                }
+                Err(e) => {
+                    state.runs_error.insert(job_id, e);
+                    None
+                }
+            }
+        }
+        ScheduleAppAction::Created { req_id, result } => {
+            let is_current = req_id == state.submit_req_id;
+            if is_current {
+                state.submit_busy = false;
+            }
+            match result {
+                Ok(job) => {
+                    let name = job.name.clone();
+                    state.upsert_job(job);
+                    if is_current
+                        && let Some(m) = modal.as_deref_mut()
+                        && m.view == ScheduleModalView::Create
+                    {
+                        m.view = ScheduleModalView::List;
+                        m.form_editing = false;
+                        m.error = None;
+                        m.notice = Some(format!("Scheduled \"{name}\""));
+                        m.clamp_selection(state);
+                    }
+                    Some(format!("Scheduled \"{name}\""))
+                }
+                Err(e) => {
+                    if is_current
+                        && let Some(m) = modal.as_deref_mut()
+                        && m.view == ScheduleModalView::Create
+                    {
+                        m.error = Some(e.clone());
+                    }
+                    Some(format!("Failed to create schedule: {e}"))
+                }
+            }
+        }
+        ScheduleAppAction::Updated {
+            req_id,
+            job_id,
+            result,
+        } => {
+            let is_current = req_id == state.submit_req_id;
+            if is_current {
+                state.submit_busy = false;
+            }
+            match result {
+                Ok(job) => {
+                    let name = job.name.clone();
+                    let updated_job = job.clone();
+                    state.upsert_job(job);
+                    if is_current
+                        && let Some(m) = modal.as_deref_mut()
+                        && matches!(
+                            &m.view,
+                            ScheduleModalView::Edit { job_id: open_id } if open_id == &updated_job.id
+                        )
+                    {
+                        m.form = ScheduleForm::from_job(&updated_job);
+                        m.form_editing = false;
+                        m.error = None;
+                        m.notice = Some(format!("Saved \"{name}\""));
+                    }
+                    Some(format!("Saved \"{name}\""))
+                }
+                Err(e) => {
+                    if is_current
+                        && let Some(m) = modal.as_deref_mut()
+                        && matches!(
+                            &m.view,
+                            ScheduleModalView::Edit { job_id: open_id } if open_id == &job_id
+                        )
+                    {
+                        m.error = Some(e.clone());
+                    }
+                    Some(format!("Failed to update schedule: {e}"))
+                }
+            }
+        }
+        ScheduleAppAction::Deleted { id, result } => {
+            state.op_busy = false;
+            match result {
+                Ok(()) => {
+                    state.jobs.retain(|j| j.id != id);
+                    state.runs_by_job.remove(&id);
+                    state.runs_loading.remove(&id);
+                    state.runs_error.remove(&id);
+                    if let Some(m) = modal.as_deref_mut() {
+                        m.clamp_selection(state);
+                        if matches!(
+                            &m.view,
+                            ScheduleModalView::DeleteConfirm { job_id, .. }
+                                | ScheduleModalView::Edit { job_id }
+                                | ScheduleModalView::History { job_id, .. }
+                                if job_id == &id
+                        ) {
+                            m.view = ScheduleModalView::List;
+                        }
+                        m.notice = Some("Schedule deleted.".to_string());
+                        m.error = None;
+                    }
+                    Some("Schedule deleted.".to_string())
+                }
+                Err(e) => {
+                    if let Some(m) = modal.as_deref_mut() {
+                        m.error = Some(e.clone());
+                    }
+                    Some(format!("Failed to delete schedule: {e}"))
+                }
+            }
+        }
+        ScheduleAppAction::Toggled(result) => {
+            state.op_busy = false;
+            match result {
+                Ok(job) => {
+                    let msg = format!("Schedule \"{}\" is now {}.", job.name, job.status.label());
+                    state.upsert_job(job);
+                    if let Some(m) = modal.as_deref_mut() {
+                        m.clamp_selection(state);
+                        m.notice = Some(msg.clone());
+                        m.error = None;
+                    }
+                    Some(msg)
+                }
+                Err(e) => {
+                    if let Some(m) = modal.as_deref_mut() {
+                        m.error = Some(e.clone());
+                    }
+                    Some(format!("Failed to toggle schedule: {e}"))
+                }
+            }
+        }
+        ScheduleAppAction::RanNow { id, result } => {
+            state.op_busy = false;
+            match result {
+                Ok(run) => {
+                    state.upsert_run(run);
+                    if let Some(m) = modal.as_deref_mut() {
+                        m.notice = Some("Run triggered.".to_string());
+                        m.error = None;
+                        if matches!(&m.view, ScheduleModalView::List)
+                            && state.job_by_id(&id).is_some()
+                        {
+                            // Keep user in list; they can press h/Enter for history.
+                        }
+                    }
+                    Some("Schedule run triggered.".to_string())
+                }
+                Err(e) => {
+                    if let Some(m) = modal {
+                        m.error = Some(e.clone());
+                    }
+                    Some(format!("Failed to run schedule: {e}"))
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_job(
+        id: &str,
+        name: &str,
+        status: ScheduleJobStatus,
+        trigger: ScheduleTrigger,
+        action: ScheduleAction,
+    ) -> ScheduleJob {
+        ScheduleJob {
+            id: id.into(),
+            name: name.into(),
+            trigger,
+            action,
+            missed_policy: ScheduleMissedPolicy::Skip,
+            status,
+            created_at: "2026-12-27T08:00:00Z".into(),
+            updated_at: "2026-12-27T08:00:00Z".into(),
+            next_run_at: None,
+            last_run_at: None,
+            last_run_id: None,
+            last_error: None,
+            quota_status: None,
+            run_count: 0,
+        }
+    }
+
+    fn defaults() -> ScheduleDefaults {
+        ScheduleDefaults {
+            cwd: "/repo".into(),
+            agent: AgentType::Agy,
+            model: Some("gemini-2.5-pro".into()),
+            effort: Some(EffortLevel::High),
+            live_session_id: Some("live-sess-1".into()),
+        }
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn wire_types_serde_roundtrip() {
+        let job = sample_job(
+            "job-1",
+            "Nightly review",
+            ScheduleJobStatus::WaitingQuota,
+            ScheduleTrigger::QuotaReady {
+                bucket: "agy:gemini".into(),
+                min_five_hour_pct: Some(25.0),
+                require_weekly_available: Some(true),
+                wait_for_reset: Some(true),
+            },
+            ScheduleAction::NewSession {
+                cwd: "/repo".into(),
+                agent: AgentType::Claude,
+                prompt: "Review PR".into(),
+                model: Some("claude-sonnet-4".into()),
+                effort: Some(EffortLevel::Medium),
+                permission_mode: Some(ClaudePermissionMode::Auto),
+                safe_mode: Some(true),
+                worktree: None,
+                browser_tools: None,
+                disable_skills: None,
+                billing_mode: Some("subscription".into()),
+            },
+        );
+        let json = serde_json::to_string(&job).unwrap();
+        assert!(json.contains("\"waiting_quota\""));
+        assert!(json.contains("\"quota_ready\""));
+        assert!(json.contains("\"minFiveHourPct\":25.0"));
+        assert!(json.contains("\"permissionMode\":\"auto\""));
+        assert!(json.contains("\"missedPolicy\":\"skip\""));
+        let decoded: ScheduleJob = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, job);
+
+        let run = ScheduleRun {
+            id: "run-1".into(),
+            job_id: "job-1".into(),
+            status: ScheduleRunStatus::Completed,
+            triggered_at: "2026-12-27T09:00:00Z".into(),
+            completed_at: Some("2026-12-27T09:01:00Z".into()),
+            trigger_reason: "manual".into(),
+            session_id: Some("s-1".into()),
+            exit_code: Some(0),
+            output: Some("ok".into()),
+            error: None,
+        };
+        let rjson = serde_json::to_string(&run).unwrap();
+        let rdec: ScheduleRun = serde_json::from_str(&rjson).unwrap();
+        assert_eq!(rdec, run);
+
+        let ev_snap: ScheduleStreamEvent =
+            serde_json::from_str(&format!(r#"{{"type":"snapshot","jobs":[{json}]}}"#)).unwrap();
+        assert!(matches!(ev_snap, ScheduleStreamEvent::Snapshot { .. }));
+        let ev_upd: ScheduleStreamEvent =
+            serde_json::from_str(&format!(r#"{{"type":"job_updated","job":{json}}}"#)).unwrap();
+        assert!(matches!(ev_upd, ScheduleStreamEvent::JobUpdated { .. }));
+        let ev_del: ScheduleStreamEvent =
+            serde_json::from_str(r#"{"type":"job_deleted","id":"job-1"}"#).unwrap();
+        assert!(matches!(ev_del, ScheduleStreamEvent::JobDeleted { id } if id == "job-1"));
+        let ev_run: ScheduleStreamEvent =
+            serde_json::from_str(&format!(r#"{{"type":"run_updated","run":{rjson}}}"#)).unwrap();
+        assert!(matches!(ev_run, ScheduleStreamEvent::RunUpdated { .. }));
+
+        let req = CreateScheduleRequest {
+            name: "Ping".into(),
+            trigger: ScheduleTrigger::Interval { every_ms: 60_000 },
+            action: ScheduleAction::Shell {
+                cwd: "/repo".into(),
+                command: "echo hi".into(),
+                timeout_ms: Some(5_000),
+            },
+            missed_policy: Some(ScheduleMissedPolicy::Skip),
+        };
+        let req_dec: CreateScheduleRequest =
+            serde_json::from_str(&serde_json::to_string(&req).unwrap()).unwrap();
+        assert_eq!(req_dec, req);
+
+        let patch = UpdateScheduleRequest {
+            name: Some("Renamed".into()),
+            ..Default::default()
+        };
+        let pjson = serde_json::to_string(&patch).unwrap();
+        assert_eq!(pjson, r#"{"name":"Renamed"}"#);
+    }
+
+    #[test]
+    fn minimal_patch_diff_preserves_blank_pct_and_seconds() {
+        let job = sample_job(
+            "j1",
+            "Quota job",
+            ScheduleJobStatus::WaitingQuota,
+            ScheduleTrigger::QuotaReady {
+                bucket: "agy:gemini".into(),
+                min_five_hour_pct: None,
+                require_weekly_available: Some(true),
+                wait_for_reset: None,
+            },
+            ScheduleAction::FollowUp {
+                session_id: "sess-1".into(),
+                prompt: "Continue".into(),
+            },
+        );
+        let mut form = ScheduleForm::from_job(&job);
+        assert_eq!(form.min_five_hour_pct, "");
+        assert!(!form.wait_for_reset);
+        assert_eq!(
+            form.build_update_request().unwrap(),
+            UpdateScheduleRequest::default()
+        );
+
+        form.name = "Renamed".into();
+        let patch = form.build_update_request().unwrap();
+        assert_eq!(patch.name.as_deref(), Some("Renamed"));
+        assert!(patch.trigger.is_none());
+        assert!(patch.action.is_none());
+        assert!(patch.missed_policy.is_none());
+
+        // Switching trigger away and back keeps blank min_five_hour_pct as None (never 20.0).
+        form.wait_for_reset = true;
+        let patch2 = form.build_update_request().unwrap();
+        match patch2.trigger {
+            Some(ScheduleTrigger::QuotaReady {
+                min_five_hour_pct,
+                wait_for_reset,
+                ..
+            }) => {
+                assert_eq!(min_five_hour_pct, None);
+                assert_eq!(wait_for_reset, Some(true));
+            }
+            other => panic!("unexpected trigger patch: {other:?}"),
+        }
+
+        // Exact seconds preserved on `at` timestamp.
+        let at_job = sample_job(
+            "j2",
+            "Exact",
+            ScheduleJobStatus::Scheduled,
+            ScheduleTrigger::At {
+                run_at: "2026-12-27T12:34:56Z".into(),
+            },
+            ScheduleAction::Shell {
+                cwd: "/repo".into(),
+                command: "echo ok".into(),
+                timeout_ms: None,
+            },
+        );
+        let at_form = ScheduleForm::from_job(&at_job);
+        assert!(at_form.at_input.ends_with(":56"));
+        assert_eq!(
+            at_form.build_update_request().unwrap(),
+            UpdateScheduleRequest::default()
+        );
+    }
+
+    #[test]
+    fn form_validation_and_agent_switch() {
+        let mut form = ScheduleForm::new_default(&defaults());
+        form.name = "a".repeat(MAX_NAME_LEN + 1);
+        form.prompt = "hi".into();
+        assert!(form.build_create_request().is_err());
+
+        form.name = "Valid".into();
+        form.set_trigger_kind(TriggerKind::Interval);
+        assert_eq!(form.missed_policy, ScheduleMissedPolicy::Skip);
+        form.interval_value = "30".into();
+        form.interval_unit = IntervalUnit::Seconds;
+        assert!(form.build_create_request().is_err());
+        form.interval_value = "60".into();
+        assert!(form.build_create_request().is_ok());
+
+        form.interval_value = "366".into();
+        form.interval_unit = IntervalUnit::Hours;
+        assert!(form.build_create_request().is_ok());
+        form.interval_value = "9000".into();
+        assert!(form.build_create_request().is_err());
+
+        form.action_kind = ActionKind::Shell;
+        form.shell_command = "ls".into();
+        form.shell_timeout_ms = "500".into();
+        assert!(form.build_create_request().is_err());
+        form.shell_timeout_ms = "2000000".into();
+        assert!(form.build_create_request().is_err());
+        form.shell_timeout_ms = "5000".into();
+        form.interval_value = "1".into();
+        assert!(form.build_create_request().is_ok());
+
+        form.action_kind = ActionKind::NewSession;
+        form.model = "gemini-2.5-pro".into();
+        form.effort = Some(EffortLevel::High);
+        form.set_agent(AgentType::Opencode);
+        assert_eq!(form.model, "");
+        assert_eq!(form.effort, None);
+        assert!(!visible_form_fields(&form).contains(&FormField::Effort));
+    }
+
+    #[test]
+    fn slash_command_parsing_and_prefix_matching() {
+        let ctx = ScheduleCommandContext {
+            cwd: "/repo".into(),
+            agent: AgentType::Agy,
+            model: Some("gemini-2.5-pro".into()),
+            effort: Some(EffortLevel::High),
+            live_session_id: Some("live-42".into()),
+        };
+        let now = Utc::now();
+        assert_eq!(
+            parse_schedule_command("", &ctx, now),
+            ScheduleCommand::OpenManager
+        );
+        assert_eq!(
+            parse_schedule_command("list", &ctx, now),
+            ScheduleCommand::List
+        );
+        assert_eq!(
+            parse_schedule_command("add", &ctx, now),
+            ScheduleCommand::OpenCreate
+        );
+        assert_eq!(
+            parse_schedule_command("pause abc", &ctx, now),
+            ScheduleCommand::Pause("abc".into())
+        );
+        assert_eq!(
+            parse_schedule_command("resume abc", &ctx, now),
+            ScheduleCommand::Resume("abc".into())
+        );
+        assert_eq!(
+            parse_schedule_command("run abc", &ctx, now),
+            ScheduleCommand::Run("abc".into())
+        );
+        assert_eq!(
+            parse_schedule_command("delete abc", &ctx, now),
+            ScheduleCommand::Delete("abc".into())
+        );
+
+        let ScheduleCommand::Add(req_at) =
+            parse_schedule_command("add --at +30m check build", &ctx, now)
+        else {
+            panic!("expected Add");
+        };
+        assert_eq!(req_at.missed_policy, Some(ScheduleMissedPolicy::RunNow));
+        assert!(matches!(req_at.trigger, ScheduleTrigger::At { .. }));
+        assert!(matches!(
+            req_at.action,
+            ScheduleAction::NewSession {
+                permission_mode: Some(ClaudePermissionMode::Auto),
+                ..
+            }
+        ));
+
+        let ScheduleCommand::Add(req_cron) = parse_schedule_command(
+            r#"add --cron "0 9 * * 1-5" --tz Europe/Rome --name "Standup" --shell "cargo test" --timeout 30s"#,
+            &ctx,
+            now,
+        ) else {
+            panic!("expected Add cron shell");
+        };
+        assert_eq!(req_cron.name, "Standup");
+        assert_eq!(req_cron.missed_policy, Some(ScheduleMissedPolicy::Skip));
+        assert!(matches!(
+            req_cron.trigger,
+            ScheduleTrigger::Cron {
+                timezone: Some(_),
+                ..
+            }
+        ));
+        assert!(matches!(
+            req_cron.action,
+            ScheduleAction::Shell {
+                timeout_ms: Some(30_000),
+                ..
+            }
+        ));
+
+        let ScheduleCommand::Add(req_quota) = parse_schedule_command(
+            "add --quota agy:claude --min-pct 40 --wait-reset --no-weekly --follow-up resume now",
+            &ctx,
+            now,
+        ) else {
+            panic!("expected Add quota follow-up");
+        };
+        assert_eq!(
+            req_quota.trigger,
+            ScheduleTrigger::QuotaReady {
+                bucket: "agy:claude".into(),
+                min_five_hour_pct: Some(40.0),
+                require_weekly_available: Some(false),
+                wait_for_reset: Some(true),
+            }
+        );
+        assert_eq!(
+            req_quota.action,
+            ScheduleAction::FollowUp {
+                session_id: "live-42".into(),
+                prompt: "resume now".into(),
+            }
+        );
+
+        let ScheduleCommand::Add(req_fu_explicit) =
+            parse_schedule_command("add --every 2h --follow-up sess-99 check tests", &ctx, now)
+        else {
+            panic!("expected Add explicit follow-up");
+        };
+        assert_eq!(
+            req_fu_explicit.action,
+            ScheduleAction::FollowUp {
+                session_id: "sess-99".into(),
+                prompt: "check tests".into(),
+            }
+        );
+
+        let ScheduleCommand::Add(req_fu_eq) =
+            parse_schedule_command("add --every 2h --follow-up=customid check", &ctx, now)
+        else {
+            panic!("expected Add follow-up=");
+        };
+        assert_eq!(
+            req_fu_eq.action,
+            ScheduleAction::FollowUp {
+                session_id: "customid".into(),
+                prompt: "check".into(),
+            }
+        );
+
+        let no_live_ctx = ScheduleCommandContext {
+            live_session_id: None,
+            ..ctx.clone()
+        };
+        assert!(matches!(
+            parse_schedule_command("add --every 2h --follow-up continue", &no_live_ctx, now),
+            ScheduleCommand::Error(_)
+        ));
+
+        // Prefix matching
+        let jobs = vec![
+            sample_job(
+                "abcd1111",
+                "One",
+                ScheduleJobStatus::Scheduled,
+                ScheduleTrigger::Interval { every_ms: 60_000 },
+                ScheduleAction::Shell {
+                    cwd: "/repo".into(),
+                    command: "echo 1".into(),
+                    timeout_ms: None,
+                },
+            ),
+            sample_job(
+                "abcd2222",
+                "Two",
+                ScheduleJobStatus::Paused,
+                ScheduleTrigger::Interval { every_ms: 60_000 },
+                ScheduleAction::Shell {
+                    cwd: "/repo".into(),
+                    command: "echo 2".into(),
+                    timeout_ms: None,
+                },
+            ),
+        ];
+        assert_eq!(
+            resolve_job_id_prefix(&jobs, "abcd1111").unwrap(),
+            "abcd1111"
+        );
+        assert_eq!(resolve_job_id_prefix(&jobs, "abcd2").unwrap(), "abcd2222");
+        assert!(resolve_job_id_prefix(&jobs, "abcd").is_err());
+        assert!(resolve_job_id_prefix(&jobs, "zzz").is_err());
+    }
+
+    #[test]
+    fn modal_keyboard_state_machine_and_async_guards() {
+        let mut state = SchedulesState::default();
+        let job_a = sample_job(
+            "a",
+            "Alpha",
+            ScheduleJobStatus::Scheduled,
+            ScheduleTrigger::Interval { every_ms: 60_000 },
+            ScheduleAction::Shell {
+                cwd: "/repo".into(),
+                command: "echo a".into(),
+                timeout_ms: None,
+            },
+        );
+        let job_b = sample_job(
+            "b",
+            "Beta",
+            ScheduleJobStatus::Paused,
+            ScheduleTrigger::Interval { every_ms: 120_000 },
+            ScheduleAction::Shell {
+                cwd: "/repo".into(),
+                command: "echo b".into(),
+                timeout_ms: None,
+            },
+        );
+        state.jobs = vec![job_a.clone(), job_b.clone()];
+        let d = defaults();
+        let mut modal = SchedulesModalState::new_list(&d);
+
+        // Move down, tab cycling, pause/resume, run, history, delete confirm, edit, Esc.
+        assert_eq!(
+            modal.handle_key(key(KeyCode::Char('j')), &mut state, &d),
+            Effect::None
+        );
+        assert_eq!(modal.selected, 1);
+        assert_eq!(
+            modal.handle_key(key(KeyCode::Char('p')), &mut state, &d),
+            Effect::Resume("b".into())
+        );
+        assert!(state.op_busy);
+        assert!(!state.submit_busy);
+        apply_schedule_action(
+            &mut state,
+            Some(&mut modal),
+            ScheduleAppAction::Toggled(Ok(job_b.clone())),
+        );
+        assert!(!state.op_busy);
+
+        assert_eq!(
+            modal.handle_key(key(KeyCode::Char('r')), &mut state, &d),
+            Effect::RunNow("b".into())
+        );
+        state.op_busy = false;
+
+        assert_eq!(
+            modal.handle_key(key(KeyCode::Char('d')), &mut state, &d),
+            Effect::None
+        );
+        assert!(matches!(
+            modal.view,
+            ScheduleModalView::DeleteConfirm { .. }
+        ));
+        assert_eq!(
+            modal.handle_key(key(KeyCode::Char('n')), &mut state, &d),
+            Effect::None
+        );
+        assert_eq!(modal.view, ScheduleModalView::List);
+
+        assert_eq!(
+            modal.handle_key(key(KeyCode::Char('h')), &mut state, &d),
+            Effect::FetchRuns("b".into())
+        );
+        assert!(matches!(modal.view, ScheduleModalView::History { .. }));
+        assert_eq!(
+            modal.handle_key(key(KeyCode::Esc), &mut state, &d),
+            Effect::None
+        );
+        assert_eq!(modal.view, ScheduleModalView::List);
+
+        assert_eq!(
+            modal.handle_key(key(KeyCode::Tab), &mut state, &d),
+            Effect::None
+        );
+        assert_eq!(modal.tab, SchedulesTab::Active);
+        assert_eq!(modal.selected, 0);
+
+        // Edit + stale async guard + vanished job returning to List.
+        assert_eq!(
+            modal.handle_key(key(KeyCode::Char('e')), &mut state, &d),
+            Effect::None
+        );
+        assert!(matches!(modal.view, ScheduleModalView::Edit { ref job_id } if job_id == "a"));
+        let stale_req = state.submit_req_id;
+        let current_req = state.next_submit_req();
+        // Separate op response must NOT clear submit_busy.
+        apply_schedule_action(
+            &mut state,
+            Some(&mut modal),
+            ScheduleAppAction::Toggled(Ok(job_a.clone())),
+        );
+        assert!(state.submit_busy);
+        // Stale update response ignored.
+        apply_schedule_action(
+            &mut state,
+            Some(&mut modal),
+            ScheduleAppAction::Updated {
+                req_id: stale_req,
+                job_id: "a".into(),
+                result: Err("stale".into()),
+            },
+        );
+        assert!(state.submit_busy);
+        assert!(modal.error.is_none());
+        // Current update response clears submit_busy.
+        apply_schedule_action(
+            &mut state,
+            Some(&mut modal),
+            ScheduleAppAction::Updated {
+                req_id: current_req,
+                job_id: "a".into(),
+                result: Ok(job_a),
+            },
+        );
+        assert!(!state.submit_busy);
+
+        // Vanished job from Snapshot returns cleanly to List.
+        apply_schedule_action(
+            &mut state,
+            Some(&mut modal),
+            ScheduleAppAction::StreamEvent(ScheduleStreamEvent::Snapshot { jobs: vec![job_b] }),
+        );
+        assert_eq!(modal.view, ScheduleModalView::List);
+        assert_eq!(
+            modal.handle_key(key(KeyCode::Esc), &mut state, &d),
+            Effect::Close
+        );
+    }
+}
