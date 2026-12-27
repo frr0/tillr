@@ -453,6 +453,92 @@ impl TerminalManager {
 
 pub struct DrawerOutcome {
     pub close_requested: bool,
+    /// URL Ctrl+clicked in the terminal. Untrusted: open only through `TillrApp::open_link`.
+    pub open_url: Option<String>,
+}
+
+struct TermLink {
+    url: String,
+    cells: Vec<(u16, u16)>,
+}
+
+/// URL covering the visible cell `(row, col)`, joining soft-wrapped rows.
+/// A URL that continues below the view is ignored rather than opened truncated.
+fn link_at_cell(screen: &vt100::Screen, row: u16, col: u16) -> Option<TermLink> {
+    let (rows, cols) = screen.size();
+    let (rows, cols) = (rows.get(), cols.get());
+    let mut first = row;
+    while first > 0 && screen.row_wrapped(first - 1) {
+        first -= 1;
+    }
+    let mut chars: Vec<char> = Vec::new();
+    let mut cells: Vec<(u16, u16)> = Vec::new();
+    let mut r = first;
+    let continues = loop {
+        let wrapped = screen.row_wrapped(r);
+        for c in 0..cols {
+            let Some(cell) = screen.cell(r, c) else {
+                break;
+            };
+            if cell.is_wide_continuation() {
+                continue;
+            }
+            // A wide glyph that did not fit leaves a blank last column before wrapping.
+            if wrapped
+                && c + 1 == cols
+                && !cell.has_contents()
+                && screen.cell(r + 1, 0).is_some_and(|n| n.is_wide())
+            {
+                continue;
+            }
+            let text = if cell.has_contents() {
+                cell.contents()
+            } else {
+                " "
+            };
+            for ch in text.chars() {
+                chars.push(ch);
+                cells.push((r, c));
+            }
+        }
+        if !wrapped || r + 1 >= rows {
+            break wrapped;
+        }
+        r += 1;
+    };
+    // Clicking the second half of a wide glyph targets the glyph itself.
+    let col = if screen.cell(row, col)?.is_wide_continuation() {
+        col.saturating_sub(1)
+    } else {
+        col
+    };
+    let target = cells.iter().position(|&p| p == (row, col))?;
+    let mut i = 0;
+    while i <= target {
+        let Some(end) = crate::markdown::try_match_autolink(&chars, i) else {
+            i += 1;
+            continue;
+        };
+        if target < end {
+            if continues && end == chars.len() {
+                return None;
+            }
+            let url: String = chars[i..end].iter().collect();
+            let lower = url.to_ascii_lowercase();
+            if !["http://", "https://", "obsidian://"]
+                .iter()
+                .any(|s| lower.starts_with(s))
+            {
+                return None;
+            }
+            return Some(TermLink {
+                url,
+                cells: cells[i..end].to_vec(),
+            });
+        }
+        i = end;
+    }
+    None
 }
 
 fn ansi_base_color(code: u8, bright: bool) -> Color32 {
@@ -622,6 +708,7 @@ pub fn draw_terminal_drawer(
 ) -> DrawerOutcome {
     let mut outcome = DrawerOutcome {
         close_requested: false,
+        open_url: None,
     };
     let term = manager.ensure(key, default_cwd);
     let cwd_full = term.display_cwd();
@@ -765,8 +852,10 @@ pub fn draw_terminal_drawer(
                 (r as u16, c as u16)
             };
 
-            // Mouse selection (drag) — plain click clears it.
-            if resp.drag_started()
+            // Mouse selection (drag) — plain click clears it. Ctrl is reserved for links.
+            let ctrl = ui.input(|i| i.modifiers.command);
+            if ctrl {
+            } else if resp.drag_started()
                 && let Some(p) = resp.interact_pointer_pos()
             {
                 let c = to_cell(p);
@@ -782,6 +871,23 @@ pub fn draw_terminal_drawer(
             let Ok(mut parser) = shell.parser.lock() else {
                 return;
             };
+
+            // Ctrl+hover highlights the URL under the pointer, Ctrl+click opens it.
+            let link_under = |pos: Option<Pos2>| {
+                let (row, col) = to_cell(pos.filter(|p| rect.contains(*p))?);
+                link_at_cell(parser.screen(), row, col)
+            };
+            let hovered_link = if ctrl {
+                link_under(resp.hover_pos())
+            } else {
+                None
+            };
+            if hovered_link.is_some() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if ctrl && resp.clicked() {
+                outcome.open_url = link_under(resp.interact_pointer_pos()).map(|l| l.url);
+            }
 
             // Mouse wheel: scroll through history (normal screen only).
             if resp.hovered() && !parser.screen().alternate_screen() {
@@ -859,6 +965,19 @@ pub fn draw_terminal_drawer(
                 term.selection,
                 has_focus,
             );
+            if let Some(link) = &hovered_link {
+                let painter = ui.painter_at(rect);
+                for &(row, col) in &link.cells {
+                    let wide = parser.screen().cell(row, col).is_some_and(|c| c.is_wide());
+                    let x = rect.min.x + col as f32 * cell_w;
+                    let y = rect.min.y + (row + 1) as f32 * cell_h - 1.0;
+                    painter.hline(
+                        x..=x + cell_w * if wide { 2.0 } else { 1.0 },
+                        y,
+                        Stroke::new(1.0_f32, theme::TEXT_BODY),
+                    );
+                }
+            }
             drop(parser);
 
             if exited {
@@ -1009,6 +1128,41 @@ fn paint_screen(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn url_at(screen: &vt100::Screen, row: u16, col: u16) -> Option<String> {
+        link_at_cell(screen, row, col).map(|l| l.url)
+    }
+
+    #[test]
+    fn links_join_wrapped_rows_and_strip_punctuation() {
+        let mut parser = vt100::Parser::new(nz(5), nz(20), 0);
+        parser.process(
+            "see (https://example.com/a/very/long/path).\r\n世界 obsidian://x, file:///etc"
+                .as_bytes(),
+        );
+        let screen = parser.screen();
+        let url = "https://example.com/a/very/long/path";
+        let first = link_at_cell(screen, 0, 5).expect("link on first row");
+        assert_eq!(first.url, url);
+        assert_eq!(first.cells.len(), url.len());
+        assert_eq!(url_at(screen, 1, 0).as_deref(), Some(url));
+        assert_eq!(url_at(screen, 0, 2), None);
+        // The closing paren and dot after the URL are not part of it.
+        let (row, col) = *first.cells.last().unwrap();
+        assert_eq!(url_at(screen, row, col + 1), None);
+        // Wide glyphs before a URL do not shift the hit test.
+        assert_eq!(url_at(screen, 3, 5).as_deref(), Some("obsidian://x"));
+        assert_eq!(url_at(screen, 3, 4), None);
+        assert_eq!(url_at(screen, 3, 1), None);
+    }
+
+    #[test]
+    fn link_cut_off_below_the_view_is_ignored() {
+        let mut parser = vt100::Parser::new(nz(2), nz(10), 100);
+        parser.process(b"https://example.com/abcdefghij\r\n\r\n\r\n");
+        parser.screen_mut().set_scrollback(100);
+        assert_eq!(url_at(parser.screen(), 0, 0), None);
+    }
 
     #[test]
     fn adopt_moves_folder_terminal_to_session() {

@@ -1,8 +1,10 @@
 package dev.tillr.app;
 
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.net.Uri;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -45,6 +47,26 @@ public class TillrNotificationPlugin extends Plugin {
     public void load() {
         super.load();
         activeInstance = new WeakReference<>(this);
+    }
+
+    /**
+     * Capacitor keeps every URL with the app's host inside the WebView, ignoring the port, so a
+     * tapped link such as http://localhost:3000 would replace the app. Open those externally.
+     */
+    @Override
+    public Boolean shouldOverrideLoad(Uri url) {
+        Uri app = Uri.parse(bridge.getLocalUrl());
+        String scheme = url.getScheme();
+        boolean web = "http".equals(scheme) || "https".equals(scheme);
+        if (!web || !app.getHost().equals(url.getHost()) || app.getPort() == url.getPort()) {
+            return null;
+        }
+        try {
+            getContext().startActivity(new Intent(Intent.ACTION_VIEW, url));
+        } catch (ActivityNotFoundException e) {
+            // No browser available: still keep the app where it is.
+        }
+        return true;
     }
 
     @Override

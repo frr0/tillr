@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ActivityKind, ActivityToolSummary, SubagentInfo } from '@tillr/shared';
 import { AlertTriangle, Check, ChevronDown, Loader2 } from 'lucide-react';
+import { Linkify } from './Linkify';
 
 /** Formats a duration as "45s", "3m 12s" or "1h 02m". Negative/invalid values count as 0. */
 export function formatElapsed(ms: number): string {
@@ -280,10 +281,10 @@ export function SubagentsPanel({ subagents, onCancelDelegation }: SubagentsPanel
                           </div>
                         )}
                         {agent.summary && (
-                          <div className="text-zinc-300 whitespace-pre-wrap break-words">{agent.summary}</div>
+                          <div className="text-zinc-300 whitespace-pre-wrap break-words"><Linkify text={agent.summary} /></div>
                         )}
                         {agent.error && (
-                          <div className="text-red-300 whitespace-pre-wrap break-words">{agent.error}</div>
+                          <div className="text-red-300 whitespace-pre-wrap break-words"><Linkify text={agent.error} /></div>
                         )}
                         {agent.status === 'running' && onCancelDelegation && (
                           <div className="pt-1 flex justify-end">
@@ -304,7 +305,7 @@ export function SubagentsPanel({ subagents, onCancelDelegation }: SubagentsPanel
 
                     {!isDelegation && (agent.summary || agent.error) && (
                       <div className={agent.error ? 'text-red-300 whitespace-pre-wrap break-words' : 'text-zinc-300 whitespace-pre-wrap break-words'}>
-                        {agent.error || agent.summary}
+                        <Linkify text={agent.error || agent.summary || ''} />
                       </div>
                     )}
 

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { ToolCallBlock } from '@tillr/shared';
 import { ChevronDown, ChevronRight, Wrench, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react';
+import { Linkify } from './Linkify';
 
 interface ToolCallCardProps {
   tool: ToolCallBlock;
@@ -115,14 +116,14 @@ export function ToolCallCard({ tool, childTools = [], trackedInPanel = false }: 
           <div>
             <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-1">Input</div>
             <pre className="text-[11px] text-zinc-300 font-mono overflow-x-auto whitespace-pre-wrap break-words max-h-48 overflow-y-auto">
-              {JSON.stringify(tool.input, null, 2)}
+              <Linkify text={JSON.stringify(tool.input, null, 2) ?? ''} />
             </pre>
           </div>
           {tool.output !== undefined && (
             <div>
               <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-1">Output</div>
               <pre className="text-[11px] text-zinc-300 font-mono overflow-x-auto whitespace-pre-wrap break-words max-h-60 overflow-y-auto">
-                {tool.output}
+                <Linkify text={tool.output} />
               </pre>
             </div>
           )}

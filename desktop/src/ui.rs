@@ -4,7 +4,7 @@ use crate::delegation::{
     is_delegate_tool_covered,
 };
 use crate::icons;
-use crate::markdown::{MarkdownAction, render_markdown};
+use crate::markdown::{MarkdownAction, linkified_label, render_markdown};
 use crate::protocol::{
     AGENT_ORDER, ActivityKind, AgentType, BrowserActivity, ChatMessage, ClaudePermissionMode,
     DEFAULT_MODEL_LABEL, EffortLevel, ExtensionItem, ExtensionsResponse,
@@ -122,6 +122,7 @@ impl eframe::App for TillrApp {
                 if self.show_terminal {
                     let (session_id, default_cwd) = self.terminal_target();
                     let mut close_term = false;
+                    let mut term_url = None;
                     let max_term_h = (ui.available_height() - 100.0).max(260.0);
                     egui::TopBottomPanel::bottom("terminal_drawer")
                         .resizable(true)
@@ -143,7 +144,11 @@ impl eframe::App for TillrApp {
                             if out.close_requested {
                                 close_term = true;
                             }
+                            term_url = out.open_url;
                         });
+                    if let Some(url) = term_url {
+                        self.open_link(url);
+                    }
                     if close_term {
                         self.show_terminal = false;
                     }
@@ -3372,15 +3377,15 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                                                 ui.add_space(6.0);
                                             }
                                             if !display_text.is_empty() {
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(&display_text)
-                                                            .size(14.0)
-                                                            .color(theme::TEXT_PRIMARY),
-                                                    )
-                                                    .wrap()
-                                                    .selectable(true),
-                                                );
+                                                // Bubble text is literal (not markdown).
+                                                if let Some(url) = linkified_label(
+                                                    ui,
+                                                    &display_text,
+                                                    egui::FontId::proportional(14.0),
+                                                    theme::TEXT_PRIMARY,
+                                                ) {
+                                                    clicked_link = Some(url);
+                                                }
                                             }
                                         });
                                     });
@@ -3481,15 +3486,14 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                                                     .inner_margin(Margin::symmetric(10, 8))
                                                     .show(ui, |ui| {
                                                         ui.set_width(ui.available_width());
-                                                        ui.add(
-                                                            egui::Label::new(
-                                                                RichText::new(thinking)
-                                                                    .size(12.5)
-                                                                    .color(theme::TEXT_MUTED),
-                                                            )
-                                                            .wrap()
-                                                            .selectable(true),
-                                                        );
+                                                        if let Some(url) = linkified_label(
+                                                            ui,
+                                                            thinking,
+                                                            egui::FontId::proportional(12.5),
+                                                            theme::TEXT_MUTED,
+                                                        ) {
+                                                            clicked_link = Some(url);
+                                                        }
                                                     });
                                             }
                                         })
@@ -3550,16 +3554,19 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                                                         tool,
                                                         &app.subagents,
                                                     );
-                                                    draw_tool_call_card(
-                                                        ui,
-                                                        tool,
-                                                        &app.messages,
-                                                        children,
-                                                        tracked,
-                                                        app.show_all_details,
-                                                        &mut app.expanded_tools,
-                                                        time_secs,
-                                                    );
+                                                    if let Some(url) = draw_tool_call_card(
+                                                            ui,
+                                                            tool,
+                                                            &app.messages,
+                                                            children,
+                                                            tracked,
+                                                            app.show_all_details,
+                                                            &mut app.expanded_tools,
+                                                            time_secs,
+                                                        )
+                                                    {
+                                                        clicked_link = Some(url);
+                                                    }
                                                 }
                                             }
                                         }
@@ -3581,16 +3588,19 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                                                     tool,
                                                     &app.subagents,
                                                 );
-                                                draw_tool_call_card(
-                                                    ui,
-                                                    tool,
-                                                    &app.messages,
-                                                    children,
-                                                    tracked,
-                                                    app.show_all_details,
-                                                    &mut app.expanded_tools,
-                                                    time_secs,
-                                                );
+                                                if let Some(url) = draw_tool_call_card(
+                                                        ui,
+                                                        tool,
+                                                        &app.messages,
+                                                        children,
+                                                        tracked,
+                                                        app.show_all_details,
+                                                        &mut app.expanded_tools,
+                                                        time_secs,
+                                                    )
+                                                {
+                                                    clicked_link = Some(url);
+                                                }
                                             }
                                         }
                                     }
@@ -3608,16 +3618,19 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                                                 .unwrap_or(&empty_children);
                                             let tracked =
                                                 is_tool_tracked_in_panel(tool, &app.subagents);
-                                            draw_tool_call_card(
-                                                ui,
-                                                tool,
-                                                &app.messages,
-                                                children,
-                                                tracked,
-                                                app.show_all_details,
-                                                &mut app.expanded_tools,
-                                                time_secs,
-                                            );
+                                            if let Some(url) = draw_tool_call_card(
+                                                    ui,
+                                                    tool,
+                                                    &app.messages,
+                                                    children,
+                                                    tracked,
+                                                    app.show_all_details,
+                                                    &mut app.expanded_tools,
+                                                    time_secs,
+                                                )
+                                            {
+                                                clicked_link = Some(url);
+                                            }
                                         }
                                     }
 
@@ -3799,6 +3812,7 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                             entry,
                             cancel_pending,
                             cancel_error,
+                            &mut clicked_link,
                         ) {
                             cancel_delegation_request = Some(id);
                         }
@@ -4460,6 +4474,7 @@ fn draw_delegation_card(
     entry: &DelegationEntry,
     cancel_pending: bool,
     cancel_error: Option<&str>,
+    link: &mut Option<String>,
 ) -> Option<String> {
     let running = entry.phase == DelegationPhase::Running;
     if running {
@@ -4513,14 +4528,14 @@ fn draw_delegation_card(
             });
 
             ui.add_space(2.0);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(format!("“{}”", entry.task))
-                        .size(11.5)
-                        .color(theme::TEXT_MUTED),
-                )
-                .wrap(),
-            );
+            if let Some(url) = linkified_label(
+                ui,
+                &format!("“{}”", entry.task),
+                egui::FontId::proportional(11.5),
+                theme::TEXT_MUTED,
+            ) {
+                *link = Some(url);
+            }
 
             if running {
                 ui.label(
@@ -4562,15 +4577,14 @@ fn draw_delegation_card(
             } else {
                 if entry.phase == DelegationPhase::Done {
                     if let Some(summary) = entry.summary.as_deref().filter(|s| !s.trim().is_empty())
+                        && let Some(url) = linkified_label(
+                            ui,
+                            &format!("Summary: {summary}"),
+                            egui::FontId::proportional(11.5),
+                            theme::TEXT_MUTED,
+                        )
                     {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(format!("Summary: {summary}"))
-                                    .size(11.5)
-                                    .color(theme::TEXT_MUTED),
-                            )
-                            .wrap(),
-                        );
+                        *link = Some(url);
                     }
                 } else {
                     let reason = entry
@@ -4769,15 +4783,15 @@ fn draw_side_agent_card(
                 }
 
                 ui.add_space(4.0);
-                if !entry.info.text.trim().is_empty() {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(entry.info.text.trim())
-                                .size(11.5)
-                                .color(theme::TEXT_MUTED),
-                        )
-                        .wrap(),
-                    );
+                if !entry.info.text.trim().is_empty()
+                    && let Some(url) = linkified_label(
+                        ui,
+                        entry.info.text.trim(),
+                        egui::FontId::proportional(11.5),
+                        theme::TEXT_MUTED,
+                    )
+                {
+                    action = Some(SideCardAction::OpenLink(url));
                 }
 
                 if !entry.info.output.is_empty() {
@@ -5043,7 +5057,8 @@ fn draw_tool_call_card(
     show_all_details: bool,
     expanded_tools: &mut std::collections::HashSet<String>,
     time_secs: f64,
-) {
+) -> Option<String> {
+    let mut link = None;
     let open = show_all_details || expanded_tools.contains(&tool.id);
     let status_color = match tool.status {
         ToolStatus::Running => theme::AMBER,
@@ -5214,15 +5229,11 @@ fn draw_tool_call_card(
                     .inner_margin(Margin::symmetric(10, 8))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(clipped)
-                                    .monospace()
-                                    .size(11.5)
-                                    .color(theme::TEXT_MUTED),
-                            )
-                            .wrap()
-                            .selectable(true),
+                        link = linkified_label(
+                            ui,
+                            &clipped,
+                            egui::FontId::monospace(11.5),
+                            theme::TEXT_MUTED,
                         );
                     });
             }
@@ -5237,6 +5248,7 @@ fn draw_tool_call_card(
             expanded_tools.insert(tool.id.clone());
         }
     }
+    link
 }
 
 /// Char-index cursor of the composer `TextEdit` (end of text when unknown).
@@ -9460,6 +9472,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                 handoff.model_open = false;
             }
             let mut confirm = false;
+            let mut preview_link = None;
             let mut chosen_target: Option<AgentType> = None;
             let handoff_w = (ctx.screen_rect().width() - 32.0).clamp(300.0, 500.0);
 
@@ -9666,7 +9679,11 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                                     );
                                                     ui.add_space(3.0);
                                                 }
-                                                let _ = render_markdown(ui, body);
+                                                if let Some(MarkdownAction::OpenLink(url)) =
+                                                    render_markdown(ui, body)
+                                                {
+                                                    preview_link = Some(url);
+                                                }
                                             }
                                         });
                                 });
@@ -9932,6 +9949,9 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                     }
                 });
 
+            if let Some(url) = preview_link {
+                app.open_link(url);
+            }
             if let Some(target) = chosen_target {
                 app.handoff_choose(&mut handoff, target);
             }

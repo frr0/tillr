@@ -7,6 +7,7 @@ import type { ChatMessage, CheckpointListItem, SubagentInfo, ToolCallBlock } fro
 import { Check, Copy, ChevronDown, ChevronRight, Brain, MoreHorizontal, RotateCcw } from 'lucide-react';
 import { ToolCallCard, isSubagentToolName } from './ToolCallCard';
 import { isDelegateToolCovered, type DelegationEntry } from './DelegationCard';
+import { Linkify } from './Linkify';
 
 /** Groups child tool calls (those with `parentToolUseId`) under their parent tool call id. */
 export function collectChildTools(messages: ChatMessage[]): Map<string, ToolCallBlock[]> {
@@ -55,7 +56,7 @@ function SupervisorMessage({ message }: { message: ChatMessage }) {
         <div className="flex items-start gap-2">
           <span className="shrink-0 font-medium text-zinc-300">{label}</span>
           <span className={`min-w-0 flex-1 ${expanded ? 'whitespace-pre-wrap break-words' : 'truncate'}`}>
-            {expanded ? message.text : firstLine}
+            <Linkify text={expanded ? message.text : firstLine} />
           </span>
           {hasMore && (
             <button
@@ -406,7 +407,7 @@ export function MessageBubble({
               ))}
             </div>
           )}
-          {message.text && <div>{message.text}</div>}
+          {message.text && <div><Linkify text={message.text} /></div>}
         </div>
         {hasActions && (
           <div ref={messageMenuRef} className="relative mt-1 flex items-center gap-1.5">
@@ -511,7 +512,7 @@ export function MessageBubble({
           </button>
           {showThinking && (
             <div className="px-3 pb-2.5 text-zinc-400 whitespace-pre-wrap border-t border-zinc-800/60 pt-2">
-              {message.thinking}
+              <Linkify text={message.thinking} />
             </div>
           )}
         </div>
