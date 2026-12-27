@@ -18,6 +18,8 @@ mod protocol;
 mod question;
 mod remote_access;
 mod rewind;
+mod schedules;
+mod schedules_ui;
 mod side_agent;
 mod slash;
 mod state;

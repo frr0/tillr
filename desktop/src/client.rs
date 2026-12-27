@@ -1,5 +1,9 @@
 use crate::config::AppConfig;
 use crate::protocol::*;
+use crate::schedules::{
+    CreateScheduleRequest, ScheduleJob, ScheduleListResponse, ScheduleRun, ScheduleRunsResponse,
+    ScheduleStreamEvent, UpdateScheduleRequest,
+};
 use anyhow::{Context, Result, anyhow};
 use futures_util::StreamExt;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
@@ -821,6 +825,133 @@ impl DaemonClient {
         Self::parse_response(resp).await
     }
 
+    pub async fn list_schedules(&self) -> Result<Vec<ScheduleJob>> {
+        let resp = self.http.get(self.url("/api/schedules")).send().await?;
+        let parsed: ScheduleListResponse = Self::parse_response(resp).await?;
+        Ok(parsed.jobs)
+    }
+
+    #[allow(dead_code)]
+    pub async fn get_schedule(&self, id: &str) -> Result<ScheduleJob> {
+        let url = self.api_url(&["api", "schedules", id])?;
+        let resp = self.http.get(url).send().await?;
+        Self::parse_response(resp).await
+    }
+
+    pub async fn create_schedule(&self, req: &CreateScheduleRequest) -> Result<ScheduleJob> {
+        let resp = self
+            .http
+            .post(self.url("/api/schedules"))
+            .json(req)
+            .send()
+            .await?;
+        Self::parse_response(resp).await
+    }
+
+    pub async fn update_schedule(
+        &self,
+        id: &str,
+        req: &UpdateScheduleRequest,
+    ) -> Result<ScheduleJob> {
+        let url = self.api_url(&["api", "schedules", id])?;
+        let resp = self.http.patch(url).json(req).send().await?;
+        Self::parse_response(resp).await
+    }
+
+    pub async fn delete_schedule(&self, id: &str) -> Result<()> {
+        let url = self.api_url(&["api", "schedules", id])?;
+        let resp = self.http.delete(url).send().await?;
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body)
+                && let Some(msg) = v.get("error").and_then(|e| e.as_str())
+            {
+                return Err(anyhow!("HTTP {}: {}", status.as_u16(), msg));
+            }
+            return Err(anyhow!("HTTP {}: {}", status.as_u16(), body));
+        }
+        Ok(())
+    }
+
+    pub async fn pause_schedule(&self, id: &str) -> Result<ScheduleJob> {
+        let url = self.api_url(&["api", "schedules", id, "pause"])?;
+        let resp = self.http.post(url).send().await?;
+        Self::parse_response(resp).await
+    }
+
+    pub async fn resume_schedule(&self, id: &str) -> Result<ScheduleJob> {
+        let url = self.api_url(&["api", "schedules", id, "resume"])?;
+        let resp = self.http.post(url).send().await?;
+        Self::parse_response(resp).await
+    }
+
+    pub async fn run_schedule(&self, id: &str) -> Result<ScheduleRun> {
+        let url = self.api_url(&["api", "schedules", id, "run"])?;
+        let resp = self.http.post(url).send().await?;
+        Self::parse_response(resp).await
+    }
+
+    pub async fn list_schedule_runs(&self, id: &str) -> Result<Vec<ScheduleRun>> {
+        let url = self.api_url(&["api", "schedules", id, "runs"])?;
+        let resp = self.http.get(url).send().await?;
+        let parsed: ScheduleRunsResponse = Self::parse_response(resp).await?;
+        Ok(parsed.runs)
+    }
+
+    pub fn spawn_schedules_stream(
+        &self,
+        rt: &tokio::runtime::Handle,
+        tx: mpsc::UnboundedSender<ScheduleStreamEvent>,
+        repaint: Option<egui::Context>,
+    ) -> tokio::task::JoinHandle<()> {
+        let base_url = self.base_url.clone();
+        let token = self.token.clone();
+
+        rt.spawn(async move {
+            let notify = |ctx: &Option<egui::Context>| {
+                if let Some(c) = ctx {
+                    c.request_repaint();
+                }
+            };
+            let mut backoff_secs = 1u64;
+            loop {
+                if let Ok(ws_url) = build_schedules_ws_url(&base_url)
+                    && let Ok(mut request) = ws_url.into_client_request()
+                {
+                    if let Ok(val) = format!("Bearer {token}").parse() {
+                        request.headers_mut().insert("Authorization", val);
+                    }
+                    if let Ok((ws_stream, _)) = connect_async(request).await {
+                        backoff_secs = 1;
+                        let (_, mut read) = ws_stream.split();
+                        while let Some(msg) = read.next().await {
+                            match msg {
+                                Ok(Message::Text(text)) => {
+                                    if let Ok(ev) =
+                                        serde_json::from_str::<ScheduleStreamEvent>(&text)
+                                    {
+                                        if tx.send(ev).is_err() {
+                                            return;
+                                        }
+                                        notify(&repaint);
+                                    }
+                                }
+                                Ok(Message::Close(_)) | Err(_) => break,
+                                Ok(_) => {}
+                            }
+                        }
+                    }
+                }
+                if tx.is_closed() {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(backoff_secs)).await;
+                backoff_secs = (backoff_secs.saturating_mul(2)).min(15);
+            }
+        })
+    }
+
     pub fn spawn_notifications_stream(
         &self,
         rt: &tokio::runtime::Handle,
@@ -956,6 +1087,20 @@ pub fn build_notifications_ws_url(base_url: &str) -> Result<String> {
     Ok(url.to_string())
 }
 
+pub fn build_schedules_ws_url(base_url: &str) -> Result<String> {
+    let mut url = Url::parse(base_url).context("Invalid daemon base URL")?;
+    let ws_scheme = match url.scheme() {
+        "https" => "wss".to_string(),
+        "http" => "ws".to_string(),
+        other => other.to_string(),
+    };
+    url.set_scheme(&ws_scheme)
+        .map_err(|_| anyhow!("Failed to convert scheme to websocket"))?;
+    url.set_path("/api/schedules/stream");
+    url.set_query(None);
+    Ok(url.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1068,5 +1213,30 @@ mod tests {
         // Dot segments are rejected instead of traversing paths.
         assert!(client.api_url(&["api", "sessions", "..", "side"]).is_err());
         assert!(client.api_url(&["api", "sessions", ".", "side"]).is_err());
+    }
+
+    #[test]
+    fn schedules_ws_and_rest_urls() {
+        assert_eq!(
+            build_schedules_ws_url("http://127.0.0.1:7890").unwrap(),
+            "ws://127.0.0.1:7890/api/schedules/stream"
+        );
+        assert_eq!(
+            build_schedules_ws_url("https://tillr.example.com/").unwrap(),
+            "wss://tillr.example.com/api/schedules/stream"
+        );
+        let client = DaemonClient::new(&AppConfig {
+            base_url: "http://127.0.0.1:7890/".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        })
+        .unwrap();
+        assert_eq!(
+            client
+                .api_url(&["api", "schedules", "job/1?a#b", "runs"])
+                .unwrap()
+                .as_str(),
+            "http://127.0.0.1:7890/api/schedules/job%2F1%3Fa%23b/runs"
+        );
     }
 }

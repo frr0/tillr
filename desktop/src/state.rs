@@ -785,11 +785,14 @@ pub enum Modal {
     Help,
     /// Confirmation of a catalog install; its data lives in `ext_settings.browse`.
     BrowseInstall,
+    /// Scheduler manager, create/edit form, and run history; its data lives in `schedules`.
+    Schedules,
 }
 
 #[derive(Debug)]
 pub enum AppAction {
     Browse(crate::browse::BrowseAction),
+    Schedule(crate::schedules::ScheduleAppAction),
     HealthLoaded(Result<HealthResponse, String>),
     ProjectsLoaded(Result<Vec<ProjectInfo>, String>),
     ConversationsLoaded(Result<Vec<ConversationSummary>, String>),
@@ -1166,6 +1169,7 @@ pub struct TillrApp {
     pub quota: Option<QuotaResponse>,
     pub system: Option<SystemMetricsResponse>,
     pub unread_notifications: Vec<NotificationItem>,
+    pub schedules: crate::schedules::SchedulesState,
     pub window_focused: bool,
     pub image_textures: HashMap<String, Option<egui::TextureHandle>>,
     pub rewind: crate::rewind::RewindState,
@@ -1315,6 +1319,7 @@ impl TillrApp {
             quota: None,
             system: None,
             unread_notifications: Vec::new(),
+            schedules: crate::schedules::SchedulesState::default(),
             window_focused: true,
             image_textures: HashMap::new(),
             rewind: crate::rewind::RewindState::default(),
@@ -1364,6 +1369,25 @@ impl TillrApp {
                     &action_tx_notif,
                     &repaint_notif,
                     AppAction::NotificationEvent(ev),
+                );
+            }
+        });
+
+        // Global synced schedules stream + initial fetch
+        self.fetch_schedules();
+        let (sched_tx, mut sched_rx) = mpsc::unbounded_channel();
+        let sched_handle =
+            self.client
+                .spawn_schedules_stream(&self.rt, sched_tx, self.repaint_ctx.clone());
+        self.poller_handles.push(sched_handle);
+        let action_tx_sched = self.action_tx.clone();
+        let repaint_sched = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            while let Some(ev) = sched_rx.recv().await {
+                Self::send_action(
+                    &action_tx_sched,
+                    &repaint_sched,
+                    AppAction::Schedule(crate::schedules::ScheduleAppAction::StreamEvent(ev)),
                 );
             }
         });
@@ -2715,6 +2739,7 @@ impl TillrApp {
         self.stream_reconnecting = false;
         self.general_dir = None;
         self.unread_notifications.clear();
+        self.schedules.reset_for_connection();
         self.delegation_cancel_pending = None;
         self.delegation_cancel_error = None;
         self.native_config = None;
@@ -4880,8 +4905,66 @@ impl TillrApp {
         ));
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn switch_to_session_by_id(
+        &mut self,
+        session_id: String,
+        agent: AgentType,
+        cwd: String,
+        title: String,
+        model: Option<String>,
+        effort: Option<EffortLevel>,
+        billing_mode: Option<NativeBillingMode>,
+    ) {
+        self.stash_active_queue();
+        self.rewind.reset();
+        self.open_req_id = self.open_req_id.wrapping_add(1);
+        if let Some(handle) = self.stream_handle.take() {
+            handle.abort();
+        }
+        self.interrupted = None;
+        self.interrupted_before_send = None;
+        self.lost_reopen = None;
+        self.opening_session = false;
+        self.pending_initial_message = None;
+        self.queued_messages.clear();
+        self.clear_activity_state();
+        self.clear_delegations();
+        self.clear_sides();
+        self.approvals.clear();
+        self.questions.clear();
+        self.last_dispatched_queued = None;
+        self.pending_interrupt_send = false;
+        self.messages.clear();
+        self.expanded_thinking.clear();
+        self.expanded_tools.clear();
+        self.start_new_assistant = true;
+        self.scroll_to_bottom = true;
+        self.modal = None;
+        self.active_session = Some(ActiveSession {
+            session_id: session_id.clone(),
+            agent,
+            cwd,
+            conversation_id: None,
+            title,
+            status: SessionStatus::Idle,
+            model,
+            chrome: false,
+            effort,
+            disable_skills: false,
+            safe_mode: false,
+            enabled_mcps: None,
+            billing_mode,
+            last_seq: 0,
+            resume_user_seq: None,
+        });
+        self.connect_stream(session_id, 0);
+        self.fetch_conversations();
+    }
+
     pub fn handle_action(&mut self, action: AppAction) {
         match action {
+            AppAction::Schedule(a) => self.handle_schedule_action(a),
             AppAction::HealthLoaded(Ok(h)) => {
                 self.daemon_online = h.ok;
                 let ver = h.version.clone();
@@ -6248,6 +6331,9 @@ pub fn fire_desktop_notification(item: &NotificationItem) {
         NotificationKind::TurnComplete => "",
         NotificationKind::Error => " (Error)",
         NotificationKind::Question => " (Question)",
+        NotificationKind::ScheduleStarted => " (Schedule started)",
+        NotificationKind::ScheduleCompleted => " (Schedule completed)",
+        NotificationKind::ScheduleFailed => " (Schedule failed)",
     };
     let title = format!(
         "{} · {}{}",
@@ -6256,7 +6342,7 @@ pub fn fire_desktop_notification(item: &NotificationItem) {
         suffix
     );
     let urgency = match item.kind {
-        NotificationKind::Error => "critical",
+        NotificationKind::Error | NotificationKind::ScheduleFailed => "critical",
         _ => "normal",
     };
     let _ = crate::sys_notify::send(&title, &item.preview, urgency, Some(&item.id.to_string()));
