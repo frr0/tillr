@@ -35,7 +35,9 @@ fn status_color(status: ScheduleJobStatus) -> Color {
         ScheduleJobStatus::Scheduled | ScheduleJobStatus::Completed => theme::EMERALD_SOFT,
         ScheduleJobStatus::WaitingQuota | ScheduleJobStatus::Running => theme::AMBER_SOFT,
         ScheduleJobStatus::Failed => theme::RED,
-        ScheduleJobStatus::Paused | ScheduleJobStatus::Cancelled => theme::TEXT_DIM,
+        ScheduleJobStatus::Paused | ScheduleJobStatus::Cancelled | ScheduleJobStatus::Unknown => {
+            theme::TEXT_DIM
+        }
     }
 }
 
@@ -44,7 +46,7 @@ fn run_status_color(status: ScheduleRunStatus) -> Color {
         ScheduleRunStatus::Completed => theme::EMERALD_SOFT,
         ScheduleRunStatus::Running => theme::AMBER_SOFT,
         ScheduleRunStatus::Failed => theme::RED,
-        ScheduleRunStatus::Cancelled => theme::TEXT_DIM,
+        ScheduleRunStatus::Cancelled | ScheduleRunStatus::Unknown => theme::TEXT_DIM,
     }
 }
 
@@ -500,21 +502,37 @@ fn draw_history(
         .job_by_id(job_id)
         .map(|j| format!("{}  [{}]", j.name, j.status.label()))
         .unwrap_or_else(|| job_id.to_string());
+    let job_detail = state
+        .job_by_id(job_id)
+        .map(|j| {
+            format!(
+                "{} · {}",
+                format_trigger_summary(&j.trigger),
+                format_schedule_subtitle(j, Utc::now())
+            )
+        })
+        .unwrap_or_default();
     let loading_tag = if state.runs_loading.contains(job_id) {
         "  loading…"
     } else {
         ""
     };
     frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(
-                job_title,
-                Style::default()
-                    .fg(theme::TEXT_PRIMARY)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(loading_tag, Style::default().fg(theme::AMBER_SOFT)),
-        ])),
+        Paragraph::new(vec![
+            Line::from(vec![
+                Span::styled(
+                    job_title,
+                    Style::default()
+                        .fg(theme::TEXT_PRIMARY)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(loading_tag, Style::default().fg(theme::AMBER_SOFT)),
+            ]),
+            Line::from(Span::styled(
+                job_detail,
+                Style::default().fg(theme::TEXT_MUTED),
+            )),
+        ]),
         chunks[0],
     );
 
@@ -696,6 +714,8 @@ mod tests {
                 browser_tools: None,
                 disable_skills: None,
                 billing_mode: None,
+                issue_worker: None,
+                extra: Default::default(),
             },
             missed_policy: ScheduleMissedPolicy::Skip,
             status: ScheduleJobStatus::Scheduled,
