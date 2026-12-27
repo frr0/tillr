@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { ScheduleNotification } from '../src/notifications.js';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildSystemdRunArgs,
   checkOrchRepoConfig,
@@ -15,6 +15,7 @@ import {
   parseGitHubRepoFromRemote,
   parseOrchRunOutcome,
   pollOrchRunStatus,
+  pruneOrphanedOrchStateDirs,
   readTailFile,
   resolveOrchBinary,
   ScheduleBusyError,
@@ -273,13 +274,18 @@ describe('systemd-run launcher helpers', () => {
     const fakeChild = Object.assign(new EventEmitter(), {
       kill: (sig: string) => {
         killedSignal = sig;
+        // Simulate synchronous exit('SIGTERM') during kill() before async isUnitActiveFn resolves.
+        fakeChild.emit('exit', null, 'SIGTERM');
         return true;
       },
     });
     const ok = await trySpawnViaSystemd('tillr-orch-test', '/repo', ['node', 'run.js'], {
       timeoutMs: 25,
       spawnFn: (() => fakeChild) as unknown as typeof import('node:child_process').spawn,
-      isUnitActiveFn: async () => true,
+      isUnitActiveFn: async () => {
+        await new Promise((r) => setTimeout(r, 15));
+        return 'active';
+      },
       env: { PATH: '/usr/bin' },
     });
     expect(killedSignal).toBe('SIGTERM');
@@ -301,7 +307,7 @@ describe('systemd-run launcher helpers', () => {
       timeoutMs: 25,
       pidPath,
       spawnFn: (() => fakeChild) as unknown as typeof import('node:child_process').spawn,
-      isUnitActiveFn: async () => false,
+      isUnitActiveFn: async () => 'inactive',
     });
     expect(killed).toBe(true);
     expect(ok).toBe(true);
@@ -318,7 +324,7 @@ describe('systemd-run launcher helpers', () => {
     const timedOut = await trySpawnViaSystemd('tillr-orch-dead', '/repo', ['node', 'run.js'], {
       timeoutMs: 25,
       spawnFn: (() => fakeChild) as unknown as typeof import('node:child_process').spawn,
-      isUnitActiveFn: async () => false,
+      isUnitActiveFn: async () => 'inactive',
     });
     expect(killed).toBe(true);
     expect(timedOut).toBe(false);
@@ -327,7 +333,7 @@ describe('systemd-run launcher helpers', () => {
     const erroredPromise = trySpawnViaSystemd('tillr-orch-err', '/repo', ['node', 'run.js'], {
       timeoutMs: 500,
       spawnFn: (() => erroredChild) as unknown as typeof import('node:child_process').spawn,
-      isUnitActiveFn: async () => false,
+      isUnitActiveFn: async () => 'inactive',
     });
     erroredChild.emit('error', new Error('ENOENT'));
     expect(await erroredPromise).toBe(false);
@@ -649,12 +655,8 @@ describe('parseOrchRunOutcome', () => {
       error: 'orch process terminated unexpectedly',
     });
 
-    // Even when PID is alive (process.pid), inactive systemd unit must win to avoid PID reuse bugs.
-    fs.writeFileSync(
-      path.join(stateDir, 'pid.json'),
-      JSON.stringify({ wrapperPid: process.pid, childPid: process.pid, startedAt: new Date().toISOString() }),
-    );
-    const inactiveUnitResult = await pollOrchRunStatus(
+    // Inactive systemd unit with dead PID reports failed.
+    const inactiveDeadResult = await pollOrchRunStatus(
       {
         runId: 'r2',
         jobId: 'j2',
@@ -665,14 +667,50 @@ describe('parseOrchRunOutcome', () => {
         existingRunDirs: [],
         unitName: 'tillr-orch-r2',
       },
-      { isUnitActiveFn: async () => false },
+      { isUnitActiveFn: async () => 'inactive' },
     );
-    expect(inactiveUnitResult).toMatchObject({
+    expect(inactiveDeadResult).toMatchObject({
       done: true,
       runStatus: 'failed',
       orchOutcome: 'error',
       error: 'orch process terminated unexpectedly',
     });
+
+    // When unit probe returns 'unknown' (e.g. D-Bus/timeout error) or 'inactive' while a PID is alive,
+    // keep polling instead of falsely failing the run.
+    fs.writeFileSync(
+      path.join(stateDir, 'pid.json'),
+      JSON.stringify({ wrapperPid: process.pid, childPid: null, startedAt: new Date().toISOString() }),
+    );
+    const unknownLiveResult = await pollOrchRunStatus(
+      {
+        runId: 'r3',
+        jobId: 'j3',
+        cwd: stateDir,
+        maxIssues: 1,
+        stateDir,
+        startedAt: new Date().toISOString(),
+        existingRunDirs: [],
+        unitName: 'tillr-orch-r3',
+      },
+      { isUnitActiveFn: async () => 'unknown' },
+    );
+    expect(unknownLiveResult).toEqual({ done: false });
+
+    const inactiveLiveResult = await pollOrchRunStatus(
+      {
+        runId: 'r4',
+        jobId: 'j4',
+        cwd: stateDir,
+        maxIssues: 1,
+        stateDir,
+        startedAt: new Date().toISOString(),
+        existingRunDirs: [],
+        unitName: 'tillr-orch-r4',
+      },
+      { isUnitActiveFn: async () => 'inactive' },
+    );
+    expect(inactiveLiveResult).toEqual({ done: false });
   });
 
   it('finds new summary.json ignoring existing run dirs and reads tail UTF-8 safely', () => {
@@ -1110,6 +1148,166 @@ describe('SchedulerService detached orch execution & restart reattachment', () =
     const record = new ScheduleStore(storePath).load().activeOrchRuns?.[run.id];
     expect(record?.startedAt).toBe('2026-12-27T22:00:25.000Z');
     expect(run.triggeredAt).toBe('2026-12-27T22:00:00.000Z');
+    s.stop();
+  });
+
+  it('persists activeOrchRuns before launch, clears unitName on fallback, and survives post-launch persist error', async () => {
+    const storeDir = makeTempDir('tillr-orch-fallback-');
+    const storePath = path.join(storeDir, 'schedules.json');
+    const stateRoot = path.join(storeDir, 'orch-runs');
+    const markerDir = makeTempDir('tillr-orch-fallback-markers-');
+    const releaseFile = path.join(markerDir, 'release');
+    const fakeOrch = writeFakeOrchScript(`
+      const fs = require('node:fs');
+      const check = () => {
+        if (!fs.existsSync(${JSON.stringify(releaseFile)})) {
+          setTimeout(check, 20);
+          return;
+        }
+        process.exit(0);
+      };
+      check();
+    `);
+
+    let sawPersistedBeforeLaunch = false;
+    let persistedUnitName: string | undefined;
+    let launchedRunId = '';
+
+    const s1 = new SchedulerService({
+      storePath,
+      orchBinary: fakeOrch,
+      orchStateRoot: stateRoot,
+      orchPollIntervalMs: 30,
+      orchUseSystemdRun: true,
+      orchGitRunner: async (args) => {
+        if (args[0] === 'symbolic-ref') {
+          return { exitCode: 0, stdout: 'refs/remotes/origin/main\n', stderr: '' };
+        }
+        if (args[0] === 'show') {
+          return { exitCode: 0, stdout: '[orchestrator]\n', stderr: '' };
+        }
+        return { exitCode: 1, stdout: '', stderr: '' };
+      },
+      orchTrySystemd: async () => {
+        const stored = new ScheduleStore(storePath).load().activeOrchRuns?.[launchedRunId];
+        sawPersistedBeforeLaunch = Boolean(stored);
+        persistedUnitName = stored?.unitName;
+        return false; // Force detached fallback.
+      },
+    });
+    s1.start();
+    const job1 = await s1.createJob({
+      name: 'Orch Fallback Clear Unit',
+      trigger: { kind: 'interval', everyMs: 60_000 },
+      action: { kind: 'orch', cwd: storeDir },
+    });
+    const run1 = await s1.runNow(job1.id);
+    launchedRunId = run1.id;
+
+    await waitForCondition(() => {
+      const rec = new ScheduleStore(storePath).load().activeOrchRuns?.[run1.id];
+      return Boolean(rec && rec.unitName === undefined);
+    });
+    expect(sawPersistedBeforeLaunch).toBe(true);
+    expect(persistedUnitName).toMatch(/^tillr-orch-/);
+    fs.writeFileSync(releaseFile, 'go\n', 'utf8');
+    await waitForCondition(() => s1.getRuns(job1.id)[0]?.status === 'completed');
+    s1.stop();
+
+    // Now simulate save() throwing on the post-fallback re-persist; run must still stay tracked and complete.
+    const releaseFile2 = path.join(markerDir, 'release2');
+    const fakeOrch2 = writeFakeOrchScript(`
+      const fs = require('node:fs');
+      const check = () => {
+        if (!fs.existsSync(${JSON.stringify(releaseFile2)})) {
+          setTimeout(check, 20);
+          return;
+        }
+        process.exit(0);
+      };
+      check();
+    `);
+    const storeDir2 = makeTempDir('tillr-orch-fallback-err-');
+    const storePath2 = path.join(storeDir2, 'schedules.json');
+    const stateRoot2 = path.join(storeDir2, 'orch-runs');
+    const s2 = new SchedulerService({
+      storePath: storePath2,
+      orchBinary: fakeOrch2,
+      orchStateRoot: stateRoot2,
+      orchPollIntervalMs: 30,
+      orchUseSystemdRun: true,
+      orchGitRunner: async (args) => {
+        if (args[0] === 'symbolic-ref') {
+          return { exitCode: 0, stdout: 'refs/remotes/origin/main\n', stderr: '' };
+        }
+        if (args[0] === 'show') {
+          return { exitCode: 0, stdout: '[orchestrator]\n', stderr: '' };
+        }
+        return { exitCode: 1, stdout: '', stderr: '' };
+      },
+      orchTrySystemd: async () => false,
+    });
+    s2.start();
+    const job2 = await s2.createJob({
+      name: 'Orch Fallback Save Throw',
+      trigger: { kind: 'interval', everyMs: 60_000 },
+      action: { kind: 'orch', cwd: storeDir2 },
+    });
+
+    const origSave = ScheduleStore.prototype.save;
+    let thrownOnce = false;
+    let callCount = 0;
+    const spy = vi.spyOn(ScheduleStore.prototype, 'save').mockImplementation(function (this: ScheduleStore, state) {
+      callCount++;
+      // 1st save: launchRun initial persist, 2nd save: pre-launch activeOrchRuns persist, 3rd save: post-fallback unitName clear
+      if (!thrownOnce && callCount === 3) {
+        thrownOnce = true;
+        throw new Error('disk full');
+      }
+      return origSave.call(this, state);
+    });
+    try {
+      const run2 = await s2.runNow(job2.id);
+      await waitForCondition(() => thrownOnce);
+      const rec = new ScheduleStore(storePath2).load().activeOrchRuns?.[run2.id];
+      expect(rec).toBeDefined();
+      expect(fs.existsSync(rec!.stateDir)).toBe(true);
+      fs.writeFileSync(releaseFile2, 'go\n', 'utf8');
+      await waitForCondition(() => s2.getRuns(job2.id)[0]?.status === 'completed');
+      expect(s2.getRuns(job2.id)[0].error).toBeUndefined();
+    } finally {
+      spy.mockRestore();
+      s2.stop();
+    }
+  });
+
+  it('skips pruning live pid dirs and skips pruning on corrupted store load', () => {
+    const storeDir = makeTempDir('tillr-orch-prune-');
+    const storePath = path.join(storeDir, 'schedules.json');
+    const defaultRoot = path.join(storeDir, 'orch-runs');
+    const liveDir = path.join(defaultRoot, 'live-run');
+    const deadDir = path.join(defaultRoot, 'dead-run');
+    fs.mkdirSync(liveDir, { recursive: true });
+    fs.mkdirSync(deadDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(liveDir, 'pid.json'),
+      JSON.stringify({ wrapperPid: process.pid, childPid: null, startedAt: new Date().toISOString() }),
+    );
+    fs.writeFileSync(
+      path.join(deadDir, 'pid.json'),
+      JSON.stringify({ wrapperPid: 999_999, childPid: 999_998, startedAt: new Date().toISOString() }),
+    );
+
+    pruneOrphanedOrchStateDirs(defaultRoot, new Set());
+    expect(fs.existsSync(liveDir)).toBe(true);
+    expect(fs.existsSync(deadDir)).toBe(false);
+
+    // Corrupted store JSON must prevent startup pruning from touching default orch-runs/.
+    fs.mkdirSync(deadDir, { recursive: true });
+    fs.writeFileSync(storePath, '{not valid json', 'utf8');
+    const s = new SchedulerService({ storePath });
+    s.start();
+    expect(fs.existsSync(deadDir)).toBe(true);
     s.stop();
   });
 });

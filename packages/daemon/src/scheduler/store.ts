@@ -82,13 +82,24 @@ export function emptyScheduleState(): PersistedScheduleState {
 }
 
 export class ScheduleStore {
+  private lastLoadHadError = false;
+
   constructor(private readonly filePath: string = defaultSchedulesPath()) {}
 
   getPath(): string {
     return this.filePath;
   }
 
+  getFilePath(): string {
+    return this.filePath;
+  }
+
+  hadLoadError(): boolean {
+    return this.lastLoadHadError;
+  }
+
   load(): PersistedScheduleState {
+    this.lastLoadHadError = false;
     try {
       const raw = fs.readFileSync(this.filePath, 'utf8');
       const parsed = JSON.parse(raw) as Partial<PersistedScheduleState>;
@@ -203,6 +214,7 @@ export class ScheduleStore {
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code !== 'ENOENT') {
+        this.lastLoadHadError = true;
         console.warn(`[scheduler] Failed to read ${this.filePath}; starting empty:`, (err as Error).message);
       }
       return emptyScheduleState();

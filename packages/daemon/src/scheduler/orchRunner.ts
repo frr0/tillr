@@ -107,9 +107,11 @@ export interface SpawnDetachedOrchOptions {
   env?: NodeJS.ProcessEnv;
 }
 
+export type SystemdUnitState = 'active' | 'inactive' | 'unknown';
+
 export interface TrySpawnSystemdOptions {
   spawnFn?: typeof spawn;
-  isUnitActiveFn?: (unitName: string) => Promise<boolean>;
+  isUnitActiveFn?: (unitName: string) => Promise<SystemdUnitState>;
   timeoutMs?: number;
   env?: NodeJS.ProcessEnv;
   pidPath?: string;
@@ -560,7 +562,7 @@ export function findNewOrchSummary(
       } catch {
         continue;
       }
-      if (existing.size === 0 && hasStartBound && mtimeMs < startedAtMs - 5_000) {
+      if (hasStartBound && mtimeMs < startedAtMs - 5_000) {
         continue;
       }
       entries.push({ name: dirent.name, mtimeMs });
@@ -571,17 +573,13 @@ export function findNewOrchSummary(
 
   if (entries.length === 0) return null;
 
-  // Prefer entries matching the run window, sorted newest-first by mtime (name tiebreak).
-  const matchingWindow = hasStartBound
-    ? entries.filter((e) => e.mtimeMs >= startedAtMs - 5_000)
-    : entries;
-  const candidates = matchingWindow.length > 0 ? matchingWindow : entries;
-  candidates.sort((a, b) => {
+  // Sort candidates within the run window newest-first by mtime (name tiebreak).
+  entries.sort((a, b) => {
     if (b.mtimeMs !== a.mtimeMs) return b.mtimeMs - a.mtimeMs;
     return b.name.localeCompare(a.name);
   });
 
-  for (const entry of candidates) {
+  for (const entry of entries) {
     const summaryPath = path.join(runsDir, entry.name, 'summary.json');
     try {
       const raw = fs.readFileSync(summaryPath, 'utf8');
@@ -791,12 +789,13 @@ export function trySpawnViaSystemd(
   options?: TrySpawnSystemdOptions,
 ): Promise<boolean> {
   const spawnFn = options?.spawnFn ?? spawn;
-  const isUnitActiveFn = options?.isUnitActiveFn ?? isSystemdUnitActive;
+  const isUnitActiveFn = options?.isUnitActiveFn ?? getSystemdUnitState;
   const timeoutMs = options?.timeoutMs ?? SYSTEMD_START_TIMEOUT_MS;
   const args = buildSystemdRunArgs(unitName, cwd, runnerCmd, options?.env ?? process.env);
 
   return new Promise((resolve) => {
     let settled = false;
+    let timedOut = false;
     const done = (ok: boolean): void => {
       if (settled) return;
       settled = true;
@@ -814,12 +813,13 @@ export function trySpawnViaSystemd(
 
     const timer = setTimeout(() => {
       if (settled) return;
+      // Set timedOut BEFORE kill() so a synchronous/microtask exit('SIGTERM') cannot beat this branch.
+      timedOut = true;
       try {
         child.kill('SIGTERM');
       } catch {
         // Ignore if already exited.
       }
-      // Verify whether the transient unit or runner files already appeared before falling back.
       const hasRunnerState =
         (options?.pidPath ? fs.existsSync(options.pidPath) : false) ||
         (options?.exitPath ? fs.existsSync(options.exitPath) : false);
@@ -828,13 +828,19 @@ export function trySpawnViaSystemd(
         return;
       }
       isUnitActiveFn(unitName)
-        .then((active) => done(active))
+        .then((state) => done(state === 'active'))
         .catch(() => done(false));
     }, timeoutMs);
     timer.unref?.();
 
-    child.once('error', () => done(false));
-    child.once('exit', (code) => done(code === 0));
+    child.once('error', () => {
+      if (timedOut) return;
+      done(false);
+    });
+    child.once('exit', (code) => {
+      if (timedOut) return;
+      done(code === 0);
+    });
   });
 }
 
@@ -914,19 +920,38 @@ function isPidAlive(pid: number | null | undefined): boolean {
   }
 }
 
-function isSystemdUnitActive(unitName: string): Promise<boolean> {
+const SYSTEMD_INACTIVE_STATES = new Set(['inactive', 'failed', 'dead']);
+const SYSTEMD_PROBE_ERROR_RE =
+  /failed to connect to bus|d-?bus|no such file|permission denied|timed? ?out|connection refused/i;
+
+export function getSystemdUnitState(unitName: string): Promise<SystemdUnitState> {
   return new Promise((resolve) => {
     execFile(
       'systemctl',
       ['--user', 'is-active', unitName],
       { timeout: SYSTEMD_START_TIMEOUT_MS, encoding: 'utf8' },
-      (err, stdout) => {
-        if (err) {
-          resolve(false);
+      (err, stdout, stderr) => {
+        if (!err) {
+          resolve('active');
           return;
         }
-        const status = stdout.trim();
-        resolve(status === 'active' || status === 'activating' || status === 'reloading');
+        const execErr = err as NodeJS.ErrnoException & { killed?: boolean; signal?: string | null };
+        if (
+          execErr.killed ||
+          execErr.signal ||
+          execErr.code === 'ENOENT' ||
+          SYSTEMD_PROBE_ERROR_RE.test(stderr ?? '') ||
+          SYSTEMD_PROBE_ERROR_RE.test(execErr.message ?? '')
+        ) {
+          resolve('unknown');
+          return;
+        }
+        const status = (stdout ?? '').trim().toLowerCase();
+        if (SYSTEMD_INACTIVE_STATES.has(status)) {
+          resolve('inactive');
+          return;
+        }
+        resolve('unknown');
       },
     );
   });
@@ -966,13 +991,13 @@ export async function pollOrchRunStatus(
     nowMs?: number;
     startTimeoutMs?: number;
     gitRunner?: GitRunner;
-    isUnitActiveFn?: (unitName: string) => Promise<boolean>;
+    isUnitActiveFn?: (unitName: string) => Promise<SystemdUnitState>;
   },
 ): Promise<OrchPollResult> {
   const exitPath = path.join(record.stateDir, 'exit.json');
   const pidPath = path.join(record.stateDir, 'pid.json');
   const outputPath = path.join(record.stateDir, 'output.log');
-  const isUnitActiveFn = options?.isUnitActiveFn ?? isSystemdUnitActive;
+  const getUnitStateFn = options?.isUnitActiveFn ?? getSystemdUnitState;
 
   const exit = readJsonSafe<OrchExitFile>(exitPath);
   if (exit) {
@@ -981,15 +1006,19 @@ export async function pollOrchRunStatus(
 
   const pidInfo = readJsonSafe<OrchPidFile>(pidPath);
   if (pidInfo) {
-    // Prefer systemd unit liveness over bare PID checks to avoid PID reuse false positives.
+    const hasAlivePid = isPidAlive(pidInfo.wrapperPid) || isPidAlive(pidInfo.childPid);
     if (record.unitName) {
-      const unitActive = await isUnitActiveFn(record.unitName);
-      if (unitActive) {
+      const unitState = await getUnitStateFn(record.unitName);
+      if (unitState === 'active') {
         return { done: false };
       }
+      // For 'inactive' or 'unknown', re-check exit.json and fall back to PID liveness.
       const exitRetry = readJsonSafe<OrchExitFile>(exitPath);
       if (exitRetry) {
         return buildDoneResultFromExit(record, exitRetry, outputPath, options?.gitRunner);
+      }
+      if (hasAlivePid) {
+        return { done: false };
       }
       return {
         done: true,
@@ -1002,7 +1031,7 @@ export async function pollOrchRunStatus(
       };
     }
 
-    if (!isPidAlive(pidInfo.wrapperPid) && !isPidAlive(pidInfo.childPid)) {
+    if (!hasAlivePid) {
       // Re-check exit.json once to avoid missing an atomic rename right before wrapper exit.
       const exitRetry = readJsonSafe<OrchExitFile>(exitPath);
       if (exitRetry) {
@@ -1026,8 +1055,8 @@ export async function pollOrchRunStatus(
   const startedAtMs = Date.parse(record.startedAt);
   if (Number.isFinite(startedAtMs) && nowMs - startedAtMs >= startTimeoutMs) {
     if (record.unitName) {
-      const active = await isUnitActiveFn(record.unitName);
-      if (active) return { done: false };
+      const unitState = await getUnitStateFn(record.unitName);
+      if (unitState === 'active') return { done: false };
     }
     return {
       done: true,
@@ -1068,6 +1097,10 @@ export function pruneOrphanedOrchStateDirs(
     if (!entry.isDirectory()) continue;
     const fullPath = path.resolve(stateRoot, entry.name);
     if (normalizedActive.has(fullPath)) continue;
+    const pidInfo = readJsonSafe<OrchPidFile>(path.join(fullPath, 'pid.json'));
+    if (pidInfo && (isPidAlive(pidInfo.wrapperPid) || isPidAlive(pidInfo.childPid))) {
+      continue;
+    }
     cleanupOrchStateDir(fullPath);
   }
 }

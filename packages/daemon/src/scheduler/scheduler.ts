@@ -26,7 +26,6 @@ import { createIssueWorkerPreflight, isIssueWorkerEnabled } from './issueWorker.
 import {
   checkOrchRepoConfig,
   cleanupOrchStateDir,
-  defaultOrchStateRoot,
   launchPreparedOrchRun,
   listOrchRunDirs,
   pollOrchRunStatus,
@@ -34,6 +33,7 @@ import {
   pruneOrphanedOrchStateDirs,
   resolveOrchBinary,
   type GitRunner,
+  type trySpawnViaSystemd,
 } from './orchRunner.js';
 import {
   DEFAULT_GRACE_PERIOD_MS,
@@ -164,6 +164,7 @@ export interface SchedulerDeps {
   orchUseSystemdRun?: boolean;
   orchRunnerCommand?: (specPath: string) => string[];
   orchGitRunner?: GitRunner;
+  orchTrySystemd?: typeof trySpawnViaSystemd;
 }
 
 type ScheduleListener = (ev: ScheduleStreamEvent) => void;
@@ -537,6 +538,7 @@ export class SchedulerService {
   private readonly orchUseSystemdRun?: boolean;
   private readonly orchRunnerCommand?: (specPath: string) => string[];
   private readonly orchGitRunner?: GitRunner;
+  private readonly orchTrySystemd?: typeof trySpawnViaSystemd;
 
   private state: PersistedScheduleState = emptyScheduleState();
   private readonly timers = new Map<string, NodeJS.Timeout>();
@@ -573,7 +575,8 @@ export class SchedulerService {
     );
     this.preflight = deps.preflight ?? createIssueWorkerPreflight();
     this.orchBinary = deps.orchBinary;
-    this.orchStateRoot = deps.orchStateRoot;
+    this.orchStateRoot =
+      deps.orchStateRoot ?? path.join(path.dirname(this.store.getFilePath()), 'orch-runs');
     this.orchPollIntervalMs = Math.max(
       10,
       Math.floor(deps.orchPollIntervalMs ?? DEFAULT_ORCH_POLL_INTERVAL_MS),
@@ -581,6 +584,7 @@ export class SchedulerService {
     this.orchUseSystemdRun = deps.orchUseSystemdRun;
     this.orchRunnerCommand = deps.orchRunnerCommand;
     this.orchGitRunner = deps.orchGitRunner;
+    this.orchTrySystemd = deps.orchTrySystemd;
   }
 
   start(): void {
@@ -633,10 +637,12 @@ export class SchedulerService {
     for (const jobId of reattachJobIds) {
       this.activeJobs.add(jobId);
     }
-    pruneOrphanedOrchStateDirs(
-      this.orchStateRoot ?? defaultOrchStateRoot(),
-      new Set(reattachOrch.map((r) => r.stateDir)),
-    );
+    if (!this.store.hadLoadError() && this.orchStateRoot) {
+      pruneOrphanedOrchStateDirs(
+        this.orchStateRoot,
+        new Set(reattachOrch.map((r) => r.stateDir)),
+      );
+    }
 
     const toRunNow: Array<{ jobId: string; reason: string }> = [];
 
@@ -654,7 +660,6 @@ export class SchedulerService {
 
         if (job.status === 'running') {
           if (reattachJobIds.has(job.id)) {
-            this.activeJobs.add(job.id);
             continue;
           }
           if (job.trigger.kind === 'quota_paced') {
@@ -2424,6 +2429,8 @@ export class SchedulerService {
       return;
     }
     let persistedRecord: ActiveOrchRunRecord | undefined;
+    let activeRecord: ActiveOrchRunRecord | undefined;
+    let launched = false;
     try {
       if (!this.started) {
         throw new Error('Cancelled: scheduler stopped');
@@ -2469,21 +2476,36 @@ export class SchedulerService {
         throw persistErr;
       }
       persistedRecord = prepared;
+      activeRecord = prepared;
 
       const { record, usedSystemd } = await launchPreparedOrchRun(prepared, {
         binary,
         runnerCommand: this.orchRunnerCommand,
+        trySystemd: this.orchTrySystemd,
       });
+      launched = true;
+      activeRecord = record;
       if (!usedSystemd && prepared.unitName) {
         if (this.state.activeOrchRuns?.[record.runId]) {
           this.state.activeOrchRuns[record.runId] = record;
-          this.persist();
+          try {
+            this.persist();
+          } catch (persistErr) {
+            console.warn(
+              `[scheduler] Failed to persist fallback orch record "${record.runId}":`,
+              (persistErr as Error).message,
+            );
+          }
         }
       }
       if (!this.findJob(job.id)) {
         if (this.state.activeOrchRuns) {
           delete this.state.activeOrchRuns[record.runId];
-          this.persist();
+          try {
+            this.persist();
+          } catch {
+            // Job was already deleted; best-effort cleanup.
+          }
         }
         this.activeJobs.delete(job.id);
         return;
@@ -2494,6 +2516,18 @@ export class SchedulerService {
         this.activeJobs.delete(job.id);
       }
     } catch (err) {
+      if (launched && activeRecord) {
+        console.warn(
+          `[scheduler] Post-launch error for orch run "${activeRecord.runId}"; keeping watcher active:`,
+          (err as Error).message,
+        );
+        if (this.started && this.findJob(job.id)) {
+          this.attachOrchWatcher(activeRecord, { immediate: false });
+        } else {
+          this.activeJobs.delete(job.id);
+        }
+        return;
+      }
       this.activeJobs.delete(job.id);
       if (persistedRecord) {
         if (this.state.activeOrchRuns) {

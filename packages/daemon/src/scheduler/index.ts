@@ -68,6 +68,7 @@ export {
   defaultOrchStateRoot,
   findNewOrchSummary,
   getGitHubRepoForCwd,
+  getSystemdUnitState,
   launchPreparedOrchRun,
   listOrchRunDirs,
   ORCH_BINARY_NOT_FOUND_ERROR,
@@ -96,6 +97,7 @@ export {
   type OrchRunnerSpec,
   type ParsedOrchOutcome,
   type SpawnDetachedOrchOptions,
+  type SystemdUnitState,
   type TrySpawnSystemdOptions,
 } from './orchRunner.js';
 export {
