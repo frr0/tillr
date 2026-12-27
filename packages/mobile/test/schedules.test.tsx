@@ -15,6 +15,7 @@ import { NewChatPage } from '../src/screens/NewChatPage';
 import {
   DAY_NIGHT_WINDOWS,
   formatActionSummary,
+  formatCandidateWeekly,
   formatClockTime,
   formatDurationMinutes,
   formatScheduleSubtitle,
@@ -1015,8 +1016,8 @@ describe('quota_paced helpers, UI, and tests', () => {
     expect(within(decisionSection).getByText(/Interactive · 35% 5h floor/)).toBeInTheDocument();
     expect(within(decisionSection).getByText(/window transition/)).toBeInTheDocument();
     expect(within(decisionSection).getByText('5h 22%')).toBeInTheDocument();
-    expect(within(decisionSection).getByText('weekly 80%')).toBeInTheDocument();
-    expect(within(decisionSection).getByText('Ineligible')).toBeInTheDocument();
+    expect(within(decisionSection).getByText(/^w 80%/)).toBeInTheDocument();
+    expect(within(decisionSection).queryByText('Ineligible')).not.toBeInTheDocument();
     expect(within(decisionSection).getByText('Below 35% floor')).toBeInTheDocument();
     expect(within(decisionSection).getByText('Eligible')).toBeInTheDocument();
     expect(within(decisionSection).getByText('expiring')).toBeInTheDocument();
@@ -1456,5 +1457,25 @@ describe('orch schedules', () => {
     expect(screen.getByText('No CI')).toBeInTheDocument();
     expect(screen.getByText('Deferred (locked)')).toHaveAttribute('data-tone', 'neutral');
     expect(screen.getByText('exit 2').className).not.toContain('red');
+  });
+});
+
+describe('formatCandidateWeekly', () => {
+  const now = Date.parse('2026-12-14T10:00:00Z');
+
+  it('shows weekly share, time to reset and pace when known', () => {
+    expect(
+      formatCandidateWeekly(
+        { weeklyRemaining: 14, weeklyResetsAt: '2026-12-16T21:00:00Z', weeklyPaceRatio: 0.4 },
+        now,
+      ),
+    ).toBe('w 14% · resets 2d 11h · pace 0.40x');
+  });
+
+  it('omits unknown or past parts', () => {
+    expect(
+      formatCandidateWeekly({ weeklyRemaining: 80, weeklyResetsAt: '2026-12-14T09:00:00Z' }, now),
+    ).toBe('w 80%');
+    expect(formatCandidateWeekly({}, now)).toBe('');
   });
 });

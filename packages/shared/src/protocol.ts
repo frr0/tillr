@@ -1066,7 +1066,7 @@ export interface ScheduleIssueWorkerConfig {
   order?: 'oldest' | 'newest'; // default 'oldest'
   skipWithOpenPr?: boolean; // default true
   promptTemplate?: string; // optional template supporting {{number}}, {{title}}, {{body}}, {{url}}, {{labels}}
-  noIssueRetryMs?: number; // delay when zero eligible issues exist (default 15m)
+  noIssueRetryMs?: number; // delay when zero eligible issues exist (default 1h)
 }
 
 export type OrchItemOutcome =

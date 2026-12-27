@@ -644,7 +644,7 @@ describe('SchedulerService issueWorker integration', () => {
     });
     const jobB = await svc.createJob({
       name: 'Worker Gemini',
-      trigger: { kind: 'quota_paced', buckets: [{ bucket: 'agy:gemini' }], maxConcurrentGlobal: 2 },
+      trigger: { kind: 'quota_paced', buckets: [{ bucket: 'agy:gemini', model: 'gemini-2.5-pro' }], maxConcurrentGlobal: 2 },
       action: {
         kind: 'new_session',
         cwd: repoDir,
@@ -717,7 +717,7 @@ describe('SchedulerService issueWorker integration', () => {
       name: 'Main worker',
       trigger: {
         kind: 'quota_paced',
-        buckets: [{ bucket: 'claude' }, { bucket: 'agy:gemini' }],
+        buckets: [{ bucket: 'claude' }, { bucket: 'agy:gemini', model: 'gemini-2.5-pro' }],
         maxConcurrentGlobal: 2,
       },
       action: {
@@ -732,7 +732,7 @@ describe('SchedulerService issueWorker integration', () => {
       name: 'Same repo worker',
       trigger: {
         kind: 'quota_paced',
-        buckets: [{ bucket: 'agy:gemini' }],
+        buckets: [{ bucket: 'agy:gemini', model: 'gemini-2.5-pro' }],
         maxConcurrentGlobal: 2,
       },
       action: {

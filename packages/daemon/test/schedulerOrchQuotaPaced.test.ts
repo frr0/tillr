@@ -474,7 +474,7 @@ describe('quota_paced + orch scheduling integration', () => {
         name: 'Other AGY Session',
         trigger: {
           kind: 'quota_paced',
-          buckets: [{ bucket: 'agy:claude', enabled: true, maxConcurrent: 1 }],
+          buckets: [{ bucket: 'agy:claude', model: 'claude-sonnet-4', enabled: true, maxConcurrent: 1 }],
           maxConcurrentGlobal: 1,
         },
         action: { kind: 'new_session', cwd: otherDir, agent: 'agy', prompt: 'work' },

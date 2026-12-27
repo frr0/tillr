@@ -50,6 +50,7 @@ import {
   DEFAULT_MAX_CONCURRENT_GLOBAL,
   DEFAULT_MAX_DURATION_MS,
   evaluateQuotaPacedPlan,
+  getBucketModelIssue,
   isAgyBucket,
   resolveActiveTimeWindow,
 } from './quotaPacing.js';
@@ -1742,6 +1743,9 @@ export class SchedulerService {
             busyBuckets,
             agyBusy: conc.agyBusy,
             globalActiveRuns: conc.globalActiveRuns,
+            ...(liveJob.action.kind === 'new_session'
+              ? { newSessionModel: { actionModel: liveJob.action.model } }
+              : {}),
           });
 
           if (decision.shouldRun && decision.selectedBucket) {
@@ -2196,12 +2200,20 @@ export class SchedulerService {
       }
     }
 
+    const newSessionModel =
+      job.action.kind === 'new_session' ? { actionModel: job.action.model } : undefined;
+    const modelIssueFor = (cfg: QuotaPacedBucketConfig): string | null =>
+      newSessionModel
+        ? getBucketModelIssue(cfg.bucket, cfg.model ?? newSessionModel.actionModel)
+        : null;
+
     if (this.lastQuotaSnapshot) {
       const planned = evaluateQuotaPacedPlan(trigger, this.lastQuotaSnapshot, {
         nowMs,
         busyBuckets,
         agyBusy: conc.agyBusy,
         globalActiveRuns: conc.globalActiveRuns,
+        ...(newSessionModel ? { newSessionModel } : {}),
       });
       if (planned.shouldRun && planned.selectedBucket) {
         return planned;
@@ -2211,10 +2223,16 @@ export class SchedulerService {
     const fallbackBucket = trigger.buckets.find(
       (cfg) =>
         cfg.enabled !== false &&
+        !modelIssueFor(cfg) &&
         !busyBuckets.has(cfg.bucket) &&
         !(isAgyBucket(cfg.bucket) && conc.agyBusy),
     );
     if (!fallbackBucket) {
+      const enabled = trigger.buckets.filter((cfg) => cfg.enabled !== false);
+      const modelIssues = enabled.map(modelIssueFor).filter((issue) => issue !== null);
+      if (enabled.length > 0 && modelIssues.length === enabled.length) {
+        throw new ScheduleValidationError(modelIssues[0]);
+      }
       throw new ScheduleBusyError(job.id);
     }
 
@@ -2241,7 +2259,9 @@ export class SchedulerService {
             ? 'Selected for manual run'
             : cfg.enabled === false
               ? 'Bucket disabled'
-              : busyBuckets.has(cfg.bucket)
+              : modelIssueFor(cfg)
+                ? modelIssueFor(cfg)!
+                : busyBuckets.has(cfg.bucket)
                 ? 'Bucket already running'
                 : isAgyBucket(cfg.bucket) && conc.agyBusy
                   ? 'Another agy run is already active'
