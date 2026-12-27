@@ -6,7 +6,7 @@ export const SIDE_TRANSCRIPT_BUDGET = 24_000;
 const MAX_MESSAGE_CHARS = 6000;
 const MAX_TOOL_CHARS = 400;
 const REPORT_TAG = 'tillr-side-agent-reports';
-const MAX_REPORT_SUMMARY_CHARS = 1500;
+export const MAX_REPORT_SUMMARY_CHARS = 1500;
 const MAX_SIDE_REPORTS = 10;
 export const RESOLVED_SIDE_BUDGET = 4000;
 /** Visible text of the turn tillr starts by itself; the reports are prepended to it. */
@@ -32,6 +32,11 @@ function liveEvents(events: HarnessEvent[]): HarnessEvent[] {
   return live;
 }
 
+/** A discarded worktree took its branch with it. */
+function liveBranch(side: { branch?: string; worktreePath?: string }): string | undefined {
+  return side.worktreePath && existsSync(side.worktreePath) ? side.branch : undefined;
+}
+
 /** What side agents resolved, newest kept, as one tagged block of at most about `budget` characters. */
 export function resolvedSideContext(events: HarnessEvent[], budget = RESOLVED_SIDE_BUDGET): string {
   const reports = liveEvents(events).flatMap(({ event }) => {
@@ -39,18 +44,23 @@ export function resolvedSideContext(events: HarnessEvent[], budget = RESOLVED_SI
     const { side } = event;
     if (side.status === 'cancelled' || side.error === INTERRUPTED_SIDE_ERROR) return [];
     const summary = side.reportSummary ?? (side.output || side.error || '');
-    return [{ id: side.id, message: side.text, status: side.status as SideReport['status'], summary, branch: side.branch }];
+    return [{ id: side.id, message: side.text, status: side.status as SideReport['status'], summary, branch: liveBranch(side) }];
   });
+  if (reports.length === 0) return '';
+  const header = `<${REPORT_TAG}>\nAlready handled by parallel agents in this chat:\n`;
+  const footer = `\n</${REPORT_TAG}>`;
+  const available = budget - header.length - footer.length;
   const kept: string[] = [];
   let used = 0;
   for (let i = reports.length - 1; i >= 0; i--) {
     const entry = formatReport(reports[i]);
-    if (used + entry.length > budget) break;
+    if (used + entry.length > available) break;
     kept.unshift(entry);
     used += entry.length + 1;
   }
-  if (kept.length === 0) return '';
-  return `<${REPORT_TAG}>\nAlready handled by parallel agents in this chat:\n${kept.join('\n')}\n</${REPORT_TAG}>`;
+  // The newest result is worth keeping even when it has to be cut (`clip` adds three characters).
+  if (kept.length === 0 && available > 3) kept.push(clip(formatReport(reports[reports.length - 1]), available - 3));
+  return kept.length === 0 ? '' : `${header}${kept.join('\n')}${footer}`;
 }
 
 /** Most recent content wins: entries are taken from the end until the budget is spent. */
@@ -141,8 +151,7 @@ export function restoreSideReports(events: HarnessEvent[]): SideReport[] {
   for (const { event, sessionSeq } of liveEvents(events)) {
     if (event.type === 'side_finished' && event.side.reportSummary !== undefined) {
       const { side } = event;
-      // A discarded worktree took its branch with it.
-      const branch = side.worktreePath && existsSync(side.worktreePath) ? side.branch : undefined;
+      const branch = liveBranch(side);
       reports.set(side.id, {
         id: side.id,
         message: side.text,

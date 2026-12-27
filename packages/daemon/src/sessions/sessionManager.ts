@@ -160,6 +160,8 @@ interface ManagedSession {
   /** Approvals and questions still waiting for an answer. */
   openRequests?: Set<string>;
   autoTurnTimer?: ReturnType<typeof setTimeout>;
+  /** A handoff note turn ran and the handoff has not been given up: no automatic turn. */
+  handoffHeld?: boolean;
   /** Side agents cut off by a daemon restart, reported as failed. */
   interruptedSides?: SideAgentInfo[];
 }
@@ -454,6 +456,7 @@ export class SessionManager {
         !this.sideAgents?.hasRunning(id) &&
         now - s.lastActivityAt >= this.idleTtlMs
       ) {
+        clearTimeout(s.autoTurnTimer);
         this.sessions.delete(id);
         this.removeBrowser(s);
         this.tillrMcp?.unregisterSession(id);
@@ -472,6 +475,7 @@ export class SessionManager {
       .sort((a, b) => a.lastActivityAt - b.lastActivityAt);
     while (this.sessions.size >= this.maxSessions && evictable.length > 0) {
       const oldest = evictable.shift()!;
+      clearTimeout(oldest.autoTurnTimer);
       this.sessions.delete(oldest.sessionId);
       this.removeBrowser(oldest);
       this.tillrMcp?.unregisterSession(oldest.sessionId);
@@ -1486,8 +1490,20 @@ export class SessionManager {
   }
 
   /** While a gate returns true, side reports do not start a turn on their own. */
-  addAutoTurnGate(gate: (sessionId: string) => boolean): void {
+  addAutoTurnGate(gate: (sessionId: string) => boolean): () => void {
     this.autoTurnGates.push(gate);
+    return () => {
+      const index = this.autoTurnGates.indexOf(gate);
+      if (index >= 0) this.autoTurnGates.splice(index, 1);
+    };
+  }
+
+  /** A gate reopened: pending side reports may now start their turn. */
+  recheckAutoTurn(sessionId: string, options: { handoffAbandoned?: boolean } = {}): void {
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    if (options.handoffAbandoned) session.handoffHeld = false;
+    this.scheduleAutoTurn(session);
   }
 
   /** What side agents resolved in this chat, for agents launched on its behalf. */
@@ -1507,7 +1523,7 @@ export class SessionManager {
   private startAutoTurn(session: ManagedSession): void {
     const id = session.sessionId;
     if (
-      this.shuttingDown || this.sessions.get(id) !== session || session.rewinding || session.autoHeld ||
+      this.shuttingDown || this.sessions.get(id) !== session || session.rewinding || session.autoHeld || session.handoffHeld ||
       session.status !== 'idle' || session.turnOpen || session.queue.length > 0 || session.openRequests?.size ||
       !session.sideReports?.some((r) => r.wakes && r.deliveredSeq === undefined) ||
       this.autoTurnGates.some((gate) => gate(id))
@@ -2049,7 +2065,9 @@ export class SessionManager {
     session.currentTurnStartSeq = session.nextSeq;
     session.status = 'running';
     const turnToken = ++session.turnToken;
-    if (!automatic) session.autoHeld = source === 'handoff';
+    // A handoff note turn keeps an earlier user stop in place.
+    if (!automatic && source !== 'handoff') session.autoHeld = false;
+    session.handoffHeld = source === 'handoff';
     this.beginTurn(session);
     session.warnedIdleEventTypes.clear();
     this.pushEvent(session, {

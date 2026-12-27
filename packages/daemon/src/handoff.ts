@@ -44,7 +44,8 @@ export interface HandoffSessionInfo {
 export interface HandoffManagerSessions {
   addEventHook(hook: (ctx: SessionEventContext, event: StreamEventPayload) => void): () => void;
   addSessionRemovedHook?(hook: (sessionId: string) => void): () => void;
-  addAutoTurnGate?(gate: (sessionId: string) => boolean): void;
+  addAutoTurnGate?(gate: (sessionId: string) => boolean): () => void;
+  recheckAutoTurn?(sessionId: string, options?: { handoffAbandoned?: boolean }): void;
   emitSessionEvent(sessionId: string, event: StreamEventPayload): void;
   enqueueMessage(sessionId: string, text: string, images?: undefined, source?: 'user' | 'supervisor' | 'handoff'): unknown;
   removeQueuedMessage(sessionId: string, queueId: string): { removed: boolean };
@@ -105,11 +106,12 @@ export class HandoffManager {
   private readonly states = new Map<string, SessionState>();
   private readonly removeHook: () => void;
   private readonly removeSessionHook?: () => void;
+  private readonly removeGate?: () => void;
 
   constructor(private readonly options: HandoffManagerOptions) {
     this.removeHook = options.manager.addEventHook((ctx, event) => this.onEvent(ctx, event));
     this.removeSessionHook = options.manager.addSessionRemovedHook?.((id) => this.forget(id));
-    options.manager.addAutoTurnGate?.((id) => {
+    this.removeGate = options.manager.addAutoTurnGate?.((id) => {
       const state = this.states.get(id);
       return Boolean(state && (state.inProgress || state.handedOff || state.waiter || state.lateNoteTurn));
     });
@@ -118,6 +120,7 @@ export class HandoffManager {
   dispose(): void {
     this.removeHook();
     this.removeSessionHook?.();
+    this.removeGate?.();
     for (const id of [...this.states.keys()]) this.forget(id);
   }
 
@@ -165,6 +168,7 @@ export class HandoffManager {
       if (event.type === 'user_message' && event.source === 'handoff') state.lateNoteTurn = 'active';
       else if (state.lateNoteTurn === 'active' && (event.type === 'turn_complete' || event.type === 'turn_interrupted')) {
         state.lateNoteTurn = undefined;
+        this.options.manager.recheckAutoTurn?.(ctx.sessionId, { handoffAbandoned: true });
         return;
       }
     }
@@ -320,6 +324,10 @@ export class HandoffManager {
       throw err;
     } finally {
       state.inProgress = false;
+      // A late note turn keeps the gate closed until it is swallowed.
+      if (!state.handedOff && !state.lateNoteTurn) {
+        this.options.manager.recheckAutoTurn?.(sessionId, { handoffAbandoned: true });
+      }
     }
   }
 

@@ -3,18 +3,21 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import type { AgentType, HarnessEvent, ImageAttachment, SequencedEvent, StreamEventPayload } from '@tillr/shared';
+import type { AgentType, HarnessEvent, ImageAttachment, SideAgentInfo, SequencedEvent, StreamEventPayload } from '@tillr/shared';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from '../src/adapters/types.js';
 import { CheckpointStore } from '../src/checkpoints.js';
 import { SessionBusyError, SessionManager } from '../src/sessions/sessionManager.js';
 import { DelegationManager } from '../src/delegation/delegationManager.js';
 import { TillrMcpHost } from '../src/tillrMcp/host.js';
 import { SideAgentManager } from '../src/delegation/sideAgentManager.js';
-import { buildSideTranscript, restoreSideReports, stripSideReports, withSideReports } from '../src/delegation/sideContext.js';
+import { buildSideTranscript, resolvedSideContext, restoreSideReports, stripSideReports, withSideReports } from '../src/delegation/sideContext.js';
 import { HarnessEventLog } from '../src/harnessLog.js';
 import { PendingRequestRegistry } from '../src/tillrMcp/requestRegistry.js';
 import { SystemMonitor } from '../src/systemMonitor.js';
 import { buildServer } from '../src/server.js';
+import { Supervisor, type CheckRunner } from '../src/supervisor.js';
+import { VerifyStore } from '../src/verifyStore.js';
+import { HandoffManager } from '../src/handoff.js';
 
 class FakeProcess implements AgentProcess {
   events: Array<(ev: StreamEventPayload) => void> = [];
@@ -840,6 +843,120 @@ describe('side report propagation', () => {
     expect(restoreSideReports([finished, delivered, record(6, { type: 'rewound', seq: 4, conversationRewound: true })])[0].deliveredSeq)
       .toBeUndefined();
     expect(restoreSideReports([finished, record(6, { type: 'rewound', seq: 2, conversationRewound: true })])).toEqual([]);
+  });
+
+  async function supervised(runCheck: CheckRunner, getQuota = async () => ({ claude: { fiveHourRemaining: 100 } })) {
+    const t = await running();
+    const store = new VerifyStore(path.join(t.dir, 'verify.json'));
+    await store.set(t.root, { checks: [{ command: 'npm test', enabled: true }], defaultEnabled: true });
+    const supervisor = new Supervisor({
+      manager: t.sessions, verifyStore: store, quotaService: { getQuota } as never, runCheck,
+    });
+    await supervisor.setSettings(t.sessionId, t.root, { enabled: true });
+    const phases = () => t.of('verification').map((e) => e.phase);
+    return { ...t, supervisor, phases };
+  }
+  const passed = { exitCode: 0, durationMs: 1, outputTail: '' };
+  const failed = { exitCode: 1, durationMs: 1, outputTail: 'boom' };
+  const deferred = <T,>() => {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((r) => { resolve = r; });
+    return { promise, resolve };
+  };
+
+  it('holds the automatic turn while verification runs, and delivers after a pass', async () => {
+    const check = deferred<typeof passed>();
+    const t = await supervised(() => check.promise);
+    await t.finishSide('x');
+    t.main.emit(done);
+    await settle();
+    expect(t.main.sent).toHaveLength(1);
+    expect(t.phases()).toEqual(['running']);
+    check.resolve(passed);
+    await waitFor(() => t.main.sent.length === 2);
+    expect(t.phases().slice(0, 2)).toEqual(['running', 'passed']);
+    expect(t.main.sent[1].text).toContain('x resolved');
+    t.supervisor.dispose();
+  });
+
+  it('holds the automatic turn until the follow-up is decided, and delivers after a give-up', async () => {
+    const quota = deferred<{ claude: { fiveHourRemaining: number } }>();
+    const t = await supervised(async () => failed, () => quota.promise);
+    await t.finishSide('x');
+    t.main.emit(done);
+    await waitFor(() => t.phases().includes('failed'));
+    await settle();
+    expect(t.main.sent).toHaveLength(1);
+    quota.resolve({ claude: { fiveHourRemaining: 0 } });
+    await waitFor(() => t.main.sent.length === 2);
+    expect(t.phases()).toContain('gave_up');
+    expect(t.main.sent[1].text).toContain('x resolved');
+    t.supervisor.dispose();
+  });
+
+  it('delivers after the checks are cancelled', async () => {
+    const t = await supervised((_command, _cwd, signal) => new Promise((resolve) => {
+      signal.addEventListener('abort', () => resolve(failed), { once: true });
+    }));
+    await t.finishSide('x');
+    t.main.emit(done);
+    await settle();
+    expect(t.main.sent).toHaveLength(1);
+    t.supervisor.cancelChecks(t.sessionId);
+    await waitFor(() => t.main.sent.length === 2);
+    t.supervisor.dispose();
+  });
+
+  it('delivers once a failed handoff reopens its gate', async () => {
+    const t = await running();
+    const handoff = new HandoffManager({ manager: t.sessions, getConfig: () => ({ obsidianVaultPath: t.dir }) });
+    await t.finishSide('x');
+    const attempt = expect(handoff.handoff(t.sessionId)).rejects.toThrow('empty handoff note');
+    t.main.emit(done);
+    expect(t.main.sent).toHaveLength(2);
+    expect(reportsIn(t.main.sent[1].text)).toBe(false);
+    await settle();
+    t.main.emit(done);
+    await attempt;
+    await waitFor(() => t.main.sent.length === 3);
+    expect(t.main.sent[2].text).toContain('x resolved');
+    handoff.dispose();
+  });
+
+  it('removes a gate through its disposer', async () => {
+    const t = await running();
+    const dispose = t.sessions.addAutoTurnGate(() => true);
+    await t.finishSide('x');
+    t.main.emit(done);
+    await settle();
+    expect(t.main.sent).toHaveLength(1);
+    dispose();
+    t.sessions.recheckAutoTurn(t.sessionId);
+    await waitFor(() => t.main.sent.length === 2);
+  });
+
+  const finishedEvent = (side: Partial<SideAgentInfo>) => ({
+    sessionSeq: 1,
+    event: {
+      type: 'side_finished',
+      side: {
+        id: 's', sessionId: 'a', agent: 'claude', text: 'x', status: 'done', output: '', reportSummary: 'r',
+        startedAt: '', isolated: true, ...side,
+      },
+    },
+  }) as HarnessEvent;
+
+  it('names a branch only while its worktree exists', () => {
+    const events = (worktreePath: string) => [finishedEvent({ branch: 'helm/side-s', worktreePath })];
+    expect(resolvedSideContext(events(os.tmpdir()))).toContain('helm/side-s');
+    expect(resolvedSideContext(events('/nonexistent/side-s'))).not.toContain('helm/side-s');
+  });
+
+  it('clips the newest report to the budget, wrapper included', () => {
+    const context = resolvedSideContext([finishedEvent({ reportSummary: 'long '.repeat(200) })], 300);
+    expect(context).toContain('long long');
+    expect(context.length).toBeLessThanOrEqual(300);
+    expect(context.endsWith('</tillr-side-agent-reports>')).toBe(true);
   });
 
   it('shows resolved side agents to later ones, escaped and within budget', async () => {
