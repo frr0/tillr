@@ -13435,27 +13435,37 @@ fn draw_collapsible_header(ui: &mut Ui, title: &str, open: bool) -> bool {
     resp.clicked()
 }
 
-pub(crate) fn ext_small_button(ui: &mut Ui, label: &str, primary: bool) -> egui::Response {
-    let font = FontId::proportional(11.5);
-    let color = if primary {
-        theme::BG_BASE
-    } else {
-        theme::TEXT_BODY
+const EXT_BUTTON_HEIGHT: f32 = 24.0;
+
+/// (fill, stroke, text) of an Extensions button. Neutral on purpose: the primary action
+/// is a filled grey surface, the others are outlines.
+fn ext_button_colors(primary: bool, hovered: bool, focused: bool) -> (Color32, Color32, Color32) {
+    let (fill, stroke, text) = match (primary, hovered) {
+        (true, false) => (
+            theme::BORDER_STRONG,
+            theme::BORDER_STRONG,
+            theme::TEXT_PRIMARY,
+        ),
+        (true, true) => (theme::BORDER_STRONG, theme::TEXT_MUTED, theme::TEXT_PRIMARY),
+        (false, false) => (Color32::TRANSPARENT, theme::BORDER, theme::TEXT_BODY),
+        (false, true) => (theme::BG_ELEVATED, theme::BORDER_STRONG, theme::TEXT_BODY),
     };
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font, color);
-    let size = vec2((galley.size().x + 24.0).max(72.0), 28.0);
+    (fill, if focused { theme::ACCENT } else { stroke }, text)
+}
+
+pub(crate) fn ext_small_button(ui: &mut Ui, label: &str, primary: bool) -> egui::Response {
+    let font = FontId::proportional(11.0);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font, Color32::PLACEHOLDER);
+    let size = vec2((galley.size().x + 20.0).max(56.0), EXT_BUTTON_HEIGHT);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     resp.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
     });
+    let hovered = ui.is_enabled() && resp.hovered();
     if ui.is_rect_visible(rect) {
-        let hovered = resp.hovered();
-        let (fill, stroke) = match (primary, hovered) {
-            (true, false) => (theme::TERRACOTTA, theme::TERRACOTTA),
-            (true, true) => (theme::TERRACOTTA_SOFT, theme::TERRACOTTA_SOFT),
-            (false, false) => (Color32::TRANSPARENT, theme::BORDER),
-            (false, true) => (theme::BG_ELEVATED, theme::BORDER_STRONG),
-        };
+        let (fill, stroke, color) = ext_button_colors(primary, hovered, resp.has_focus());
         ui.painter().rect(
             rect,
             SETTINGS_RADIUS,
@@ -13466,7 +13476,7 @@ pub(crate) fn ext_small_button(ui: &mut Ui, label: &str, primary: bool) -> egui:
         let pos = rect.center() - galley.size() * 0.5;
         ui.painter().galley(pos, galley, color);
     }
-    if resp.hovered() {
+    if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
@@ -15093,6 +15103,28 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ext_buttons_are_neutral_and_states_differ() {
+        use crate::theme;
+        for primary in [false, true] {
+            let idle = super::ext_button_colors(primary, false, false);
+            let hover = super::ext_button_colors(primary, true, false);
+            let focus = super::ext_button_colors(primary, false, true);
+            assert_ne!(idle, hover);
+            assert_ne!(idle, focus);
+            for c in [idle, hover, focus] {
+                for color in [c.0, c.1, c.2] {
+                    assert_ne!(color, theme::TERRACOTTA);
+                    assert_ne!(color, theme::TERRACOTTA_SOFT);
+                }
+            }
+        }
+        assert_ne!(
+            super::ext_button_colors(true, false, false).0,
+            super::ext_button_colors(false, false, false).0
+        );
+    }
+
     #[test]
     fn system_rows_fit_narrow_sidebar() {
         let s: crate::protocol::SystemMetricsResponse = serde_json::from_value(serde_json::json!({
