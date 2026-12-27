@@ -17,7 +17,10 @@ import {
   formatTimestamp,
   formatTriggerSummary,
   formatWakeupReason,
+  isHttpUrl,
   isIssueWorkerActionEnabled,
+  orchOutcomeInfo,
+  orchToneClass,
   scheduleStatusBadgeClass,
   scheduleStatusDotClass,
   scheduleStatusLabel,
@@ -36,6 +39,33 @@ export interface ScheduleDetailSheetProps {
   onRunNow: (id: string) => Promise<ScheduleRun>;
   onDelete: (id: string) => Promise<void>;
   onOpenSession: (sessionId: string, job: ScheduleJob) => void;
+}
+
+function OrchBadge({ outcome }: { outcome: string }) {
+  const { label, tone } = orchOutcomeInfo(outcome);
+  return (
+    <span
+      data-tone={tone}
+      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${orchToneClass(tone)}`}
+    >
+      {label}
+    </span>
+  );
+}
+
+/** Same external-link mechanism as chat links, which works in the Capacitor WebView. */
+function OrchLink({ url, label }: { url?: string; label: string }) {
+  if (!isHttpUrl(url)) return <span className="font-medium">{label}</span>;
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="inline-flex min-h-10 items-center font-medium text-amber-400 underline"
+    >
+      {label}
+    </a>
+  );
 }
 
 export function ScheduleDetailSheet({
@@ -133,6 +163,9 @@ export function ScheduleDetailSheet({
             <p className="text-zinc-400 whitespace-pre-wrap break-words line-clamp-4">
               {job.action.prompt}
             </p>
+          )}
+          {job.action.kind === 'orch' && (
+            <p className="font-mono text-[11px] text-zinc-400 break-all">{job.action.cwd}</p>
           )}
           {job.action.kind === 'shell' && (
             <p className="font-mono text-[11px] text-zinc-400 break-all">
@@ -394,6 +427,9 @@ export function ScheduleDetailSheet({
             {runs.map((run) => {
               const hasOutput = Boolean(run.output && run.output.trim().length > 0);
               const expanded = Boolean(expandedOutputs[run.id]);
+              // A skipped orch run exits non-zero when locked: not a failure.
+              const benignExit =
+                run.orchOutcome === 'deferred_locked' || run.orchOutcome === 'no_ready_issues';
               return (
                 <div
                   key={run.id}
@@ -453,6 +489,35 @@ export function ScheduleDetailSheet({
                     <p className="text-[11px] text-zinc-400 break-words">{run.decisionSummary}</p>
                   )}
 
+                  {run.orchOutcome && (
+                    <div>
+                      <OrchBadge outcome={run.orchOutcome} />
+                    </div>
+                  )}
+
+                  {run.orchItems && run.orchItems.length > 0 && (
+                    <ul aria-label="Orch issues" className="space-y-1">
+                      {run.orchItems.map((item) => (
+                        <li
+                          key={item.issueNumber}
+                          className="flex flex-wrap items-center gap-x-1.5 text-[11px] text-zinc-300"
+                        >
+                          <OrchLink url={item.issueUrl} label={`#${item.issueNumber}`} />
+                          {item.prNumber !== undefined && (
+                            <>
+                              <span className="text-zinc-600">→</span>
+                              <OrchLink url={item.prUrl} label={`PR #${item.prNumber}`} />
+                            </>
+                          )}
+                          <OrchBadge outcome={item.outcome} />
+                          {item.reason && (
+                            <span className="min-w-0 text-zinc-400 break-words">{item.reason}</span>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+
                   {run.error && (
                     <p className="text-[11px] text-red-300 break-words">{run.error}</p>
                   )}
@@ -474,7 +539,9 @@ export function ScheduleDetailSheet({
                         className={`inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-mono font-medium border ${
                           run.exitCode === 0
                             ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                            : 'bg-red-500/15 text-red-300 border-red-500/30'
+                            : benignExit
+                              ? orchToneClass('neutral')
+                              : 'bg-red-500/15 text-red-300 border-red-500/30'
                         }`}
                       >
                         exit {run.exitCode}

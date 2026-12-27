@@ -14,11 +14,13 @@ import { SchedulesScreen } from '../src/screens/SchedulesScreen';
 import { NewChatPage } from '../src/screens/NewChatPage';
 import {
   DAY_NIGHT_WINDOWS,
+  formatActionSummary,
   formatClockTime,
   formatDurationMinutes,
   formatScheduleSubtitle,
   formatTriggerSummary,
   formatWakeupReason,
+  orchOutcomeInfo,
   parseCommaList,
   parseIssueNumberList,
 } from '../src/schedules/scheduleFormat';
@@ -757,9 +759,9 @@ describe('quota_paced helpers, UI, and tests', () => {
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Auto issue worker' } });
     fireEvent.click(screen.getByRole('tab', { name: 'Quota paced' }));
 
-    // Action tabs Follow-up / Shell and single Agent selector are hidden
-    expect(screen.queryByRole('tab', { name: 'Follow-up' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('tab', { name: 'Shell' })).not.toBeInTheDocument();
+    // Action tabs Follow-up / Shell are disabled and the single Agent selector is hidden
+    expect(screen.getByRole('tab', { name: 'Follow-up' })).toBeDisabled();
+    expect(screen.getByRole('tab', { name: 'Shell' })).toBeDisabled();
     expect(screen.queryByLabelText('Agent')).not.toBeInTheDocument();
     expect(screen.getByText(/Agent is chosen dynamically by the quota planner/i)).toBeInTheDocument();
     expect(screen.getByRole('switch', { name: 'Use isolated git worktree' })).toHaveAttribute(
@@ -1268,5 +1270,191 @@ describe('quota_paced helpers, UI, and tests', () => {
       'aria-checked',
       'false',
     );
+  });
+});
+
+describe('orch schedules', () => {
+  const renderForm = (props: Partial<Parameters<typeof ScheduleFormSheet>[0]> = {}) => {
+    const onCreate = vi.fn(async (req) => makeJob({ ...req }));
+    const onUpdate = vi.fn(async (_id, req) => makeJob({ ...req }));
+    render(
+      <ScheduleFormSheet
+        open
+        onClose={() => {}}
+        projects={projects}
+        onCreate={onCreate}
+        onUpdate={onUpdate}
+        {...props}
+      />,
+    );
+    return { onCreate, onUpdate };
+  };
+  const nameIt = () =>
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Orch nightly' } });
+  const orchJob = (over: Partial<ScheduleJob> = {}) =>
+    makeJob({
+      id: 'job-orch',
+      trigger: {
+        kind: 'quota_paced',
+        buckets: [],
+        timezone: 'Europe/Rome',
+        windows: [{ name: 'Night', startTime: '22:00', endTime: '06:00', minFiveHourPct: 15 }],
+        minDurationMs: 10 * 60_000,
+        maxDurationMs: 45 * 60_000,
+        gracePeriodMs: 3 * 60_000,
+        maxConcurrentGlobal: 1,
+      },
+      action: { kind: 'orch', cwd: '/home/u/shellgui', maxIssues: 4 },
+      ...over,
+    });
+
+  it('creates an orch job with the stepper value and no session fields', async () => {
+    const { onCreate } = renderForm();
+    nameIt();
+    fireEvent.click(screen.getByRole('tab', { name: 'Orch' }));
+    expect(screen.queryByLabelText('Prompt')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Decrease max issues' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Increase max issues' }));
+    expect(screen.getByText(/orch run --max 2/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Create schedule' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalled());
+    expect(onCreate.mock.calls[0][0].action).toEqual({
+      kind: 'orch',
+      cwd: '/home/u/shellgui',
+      maxIssues: 2,
+    });
+  });
+
+  it('sends empty buckets for quota_paced orch and requires them again for new sessions', async () => {
+    const { onCreate } = renderForm();
+    nameIt();
+    fireEvent.click(screen.getByRole('tab', { name: 'Orch' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Quota paced' }));
+    expect(screen.getByRole('tab', { name: 'Orch' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'Shell' })).toBeDisabled();
+    expect(screen.getByRole('tab', { name: 'Follow-up' })).toBeDisabled();
+    expect(screen.queryByLabelText('Enable claude bucket')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Create schedule' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalled());
+    expect(onCreate.mock.calls[0][0].trigger).toMatchObject({ kind: 'quota_paced', buckets: [] });
+
+    fireEvent.click(screen.getByRole('tab', { name: 'New session' }));
+    for (const box of screen.getAllByRole('checkbox', { name: /^Enable .* bucket$/ })) {
+      if ((box as HTMLInputElement).checked) fireEvent.click(box);
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Create schedule' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Enable at least one quota bucket.');
+  });
+
+  it('prefills an orch job and preserves trigger settings on edit', async () => {
+    const { onUpdate } = renderForm({ editingJob: orchJob() });
+    expect(screen.getByLabelText('Repository *')).toHaveValue('/home/u/shellgui');
+    expect(screen.getByLabelText('Max issues value')).toHaveTextContent('4');
+    fireEvent.change(screen.getByLabelText('Max duration (min)'), { target: { value: '60' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(onUpdate).toHaveBeenCalled());
+    const patch = onUpdate.mock.calls[0][1];
+    expect(patch.action).toBeUndefined();
+    expect(patch.trigger).toMatchObject({
+      buckets: [],
+      timezone: 'Europe/Rome',
+      maxDurationMs: 60 * 60_000,
+      windows: [{ name: 'Night', startTime: '22:00', endTime: '06:00', minFiveHourPct: 15 }],
+    });
+  });
+
+  it('rewrites the trigger buckets when a paced orch job becomes a new session', async () => {
+    const { onUpdate } = renderForm({ editingJob: orchJob() });
+    fireEvent.click(screen.getByRole('tab', { name: 'New session' }));
+    fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: 'Go' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(onUpdate).toHaveBeenCalled());
+    const patch = onUpdate.mock.calls[0][1];
+    expect(patch.action.kind).toBe('new_session');
+    expect(patch.trigger.buckets.length).toBeGreaterThan(0);
+  });
+
+  it('shows daemon 400 errors in the form', async () => {
+    const message = 'orch overlaps an issue-worker schedule on this repository';
+    renderForm({
+      onCreate: vi.fn(async () => {
+        throw new Error(message);
+      }),
+    });
+    nameIt();
+    fireEvent.click(screen.getByRole('tab', { name: 'Orch' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create schedule' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(message);
+  });
+
+  it('formats subtitles and outcome badges', () => {
+    const job = orchJob({ quotaStatus: undefined, nextRunAt: undefined });
+    expect(formatActionSummary(job.action)).toBe('Orch \u00b7 shellgui (max 4)');
+    expect(formatTriggerSummary(job.trigger)).toBe('Quota paced');
+    expect(formatScheduleSubtitle(job)).toBe('Paced');
+    // The timing line keeps showing the next run, as for every other action.
+    const nextRunAt = new Date(Date.now() + 3_600_000).toISOString();
+    const recurring = orchJob({
+      status: 'scheduled',
+      nextRunAt,
+      trigger: { kind: 'interval', everyMs: 3_600_000 },
+    });
+    expect(formatScheduleSubtitle(recurring)).toBe(
+      formatScheduleSubtitle({ ...recurring, action: { kind: 'shell', cwd: '/x', command: 'ls' } }),
+    );
+    expect(formatScheduleSubtitle(recurring)).not.toContain('Orch');
+    expect(orchOutcomeInfo('auto_merge')).toEqual({ label: 'Auto-merge', tone: 'green' });
+    expect(orchOutcomeInfo('ci_timeout')).toEqual({ label: 'CI timeout', tone: 'amber' });
+    expect(orchOutcomeInfo('review_error')).toEqual({ label: 'Review error', tone: 'red' });
+    expect(orchOutcomeInfo('brand_new')).toEqual({ label: 'Brand new', tone: 'neutral' });
+  });
+
+  it('renders run history badges and only safe links', () => {
+    const runs = [
+      makeRun({
+        id: 'r1',
+        jobId: 'job-orch',
+        orchOutcome: 'mixed',
+        orchItems: [
+          {
+            issueNumber: 7,
+            issueUrl: 'https://github.com/a/b/issues/7',
+            prNumber: 8,
+            prUrl: 'https://github.com/a/b/pull/8',
+            outcome: 'merged',
+          },
+          { issueNumber: 9, issueUrl: 'javascript:alert(1)', outcome: 'parked', reason: 'No CI' },
+        ],
+      }),
+      makeRun({ id: 'r2', jobId: 'job-orch', orchOutcome: 'deferred_locked', exitCode: 2 }),
+    ];
+    render(
+      <ScheduleDetailSheet
+        open
+        job={orchJob()}
+        runs={runs}
+        onClose={() => {}}
+        onLoadRuns={vi.fn(async () => runs)}
+        onEdit={() => {}}
+        onPause={vi.fn()}
+        onResume={vi.fn()}
+        onRunNow={vi.fn()}
+        onDelete={vi.fn()}
+        onOpenSession={() => {}}
+      />,
+    );
+    expect(screen.getByRole('link', { name: '#7' })).toHaveAttribute(
+      'href',
+      'https://github.com/a/b/issues/7',
+    );
+    expect(screen.getByRole('link', { name: 'PR #8' })).toHaveAttribute('target', '_blank');
+    expect(screen.queryByRole('link', { name: '#9' })).not.toBeInTheDocument();
+    expect(screen.getByText('#9')).toBeInTheDocument();
+    expect(screen.getAllByText('→')).toHaveLength(1);
+    expect(screen.getByText('Merged')).toHaveAttribute('data-tone', 'green');
+    expect(screen.getByText('Parked')).toHaveAttribute('data-tone', 'amber');
+    expect(screen.getByText('No CI')).toBeInTheDocument();
+    expect(screen.getByText('Deferred (locked)')).toHaveAttribute('data-tone', 'neutral');
+    expect(screen.getByText('exit 2').className).not.toContain('red');
   });
 });
