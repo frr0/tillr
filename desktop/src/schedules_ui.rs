@@ -16,8 +16,8 @@ use crate::schedules::{
 };
 use crate::state::TillrApp;
 use crate::ui::{
-    SETTINGS_CARD_RADIUS, SETTINGS_CONTROL_HEIGHT, SETTINGS_RADIUS, apply_flat_settings_radii,
-    ext_separator, ext_tab_button, flat_rect_icon_button, settings_button, settings_field,
+    SETTINGS_CARD_RADIUS, SETTINGS_RADIUS, apply_flat_settings_radii, ext_separator,
+    flat_rect_icon_button,
 };
 use crate::{icons, theme};
 use chrono::{Local, Utc};
@@ -56,23 +56,87 @@ fn run_status_color(status: ScheduleRunStatus) -> Color32 {
     }
 }
 
+/// Shared modal control height (balanced for 12.5px input typography).
+const SCHEDULE_CONTROL_HEIGHT: f32 = 26.0;
+const SCHEDULE_INPUT_FONT: f32 = 12.5;
+const SCHEDULE_LABEL_FONT: f32 = 11.0;
+/// Room kept right of scrolled content so it never touches the floating scrollbar.
+const SCROLL_GUTTER: i8 = 12;
+/// Breathing room below scrolled content before the footer divider.
+const SCROLL_BOTTOM_PAD: i8 = 18;
+/// Height of the form footer: separator, padding, and one row of buttons.
+const FOOTER_HEIGHT: f32 = 52.0;
+const MODAL_WIDTH: f32 = 720.0;
+const MODAL_HEIGHT: f32 = 660.0;
+/// `crate::ui::modal_frame()` adds 20 px padding per side.
+const MODAL_FRAME_PAD: f32 = 40.0;
+/// Horizontal margin added by `schedule_field` (`9 + 9 px`).
+const FIELD_H_MARGIN: f32 = 18.0;
+
+/// Fixed column widths for the aligned Quota buckets table (fits cleanly in `MODAL_WIDTH`).
+const BUCKET_COL_W: f32 = 148.0;
+const PRIORITY_COL_W: f32 = 58.0;
+const MODEL_COL_W: f32 = 186.0;
+const EFFORT_COL_W: f32 = 88.0;
+const MAX_COL_W: f32 = 82.0;
+const BUCKET_COL_GAP: f32 = 10.0;
+
+/// Fixed column widths for the aligned Time windows table.
+const WIN_NAME_W: f32 = 122.0;
+const WIN_TIME_INPUT_INNER_W: f32 = 46.0;
+const WIN_TIME_W: f32 = 152.0;
+const WIN_FLOOR_W: f32 = 64.0;
+const WIN_RUN_W: f32 = 54.0;
+const WIN_DRAIN_W: f32 = 114.0;
+const WIN_COL_GAP: f32 = 8.0;
+
+/// Translucent dark-surface tint using gamma-space alpha (avoids linear-space washout).
+fn tinted_fill(color: Color32, alpha: f32) -> Color32 {
+    color.gamma_multiply(alpha)
+}
+
+fn bucket_brand_color(bucket: &str) -> Color32 {
+    match bucket {
+        "claude" => theme::CLAUDE,
+        "agy:gemini" => theme::AGY,
+        "agy:claude" => theme::VIOLET,
+        "codex" => theme::CODEX,
+        "opencode" => theme::OPENCODE,
+        "copilot" => theme::COPILOT,
+        "kimi" => theme::KIMI,
+        b if b.starts_with("agy:") => theme::AGY,
+        _ => theme::TEXT_MUTED,
+    }
+}
+
+fn muted_hint(text: impl Into<String>) -> RichText {
+    RichText::new(text.into())
+        .size(SCHEDULE_INPUT_FONT)
+        .color(theme::TEXT_DIM)
+}
+
 fn status_badge(ui: &mut Ui, label: &str, color: Color32) {
     egui::Frame::new()
-        .fill(color.linear_multiply(0.16))
-        .stroke(Stroke::new(1.0_f32, color.linear_multiply(0.45)))
+        .fill(tinted_fill(color, 0.14))
+        .stroke(Stroke::new(1.0_f32, tinted_fill(color, 0.32)))
         .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
         .inner_margin(Margin::symmetric(8, 2))
         .show(ui, |ui| {
-            ui.label(RichText::new(label).size(10.5).strong().color(color));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let (dot_r, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
+                ui.painter().circle_filled(dot_r.center(), 2.75, color);
+                ui.label(RichText::new(label).size(10.5).strong().color(color));
+            });
         });
 }
 
 fn info_pill(ui: &mut Ui, label: &str, color: Color32) {
     egui::Frame::new()
-        .fill(color.linear_multiply(0.12))
-        .stroke(Stroke::new(1.0_f32, color.linear_multiply(0.35)))
+        .fill(tinted_fill(color, 0.10))
+        .stroke(Stroke::new(1.0_f32, tinted_fill(color, 0.28)))
         .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-        .inner_margin(Margin::symmetric(7, 1))
+        .inner_margin(Margin::symmetric(7, 2))
         .show(ui, |ui| {
             ui.label(RichText::new(label).size(10.0).color(color));
         });
@@ -89,28 +153,117 @@ fn paced_effort_label(effort: Option<&str>) -> &'static str {
     }
 }
 
+/// Paints a dark elevated card with a subtle semantic tint and a crisp 3 px left bar
+/// *behind* its children so text and badges remain 100% sharp.
+fn paint_accent_card(
+    ui: &mut Ui,
+    accent: Color32,
+    tint_alpha: f32,
+    stroke_alpha: f32,
+    inner_margin: Margin,
+    add: impl FnOnce(&mut Ui),
+) {
+    let bg_idx = ui.painter().add(egui::Shape::Noop);
+    let resp = egui::Frame::new()
+        .corner_radius(SETTINGS_CARD_RADIUS)
+        .inner_margin(inner_margin)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            // Extra left padding so content clears the 3 px accent bar cleanly.
+            ui.horizontal(|ui| {
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    add(ui);
+                });
+            });
+        });
+
+    let rect = resp.response.rect;
+    let bar_h = (rect.height() - 12.0).max(8.0);
+    let bar_rect = Rect::from_min_size(
+        pos2(rect.left() + 3.0, rect.center().y - bar_h * 0.5),
+        vec2(3.0, bar_h),
+    );
+    ui.painter().set(
+        bg_idx,
+        egui::Shape::Vec(vec![
+            egui::Shape::rect_filled(rect, SETTINGS_CARD_RADIUS, theme::BG_SUBTLE),
+            egui::Shape::rect_filled(rect, SETTINGS_CARD_RADIUS, tinted_fill(accent, tint_alpha)),
+            egui::Shape::rect_filled(bar_rect, CornerRadius::same(2), accent),
+            egui::Shape::rect_stroke(
+                rect,
+                SETTINGS_CARD_RADIUS,
+                Stroke::new(1.0_f32, tinted_fill(accent, stroke_alpha)),
+                StrokeKind::Inside,
+            ),
+        ]),
+    );
+}
+
+/// Exact-width cell so table headers and rows share identical pixel column positions.
+fn fixed_col(ui: &mut Ui, width: f32, height: f32, add: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(
+        vec2(width, height),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.set_min_size(vec2(width, height));
+            ui.set_max_width(width);
+            ui.spacing_mut().interact_size.y = height;
+            add(ui);
+        },
+    );
+}
+
 fn draw_decision_banner(ui: &mut Ui, job: &ScheduleJob) {
     let qs = job.quota_status.as_ref();
     let decision = qs.and_then(|q| q.decision.as_ref());
     let now = Utc::now();
     let accent = if job.status == ScheduleJobStatus::WaitingQuota {
-        theme::AMBER_SOFT
+        theme::AMBER
     } else if decision.is_some_and(|d| d.should_run) {
         theme::EMERALD_SOFT
     } else {
         theme::SKY
     };
 
-    egui::Frame::new()
-        .fill(accent.linear_multiply(0.10))
-        .stroke(Stroke::new(1.0_f32, accent.linear_multiply(0.40)))
-        .corner_radius(SETTINGS_CARD_RADIUS)
-        .inner_margin(Margin::symmetric(10, 8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+    let reason = qs
+        .and_then(|q| q.reason.as_deref())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            decision
+                .map(|d| d.reason.as_str())
+                .filter(|s| !s.trim().is_empty())
+        })
+        .or_else(|| {
+            qs.and_then(|q| q.note.as_deref())
+                .filter(|s| !s.trim().is_empty())
+        });
+
+    let wakeup = decision
+        .and_then(|d| d.next_wakeup_at.as_deref())
+        .or_else(|| qs.and_then(|q| q.next_check_at.as_deref()))
+        .or(job.next_run_at.as_deref());
+
+    paint_accent_card(ui, accent, 0.05, 0.24, Margin::symmetric(12, 8), |ui| {
+        ui.spacing_mut().interact_size.y = 18.0;
+        ui.spacing_mut().item_spacing.y = 3.0;
+        // Top row: headline leading the banner (no duplicate status pill from the header).
+        let headline = reason.unwrap_or(job.status.label());
+        ui.label(
+            RichText::new(headline)
+                .size(12.5)
+                .strong()
+                .color(theme::TEXT_PRIMARY),
+        );
+
+        let has_meta = decision.is_some_and(|d| {
+            d.active_window_name.is_some() || d.reserve_floor_five_hour_pct.is_some()
+        }) || wakeup.is_some();
+        if has_meta {
+            ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                status_badge(ui, job.status.label(), job_status_color(job.status));
+                ui.spacing_mut().item_spacing.x = 8.0;
                 if let Some(win) = decision.and_then(|d| d.active_window_name.as_deref()) {
                     let floor_part = decision
                         .and_then(|d| d.reserve_floor_five_hour_pct)
@@ -124,52 +277,41 @@ fn draw_decision_banner(ui: &mut Ui, job: &ScheduleJob) {
                         theme::SKY,
                     );
                 }
-                let wakeup = decision
-                    .and_then(|d| d.next_wakeup_at.as_deref())
-                    .or_else(|| qs.and_then(|q| q.next_check_at.as_deref()))
-                    .or(job.next_run_at.as_deref());
                 if let Some(at) = wakeup {
                     let rel = format_relative_time_from_now(at, now);
-                    let clock = format_clock_time(at)
-                        .map(|c| format!(" ({c})"))
-                        .unwrap_or_default();
-                    let why = decision
-                        .and_then(|d| d.next_wakeup_reason.as_deref())
-                        .map(|r| format!(" · {}", format_wakeup_reason(r)))
-                        .unwrap_or_default();
                     if !rel.is_empty() {
+                        let clock = format_clock_time(at)
+                            .map(|c| format!(" ({c})"))
+                            .unwrap_or_default();
+                        let why = decision
+                            .and_then(|d| d.next_wakeup_reason.as_deref())
+                            .map(|r| format!(" · {}", format_wakeup_reason(r)))
+                            .unwrap_or_default();
                         ui.label(
                             RichText::new(format!("Next wake-up: {rel}{clock}{why}"))
                                 .size(11.0)
-                                .color(theme::TEXT_BODY),
+                                .color(theme::TEXT_MUTED),
                         );
                     }
                 }
             });
+        }
 
-            let reason = qs
-                .and_then(|q| q.reason.as_deref())
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| {
-                    decision
-                        .map(|d| d.reason.as_str())
-                        .filter(|s| !s.trim().is_empty())
-                })
-                .or_else(|| {
-                    qs.and_then(|q| q.note.as_deref())
-                        .filter(|s| !s.trim().is_empty())
-                });
-            if let Some(text) = reason {
-                ui.add_space(4.0);
-                ui.label(RichText::new(text).size(11.5).color(theme::TEXT_PRIMARY));
-            }
+        if let Some(d) = decision
+            && !d.candidates.is_empty()
+        {
+            ui.add_space(4.0);
+            let (sep_rect, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+            ui.painter()
+                .rect_filled(sep_rect, 0.0, theme::BORDER.gamma_multiply(0.85));
+            ui.add_space(4.0);
 
-            if let Some(d) = decision
-                && !d.candidates.is_empty()
-            {
-                ui.add_space(5.0);
-                for c in &d.candidates {
-                    ui.horizontal_wrapped(|ui| {
+            for c in &d.candidates {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    // Column 1: status dot + monospace bucket name
+                    fixed_col(ui, 114.0, 18.0, |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         let dot_color = if c.eligible {
                             theme::EMERALD_SOFT
@@ -181,53 +323,91 @@ fn draw_decision_banner(ui: &mut Ui, job: &ScheduleJob) {
                         ui.label(
                             RichText::new(&c.bucket)
                                 .monospace()
-                                .size(10.5)
+                                .size(11.0)
                                 .strong()
-                                .color(theme::TEXT_PRIMARY),
+                                .color(if c.eligible {
+                                    theme::TEXT_PRIMARY
+                                } else {
+                                    theme::TEXT_BODY
+                                }),
                         );
+                    });
+
+                    // Column 2: aligned quota percentages
+                    fixed_col(ui, 130.0, 18.0, |ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
                         if let Some(five_h) = c.five_hour_remaining {
                             ui.label(
                                 RichText::new(format!("5h {}%", format_pct_compact(five_h)))
+                                    .monospace()
                                     .size(10.5)
                                     .color(theme::TEXT_BODY),
+                            );
+                        } else {
+                            ui.label(
+                                RichText::new("5h —")
+                                    .monospace()
+                                    .size(10.5)
+                                    .color(theme::TEXT_DIM),
                             );
                         }
                         if let Some(weekly) = c.weekly_remaining {
                             ui.label(
                                 RichText::new(format!("w {}%", format_pct_compact(weekly)))
+                                    .monospace()
                                     .size(10.5)
-                                    .color(theme::TEXT_BODY),
+                                    .color(theme::TEXT_MUTED),
                             );
                         }
-                        if c.expiring_surplus == Some(true) {
-                            info_pill(ui, "expiring", theme::AMBER_SOFT);
-                        }
-                        let state = if c.eligible {
-                            "eligible"
-                        } else {
-                            c.reason.as_deref().unwrap_or("skipped")
-                        };
-                        ui.label(RichText::new(state).size(10.5).color(if c.eligible {
-                            theme::EMERALD_SOFT
-                        } else {
-                            theme::TEXT_MUTED
-                        }));
                     });
-                }
-            }
-        });
-}
 
-/// Room kept right of scrolled content so it never touches the floating scrollbar.
-const SCROLL_GUTTER: i8 = 12;
-/// Height of the form footer: separator, gap and one row of buttons.
-const FOOTER_HEIGHT: f32 = 42.0;
+                    // Column 3: state / skip reason + optional expiring pill (wraps within card).
+                    let rem_w = ui.available_width().max(60.0);
+                    ui.allocate_ui_with_layout(
+                        vec2(rem_w, 18.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_max_width(rem_w);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                if c.expiring_surplus == Some(true) {
+                                    info_pill(ui, "expiring", theme::AMBER_SOFT);
+                                }
+                                let state = if c.eligible {
+                                    "eligible"
+                                } else {
+                                    c.reason.as_deref().unwrap_or("skipped")
+                                };
+                                ui.add(
+                                    egui::Label::new(RichText::new(state).size(11.0).color(
+                                        if c.eligible {
+                                            theme::EMERALD_SOFT
+                                        } else {
+                                            theme::TEXT_MUTED
+                                        },
+                                    ))
+                                    .wrap(),
+                                );
+                            });
+                        },
+                    );
+                });
+            }
+        }
+    });
+}
 
 /// Flat Settings look for the whole modal. Rows are as tall as a control, so that labels
 /// stay centered next to fields, dropdowns and buttons.
 fn apply_modal_style(ui: &mut Ui) {
     apply_flat_settings_radii(ui);
-    ui.spacing_mut().interact_size.y = SETTINGS_CONTROL_HEIGHT;
+    ui.spacing_mut().interact_size.y = SCHEDULE_CONTROL_HEIGHT;
+    ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0_f32, theme::BORDER);
+    ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::new(1.0_f32, theme::BORDER_STRONG);
+    // `theme.rs` sets `noninteractive.weak_bg_fill` to TRANSPARENT, which makes egui's
+    // `add_enabled_ui(false, ...)` / `add_enabled(false, ...)` fade disabled widgets out to
+    // 0% alpha (invisible). Override locally so disabled controls dim legibly instead.
+    ui.visuals_mut().widgets.noninteractive.weak_bg_fill = theme::BG_SUBTLE;
 }
 
 fn pointer_on_hover(ui: &Ui, resp: egui::Response) -> egui::Response {
@@ -237,34 +417,212 @@ fn pointer_on_hover(ui: &Ui, resp: egui::Response) -> egui::Response {
     resp
 }
 
-/// Main action of a view; neutral filled button, like in Settings.
+fn schedule_button<'a>(text: impl Into<egui::WidgetText>) -> egui::Button<'a> {
+    egui::Button::new(text.into())
+        .corner_radius(SETTINGS_RADIUS)
+        .min_size(vec2(0.0, SCHEDULE_CONTROL_HEIGHT))
+}
+
+fn schedule_field(edit: TextEdit<'_>) -> TextEdit<'_> {
+    edit.font(egui::FontId::proportional(SCHEDULE_INPUT_FONT))
+        .text_color(theme::TEXT_PRIMARY)
+        .margin(Margin::symmetric(9, 3))
+        .min_size(vec2(0.0, SCHEDULE_CONTROL_HEIGHT))
+        .vertical_align(Align::Center)
+}
+
+/// High-contrast primary CTA using the app's terracotta accent.
+/// Uses `theme::BG_BASE` label text for >6:1 contrast against `theme::TERRACOTTA`.
 fn primary_button(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
-    let text = RichText::new(label).size(11.0).color(if enabled {
-        theme::TEXT_PRIMARY
+    let widgets = ui.visuals().widgets.clone();
+    let w = &mut ui.visuals_mut().widgets;
+    if enabled {
+        w.inactive.bg_fill = theme::TERRACOTTA;
+        w.inactive.weak_bg_fill = theme::TERRACOTTA;
+        w.inactive.bg_stroke = Stroke::NONE;
+        w.hovered.bg_fill = theme::TERRACOTTA_SOFT;
+        w.hovered.weak_bg_fill = theme::TERRACOTTA_SOFT;
+        w.hovered.bg_stroke = Stroke::NONE;
+        w.active.bg_fill = theme::TERRACOTTA;
+        w.active.weak_bg_fill = theme::TERRACOTTA;
+        w.active.bg_stroke = Stroke::NONE;
+    } else {
+        w.inactive.bg_fill = theme::BG_ELEVATED;
+        w.inactive.weak_bg_fill = theme::BG_ELEVATED;
+        w.inactive.bg_stroke = Stroke::new(1.0_f32, theme::BORDER);
+    }
+    let text = RichText::new(label).size(12.0).strong().color(if enabled {
+        theme::BG_BASE
     } else {
         theme::TEXT_DIM
     });
-    let resp = ui.add_enabled(enabled, settings_button(text).fill(theme::BORDER_STRONG));
+    let resp = ui.add_enabled(enabled, schedule_button(text));
+    ui.visuals_mut().widgets = widgets;
     pointer_on_hover(ui, resp)
 }
 
-/// Outlined secondary action; `fg` tells apart run, pause, delete and so on.
+/// Lightweight borderless control for back navigation and subtle row removals.
+fn ghost_action_button(
+    ui: &mut Ui,
+    label: &str,
+    fg: Color32,
+    hover_fg: Color32,
+    enabled: bool,
+) -> egui::Response {
+    let font_id = egui::FontId::proportional(11.5);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font_id, fg);
+    let size = vec2(galley.size().x + 16.0, SCHEDULE_CONTROL_HEIGHT);
+    let (rect, resp) = ui.allocate_exact_size(
+        size,
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let hovered = enabled && resp.hovered();
+    if hovered {
+        ui.painter()
+            .rect_filled(rect, SETTINGS_RADIUS, theme::BG_ELEVATED);
+    }
+    let text_color = if !enabled {
+        theme::TEXT_DIM
+    } else if hovered {
+        hover_fg
+    } else {
+        fg
+    };
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        egui::FontId::proportional(11.5),
+        text_color,
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    pointer_on_hover(ui, resp)
+}
+
+/// Secondary action with a restrained resting border and clean hover fill.
 fn small_action_button(ui: &mut Ui, label: &str, fg: Color32, enabled: bool) -> egui::Response {
+    let widgets = ui.visuals().widgets.clone();
+    let w = &mut ui.visuals_mut().widgets;
+    w.inactive.bg_fill = Color32::TRANSPARENT;
+    w.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    w.inactive.bg_stroke = Stroke::new(1.0_f32, theme::BORDER.gamma_multiply(0.75));
+    w.hovered.bg_fill = theme::BG_ELEVATED;
+    w.hovered.weak_bg_fill = theme::BG_ELEVATED;
+    w.hovered.bg_stroke = Stroke::new(1.0_f32, theme::BORDER_STRONG);
     let text = RichText::new(label)
-        .size(11.0)
+        .size(11.5)
         .color(if enabled { fg } else { theme::TEXT_DIM });
-    let resp = ui.add_enabled(enabled, settings_button(text));
+    let resp = ui.add_enabled(enabled, schedule_button(text));
+    ui.visuals_mut().widgets = widgets;
     pointer_on_hover(ui, resp)
 }
 
-/// Selector segment (list tabs, trigger and action kinds).
-fn tab_button(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
-    let resp = ext_tab_button(ui, label, selected);
+/// View-level navigation tab with a bottom terracotta underline anchored on the header divider.
+fn underline_tab_button(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
+    let font = egui::FontId::new(
+        12.0,
+        if selected {
+            theme::bold_family()
+        } else {
+            egui::FontFamily::Proportional
+        },
+    );
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), theme::TEXT_PRIMARY);
+    let size = vec2(galley.size().x + 16.0, 28.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let text_color = if selected || resp.hovered() {
+        theme::TEXT_PRIMARY
+    } else {
+        theme::TEXT_MUTED
+    };
+    ui.painter().text(
+        pos2(rect.center().x, rect.center().y - 1.0),
+        egui::Align2::CENTER_CENTER,
+        label,
+        font,
+        text_color,
+    );
+    if selected {
+        let line = Rect::from_min_max(
+            pos2(rect.left() + 4.0, rect.bottom() - 2.0),
+            pos2(rect.right() - 4.0, rect.bottom()),
+        );
+        ui.painter()
+            .rect_filled(line, CornerRadius::same(1), theme::TERRACOTTA);
+    }
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, label)
+    });
     pointer_on_hover(ui, resp)
+}
+
+/// Segment inside a cohesive `segmented_control` track.
+fn tab_button(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
+    let widgets = ui.visuals().widgets.clone();
+    let w = &mut ui.visuals_mut().widgets;
+    if selected {
+        w.inactive.bg_fill = theme::BG_ELEVATED;
+        w.inactive.weak_bg_fill = theme::BG_ELEVATED;
+        w.inactive.bg_stroke = Stroke::new(1.0_f32, theme::TERRACOTTA.gamma_multiply(0.70));
+        w.hovered.bg_fill = theme::BG_ELEVATED;
+        w.hovered.weak_bg_fill = theme::BG_ELEVATED;
+        w.hovered.bg_stroke = Stroke::new(1.0_f32, theme::TERRACOTTA.gamma_multiply(0.90));
+    } else {
+        w.inactive.bg_fill = Color32::TRANSPARENT;
+        w.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        w.inactive.bg_stroke = Stroke::NONE;
+        w.hovered.bg_fill = theme::BG_SURFACE;
+        w.hovered.weak_bg_fill = theme::BG_SURFACE;
+        w.hovered.bg_stroke = Stroke::NONE;
+    }
+    let text = if selected {
+        RichText::new(label)
+            .size(11.5)
+            .strong()
+            .color(theme::TEXT_PRIMARY)
+    } else {
+        RichText::new(label).size(11.5).color(theme::TEXT_MUTED)
+    };
+    let resp = ui.add(schedule_button(text));
+    ui.visuals_mut().widgets = widgets;
+    pointer_on_hover(ui, resp)
+}
+
+/// Cohesive segmented control track for Trigger and Action selectors.
+fn segmented_control<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    options: impl IntoIterator<Item = (T, &'static str)>,
+    current: T,
+) -> Option<T> {
+    let mut picked = None;
+    egui::Frame::new()
+        .fill(theme::BG_BASE)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(3))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                for (val, label) in options {
+                    if tab_button(ui, label, current == val).clicked() {
+                        picked = Some(val);
+                    }
+                }
+            });
+        });
+    picked
 }
 
 fn text_area(edit: TextEdit<'_>) -> TextEdit<'_> {
-    edit.margin(Margin::symmetric(8, 6))
+    edit.font(egui::FontId::proportional(SCHEDULE_INPUT_FONT))
+        .text_color(theme::TEXT_PRIMARY)
+        .margin(Margin::symmetric(9, 7))
 }
 
 /// Dropdown with the Settings shape, both closed and open.
@@ -286,7 +644,7 @@ fn combo(ui: &mut Ui, combo: ComboBox, menu: impl FnOnce(&mut Ui)) {
 }
 
 /// Checkbox whose box stays visible when unchecked.
-fn checkbox(ui: &mut Ui, value: &mut bool, label: &str) -> egui::Response {
+fn checkbox(ui: &mut Ui, value: &mut bool, label: impl Into<egui::WidgetText>) -> egui::Response {
     let widgets = ui.visuals().widgets.clone();
     let w = &mut ui.visuals_mut().widgets;
     w.inactive.bg_stroke = Stroke::new(1.0_f32, theme::TEXT_DIM);
@@ -305,15 +663,16 @@ fn header_icon_button(
     tooltip: &str,
     paint: impl FnOnce(&egui::Painter, Rect, Color32),
 ) -> egui::Response {
-    flat_rect_icon_button(ui, SETTINGS_CONTROL_HEIGHT, tooltip, paint)
+    flat_rect_icon_button(ui, SCHEDULE_CONTROL_HEIGHT, tooltip, paint)
 }
 
-/// Vertical scroll area whose content keeps clear of the scrollbar.
+/// Vertical scroll area whose content keeps clear of the scrollbar and footer divider.
 fn scroll_body(ui: &mut Ui, area: ScrollArea, add: impl FnOnce(&mut Ui)) {
     area.auto_shrink([false, false]).show(ui, |ui| {
         egui::Frame::new()
             .inner_margin(Margin {
                 right: SCROLL_GUTTER,
+                bottom: SCROLL_BOTTOM_PAD,
                 ..Margin::ZERO
             })
             .show(ui, |ui| {
@@ -331,25 +690,36 @@ fn card_frame(margin: Margin) -> egui::Frame {
         .inner_margin(margin)
 }
 
+fn subtle_row_divider(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, 0.0, theme::BORDER.gamma_multiply(0.65));
+}
+
 fn form_label(ui: &mut Ui, text: &str) {
     ui.label(
         RichText::new(text)
-            .size(11.0)
+            .size(SCHEDULE_LABEL_FONT)
             .strong()
             .color(theme::TEXT_MUTED),
     );
 }
 
+fn table_col_header(ui: &mut Ui, width: f32, text: &str) {
+    fixed_col(ui, width, 16.0, |ui| {
+        ui.label(
+            RichText::new(text)
+                .size(10.5)
+                .strong()
+                .color(theme::TEXT_DIM),
+        );
+    });
+}
+
 fn notice_banner(ui: &mut Ui, text: &str, color: Color32) {
-    egui::Frame::new()
-        .fill(color.linear_multiply(0.14))
-        .stroke(Stroke::new(1.0_f32, color.linear_multiply(0.45)))
-        .corner_radius(SETTINGS_CARD_RADIUS)
-        .inner_margin(Margin::symmetric(10, 7))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new(text).size(11.5).color(color));
-        });
+    paint_accent_card(ui, color, 0.07, 0.30, Margin::symmetric(10, 7), |ui| {
+        ui.label(RichText::new(text).size(11.5).color(color));
+    });
 }
 
 /// Collapsible `SCHEDULES (N)` section in the left sidebar.
@@ -553,8 +923,8 @@ pub(crate) fn draw_depleted_quota_chip(app: &mut TillrApp, ui: &mut Ui) {
                         .strong()
                         .color(theme::AMBER_SOFT),
                 )
-                .fill(theme::AMBER.linear_multiply(0.14))
-                .stroke(Stroke::new(1.0_f32, theme::AMBER.linear_multiply(0.5)))
+                .fill(tinted_fill(theme::AMBER, 0.12))
+                .stroke(Stroke::new(1.0_f32, tinted_fill(theme::AMBER, 0.36)))
                 .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
             )
             .on_hover_text(format!(
@@ -579,13 +949,17 @@ pub(crate) fn draw_modal(app: &mut TillrApp, ctx: &egui::Context, backdrop_click
     let mut close = backdrop_clicked || ctx.input(|i| i.key_pressed(Key::Escape));
     let view = app.schedules.view.clone();
 
+    let screen = ctx.screen_rect();
+    let modal_w = (screen.width() - MODAL_FRAME_PAD - 32.0).clamp(480.0, MODAL_WIDTH);
+    let modal_h = (screen.height() - MODAL_FRAME_PAD - 32.0).clamp(380.0, MODAL_HEIGHT);
+
     egui::Window::new("schedules_modal")
         .title_bar(false)
         .collapsible(false)
         .resizable(false)
         .order(egui::Order::Foreground)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .fixed_size(vec2(680.0, 560.0))
+        .fixed_size(vec2(modal_w, modal_h))
         .frame(crate::ui::modal_frame())
         .show(ctx, |ui| {
             apply_modal_style(ui);
@@ -634,18 +1008,20 @@ fn draw_manager_view(app: &mut TillrApp, ui: &mut Ui, close: &mut bool) {
     ui.add_space(10.0);
 
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.spacing_mut().item_spacing.x = 4.0;
         for (tab, label) in [
             (SchedulesTab::Active, format!("Active ({active_n})")),
             (SchedulesTab::Paused, format!("Paused ({paused_n})")),
             (SchedulesTab::History, format!("History ({history_n})")),
         ] {
-            if tab_button(ui, &label, app.schedules.tab == tab).clicked() {
+            if underline_tab_button(ui, &label, app.schedules.tab == tab).clicked() {
                 app.schedules.tab = tab;
                 app.schedules.confirm_delete_id = None;
             }
         }
     });
+
+    ext_separator(ui);
 
     if let Some(err) = app.schedules.error.clone() {
         ui.add_space(8.0);
@@ -655,9 +1031,7 @@ fn draw_manager_view(app: &mut TillrApp, ui: &mut Ui, close: &mut bool) {
         notice_banner(ui, &note, theme::EMERALD_SOFT);
     }
 
-    ui.add_space(4.0);
-    ext_separator(ui);
-    ui.add_space(4.0);
+    ui.add_space(8.0);
 
     let jobs: Vec<ScheduleJob> = app
         .schedules
@@ -792,7 +1166,16 @@ fn draw_create_or_detail_view(
     let mut delete_id = None;
 
     ui.horizontal(|ui| {
-        if small_action_button(ui, "← Schedules", theme::TEXT_MUTED, true).clicked() {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if ghost_action_button(
+            ui,
+            "← Schedules",
+            theme::TEXT_MUTED,
+            theme::TEXT_PRIMARY,
+            true,
+        )
+        .clicked()
+        {
             go_back = true;
         }
         let title = match &existing_job {
@@ -801,7 +1184,7 @@ fn draw_create_or_detail_view(
         };
         ui.label(
             RichText::new(title)
-                .size(15.0)
+                .size(16.0)
                 .strong()
                 .color(theme::TEXT_PRIMARY),
         );
@@ -809,6 +1192,7 @@ fn draw_create_or_detail_view(
             status_badge(ui, j.status.label(), job_status_color(j.status));
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
             if header_icon_button(ui, "Close (Esc)", icons::paint_close).clicked() {
                 *close = true;
             }
@@ -840,15 +1224,17 @@ fn draw_create_or_detail_view(
     });
 
     if let Some(j) = &existing_job {
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         let loaded = app.schedules.runs_by_job.get(&j.id).map_or(0, Vec::len);
         let run_count = (j.run_count as usize).max(loaded);
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            if tab_button(ui, "Config", app.schedules.detail_tab == DetailTab::Config).clicked() {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if underline_tab_button(ui, "Config", app.schedules.detail_tab == DetailTab::Config)
+                .clicked()
+            {
                 app.schedules.detail_tab = DetailTab::Config;
             }
-            if tab_button(
+            if underline_tab_button(
                 ui,
                 &format!("Run History ({run_count})"),
                 app.schedules.detail_tab == DetailTab::Runs,
@@ -859,7 +1245,11 @@ fn draw_create_or_detail_view(
                 app.fetch_schedule_runs(j.id.clone());
             }
         });
+    } else {
+        ui.add_space(8.0);
     }
+
+    ext_separator(ui);
 
     if let Some(err) = app
         .schedules
@@ -880,9 +1270,7 @@ fn draw_create_or_detail_view(
         notice_banner(ui, &warn, theme::AMBER_SOFT);
     }
 
-    ui.add_space(4.0);
-    ext_separator(ui);
-    ui.add_space(4.0);
+    ui.add_space(8.0);
 
     if let Some(j) = existing_job.clone()
         && app.schedules.detail_tab == DetailTab::Runs
@@ -907,6 +1295,210 @@ fn draw_create_or_detail_view(
     } else if let Some(id) = delete_id {
         app.delete_schedule(id);
     }
+}
+
+/// Renders the aligned `Quota buckets` configuration card.
+fn draw_quota_buckets_card(
+    ui: &mut Ui,
+    buckets: &mut [crate::schedules::QuotaPacedBucketRow],
+) -> egui::Response {
+    card_frame(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = BUCKET_COL_GAP;
+                table_col_header(ui, BUCKET_COL_W, "Bucket");
+                table_col_header(ui, PRIORITY_COL_W, "Priority");
+                table_col_header(ui, MODEL_COL_W, "Model");
+                table_col_header(ui, EFFORT_COL_W, "Effort");
+                table_col_header(ui, MAX_COL_W, "Max");
+            });
+            ui.add_space(4.0);
+            subtle_row_divider(ui);
+
+            let bucket_count = buckets.len();
+            for (idx, row) in buckets.iter_mut().enumerate() {
+                ui.push_id(&row.bucket, |ui| {
+                    ui.add_space(5.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = BUCKET_COL_GAP;
+                        // Bucket column: checkbox with styled dot + monospace label so clicking
+                        // the name toggles `row.enabled` and exposes the bucket as accessible name.
+                        fixed_col(ui, BUCKET_COL_W, SCHEDULE_CONTROL_HEIGHT, |ui| {
+                            let brand = bucket_brand_color(&row.bucket);
+                            let dot_color = if row.enabled {
+                                brand
+                            } else {
+                                brand.gamma_multiply(0.4)
+                            };
+                            let text_color = if row.enabled {
+                                theme::TEXT_PRIMARY
+                            } else {
+                                theme::TEXT_DIM
+                            };
+                            let mut job = egui::text::LayoutJob::default();
+                            job.append(
+                                "● ",
+                                0.0,
+                                egui::TextFormat {
+                                    font_id: egui::FontId::proportional(10.0),
+                                    color: dot_color,
+                                    valign: Align::Center,
+                                    ..Default::default()
+                                },
+                            );
+                            job.append(
+                                &row.bucket,
+                                0.0,
+                                egui::TextFormat {
+                                    font_id: egui::FontId::monospace(11.5),
+                                    color: text_color,
+                                    valign: Align::Center,
+                                    ..Default::default()
+                                },
+                            );
+                            checkbox(ui, &mut row.enabled, job);
+                        });
+
+                        // Remaining controls are dimmed and disabled when unchecked.
+                        ui.add_enabled_ui(row.enabled, |ui| {
+                            ui.spacing_mut().item_spacing.x = BUCKET_COL_GAP;
+                            fixed_col(ui, PRIORITY_COL_W, SCHEDULE_CONTROL_HEIGHT, |ui| {
+                                ui.add(
+                                    schedule_field(TextEdit::singleline(&mut row.priority))
+                                        .desired_width(PRIORITY_COL_W - FIELD_H_MARGIN),
+                                );
+                            });
+                            fixed_col(ui, MODEL_COL_W, SCHEDULE_CONTROL_HEIGHT, |ui| {
+                                ui.add(
+                                    schedule_field(TextEdit::singleline(&mut row.model))
+                                        .hint_text(muted_hint("default"))
+                                        .desired_width(MODEL_COL_W - FIELD_H_MARGIN),
+                                );
+                            });
+                            fixed_col(ui, EFFORT_COL_W, SCHEDULE_CONTROL_HEIGHT, |ui| {
+                                combo(
+                                    ui,
+                                    ComboBox::from_id_salt(("paced_bucket_effort", &row.bucket))
+                                        .selected_text(paced_effort_label(row.effort.as_deref()))
+                                        .width(EFFORT_COL_W),
+                                    |ui| {
+                                        ui.selectable_value(&mut row.effort, None, "Auto");
+                                        for (val, label) in QUOTA_PACED_EFFORT_OPTIONS {
+                                            ui.selectable_value(
+                                                &mut row.effort,
+                                                Some(val.to_string()),
+                                                label,
+                                            );
+                                        }
+                                    },
+                                );
+                            });
+                            fixed_col(ui, MAX_COL_W, SCHEDULE_CONTROL_HEIGHT, |ui| {
+                                if is_agy_bucket(&row.bucket) {
+                                    ui.label(
+                                        RichText::new("1 (shared)")
+                                            .size(11.0)
+                                            .color(theme::TEXT_DIM),
+                                    );
+                                } else {
+                                    ui.add(
+                                        schedule_field(TextEdit::singleline(
+                                            &mut row.max_concurrent,
+                                        ))
+                                        .desired_width(48.0),
+                                    );
+                                }
+                            });
+                        });
+                    });
+                    ui.add_space(5.0);
+                });
+                if idx + 1 < bucket_count {
+                    subtle_row_divider(ui);
+                }
+            }
+        })
+        .response
+}
+
+/// Renders the aligned `Time windows` configuration card and returns the removed row index, if any.
+fn draw_time_windows_card(
+    ui: &mut Ui,
+    windows: &mut [QuotaPacedWindowRow],
+) -> (egui::Response, Option<usize>) {
+    let mut remove_idx: Option<usize> = None;
+    let win_count = windows.len();
+    let resp = card_frame(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = WIN_COL_GAP;
+                table_col_header(ui, WIN_NAME_W, "Window");
+                table_col_header(ui, WIN_TIME_W, "Hours");
+                table_col_header(ui, WIN_FLOOR_W, "Min 5h %");
+                table_col_header(ui, WIN_RUN_W, "Run");
+                table_col_header(ui, WIN_DRAIN_W, "Surplus");
+            });
+            ui.add_space(4.0);
+            subtle_row_divider(ui);
+
+            for (idx, w) in windows.iter_mut().enumerate() {
+                ui.push_id(w.id, |ui| {
+                    ui.add_space(5.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = WIN_COL_GAP;
+                        fixed_col(ui, WIN_NAME_W, SCHEDULE_CONTROL_HEIGHT, |ui| {
+                            ui.add(
+                                schedule_field(TextEdit::singleline(&mut w.name))
+                                    .hint_text(muted_hint("Name"))
+                                    .desired_width(WIN_NAME_W - FIELD_H_MARGIN),
+                            );
+                        });
+                        fixed_col(ui, WIN_TIME_W, SCHEDULE_CONTROL_HEIGHT, |ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            ui.add(
+                                schedule_field(TextEdit::singleline(&mut w.start_time))
+                                    .hint_text(muted_hint("09:00"))
+                                    .desired_width(WIN_TIME_INPUT_INNER_W),
+                            );
+                            ui.label(RichText::new("–").color(theme::TEXT_DIM));
+                            ui.add(
+                                schedule_field(TextEdit::singleline(&mut w.end_time))
+                                    .hint_text(muted_hint("20:00"))
+                                    .desired_width(WIN_TIME_INPUT_INNER_W),
+                            );
+                        });
+                        fixed_col(ui, WIN_FLOOR_W, SCHEDULE_CONTROL_HEIGHT, |ui| {
+                            ui.add(
+                                schedule_field(TextEdit::singleline(&mut w.min_five_hour_pct))
+                                    .desired_width(WIN_FLOOR_W - FIELD_H_MARGIN),
+                            );
+                        });
+                        fixed_col(ui, WIN_RUN_W, SCHEDULE_CONTROL_HEIGHT, |ui| {
+                            checkbox(ui, &mut w.allow_run, "Run");
+                        });
+                        fixed_col(ui, WIN_DRAIN_W, SCHEDULE_CONTROL_HEIGHT, |ui| {
+                            checkbox(ui, &mut w.allow_expiring_surplus, "Drain expiring");
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ghost_action_button(ui, "×", theme::TEXT_MUTED, theme::RED, true)
+                                .on_hover_text("Remove window")
+                                .clicked()
+                            {
+                                remove_idx = Some(idx);
+                            }
+                        });
+                    });
+                    ui.add_space(5.0);
+                });
+                if idx + 1 < win_count {
+                    subtle_row_divider(ui);
+                }
+            }
+        })
+        .response;
+    (resp, remove_idx)
 }
 
 fn draw_config_form(
@@ -951,23 +1543,24 @@ fn draw_config_form(
             form_label(ui, "Name");
             ui.add_space(2.0);
             ui.add(
-                settings_field(TextEdit::singleline(&mut f.name))
-                    .hint_text("Optional for new schedules (derived from prompt/command)")
+                schedule_field(TextEdit::singleline(&mut f.name))
+                    .hint_text(muted_hint(
+                        "Optional for new schedules (derived from prompt/command)",
+                    ))
                     .desired_width(f32::INFINITY),
             );
-            ui.add_space(10.0);
+            ui.add_space(8.0);
 
             // Trigger kind selector
             form_label(ui, "Trigger");
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                for kind in TriggerKind::ALL {
-                    if tab_button(ui, kind.label(), f.trigger_kind == kind).clicked() {
-                        f.set_trigger_kind(kind);
-                    }
-                }
-            });
+            ui.add_space(3.0);
+            if let Some(kind) = segmented_control(
+                ui,
+                TriggerKind::ALL.into_iter().map(|k| (k, k.label())),
+                f.trigger_kind,
+            ) {
+                f.set_trigger_kind(kind);
+            }
             ui.add_space(6.0);
 
             match f.trigger_kind {
@@ -990,11 +1583,11 @@ fn draw_config_form(
                             },
                         );
                     });
-                    ui.add_space(4.0);
+                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         form_label(ui, "Min 5h quota %");
                         ui.add(
-                            settings_field(TextEdit::singleline(&mut f.min_five_hour_pct))
+                            schedule_field(TextEdit::singleline(&mut f.min_five_hour_pct))
                                 .desired_width(64.0),
                         );
                         checkbox(ui, &mut f.require_weekly_available, "Require weekly quota");
@@ -1003,71 +1596,19 @@ fn draw_config_form(
                 }
                 TriggerKind::QuotaPaced => {
                     form_label(ui, "Quota buckets");
-                    ui.add_space(3.0);
-                    for row in f.paced_buckets.iter_mut() {
-                        ui.push_id(&row.bucket, |ui| {
-                            card_frame(Margin::symmetric(8, 6)).show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    checkbox(ui, &mut row.enabled, &row.bucket);
-                                    ui.add_space(4.0);
-                                    form_label(ui, "Priority");
-                                    ui.add(
-                                        settings_field(TextEdit::singleline(&mut row.priority))
-                                            .desired_width(40.0),
-                                    );
-                                    form_label(ui, "Model");
-                                    ui.add(
-                                        settings_field(TextEdit::singleline(&mut row.model))
-                                            .hint_text("default")
-                                            .desired_width(120.0),
-                                    );
-                                    form_label(ui, "Effort");
-                                    combo(
-                                        ui,
-                                        ComboBox::from_id_salt((
-                                            "paced_bucket_effort",
-                                            &row.bucket,
-                                        ))
-                                        .selected_text(paced_effort_label(row.effort.as_deref()))
-                                        .width(80.0),
-                                        |ui| {
-                                            ui.selectable_value(&mut row.effort, None, "Auto");
-                                            for (val, label) in QUOTA_PACED_EFFORT_OPTIONS {
-                                                ui.selectable_value(
-                                                    &mut row.effort,
-                                                    Some(val.to_string()),
-                                                    label,
-                                                );
-                                            }
-                                        },
-                                    );
-                                    if !is_agy_bucket(&row.bucket) {
-                                        form_label(ui, "Max");
-                                        ui.add(
-                                            settings_field(TextEdit::singleline(
-                                                &mut row.max_concurrent,
-                                            ))
-                                            .desired_width(36.0),
-                                        );
-                                    }
-                                });
-                            });
-                        });
-                        ui.add_space(4.0);
-                    }
+                    ui.add_space(4.0);
+                    draw_quota_buckets_card(ui, &mut f.paced_buckets);
 
-                    ui.add_space(6.0);
+                    ui.add_space(10.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         form_label(ui, "Time windows");
-                        ui.add_space(6.0);
+                        ui.add_space(8.0);
                         form_label(ui, "Timezone");
                         ui.add(
-                            settings_field(TextEdit::singleline(&mut f.paced_timezone))
-                                .hint_text("Europe/Rome / UTC")
-                                .desired_width(140.0),
+                            schedule_field(TextEdit::singleline(&mut f.paced_timezone))
+                                .hint_text(muted_hint("Europe/Rome / UTC"))
+                                .desired_width(146.0),
                         );
                         if small_action_button(ui, "Preset: Day/Night", theme::SKY, true).clicked()
                         {
@@ -1081,86 +1622,43 @@ fn draw_config_form(
                     if f.paced_windows.is_empty() {
                         ui.label(
                             RichText::new("No windows configured (uses default 15% 5h floor).")
-                                .size(10.5)
+                                .size(11.0)
                                 .color(theme::TEXT_DIM),
                         );
                     } else {
-                        let mut remove_idx: Option<usize> = None;
-                        for (idx, w) in f.paced_windows.iter_mut().enumerate() {
-                            ui.push_id(w.id, |ui| {
-                                card_frame(Margin::symmetric(8, 5)).show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 5.0;
-                                        ui.add(
-                                            settings_field(TextEdit::singleline(&mut w.name))
-                                                .hint_text("Name")
-                                                .desired_width(92.0),
-                                        );
-                                        ui.add(
-                                            settings_field(TextEdit::singleline(&mut w.start_time))
-                                                .hint_text("09:00")
-                                                .desired_width(52.0),
-                                        );
-                                        ui.label(RichText::new("–").color(theme::TEXT_DIM));
-                                        ui.add(
-                                            settings_field(TextEdit::singleline(&mut w.end_time))
-                                                .hint_text("20:00")
-                                                .desired_width(52.0),
-                                        );
-                                        form_label(ui, "Min 5h %");
-                                        ui.add(
-                                            settings_field(TextEdit::singleline(
-                                                &mut w.min_five_hour_pct,
-                                            ))
-                                            .desired_width(42.0),
-                                        );
-                                        checkbox(ui, &mut w.allow_run, "Run");
-                                        checkbox(
-                                            ui,
-                                            &mut w.allow_expiring_surplus,
-                                            "Drain expiring",
-                                        );
-                                        if small_action_button(ui, "×", theme::RED, true)
-                                            .on_hover_text("Remove window")
-                                            .clicked()
-                                        {
-                                            remove_idx = Some(idx);
-                                        }
-                                    });
-                                });
-                            });
-                            ui.add_space(3.0);
-                        }
+                        let (_, remove_idx) = draw_time_windows_card(ui, &mut f.paced_windows);
                         if let Some(idx) = remove_idx {
                             f.paced_windows.remove(idx);
                         }
                     }
 
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         form_label(ui, "Min (m)");
                         ui.add(
-                            settings_field(TextEdit::singleline(&mut f.paced_min_duration_min))
-                                .desired_width(48.0),
+                            schedule_field(TextEdit::singleline(&mut f.paced_min_duration_min))
+                                .desired_width(52.0),
                         );
+                        ui.add_space(4.0);
                         form_label(ui, "Max (m)");
                         ui.add(
-                            settings_field(TextEdit::singleline(&mut f.paced_max_duration_min))
-                                .desired_width(48.0),
+                            schedule_field(TextEdit::singleline(&mut f.paced_max_duration_min))
+                                .desired_width(52.0),
                         );
+                        ui.add_space(4.0);
                         form_label(ui, "Grace (m)");
                         ui.add(
-                            settings_field(TextEdit::singleline(&mut f.paced_grace_period_min))
-                                .desired_width(48.0),
+                            schedule_field(TextEdit::singleline(&mut f.paced_grace_period_min))
+                                .desired_width(52.0),
                         );
+                        ui.add_space(4.0);
                         form_label(ui, "Max concurrent");
                         ui.add(
-                            settings_field(TextEdit::singleline(
+                            schedule_field(TextEdit::singleline(
                                 &mut f.paced_max_concurrent_global,
                             ))
-                            .desired_width(42.0),
+                            .desired_width(48.0),
                         );
                     });
                 }
@@ -1181,8 +1679,8 @@ fn draw_config_form(
                     });
                     ui.add_space(4.0);
                     ui.add(
-                        settings_field(TextEdit::singleline(&mut f.at_input))
-                            .hint_text("YYYY-MM-DDTHH:MM (local) or RFC 3339")
+                        schedule_field(TextEdit::singleline(&mut f.at_input))
+                            .hint_text(muted_hint("YYYY-MM-DDTHH:MM (local) or RFC 3339"))
                             .desired_width(f32::INFINITY),
                     );
                 }
@@ -1205,7 +1703,7 @@ fn draw_config_form(
                     ui.horizontal(|ui| {
                         form_label(ui, "Every");
                         ui.add(
-                            settings_field(TextEdit::singleline(&mut f.interval_value))
+                            schedule_field(TextEdit::singleline(&mut f.interval_value))
                                 .desired_width(72.0),
                         );
                         combo(
@@ -1240,21 +1738,21 @@ fn draw_config_form(
                     ui.horizontal(|ui| {
                         form_label(ui, "Expression");
                         ui.add(
-                            settings_field(TextEdit::singleline(&mut f.cron_expression))
-                                .hint_text("0 9 * * 1-5")
+                            schedule_field(TextEdit::singleline(&mut f.cron_expression))
+                                .hint_text(muted_hint("0 9 * * 1-5"))
                                 .desired_width(180.0),
                         );
                         form_label(ui, "Timezone (opt)");
                         ui.add(
-                            settings_field(TextEdit::singleline(&mut f.cron_timezone))
-                                .hint_text("UTC / Europe/Rome")
-                                .desired_width(140.0),
+                            schedule_field(TextEdit::singleline(&mut f.cron_timezone))
+                                .hint_text(muted_hint("UTC / Europe/Rome"))
+                                .desired_width(146.0),
                         );
                     });
                 }
             }
 
-            ui.add_space(12.0);
+            ui.add_space(14.0);
 
             // Action selector
             let is_paced = f.trigger_kind == TriggerKind::QuotaPaced;
@@ -1272,23 +1770,21 @@ fn draw_config_form(
                             .color(theme::TEXT_DIM),
                     );
                 });
-            } else {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    for kind in ActionKind::ALL {
-                        if tab_button(ui, kind.label(), f.action_kind == kind).clicked() {
-                            f.action_kind = kind;
-                        }
-                    }
-                });
+            } else if let Some(kind) = segmented_control(
+                ui,
+                ActionKind::ALL.into_iter().map(|k| (k, k.label())),
+                f.action_kind,
+            ) {
+                f.action_kind = kind;
             }
-            ui.add_space(6.0);
+            ui.add_space(8.0);
 
             match f.action_kind {
                 ActionKind::NewSession => {
                     form_label(ui, "Working directory");
+                    ui.add_space(3.0);
                     ui.add(
-                        settings_field(TextEdit::singleline(&mut f.cwd))
+                        schedule_field(TextEdit::singleline(&mut f.cwd))
                             .desired_width(f32::INFINITY),
                     );
                     if !is_paced {
@@ -1311,7 +1807,7 @@ fn draw_config_form(
                             }
                             form_label(ui, "Model (opt)");
                             ui.add(
-                                settings_field(TextEdit::singleline(&mut f.model))
+                                schedule_field(TextEdit::singleline(&mut f.model))
                                     .desired_width(150.0),
                             );
                             if agent_supports_effort(f.agent) {
@@ -1410,7 +1906,7 @@ fn draw_config_form(
                     });
                     if is_paced {
                         ui.add_space(8.0);
-                        card_frame(Margin::symmetric(10, 8)).show(ui, |ui| {
+                        card_frame(Margin::symmetric(12, 9)).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 form_label(ui, "GitHub Issue Worker");
@@ -1427,10 +1923,10 @@ fn draw_config_form(
                                     ui.spacing_mut().item_spacing.x = 6.0;
                                     form_label(ui, "Repo (optional, owner/name)");
                                     ui.add(
-                                        settings_field(TextEdit::singleline(
+                                        schedule_field(TextEdit::singleline(
                                             &mut f.issue_worker_repo,
                                         ))
-                                        .hint_text("owner/name")
+                                        .hint_text(muted_hint("owner/name"))
                                         .desired_width(180.0),
                                     );
                                     form_label(ui, "Order");
@@ -1468,18 +1964,18 @@ fn draw_config_form(
                                     ui.spacing_mut().item_spacing.x = 6.0;
                                     form_label(ui, "Include labels");
                                     ui.add(
-                                        settings_field(TextEdit::singleline(
+                                        schedule_field(TextEdit::singleline(
                                             &mut f.issue_worker_include_labels,
                                         ))
-                                        .hint_text("bug, ready")
+                                        .hint_text(muted_hint("bug, ready"))
                                         .desired_width(180.0),
                                     );
                                     form_label(ui, "Exclude labels");
                                     ui.add(
-                                        settings_field(TextEdit::singleline(
+                                        schedule_field(TextEdit::singleline(
                                             &mut f.issue_worker_exclude_labels,
                                         ))
-                                        .hint_text("blocked, wip")
+                                        .hint_text(muted_hint("blocked, wip"))
                                         .desired_width(180.0),
                                     );
                                 });
@@ -1488,25 +1984,25 @@ fn draw_config_form(
                                     ui.spacing_mut().item_spacing.x = 6.0;
                                     form_label(ui, "Exclude keywords");
                                     ui.add(
-                                        settings_field(TextEdit::singleline(
+                                        schedule_field(TextEdit::singleline(
                                             &mut f.issue_worker_exclude_keywords,
                                         ))
-                                        .hint_text("epic, tracking")
+                                        .hint_text(muted_hint("epic, tracking"))
                                         .desired_width(180.0),
                                     );
                                     form_label(ui, "Exclude #");
                                     ui.add(
-                                        settings_field(TextEdit::singleline(
+                                        schedule_field(TextEdit::singleline(
                                             &mut f.issue_worker_exclude_numbers,
                                         ))
-                                        .hint_text("12, 45")
+                                        .hint_text(muted_hint("12, 45"))
                                         .desired_width(120.0),
                                     );
                                 });
                             }
                         });
                     }
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                     let iw_active = is_paced && f.issue_worker_enabled;
                     form_label(
                         ui,
@@ -1516,25 +2012,27 @@ fn draw_config_form(
                             "Prompt"
                         },
                     );
+                    ui.add_space(3.0);
                     ui.add(
                         text_area(TextEdit::multiline(&mut f.prompt))
                             .desired_rows(4)
                             .desired_width(f32::INFINITY)
-                            .hint_text(if iw_active {
+                            .hint_text(muted_hint(if iw_active {
                                 "Optional extra guidance appended to the picked GitHub issue..."
                             } else {
                                 "Check open pull requests and summarize failing checks..."
-                            }),
+                            })),
                     );
                 }
                 ActionKind::FollowUp => {
                     form_label(ui, "Live session ID");
+                    ui.add_space(3.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.add(
-                            settings_field(TextEdit::singleline(&mut f.session_id))
-                                .hint_text(
+                            schedule_field(TextEdit::singleline(&mut f.session_id))
+                                .hint_text(muted_hint(
                                     "Live session ID required (saved conversation IDs will fail)",
-                                )
+                                ))
                                 .desired_width(400.0),
                         );
                         if let Some((sid, label)) = &active_sid
@@ -1554,27 +2052,30 @@ fn draw_config_form(
                     );
                     ui.add_space(6.0);
                     form_label(ui, "Prompt");
+                    ui.add_space(3.0);
                     ui.add(
                         text_area(TextEdit::multiline(&mut f.prompt))
                             .desired_rows(4)
                             .desired_width(f32::INFINITY)
-                            .hint_text("Follow-up message to send..."),
+                            .hint_text(muted_hint("Follow-up message to send...")),
                     );
                 }
                 ActionKind::Shell => {
                     form_label(ui, "Working directory");
+                    ui.add_space(3.0);
                     ui.add(
-                        settings_field(TextEdit::singleline(&mut f.cwd))
+                        schedule_field(TextEdit::singleline(&mut f.cwd))
                             .desired_width(f32::INFINITY),
                     );
                     ui.add_space(6.0);
                     form_label(ui, "Command");
+                    ui.add_space(3.0);
                     ui.add(
                         text_area(TextEdit::multiline(&mut f.shell_command))
                             .font(egui::TextStyle::Monospace)
                             .desired_rows(3)
                             .desired_width(f32::INFINITY)
-                            .hint_text("cargo test --locked"),
+                            .hint_text(muted_hint("cargo test --locked")),
                     );
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
@@ -1584,7 +2085,10 @@ fn draw_config_form(
                                 "Timeout (ms, {MIN_SHELL_TIMEOUT_MS}–{MAX_SHELL_TIMEOUT_MS}, optional)"
                             ),
                         );
-                        ui.add(settings_field(TextEdit::singleline(&mut f.shell_timeout_ms)).desired_width(110.0));
+                        ui.add(
+                            schedule_field(TextEdit::singleline(&mut f.shell_timeout_ms))
+                                .desired_width(110.0),
+                        );
                         if let Ok(ms) = f.shell_timeout_ms.trim().parse::<u64>() {
                             ui.label(
                                 RichText::new(format!("({}s)", ms / 1000))
@@ -1615,17 +2119,17 @@ fn draw_config_form(
                     },
                 );
             });
-            ui.add_space(6.0);
         },
     );
 
     ext_separator(ui);
-    ui.add_space(4.0);
+    ui.add_space(8.0);
     ui.horizontal(|ui| {
         if busy {
             ui.label(RichText::new("Saving…").size(11.5).color(theme::TEXT_MUTED));
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
             let label = if is_edit {
                 "Save changes"
             } else {
@@ -1840,30 +2344,366 @@ mod tests {
                 let mut text = String::new();
                 let mut checked = false;
                 ui.horizontal(|ui| {
-                    let field = ui.add(settings_field(TextEdit::singleline(&mut text)));
+                    let field = ui.add(schedule_field(TextEdit::singleline(&mut text)));
                     let tab = tab_button(ui, "Cron", true);
                     let action = small_action_button(ui, "Run now", theme::SKY, true);
                     let primary = primary_button(ui, "Save changes", false);
+                    let ghost = ghost_action_button(
+                        ui,
+                        "← Schedules",
+                        theme::TEXT_MUTED,
+                        theme::TEXT_PRIMARY,
+                        true,
+                    );
                     let dropdown = ui.scope(|ui| {
                         combo(ui, ComboBox::from_id_salt("test"), |_| {});
                     });
-                    // A TextEdit response reports the area inside its margin.
-                    let field_height = field.rect.height() + 4.0;
+                    // A TextEdit response reports the area inside its top+bottom margin (3+3).
+                    let field_height = field.rect.height() + 6.0;
                     for height in [
                         field_height,
                         tab.rect.height(),
                         action.rect.height(),
                         primary.rect.height(),
+                        ghost.rect.height(),
                         dropdown.response.rect.height(),
                     ] {
-                        assert_eq!(height, SETTINGS_CONTROL_HEIGHT);
+                        assert_eq!(height, SCHEDULE_CONTROL_HEIGHT);
                     }
                 });
                 let before = ui.visuals().widgets.inactive;
                 checkbox(ui, &mut checked, "Safe mode");
                 // The checkbox outline does not leak into the following widgets.
                 assert_eq!(ui.visuals().widgets.inactive, before);
+
+                let before_primary = ui.visuals().widgets.inactive;
+                primary_button(ui, "Save changes", true);
+                // Primary CTA fill overrides do not leak into subsequent widgets.
+                assert_eq!(ui.visuals().widgets.inactive, before_primary);
+
+                let before_tab = ui.visuals().widgets.inactive;
+                tab_button(ui, "Quota paced", true);
+                assert_eq!(ui.visuals().widgets.inactive, before_tab);
             });
         });
+    }
+
+    #[test]
+    fn tinted_fills_stay_dark_and_translucent() {
+        let composite_luma = |bg: Color32, fg: Color32| {
+            let a = f32::from(fg.a()) / 255.0;
+            let mix = |b: u8, f: u8| f32::from(f) * a + f32::from(b) * (1.0 - a);
+            0.2126 * mix(bg.r(), fg.r())
+                + 0.7152 * mix(bg.g(), fg.g())
+                + 0.0722 * mix(bg.b(), fg.b())
+        };
+        for (color, alpha) in [
+            (theme::AMBER, 0.14),
+            (theme::SKY, 0.10),
+            (theme::AMBER, 0.05),
+        ] {
+            let fill = tinted_fill(color, alpha);
+            // Gamma-space alpha stays genuinely translucent, never near-opaque mustard/olive.
+            assert!(
+                fill.a() > 0 && fill.a() <= 60,
+                "unexpected alpha: {}",
+                fill.a()
+            );
+            let luma = composite_luma(theme::BG_SUBTLE, fill);
+            assert!(luma < 65.0, "composited fill too bright (luma={luma:.1})");
+        }
+        // Banner tint stays far darker than opaque amber.
+        assert!(tinted_fill(theme::AMBER, 0.05).a() < 25);
+    }
+
+    #[test]
+    fn time_window_row_fits_and_time_inputs_match() {
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx);
+        let mut windows = vec![QuotaPacedWindowRow {
+            name: "Interactive".to_string(),
+            start_time: "09:00".to_string(),
+            end_time: "20:00".to_string(),
+            min_five_hour_pct: "35".to_string(),
+            allow_run: true,
+            allow_expiring_surplus: false,
+            ..QuotaPacedWindowRow::new_blank()
+        }];
+        let card_outer_w = 644.0_f32;
+        let mut card_rect = Rect::NOTHING;
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 400.0))),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new())
+                    .show(ctx, |ui| {
+                        apply_modal_style(ui);
+                        ui.allocate_ui(vec2(card_outer_w, 300.0), |ui| {
+                            ui.set_max_width(card_outer_w);
+                            let (card_resp, _) = draw_time_windows_card(ui, &mut windows);
+                            card_rect = card_resp.rect;
+                        });
+                    });
+            },
+        );
+        assert!(
+            card_rect.width() <= card_outer_w + 1.0,
+            "card overflowed: {} > {}",
+            card_rect.width(),
+            card_outer_w
+        );
+        // Find painted shapes for the two time inputs ("09:00" and "20:00") and verify widths.
+        let mut text_rects: Vec<(&str, Rect)> = Vec::new();
+        let mut input_rects: Vec<Rect> = Vec::new();
+        let mut remove_rect: Option<Rect> = None;
+        for clipped in &out.shapes {
+            if let egui::Shape::Text(t) = &clipped.shape {
+                let s = t.galley.text();
+                let r = t.galley.rect.translate(t.pos.to_vec2());
+                if s == "09:00" || s == "20:00" {
+                    text_rects.push((s, r));
+                } else if s == "×" {
+                    remove_rect = Some(r);
+                }
+            }
+            if let egui::Shape::Rect(r) = &clipped.shape
+                && (r.rect.height() - SCHEDULE_CONTROL_HEIGHT).abs() < 1.5
+                && r.rect.width() > 40.0
+                && r.rect.width() < 80.0
+                && r.rect.left() > 130.0
+                && r.rect.right() < 340.0
+            {
+                input_rects.push(r.rect);
+            }
+        }
+        assert!(
+            text_rects.iter().any(|(s, _)| *s == "09:00")
+                && text_rects.iter().any(|(s, _)| *s == "20:00"),
+            "both time values must render inside Hours column: {text_rects:?}"
+        );
+        assert_eq!(
+            input_rects.len(),
+            2,
+            "expected 2 time input rects: {input_rects:?}"
+        );
+        assert!(
+            (input_rects[0].width() - input_rects[1].width()).abs() <= 1.0,
+            "start/end time inputs must match width: {:?}",
+            input_rects
+        );
+        let max_text_w = text_rects
+            .iter()
+            .map(|(_, r)| r.width())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            input_rects[0].width() >= max_text_w + FIELD_H_MARGIN - 1.0,
+            "time input {} too narrow for '20:00' ({max_text_w})",
+            input_rects[0].width()
+        );
+        // Rightmost content (× remove button) stays inside the card right edge.
+        let remove_rect = remove_rect.expect("remove button × must render");
+        assert!(
+            remove_rect.right() <= card_rect.right(),
+            "remove button clipped past card right: {} > {}",
+            remove_rect.right(),
+            card_rect.right()
+        );
+    }
+
+    #[test]
+    fn decision_banner_wraps_long_skip_reason() {
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx);
+        let long_reason =
+            "Quota unavailable (connection timed out after 30s while querying upstream API)";
+        let now = Utc::now();
+        let job = ScheduleJob {
+            id: "j1".to_string(),
+            name: "Nightly".to_string(),
+            trigger: ScheduleTrigger::QuotaPaced {
+                buckets: vec![],
+                timezone: None,
+                windows: None,
+                min_duration_ms: None,
+                max_duration_ms: None,
+                grace_period_ms: None,
+                max_concurrent_global: None,
+            },
+            action: crate::schedules::ScheduleAction::Shell {
+                cwd: ".".to_string(),
+                command: "echo ok".to_string(),
+                timeout_ms: None,
+            },
+            missed_policy: ScheduleMissedPolicy::Skip,
+            status: ScheduleJobStatus::WaitingQuota,
+            created_at: now.to_rfc3339(),
+            updated_at: now.to_rfc3339(),
+            next_run_at: None,
+            last_run_at: None,
+            last_run_id: None,
+            last_error: None,
+            quota_status: Some(crate::schedules::ScheduleQuotaStatus {
+                reason: Some("All eligible buckets are currently busy".to_string()),
+                decision: Some(Box::new(crate::schedules::QuotaPacedDecision {
+                    should_run: false,
+                    selected_bucket: None,
+                    selected_model: None,
+                    selected_effort: None,
+                    reason: "All eligible buckets are currently busy".to_string(),
+                    active_window_name: None,
+                    reserve_floor_five_hour_pct: Some(15.0),
+                    computed_max_duration_ms: None,
+                    next_wakeup_at: None,
+                    next_wakeup_reason: None,
+                    candidates: vec![crate::schedules::QuotaPacedBucketDecision {
+                        bucket: "claude".to_string(),
+                        eligible: false,
+                        score: None,
+                        reason: Some(long_reason.to_string()),
+                        five_hour_remaining: Some(64.0),
+                        weekly_remaining: Some(71.0),
+                        five_hour_resets_at: None,
+                        weekly_resets_at: None,
+                        weekly_pace_ratio: None,
+                        expiring_surplus: Some(false),
+                    }],
+                })),
+                ..Default::default()
+            }),
+            run_count: 0,
+        };
+        let container_w = 560.0_f32;
+        let mut right_edge = 0.0_f32;
+        let mut reason_rect = Rect::NOTHING;
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 400.0))),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new())
+                    .show(ctx, |ui| {
+                        apply_modal_style(ui);
+                        ui.allocate_ui(vec2(container_w, 300.0), |ui| {
+                            ui.set_max_width(container_w);
+                            draw_decision_banner(ui, &job);
+                            right_edge = ui.min_rect().right();
+                        });
+                    });
+            },
+        );
+        for clipped in &out.shapes {
+            if let egui::Shape::Text(t) = &clipped.shape
+                && t.galley.text().starts_with("Quota unavailable")
+            {
+                reason_rect = t.galley.rect.translate(t.pos.to_vec2());
+                assert!(
+                    t.galley.rows.len() >= 2,
+                    "expected long skip reason to wrap across lines, got {} row(s)",
+                    t.galley.rows.len()
+                );
+            }
+        }
+        assert_ne!(reason_rect, Rect::NOTHING, "long skip reason must render");
+        assert!(
+            reason_rect.right() <= container_w + 1.0 && right_edge <= container_w + 1.0,
+            "skip reason overflowed card: reason_right={} container_w={container_w} ui_right={right_edge}",
+            reason_rect.right()
+        );
+    }
+
+    #[test]
+    fn quota_bucket_label_click_toggles_enabled() {
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx);
+        let mut buckets = vec![crate::schedules::QuotaPacedBucketRow::default_for(
+            "agy:gemini",
+        )];
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 300.0));
+        // Frame 1: locate the bucket name text position.
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    apply_modal_style(ui);
+                    draw_quota_buckets_card(ui, &mut buckets);
+                });
+            },
+        );
+        let name_pos = out
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text().contains("agy:gemini") => {
+                    // Click near the right half of the label text, well away from the box.
+                    let r = t.galley.rect.translate(t.pos.to_vec2());
+                    Some(pos2(r.right() - 8.0, r.center().y))
+                }
+                _ => None,
+            })
+            .expect("agy:gemini bucket label must render");
+
+        // Frame 2 & 3: press and release on the bucket name text.
+        for pressed in [true, false] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: vec![
+                        egui::Event::PointerMoved(name_pos),
+                        egui::Event::PointerButton {
+                            pos: name_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        apply_modal_style(ui);
+                        draw_quota_buckets_card(ui, &mut buckets);
+                    });
+                },
+            );
+        }
+        assert!(
+            !buckets[0].enabled,
+            "clicking bucket name text must toggle row.enabled off"
+        );
+    }
+
+    #[test]
+    fn disabled_modal_controls_stay_visible() {
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                apply_modal_style(ui);
+                assert_ne!(ui.visuals().fade_out_to_color(), Color32::TRANSPARENT);
+            });
+        });
+    }
+
+    #[test]
+    fn bucket_brand_colors_are_distinct() {
+        assert_eq!(bucket_brand_color("claude"), theme::CLAUDE);
+        assert_eq!(bucket_brand_color("agy:gemini"), theme::AGY);
+        assert_eq!(bucket_brand_color("agy:claude"), theme::VIOLET);
+        assert_ne!(
+            bucket_brand_color("agy:gemini"),
+            bucket_brand_color("agy:claude")
+        );
+        assert_ne!(
+            bucket_brand_color("claude"),
+            bucket_brand_color("agy:gemini")
+        );
     }
 }
