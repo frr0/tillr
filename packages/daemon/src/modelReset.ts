@@ -82,17 +82,19 @@ function readSettings(file: string): ClaudeSettings | null {
 /**
  * The model claude would start a new conversation with. `--model default` selects the account
  * default but ignores the configured one, so that has to be resolved here. The `env` block of the
- * settings wins over the inherited environment, which wins over the `model` setting.
+ * settings wins over the inherited environment, which wins over the `model` setting. Without `cwd`
+ * only the user settings count.
  */
 export function claudeDefaultModel(
   env: Record<string, string | undefined>,
-  cwd: string,
+  cwd: string | undefined,
   homeDir: string = os.homedir(),
 ): string {
   const userDir = env.CLAUDE_CONFIG_DIR || path.join(homeDir, '.claude');
   const settings = [
-    path.join(cwd, '.claude', 'settings.local.json'),
-    path.join(cwd, '.claude', 'settings.json'),
+    ...(cwd === undefined
+      ? []
+      : [path.join(cwd, '.claude', 'settings.local.json'), path.join(cwd, '.claude', 'settings.json')]),
     path.join(userDir, 'settings.json'),
   ].map(readSettings);
   const candidates = [

@@ -1,9 +1,8 @@
 import { execFile, spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import os from 'node:os';
-import path from 'node:path';
 import { promisify } from 'node:util';
 import type { AgentType, EffortLevel, ModelOption, ModelsResponse, NativeBillingMode } from '@tillr/shared';
+import { claudeDefaultModel } from './modelReset.js';
 import { NdjsonLineSplitter } from './adapters/ndjsonLineSplitter.js';
 import { resolveCopilotBinary } from './adapters/copilotAdapter.js';
 import { resolveKimiBinary } from './adapters/kimiAdapter.js';
@@ -294,17 +293,8 @@ export function claudeModelOverride(
   env: Record<string, string | undefined>,
   homeDir: string = env.HOME || os.homedir(),
 ): string | undefined {
-  let settings: { model?: unknown; env?: { ANTHROPIC_MODEL?: unknown } } | null = null;
-  try {
-    const dir = env.CLAUDE_CONFIG_DIR || path.join(homeDir, '.claude');
-    settings = JSON.parse(readFileSync(path.join(dir, 'settings.json'), 'utf8'));
-  } catch {
-    // Missing or unreadable settings: only the environment can override.
-  }
-  // The `env` block of settings.json wins over the inherited environment, which wins over `model`.
-  return [settings?.env?.ANTHROPIC_MODEL, env.ANTHROPIC_MODEL, settings?.model].find(
-    (v): v is string => typeof v === 'string' && v !== '' && v !== 'default',
-  );
+  const model = claudeDefaultModel(env, undefined, homeDir);
+  return model === 'default' ? undefined : model;
 }
 
 /**
