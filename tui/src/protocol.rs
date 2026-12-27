@@ -1518,6 +1518,20 @@ pub enum ApprovalDecision {
     Deny,
 }
 
+#[derive(Debug, Serialize)]
+pub struct OpenObsidianRequest {
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct OpenObsidianResponse {
+    pub uri: String,
+    #[serde(default)]
+    pub imported: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

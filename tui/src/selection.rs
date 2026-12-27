@@ -1,11 +1,15 @@
 //! In-app text selection over the chat transcript, in content coordinates.
 
+use crate::links::find_urls;
+use crate::markdown::link_tag_id;
+use crate::theme;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget, Wrap};
 use std::cell::OnceCell;
+use std::ops::Range;
 use unicode_width::UnicodeWidthStr;
 
 const SOFT_SPACE: Modifier = Modifier::HIDDEN;
@@ -82,10 +86,88 @@ pub struct ChatText {
     width: u16,
     /// First visual row of each line, plus the total row count.
     starts: OnceCell<Vec<usize>>,
+    /// Link byte ranges and destinations of each line.
+    links: Vec<Vec<(Range<usize>, String)>>,
 }
 
 fn wrapped(line: &Line<'static>) -> Paragraph<'static> {
     Paragraph::new(line.clone()).wrap(Wrap { trim: false })
+}
+
+fn soft_modifier(line: &Line<'_>) -> Option<Modifier> {
+    [SOFT_SPACE, SOFT_DIRECT].into_iter().find(|m| {
+        line.spans
+            .iter()
+            .any(|s| s.content.is_empty() && s.style.add_modifier.contains(*m))
+    })
+}
+
+fn gutter_len(line: &Line<'_>) -> usize {
+    line.spans
+        .iter()
+        .take_while(|s| is_gutter(s))
+        .map(|s| s.content.len())
+        .sum()
+}
+
+/// Turns link tags into byte ranges (removing them) and finds the bare URLs left,
+/// following the lines wrapped by the renderer.
+fn collect_links(lines: &mut [Line<'static>], urls: &[String]) -> Vec<Vec<(Range<usize>, String)>> {
+    let mut links: Vec<Vec<(Range<usize>, String)>> = vec![Vec::new(); lines.len()];
+    for (line, found) in lines.iter_mut().zip(&mut links) {
+        let mut pos = 0;
+        for span in &mut line.spans {
+            let end = pos + span.content.len();
+            let tag = span.style.underline_color.take();
+            if let Some(url) = tag.and_then(link_tag_id).and_then(|id| urls.get(id)) {
+                found.push((pos..end, url.clone()));
+            }
+            pos = end;
+        }
+    }
+
+    let mut first = 0;
+    while first < lines.len() {
+        let mut text = String::new();
+        // (line, start in `text`, gutter length, content length)
+        let mut parts = Vec::new();
+        let mut i = first;
+        while i < lines.len() {
+            let soft = soft_modifier(&lines[i]);
+            if i > first {
+                match soft {
+                    None => break,
+                    Some(SOFT_SPACE) => text.push(' '),
+                    Some(_) => {}
+                }
+            }
+            let full: String = lines[i].spans.iter().map(|s| s.content.as_ref()).collect();
+            let gutter = gutter_len(&lines[i]);
+            parts.push((i, text.len(), gutter, full.len() - gutter));
+            text.push_str(&full[gutter..]);
+            i += 1;
+        }
+        first = i;
+
+        for url in find_urls(&text) {
+            for &(line, start, gutter, len) in &parts {
+                let a = url.start.max(start);
+                let b = url.end.min(start + len);
+                if a >= b {
+                    continue;
+                }
+                let range = a - start + gutter..b - start + gutter;
+                // Tagged (markdown) links win over the text they show.
+                if !links[line]
+                    .iter()
+                    .any(|(r, _)| r.start < range.end && range.start < r.end)
+                {
+                    links[line].push((range, text[url.clone()].to_string()));
+                }
+            }
+        }
+    }
+    links
 }
 
 fn is_gutter(span: &Span<'_>) -> bool {
@@ -94,11 +176,68 @@ fn is_gutter(span: &Span<'_>) -> bool {
 }
 
 impl ChatText {
+    #[cfg(test)]
     pub fn new(lines: Vec<Line<'static>>, width: u16) -> Self {
+        Self::with_links(lines, width, &[])
+    }
+
+    /// `urls` are the destinations referenced by the link tags of `lines`.
+    pub fn with_links(mut lines: Vec<Line<'static>>, width: u16, urls: &[String]) -> Self {
+        let links = collect_links(&mut lines, urls);
         Self {
             lines,
             width,
             starts: OnceCell::new(),
+            links,
+        }
+    }
+
+    /// Lines ready to draw, without link tags.
+    pub fn lines(&self) -> &[Line<'static>] {
+        &self.lines
+    }
+
+    /// Destination of the link drawn at `at`, if any.
+    pub fn link_at(&self, at: Point) -> Option<&str> {
+        if at.row >= self.rows() {
+            return None;
+        }
+        let i = self.starts().partition_point(|&s| s <= at.row) - 1;
+        if self.links[i].is_empty() {
+            return None;
+        }
+        let glyph = self
+            .layout(i)
+            .1
+            .into_iter()
+            .find(|g| g.at.row == at.row && (g.at.col..g.at.col + g.width).contains(&at.col))?;
+        self.links[i]
+            .iter()
+            .find(|(r, _)| r.contains(&glyph.src.0))
+            .map(|(_, url)| url.as_str())
+    }
+
+    /// Underlines and colors the links visible in `area` from row `scroll`.
+    pub fn paint_links(&self, buf: &mut Buffer, area: Rect, scroll: usize) {
+        let bottom = scroll + area.height as usize;
+        for (i, links) in self.links.iter().enumerate() {
+            if links.is_empty() || self.starts()[i + 1] <= scroll || self.starts()[i] >= bottom {
+                continue;
+            }
+            for g in self.layout(i).1 {
+                if g.at.row < scroll
+                    || g.at.row >= bottom
+                    || !links.iter().any(|(r, _)| r.contains(&g.src.0))
+                {
+                    continue;
+                }
+                let y = area.y + (g.at.row - scroll) as u16;
+                for x in g.at.col..(g.at.col + g.width).min(area.width) {
+                    let cell = &mut buf[(area.x + x, y)];
+                    cell.fg = theme::AGY;
+                    cell.modifier.insert(Modifier::UNDERLINED);
+                }
+            }
         }
     }
 
@@ -134,12 +273,7 @@ impl ChatText {
     fn layout(&self, index: usize) -> (String, Vec<Glyph>) {
         let line = &self.lines[index];
         let full: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-        let gutter: usize = line
-            .spans
-            .iter()
-            .take_while(|s| is_gutter(s))
-            .map(|s| s.content.len())
-            .sum();
+        let gutter = gutter_len(line);
         let first = self.starts()[index];
         let height = (self.starts()[index + 1] - first).min(u16::MAX as usize) as u16;
         let area = Rect::new(0, 0, self.width, height);
@@ -310,6 +444,69 @@ mod tests {
         // Starting on the second cell of a wide character still includes it.
         assert_eq!(text.extract(at(0, 5), at(0, 6)), "漢字");
         assert_eq!(all(&text), "a漢字b");
+    }
+
+    fn linked(md: &str, width: u16) -> ChatText {
+        let mut urls = Vec::new();
+        let lines = crate::markdown::render_markdown_linked(md, " ", width as usize, &mut urls);
+        ChatText::with_links(lines, width, &urls)
+    }
+
+    /// Distinct destinations per visual row.
+    fn hits(text: &ChatText) -> Vec<(usize, String)> {
+        let mut out: Vec<(usize, String)> = Vec::new();
+        for row in 0..text.rows() {
+            for col in 0..text.width() {
+                if let Some(url) = text.link_at(at(row, col))
+                    && !out.iter().any(|(r, u)| *r == row && u == url)
+                {
+                    out.push((row, url.to_string()));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn markdown_label_and_bare_url_spans() {
+        let text = linked("go [here](https://a.com/(x)) or https://b.com.", 80);
+        assert_eq!(text.link_at(at(0, 4)), Some("https://a.com/(x)"));
+        assert_eq!(text.link_at(at(0, 3)), None);
+        assert_eq!(text.link_at(at(0, 13)), Some("https://b.com"));
+        // The trailing dot is not part of the link.
+        assert_eq!(text.link_at(at(0, 26)), None);
+        assert!(
+            text.lines()
+                .iter()
+                .flat_map(|l| &l.spans)
+                .all(|s| s.style.underline_color.is_none())
+        );
+    }
+
+    #[test]
+    fn wrapped_links_open_the_full_url_from_every_row() {
+        let url = "https://example.com/a/very/long/path/that/wraps";
+        for md in [
+            format!("see {url} now"),
+            format!("```\n{url}\n```"),
+            format!("| h |\n|---|\n| {url} |"),
+        ] {
+            let found = hits(&linked(&md, 24));
+            assert!(found.len() > 1, "{md}: {found:?}");
+            assert!(found.iter().all(|(_, u)| u == url), "{md}: {found:?}");
+        }
+        // Plain lines wrapped by the widget itself.
+        let plain = ChatText::new(vec![Line::from(url)], 12);
+        assert_eq!(hits(&plain).len(), plain.rows());
+    }
+
+    #[test]
+    fn links_after_wide_characters() {
+        let text = ChatText::new(vec![Line::from("漢字 https://a.com")], 40);
+        assert_eq!(text.link_at(at(0, 4)), None);
+        assert_eq!(text.link_at(at(0, 5)), Some("https://a.com"));
+        assert_eq!(text.link_at(at(0, 17)), Some("https://a.com"));
+        assert_eq!(text.link_at(at(0, 18)), None);
     }
 
     #[test]

@@ -1,13 +1,30 @@
+use crate::links::{link_destination, url_len_at};
 use crate::selection::soft_marker;
 use crate::theme::*;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Render Markdown text into styled Ratatui `Line`s with clean headings, lists,
 /// blockquotes, GFM tables (box-drawn, aligned, wrapped), inline formatting, and
 /// full-width fenced code blocks.
-pub fn render_markdown(text: &str, indent: &str, max_width: usize) -> Vec<Line<'static>> {
+#[cfg(test)]
+fn render_markdown(text: &str, indent: &str, max_width: usize) -> Vec<Line<'static>> {
+    let mut links = Vec::new();
+    let mut lines = render_markdown_linked(text, indent, max_width, &mut links);
+    for span in lines.iter_mut().flat_map(|l| l.spans.iter_mut()) {
+        span.style.underline_color = None;
+    }
+    lines
+}
+
+/// Like [`render_markdown`], but link spans carry a [`link_tag`] indexing into `links`.
+pub fn render_markdown_linked(
+    text: &str,
+    indent: &str,
+    max_width: usize,
+    links: &mut Vec<String>,
+) -> Vec<Line<'static>> {
     let mut out: Vec<Line<'static>> = Vec::new();
     let mut in_code_block = false;
     let mut code_lang = String::new();
@@ -98,7 +115,7 @@ pub fn render_markdown(text: &str, indent: &str, max_width: usize) -> Vec<Line<'
                 rows.push(cells);
                 idx += 1;
             }
-            out.extend(render_table(&header, &sep, &rows, indent, max_width));
+            out.extend(render_table(&header, &sep, &rows, indent, max_width, links));
             continue;
         }
 
@@ -158,6 +175,7 @@ pub fn render_markdown(text: &str, indent: &str, max_width: usize) -> Vec<Line<'
                 Style::default()
                     .fg(TEXT_MUTED)
                     .add_modifier(Modifier::ITALIC),
+                links,
             );
             out.extend(wrap_styled_spans(prefix.clone(), prefix, body, max_width));
             continue;
@@ -181,7 +199,7 @@ pub fn render_markdown(text: &str, indent: &str, max_width: usize) -> Vec<Line<'
                 ),
             ];
             let cont_prefix = vec![Span::raw(format!("{indent}{sub_indent}  "))];
-            let body = parse_inline(item, Style::default().fg(TEXT_BODY));
+            let body = parse_inline(item, Style::default().fg(TEXT_BODY), links);
             out.extend(wrap_styled_spans(
                 first_prefix,
                 cont_prefix,
@@ -206,7 +224,7 @@ pub fn render_markdown(text: &str, indent: &str, max_width: usize) -> Vec<Line<'
                 ),
             ];
             let cont_prefix = vec![Span::raw(format!("{indent}{sub_indent}{cont_spaces}"))];
-            let body = parse_inline(item, Style::default().fg(TEXT_BODY));
+            let body = parse_inline(item, Style::default().fg(TEXT_BODY), links);
             out.extend(wrap_styled_spans(
                 first_prefix,
                 cont_prefix,
@@ -218,7 +236,7 @@ pub fn render_markdown(text: &str, indent: &str, max_width: usize) -> Vec<Line<'
 
         // Normal paragraph line with inline markdown
         let prefix = vec![Span::raw(indent.to_string())];
-        let body = parse_inline(raw_line, Style::default().fg(TEXT_BODY));
+        let body = parse_inline(raw_line, Style::default().fg(TEXT_BODY), links);
         out.extend(wrap_styled_spans(prefix.clone(), prefix, body, max_width));
     }
 
@@ -382,6 +400,7 @@ fn render_table(
     rows: &[Vec<String>],
     indent: &str,
     max_width: usize,
+    links: &mut Vec<String>,
 ) -> Vec<Line<'static>> {
     const MIN_COL: usize = 3;
     let n = header.len();
@@ -391,7 +410,7 @@ fn render_table(
     let body_style = Style::default().fg(TEXT_BODY);
     let border = Style::default().fg(BORDER_STRONG);
 
-    let parse = |t: &str, st: Style| parse_inline(t, st);
+    let mut parse = |t: &str, st: Style| parse_inline(t, st, links);
     let head_cells: Vec<Vec<Span<'static>>> = header.iter().map(|c| parse(c, head_style)).collect();
     let body_cells: Vec<Vec<Vec<Span<'static>>>> = rows
         .iter()
@@ -495,8 +514,42 @@ fn strip_simple_inline(s: &str) -> String {
     s.replace("**", "").replace('`', "")
 }
 
-/// Parses inline markdown: `code`, **bold**, *italic*, [label](url).
-fn parse_inline(text: &str, base: Style) -> Vec<Span<'static>> {
+/// Style tag marking a span as part of link `id`. It travels through wrapping and is
+/// removed before drawing.
+pub fn link_tag(id: usize) -> Color {
+    let [_, r, g, b] = (id as u32).to_be_bytes();
+    Color::Rgb(r, g, b)
+}
+
+pub fn link_tag_id(color: Color) -> Option<usize> {
+    match color {
+        Color::Rgb(r, g, b) => Some(u32::from_be_bytes([0, r, g, b]) as usize),
+        _ => None,
+    }
+}
+
+fn tagged(text: String, style: Style, url: &str, links: &mut Vec<String>) -> Span<'static> {
+    let style = style.underline_color(link_tag(links.len()));
+    links.push(url.to_string());
+    Span::styled(text, style)
+}
+
+/// Index of the `)` closing the link destination that starts at `from`.
+fn closing_paren(chars: &[char], from: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (j, c) in chars.iter().enumerate().skip(from) {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => return Some(j),
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Parses inline markdown: `code`, **bold**, *italic*, [label](url), bare URLs.
+fn parse_inline(text: &str, base: Style, links: &mut Vec<String>) -> Vec<Span<'static>> {
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut buf = String::new();
     let chars: Vec<char> = text.chars().collect();
@@ -531,7 +584,7 @@ fn parse_inline(text: &str, base: Style) -> Vec<Span<'static>> {
             flush(&mut buf, &mut spans);
             let bold: String = chars[i + 2..end].iter().collect();
             let bold_style = base.fg(TEXT_PRIMARY).add_modifier(Modifier::BOLD);
-            spans.extend(parse_inline(&bold, bold_style));
+            spans.extend(parse_inline(&bold, bold_style, links));
             i = end + 2;
             continue;
         }
@@ -541,13 +594,16 @@ fn parse_inline(text: &str, base: Style) -> Vec<Span<'static>> {
             && let Some(close_bracket) = (i + 1..len).find(|&j| chars[j] == ']')
             && close_bracket + 1 < len
             && chars[close_bracket + 1] == '('
-            && let Some(close_paren) = (close_bracket + 2..len).find(|&j| chars[j] == ')')
+            && let Some(close_paren) = closing_paren(&chars, close_bracket + 2)
         {
             flush(&mut buf, &mut spans);
             let label: String = chars[i + 1..close_bracket].iter().collect();
-            spans.push(Span::styled(
+            let dest: String = chars[close_bracket + 2..close_paren].iter().collect();
+            spans.push(tagged(
                 label,
                 Style::default().fg(AGY).add_modifier(Modifier::UNDERLINED),
+                link_destination(&dest),
+                links,
             ));
             i = close_paren + 1;
             continue;
@@ -565,6 +621,20 @@ fn parse_inline(text: &str, base: Style) -> Vec<Span<'static>> {
             spans.push(Span::styled(italic, base.add_modifier(Modifier::ITALIC)));
             i = end + 1;
             continue;
+        }
+
+        // Bare URL: consumed whole so its characters are not read as markdown.
+        if matches!(chars[i], 'h' | 'H' | 'o' | 'O' | 'f' | 'F')
+            && !(i > 0 && chars[i - 1].is_ascii_alphanumeric())
+        {
+            let rest: String = chars[i..].iter().collect();
+            if let Some(n) = url_len_at(&rest) {
+                flush(&mut buf, &mut spans);
+                let url = &rest[..n];
+                spans.push(tagged(url.to_string(), base, url, links));
+                i += url.chars().count();
+                continue;
+            }
         }
 
         buf.push(chars[i]);

@@ -560,6 +560,8 @@ pub enum AppAction {
         Result<(crate::config::TuiConfig, crate::connection::ClientSettings), String>,
     ),
     ProjectsLoaded(Result<Vec<ProjectInfo>, String>),
+    /// Result of opening a Markdown link through the daemon.
+    ObsidianOpened(Result<crate::protocol::OpenObsidianResponse, String>),
     ConversationsLoaded(Result<Vec<ConversationSummary>, String>),
     QuotaLoaded(Result<QuotaResponse, String>),
     SystemLoaded(Result<SystemMetricsResponse, String>),
@@ -776,6 +778,10 @@ pub struct App {
     drag: Option<Drag>,
     pub clipboard_writer: fn(&str) -> anyhow::Result<()>,
     pub url_opener: fn(&str) -> anyhow::Result<()>,
+    /// Opener of transcript links (Ctrl+click).
+    pub link_opener: fn(&str) -> anyhow::Result<()>,
+    /// Running over SSH: links are copied, not opened on this host.
+    pub over_ssh: bool,
     /// Sequence of Browse requests, to drop stale answers.
     browse_seq: u64,
     /// An install is in flight: other extension writes wait for it.
@@ -966,6 +972,10 @@ impl App {
             drag: None,
             clipboard_writer: copy_to_clipboard,
             url_opener: browse::open_url,
+            link_opener: crate::links::open_uri,
+            over_ssh: ["SSH_CONNECTION", "SSH_TTY"]
+                .iter()
+                .any(|v| std::env::var_os(v).is_some()),
             browse_seq: 0,
             browse_install: None,
             composer_scroll: 0,
@@ -5764,6 +5774,16 @@ impl App {
                 result,
             } => self.finish_remote_load(gen_id, recovery, result),
             AppAction::RemoteToggled(res) => self.finish_remote_toggle(res),
+            AppAction::ObsidianOpened(Ok(resp)) => {
+                if resp.imported {
+                    self.open_external(&resp.uri, "Imported and opened");
+                } else {
+                    self.open_external(&resp.uri, "Opened");
+                }
+            }
+            AppAction::ObsidianOpened(Err(err)) => {
+                self.status_banner = format!("Could not open in Obsidian: {err}");
+            }
             AppAction::HandoffStarted(Ok(())) => {}
             AppAction::HandoffStarted(Err(err)) => {
                 self.handoff_busy = false;
@@ -6888,6 +6908,20 @@ impl App {
             return;
         }
 
+        // Ctrl+click only follows links: selection and collapsibles stay as they are.
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+            && mouse.modifiers.contains(KeyModifiers::CONTROL)
+            && self.layout.chat.contains(pos)
+            && !(self.slash_active() && self.slash_area.contains(pos))
+            && !(self.activity_panel_open && self.activity_area.contains(pos))
+        {
+            self.drag = None;
+            if let Some(url) = self.link_under(pos) {
+                self.open_link(&url);
+            }
+            return;
+        }
+
         match mouse.kind {
             // The autocomplete overlays the chat: its clicks must not reach it.
             MouseEventKind::Down(MouseButton::Left)
@@ -6917,6 +6951,71 @@ impl App {
             MouseEventKind::Up(MouseButton::Left) => self.release_drag(),
             _ => {}
         }
+    }
+
+    /// Destination of the transcript link drawn at `pos` (no clamping).
+    fn link_under(&self, pos: Position) -> Option<String> {
+        let area = self.layout.chat;
+        let col = pos.x.checked_sub(area.x + 1)?;
+        let row = self.chat_scroll + pos.y.checked_sub(area.y)? as usize;
+        self.chat_text
+            .link_at(Point { row, col })
+            .map(str::to_string)
+    }
+
+    fn open_link(&mut self, url: &str) {
+        use crate::links::LinkTarget;
+        let cwd = self.active_cwd();
+        match crate::links::classify(url, Some(&cwd)) {
+            LinkTarget::Uri(uri) => self.open_external(&uri, "Opened"),
+            LinkTarget::Markdown(path) => {
+                let project = std::path::Path::new(&cwd)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|_| self.projects_root.as_deref() != Some(cwd.as_str()))
+                    .map(str::to_string);
+                let client = self.client.clone();
+                let tx = self.action_tx.clone();
+                self.status_banner = "Opening in Obsidian...".to_string();
+                tokio::spawn(async move {
+                    let result = client
+                        .open_in_obsidian(&path, project.as_deref())
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(AppAction::ObsidianOpened(result));
+                });
+            }
+            LinkTarget::Blocked => {
+                let shown: String = url.chars().filter(|c| !c.is_control()).collect();
+                self.status_banner = format!("Unsupported link blocked: {shown}");
+            }
+        }
+    }
+
+    /// Opens a URI, or copies it when it cannot be opened from here.
+    fn open_external(&mut self, uri: &str, done: &str) {
+        let reason = if !matches!(
+            crate::links::classify(uri, None),
+            crate::links::LinkTarget::Uri(_)
+        ) {
+            self.status_banner = "Unsupported link blocked".to_string();
+            return;
+        } else if self.over_ssh {
+            "SSH session".to_string()
+        } else {
+            match (self.link_opener)(uri) {
+                Ok(()) => {
+                    self.status_banner = format!("{done} {uri}");
+                    return;
+                }
+                Err(err) => format!("open failed: {err}"),
+            }
+        };
+        let copied = match (self.clipboard_writer)(uri) {
+            Ok(()) => "copied",
+            Err(_) => "copy failed",
+        };
+        self.status_banner = format!("{uri} ({reason}, {copied})");
     }
 
     /// Transcript cell under a screen position, clamped to the chat text area.
@@ -14746,6 +14845,72 @@ mod tests {
         mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
         mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
         assert!(app.selection.is_none());
+    }
+
+    fn ctrl_click(app: &mut App, column: u16, row: u16) {
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::CONTROL,
+        });
+    }
+
+    thread_local! {
+        static OPENED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    fn fake_opener(url: &str) -> anyhow::Result<()> {
+        OPENED.with(|o| o.borrow_mut().push(url.to_string()));
+        Ok(())
+    }
+
+    #[test]
+    fn ctrl_click_opens_the_scrolled_link_and_keeps_the_selection() {
+        let mut body: Vec<String> = (0..60).map(|i| format!("line{i:02}")).collect();
+        body.push("go https://a.com/x.".into());
+        let mut app = chat_app(&body.join("\n"));
+        app.link_opener = fake_opener;
+        app.over_ssh = false;
+        let term = render(&mut app);
+        assert!(app.chat_scroll > 0);
+        let (x, y) = find(&term, "line50");
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x + 3, y);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x + 3, y);
+        let selected = app.selection.as_ref().unwrap().text.clone();
+        COPIED.with(|c| c.borrow_mut().clear());
+
+        let (lx, ly) = find(&term, "https");
+        assert!(
+            term.backend().buffer()[(lx, ly)]
+                .modifier
+                .contains(ratatui::style::Modifier::UNDERLINED)
+        );
+        ctrl_click(&mut app, lx + 2, ly);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), lx + 2, ly);
+        ctrl_click(&mut app, x, y);
+        assert_eq!(OPENED.with(|o| o.borrow().clone()), ["https://a.com/x"]);
+        assert_eq!(app.selection.as_ref().unwrap().text, selected);
+        assert!(COPIED.with(|c| c.borrow().is_empty()));
+
+        app.over_ssh = true;
+        ctrl_click(&mut app, lx, ly);
+        assert_eq!(COPIED.with(|c| c.borrow().clone()), "https://a.com/x");
+        assert!(app.status_banner.starts_with("https://a.com/x"));
+        assert_eq!(OPENED.with(|o| o.borrow().len()), 1);
+    }
+
+    #[test]
+    fn ctrl_click_on_a_blocked_scheme_only_reports_it() {
+        let mut app = chat_app("x");
+        app.link_opener = fake_opener;
+        app.open_link("javascript:alert(1)");
+        assert_eq!(
+            app.status_banner,
+            "Unsupported link blocked: javascript:alert(1)"
+        );
+        assert!(OPENED.with(|o| o.borrow().is_empty()));
     }
 
     #[test]
