@@ -368,7 +368,10 @@ fn browser_option_rows_follow_the_status() {
         },
     );
     let rows = app.browser_option_rows();
-    assert_eq!(rows[0].label, "Browser · Chrome not connected");
+    assert_eq!(
+        (rows[0].label.as_str(), rows[0].desc.as_deref()),
+        ("Browser", Some("Chrome not connected"))
+    );
     assert!(matches!(rows[0].kind, ItemKind::Toggle { on: true, .. }));
     assert_eq!(rows[1].label.trim(), "This chat runs with approvals");
 

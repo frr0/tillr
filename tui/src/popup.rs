@@ -11,11 +11,26 @@ pub enum ItemKind {
         id: String,
         on: bool,
     },
+    /// A rule between list items and actions; never selected.
+    Separator,
+}
+
+/// On/off mark of a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    On,
+    Off,
+    /// No switch on this row.
+    Fixed,
 }
 
 #[derive(Debug, Clone)]
 pub struct PopupItem {
     pub label: String,
+    /// Secondary text after the label.
+    pub desc: Option<String>,
+    /// Mark of a row that is not itself a `Toggle` (a submenu with a switch inside).
+    pub mark: Option<Mark>,
     /// Optional right-hand value.
     pub value: Option<String>,
     pub kind: ItemKind,
@@ -26,14 +41,29 @@ pub struct PopupItem {
 }
 
 impl PopupItem {
-    pub fn action(label: impl Into<String>, id: impl Into<String>) -> Self {
+    pub fn new(label: impl Into<String>, kind: ItemKind) -> Self {
         Self {
             label: label.into(),
+            desc: None,
+            mark: None,
             value: None,
-            kind: ItemKind::Action(id.into()),
+            kind,
             search: None,
             hidden_unfiltered: false,
         }
+    }
+
+    pub fn action(label: impl Into<String>, id: impl Into<String>) -> Self {
+        Self::new(label, ItemKind::Action(id.into()))
+    }
+
+    pub fn separator() -> Self {
+        Self::new("", ItemKind::Separator)
+    }
+
+    pub fn with_desc(mut self, desc: impl Into<String>) -> Self {
+        self.desc = Some(desc.into());
+        self
     }
 
     pub fn with_search(mut self, search: impl Into<String>) -> Self {
@@ -73,6 +103,10 @@ pub struct Popup {
     filter: Option<String>,
     /// Title and hint of one specific submenu level.
     level: Option<LevelHeader>,
+    /// `/` opens a search on this popup (it then draws as a shared panel).
+    slash_search: bool,
+    /// Levels at or below this path carry this scope in their title.
+    scope: Option<(Vec<usize>, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -80,6 +114,8 @@ struct LevelHeader {
     path: Vec<usize>,
     title: String,
     hint: String,
+    /// View switcher shown above the rows.
+    tabs: Vec<(String, bool)>,
 }
 
 impl Popup {
@@ -92,6 +128,8 @@ impl Popup {
             hint: None,
             filter: None,
             level: None,
+            slash_search: false,
+            scope: None,
         }
     }
 
@@ -106,8 +144,75 @@ impl Popup {
             path,
             title: title.into(),
             hint: hint.into(),
+            tabs: Vec::new(),
         });
         self
+    }
+
+    /// View switcher of the level header.
+    pub fn with_tabs(mut self, tabs: Vec<(String, bool)>) -> Self {
+        if let Some(l) = self.level.as_mut() {
+            l.tabs = tabs;
+        }
+        self
+    }
+
+    pub fn current_tabs(&self) -> Option<&[(String, bool)]> {
+        self.level_header()
+            .map(|l| l.tabs.as_slice())
+            .filter(|t| !t.is_empty())
+    }
+
+    pub fn with_scope(mut self, path: Vec<usize>, scope: impl Into<String>) -> Self {
+        self.scope = Some((path, scope.into()));
+        self
+    }
+
+    pub fn with_slash_search(mut self) -> Self {
+        self.slash_search = true;
+        self
+    }
+
+    pub fn has_slash_search(&self) -> bool {
+        self.slash_search
+    }
+
+    /// Keeps the query typed into `old` when a popup is rebuilt.
+    pub fn keep_search_of(&mut self, old: &Popup) {
+        if old.slash_search {
+            self.filter.clone_from(&old.filter);
+        }
+    }
+
+    /// The selected row, after filtering.
+    pub fn selected_item(&self) -> Option<&PopupItem> {
+        let idx = *self.visible_indices().get(self.selected)?;
+        self.items().get(idx)
+    }
+
+    /// Key hints of a shared panel for the current level and mode.
+    pub fn footer_hint(&self) -> String {
+        if self.slash_search && self.filter.is_some() {
+            let view = if self.current_tabs().is_some() {
+                " · tab view"
+            } else {
+                ""
+            };
+            return format!("enter open · type to filter{view} · esc back");
+        }
+        let hint = self
+            .current_hint()
+            .unwrap_or("enter open · space toggle · / search · esc back");
+        let editable = matches!(
+            self.selected_item().map(|i| &i.kind),
+            Some(ItemKind::Submenu(c)) if c.iter().any(
+                |c| matches!(&c.kind, ItemKind::Action(id) if id.starts_with("ext:edit:")))
+        );
+        if editable {
+            hint.replace("esc back", "e edit · esc back")
+        } else {
+            hint.to_string()
+        }
     }
 
     fn level_header(&self) -> Option<&LevelHeader> {
@@ -148,8 +253,13 @@ impl Popup {
         items
             .iter()
             .enumerate()
+            .filter(|(_, it)| !matches!(it.kind, ItemKind::Separator))
             .filter(|(_, it)| {
                 it.label.to_lowercase().contains(&q)
+                    || it
+                        .desc
+                        .as_deref()
+                        .is_some_and(|v| v.to_lowercase().contains(&q))
                     || it
                         .value
                         .as_deref()
@@ -186,6 +296,9 @@ impl Popup {
     pub fn restore(&mut self, path: Vec<usize>, selected: usize) {
         self.path.clear();
         self.selected = 0;
+        if self.slash_search {
+            self.filter = None;
+        }
         for i in path {
             if matches!(
                 self.items().get(i).map(|it| &it.kind),
@@ -197,6 +310,35 @@ impl Popup {
             }
         }
         self.selected = selected.min(self.items().len().saturating_sub(1));
+        if matches!(
+            self.items().get(self.selected).map(|it| &it.kind),
+            Some(ItemKind::Separator)
+        ) {
+            self.selected = self.selected.saturating_sub(1);
+        }
+    }
+
+    /// Moves one row up or down, stepping over separators.
+    fn step(&mut self, down: bool) {
+        let rows = self.visible_indices();
+        let mut next = self.selected;
+        loop {
+            next = if down {
+                next + 1
+            } else {
+                match next.checked_sub(1) {
+                    Some(n) => n,
+                    None => return,
+                }
+            };
+            let Some(&i) = rows.get(next) else {
+                return;
+            };
+            if !matches!(self.items()[i].kind, ItemKind::Separator) {
+                self.selected = next;
+                return;
+            }
+        }
     }
 
     #[cfg(test)]
@@ -241,7 +383,10 @@ impl Popup {
                 }
             }
         }
-        title
+        match &self.scope {
+            Some((path, scope)) if self.path.starts_with(path) => format!("{title} · {scope}"),
+            _ => title,
+        }
     }
 
     fn open_or_run(&mut self, toggle_only: bool) -> PopupOutcome {
@@ -258,6 +403,9 @@ impl Popup {
                 }
                 self.path.push(idx);
                 self.selected = 0;
+                if self.slash_search {
+                    self.filter = None;
+                }
                 PopupOutcome::None
             }
             ItemKind::Action(id) if !toggle_only => PopupOutcome::Run(id.clone()),
@@ -296,16 +444,21 @@ impl Popup {
     }
 
     fn handle_filter_key(&mut self, key: KeyEvent) -> PopupOutcome {
-        let len = self.visible_indices().len();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
-            KeyCode::Down => self.selected = (self.selected + 1).min(len.saturating_sub(1)),
-            KeyCode::Up => self.selected = self.selected.saturating_sub(1),
-            KeyCode::Char('n') if ctrl => {
-                self.selected = (self.selected + 1).min(len.saturating_sub(1))
-            }
-            KeyCode::Char('p') if ctrl => self.selected = self.selected.saturating_sub(1),
+            KeyCode::Down => self.step(true),
+            KeyCode::Up => self.step(false),
+            KeyCode::Char('n') if ctrl => self.step(true),
+            KeyCode::Char('p') if ctrl => self.step(false),
             KeyCode::Enter => return self.open_or_run(false),
+            KeyCode::Esc if self.slash_search => {
+                // Leaves the search, not the popup, on the row that was selected.
+                let current = self.visible_indices().get(self.selected).copied();
+                self.filter = None;
+                self.selected = current
+                    .and_then(|c| self.visible_indices().iter().position(|&i| i == c))
+                    .unwrap_or(0);
+            }
             KeyCode::Esc => return PopupOutcome::Close,
             KeyCode::Backspace => {
                 if let Some(f) = self.filter.as_mut() {
@@ -328,16 +481,18 @@ impl Popup {
         if self.filter.is_some() {
             return self.handle_filter_key(key);
         }
-        let len = self.items().len();
         match key.code {
             KeyCode::Down | KeyCode::Char('j') => {
-                if len > 0 {
-                    self.selected = (self.selected + 1).min(len - 1);
-                }
+                self.step(true);
                 PopupOutcome::None
             }
             KeyCode::Up | KeyCode::Char('k') => {
-                self.selected = self.selected.saturating_sub(1);
+                self.step(false);
+                PopupOutcome::None
+            }
+            KeyCode::Char('/') if self.slash_search => {
+                self.filter = Some(String::new());
+                self.selected = 0;
                 PopupOutcome::None
             }
             KeyCode::Enter => self.open_or_run(false),
@@ -364,6 +519,8 @@ mod tests {
             vec![
                 PopupItem {
                     label: "Effort".into(),
+                    desc: None,
+                    mark: None,
                     search: None,
                     hidden_unfiltered: false,
                     value: Some("high".into()),
@@ -374,6 +531,8 @@ mod tests {
                 },
                 PopupItem {
                     label: "Skills".into(),
+                    desc: None,
+                    mark: None,
                     search: None,
                     hidden_unfiltered: false,
                     value: None,
@@ -450,6 +609,8 @@ mod tests {
                     PopupItem::action("a", "a"),
                     PopupItem {
                         label: "S".into(),
+                        desc: None,
+                        mark: None,
                         search: None,
                         hidden_unfiltered: false,
                         value: None,

@@ -688,6 +688,9 @@ pub enum AppAction {
         agent: AgentType,
         result: Result<ModelsResponse, String>,
     },
+    OptionsRefreshed {
+        extensions: ExtensionsResponse,
+    },
     OptionsLoaded {
         agent: AgentType,
         /// `None` when the models were already cached.
@@ -888,6 +891,8 @@ pub struct App {
     pub handoff_config: Option<HandoffConfigResponse>,
     /// Engine shown in Settings › Extensions, its catalog and the tillr-managed MCP servers.
     pub ext_agent: AgentType,
+    /// Extensions was opened from Options, so backing out of it returns there.
+    options_return: bool,
     pub ext_catalog: Option<ExtensionsCatalog>,
     pub mcp_config: Option<ManagedMcpConfig>,
     /// Extensions shows the "All" view; `ext_agent` is the engine view otherwise.
@@ -1030,6 +1035,7 @@ impl App {
             handoff_continued: None,
             handoff_config: None,
             ext_agent: AgentType::Claude,
+            options_return: false,
             ext_catalog: None,
             mcp_config: None,
             ext_all: true,
@@ -3793,6 +3799,40 @@ impl App {
         }
     }
 
+    /// Leaves Extensions for the Options it was opened from.
+    fn return_to_options(&mut self) {
+        self.options_return = false;
+        if self.is_running() {
+            self.status_banner = LOCKED_MSG.to_string();
+            self.modal = None;
+            return;
+        }
+        let Some(mut popup) = self.build_options_popup() else {
+            self.modal = None;
+            return;
+        };
+        let row = popup
+            .items()
+            .iter()
+            .position(|i| matches!(&i.kind, ItemKind::Action(id) if id == OPEN_EXTENSIONS));
+        popup.restore(Vec::new(), row.unwrap_or(0));
+        self.modal = Some(Modal::Popup(PopupState {
+            kind: PopupKind::Options,
+            popup,
+        }));
+        // Extensions may have changed which MCP servers this chat can use.
+        let Some(agent) = self.active_session.as_ref().map(|s| s.agent) else {
+            return;
+        };
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            if let Ok(extensions) = client.get_extensions(agent).await {
+                let _ = tx.send(AppAction::OptionsRefreshed { extensions });
+            }
+        });
+    }
+
     /// Rebuilds an open Options popup from the session state, keeping its position.
     fn refresh_options_popup(&mut self) {
         let Some(mut popup) = self.build_options_popup() else {
@@ -3803,11 +3843,17 @@ impl App {
         {
             let (path, sel) = st.popup.position();
             popup.restore(path, sel);
+            popup.keep_search_of(&st.popup);
             st.popup = popup;
         }
     }
 
     fn run_options_action(&mut self, id: &str, on: bool) {
+        if id == OPEN_EXTENSIONS {
+            self.open_extensions_settings();
+            self.options_return = true;
+            return;
+        }
         if id == "permissions" {
             self.status_banner = "Permission mode is set at chat creation".to_string();
             return;
@@ -4388,6 +4434,10 @@ impl App {
         match effect {
             Effect::None => {}
             Effect::Close => {
+                if self.options_return {
+                    self.return_to_options();
+                    return;
+                }
                 self.ext_all = true;
                 self.restore_settings();
                 if let Some(Modal::Popup(st)) = &mut self.modal {
@@ -4647,6 +4697,7 @@ impl App {
         {
             let (path, sel) = st.popup.position();
             popup.restore(path, sel);
+            popup.keep_search_of(&st.popup);
             st.popup = popup;
         }
     }
@@ -4676,6 +4727,7 @@ impl App {
     }
 
     pub fn open_settings_popup(&mut self) {
+        self.options_return = false;
         self.ext_all = true;
         if let Some(s) = &self.active_session {
             self.ext_agent = s.agent;
@@ -5925,6 +5977,10 @@ impl App {
                 result,
             } => self.on_effort_updated(&session_id, sent, result),
             AppAction::EffortModelsLoaded { agent, result } => self.on_effort_models(agent, result),
+            AppAction::OptionsRefreshed { extensions } => {
+                self.extensions_cache = Some(extensions);
+                self.refresh_options_popup();
+            }
             AppAction::OptionsLoaded {
                 agent,
                 models,
@@ -8204,6 +8260,15 @@ impl App {
             }
             Modal::Popup(st)
                 if st.kind == PopupKind::Settings
+                    && self.options_return
+                    && st.popup.position().0 == [settings::EXTENSIONS_INDEX]
+                    && st.popup.filter().is_none()
+                    && matches!(key.code, KeyCode::Esc | KeyCode::Left | KeyCode::Char('h')) =>
+            {
+                self.return_to_options();
+            }
+            Modal::Popup(st)
+                if st.kind == PopupKind::Settings
                     && st.popup.position().0 == [settings::EXTENSIONS_INDEX]
                     && extensions::list_key(&st.popup, key).is_some() =>
             {
@@ -8562,16 +8627,8 @@ fn toggle_mcp_id(
 }
 
 fn toggle_item(label: &str, id: &str, on: bool) -> PopupItem {
-    PopupItem {
-        label: label.to_string(),
-        search: None,
-        hidden_unfiltered: false,
-        value: None,
-        kind: ItemKind::Toggle {
-            id: id.to_string(),
-            on,
-        },
-    }
+    let id = id.to_string();
+    PopupItem::new(label, ItemKind::Toggle { id, on })
 }
 
 /// Marks the active choice of a submenu with the value "current".
@@ -8584,13 +8641,7 @@ fn current_marker(item: PopupItem, active: bool) -> PopupItem {
 }
 
 fn submenu_item(label: &str, value: String, children: Vec<PopupItem>) -> PopupItem {
-    PopupItem {
-        label: label.to_string(),
-        search: None,
-        hidden_unfiltered: false,
-        value: Some(value),
-        kind: ItemKind::Submenu(children),
-    }
+    PopupItem::new(label, ItemKind::Submenu(children)).with_value(value)
 }
 
 /// `options_popup_with` without browser rows.
@@ -8598,6 +8649,9 @@ fn submenu_item(label: &str, value: String, children: Vec<PopupItem>) -> PopupIt
 fn options_popup(s: &ActiveSession, efforts: &[EffortLevel], mcps: &[ExtensionItem]) -> Popup {
     options_popup_with(s, efforts, mcps, Vec::new())
 }
+
+/// Options row that leads to the global Extensions.
+const OPEN_EXTENSIONS: &str = "ext:open";
 
 /// Builds the `/options` popup from the session state.
 fn options_popup_with(
@@ -8619,11 +8673,7 @@ fn options_popup_with(
                 cur == e.as_str(),
             )
         }));
-        items.push(submenu_item(
-            "Effort · reasoning depth",
-            cur.to_string(),
-            children,
-        ));
+        items.push(submenu_item("Effort", cur.to_string(), children).with_desc("reasoning depth"));
     }
     if s.agent == AgentType::Claude {
         let mode = s
@@ -8631,7 +8681,9 @@ fn options_popup_with(
             .map(|m| m.label())
             .unwrap_or("set at creation");
         items.push(
-            PopupItem::action("Permissions · tool approvals", "permissions").with_value(mode),
+            PopupItem::action("Permissions", "permissions")
+                .with_desc("tool approvals")
+                .with_value(mode),
         );
     }
     let mcp_value = match s.enabled_mcps.as_deref() {
@@ -8650,44 +8702,31 @@ fn options_popup_with(
         };
         toggle_item(&m.name, &format!("mcp-server:{}", m.id), on)
     }));
-    items.push(submenu_item(
-        "MCP · servers for this chat",
-        mcp_value,
-        mcp_children,
-    ));
-    items.push(toggle_item(
-        "Skills · installed skills",
-        "skills",
-        !s.disable_skills,
-    ));
+    items.push(submenu_item("MCP servers", mcp_value, mcp_children).with_desc("for this chat"));
+    items.push(toggle_item("Skills", "skills", !s.disable_skills).with_desc("installed skills"));
     if s.agent != AgentType::Opencode {
-        items.push(toggle_item(
-            "Safe mode · restricted tools",
-            "safe",
-            s.safe_mode,
-        ));
+        items.push(toggle_item("Safe mode", "safe", s.safe_mode).with_desc("restricted tools"));
     }
     if s.agent == AgentType::Claude {
-        items.push(toggle_item("Chrome · browser access", "chrome", s.chrome));
+        items.push(toggle_item("Chrome", "chrome", s.chrome).with_desc("browser access"));
     }
     items.extend(browser);
     if s.draft {
-        items.push(toggle_item(
-            "Worktree · isolated checkout",
-            "worktree",
-            s.worktree,
-        ));
+        items.push(toggle_item("Worktree", "worktree", s.worktree).with_desc("isolated checkout"));
     }
     let preset = detect_preset(s, efforts);
-    items.push(submenu_item(
-        "Preset · Full or Lite",
-        preset.to_string(),
-        vec![
-            current_marker(PopupItem::action("Full", "preset:full"), preset == "Full"),
-            current_marker(PopupItem::action("Lite", "preset:lite"), preset == "Lite"),
-        ],
-    ));
+    let choices = vec![
+        current_marker(PopupItem::action("Full", "preset:full"), preset == "Full"),
+        current_marker(PopupItem::action("Lite", "preset:lite"), preset == "Lite"),
+    ];
+    items.push(submenu_item("Preset", preset.to_string(), choices).with_desc("full or lite"));
+    items.push(PopupItem::separator());
+    items.push(
+        PopupItem::action("Manage extensions for all chats", OPEN_EXTENSIONS).with_value("›"),
+    );
     Popup::new("Options", items)
+        .with_scope(Vec::new(), "this chat")
+        .with_slash_search()
 }
 
 /// Maps an `/options` popup item to the PATCH body. `on` is the new toggle state.
@@ -11920,6 +11959,17 @@ mod tests {
         assert_eq!(r.enabled_mcps, Some(None));
     }
 
+    /// `label · description` of each row.
+    fn row_names(p: &Popup) -> Vec<String> {
+        p.items()
+            .iter()
+            .map(|i| match &i.desc {
+                Some(d) => format!("{} · {d}", i.label),
+                None => i.label.clone(),
+            })
+            .collect()
+    }
+
     #[test]
     fn options_popup_reflects_agent_and_state() {
         let mut s = idle_claude();
@@ -11929,17 +11979,18 @@ mod tests {
             &[EffortLevel::Low, EffortLevel::High],
             &[mcp("a", true)],
         );
-        let labels: Vec<_> = p.items().iter().map(|i| i.label.as_str()).collect();
         assert_eq!(
-            labels,
+            row_names(&p),
             [
                 "Effort · reasoning depth",
                 "Permissions · tool approvals",
-                "MCP · servers for this chat",
+                "MCP servers · for this chat",
                 "Skills · installed skills",
                 "Safe mode · restricted tools",
                 "Chrome · browser access",
-                "Preset · Full or Lite"
+                "Preset · full or lite",
+                "",
+                "Manage extensions for all chats"
             ]
         );
         assert_eq!(p.items()[0].value.as_deref(), Some("high"));
@@ -11949,13 +12000,14 @@ mod tests {
             ..idle_claude()
         };
         let p = options_popup(&oc, &[], &[]);
-        let labels: Vec<_> = p.items().iter().map(|i| i.label.as_str()).collect();
         assert_eq!(
-            labels,
+            row_names(&p),
             [
-                "MCP · servers for this chat",
+                "MCP servers · for this chat",
                 "Skills · installed skills",
-                "Preset · Full or Lite"
+                "Preset · full or lite",
+                "",
+                "Manage extensions for all chats"
             ]
         );
         assert_eq!(p.items()[2].value.as_deref(), Some("Full"));
@@ -12038,7 +12090,8 @@ mod tests {
         };
         let marked: Vec<_> = effort.iter().filter(|i| cur(i)).map(|i| &i.label).collect();
         assert_eq!(marked, ["medium"]);
-        let ItemKind::Submenu(preset) = &p.items().last().unwrap().kind else {
+        let preset = p.items().iter().find(|i| i.label == "Preset").unwrap();
+        let ItemKind::Submenu(preset) = &preset.kind else {
             panic!()
         };
         assert!(preset.iter().all(|i| !cur(i)));
@@ -12284,7 +12337,8 @@ mod tests {
             panic!("no popup")
         };
         assert_eq!(st.kind, PopupKind::Settings);
-        assert!(st.popup.current_title().starts_with("Extensions   [All]"));
+        assert_eq!(st.popup.current_title(), extensions::TITLE);
+        assert!(st.popup.current_tabs().unwrap()[0].1, "All is selected");
         assert!(app.ext_all);
         app.run_settings_action("ext:view");
         assert!(
@@ -12327,6 +12381,188 @@ mod tests {
         }
     }
 
+    fn selected_tab(app: &App) -> String {
+        let tabs = popup(app).current_tabs().expect("no views");
+        tabs.iter().find(|t| t.1).unwrap().0.clone()
+    }
+
+    fn screen_text(app: &mut App) -> String {
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| crate::ui::draw(f, app)).unwrap();
+        let buf = term.backend().buffer();
+        let mut out = String::new();
+        for y in 0..24 {
+            // The cells covered by a wide character are not printed.
+            let mut skip = 0;
+            for x in 0..80 {
+                let symbol = buf[(x, y)].symbol();
+                if skip > 0 {
+                    skip -= 1;
+                    continue;
+                }
+                skip = unicode_width::UnicodeWidthStr::width(symbol).saturating_sub(1);
+                out.push_str(symbol);
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    fn options_app() -> App {
+        let mut app = loaded_extensions_app();
+        app.active_session = Some(idle_claude());
+        app.modal = Some(Modal::Popup(PopupState {
+            kind: PopupKind::Options,
+            popup: app.build_options_popup().unwrap(),
+        }));
+        app
+    }
+
+    fn type_keys(app: &mut App, text: &str) {
+        for c in text.chars() {
+            app.handle_modal_key(key(KeyCode::Char(c)));
+        }
+    }
+
+    #[tokio::test]
+    async fn options_and_extensions_link_to_each_other_with_scope_titles() {
+        let mut app = options_app();
+        assert_eq!(popup(&app).current_title(), "Options · this chat");
+        app.handle_modal_key(key(KeyCode::Enter));
+        assert_eq!(popup(&app).current_title(), "Effort · this chat");
+        app.handle_modal_key(key(KeyCode::Esc));
+        type_keys(&mut app, "/manage");
+        app.handle_modal_key(key(KeyCode::Enter));
+        assert_eq!(popup(&app).current_title(), "Extensions · all chats");
+        // A view switch and Browse both keep the way back.
+        app.handle_modal_key(key(KeyCode::Tab));
+        app.handle_modal_key(key(KeyCode::Esc));
+        assert_eq!(popup(&app).current_title(), "Options · this chat");
+        assert_eq!(
+            popup(&app).selected_item().unwrap().label,
+            "Manage extensions for all chats"
+        );
+        app.handle_modal_key(key(KeyCode::Enter));
+        app.handle_modal_key(key(KeyCode::Esc));
+        assert_eq!(popup(&app).current_title(), "Options · this chat");
+        // Opened on its own, Extensions still goes back to Settings.
+        app.open_extensions_settings();
+        app.handle_modal_key(key(KeyCode::Esc));
+        assert_eq!(popup(&app).current_title(), "Settings");
+    }
+
+    #[tokio::test]
+    async fn separators_are_never_selected() {
+        for mut app in [options_app(), loaded_extensions_app()] {
+            let rows = popup(&app).items().len();
+            for code in [KeyCode::Down, KeyCode::Up] {
+                for _ in 0..rows {
+                    app.handle_modal_key(key(code));
+                    let item = popup(&app).selected_item().unwrap();
+                    assert!(!matches!(item.kind, ItemKind::Separator));
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn slash_search_takes_spaces_and_shortcut_letters() {
+        for mut app in [options_app(), loaded_extensions_app()] {
+            type_keys(&mut app, "/a s e");
+            assert_eq!(popup(&app).filter(), Some("a s e"));
+            assert!(app.ext_write.is_none());
+            app.handle_modal_key(key(KeyCode::Esc));
+            assert_eq!(popup(&app).filter(), None, "esc leaves the search only");
+            app.handle_modal_key(key(KeyCode::Esc));
+        }
+        // Enter toggles the match and the query survives the rebuild.
+        let mut app = loaded_extensions_app();
+        type_keys(&mut app, "/skill");
+        app.handle_modal_key(key(KeyCode::Enter));
+        assert!(app.ext_write.is_some());
+        app.refresh_settings_popup();
+        assert_eq!(popup(&app).filter(), Some("skill"));
+        app.handle_modal_key(key(KeyCode::Tab));
+        assert!(matches!(app.modal, Some(Modal::Browse(_))));
+        type_keys(&mut app, "/a b");
+        app.handle_modal_key(key(KeyCode::Tab));
+        assert_eq!(selected_tab(&app), "agy");
+    }
+
+    #[tokio::test]
+    async fn three_screens_fit_80x24_with_the_shared_frame() {
+        let mut app = options_app();
+        let item = |kind: &str, id: &str, enabled| SharedExtensionItem {
+            kind: kind.into(),
+            id: id.into(),
+            name: id.into(),
+            enabled,
+            ..Default::default()
+        };
+        app.ext_shared = Some(SharedExtensionsResponse {
+            items: vec![
+                item("mcp", "context7", true),
+                item("mcp", "github", false),
+                item("skill", "team-lead", true),
+            ],
+        });
+        let options = screen_text(&mut app);
+        app.open_extensions_settings();
+        let extensions = screen_text(&mut app);
+        app.handle_modal_key(key(KeyCode::Tab));
+        let seq = app.browse_seq;
+        app.handle_action(AppAction::BrowseLoaded {
+            seq,
+            result: Ok(BrowseResponse {
+                items: vec![BrowseItem {
+                    id: "x".into(),
+                    name: "漢字".repeat(50),
+                    summary: Some("A skill with a very long name".into()),
+                    installable: true,
+                    ..Default::default()
+                }],
+                total: 1,
+                ..Default::default()
+            }),
+        });
+        let browse = screen_text(&mut app);
+        println!("{options}\n{extensions}\n{browse}");
+        for (text, expected) in [
+            (
+                &options,
+                &[
+                    "Options · this chat",
+                    "Manage extensions for all chats",
+                    "enter open · space toggle · / search · esc back",
+                ][..],
+            ),
+            (
+                &extensions,
+                &[
+                    "Extensions · all chats",
+                    "[All]",
+                    "+ Add MCP server",
+                    "+ New skill",
+                    "enter open · space toggle · tab view · / search · esc back",
+                ][..],
+            ),
+            (
+                &browse,
+                &[
+                    "Extensions · all chats",
+                    "[Browse]",
+                    "Install",
+                    "enter open · tab view · / search",
+                    "esc back",
+                ][..],
+            ),
+        ] {
+            for e in expected {
+                assert!(text.contains(e), "{e}: {text}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn mcp_edits_and_toggles_never_overlap() {
         let mut app = loaded_extensions_app();
@@ -12349,7 +12585,7 @@ mod tests {
     #[tokio::test]
     async fn extensions_keys_cycle_views_toggle_and_block_while_in_flight() {
         let mut app = loaded_extensions_app();
-        assert!(popup(&app).current_title().contains("[All]"));
+        assert_eq!(selected_tab(&app), "All");
         assert_eq!(
             popup(&app).current_hint(),
             Some(extensions::LIST_HINT),
@@ -12358,7 +12594,7 @@ mod tests {
         app.handle_modal_key(key(KeyCode::Tab));
         assert!(matches!(app.modal, Some(Modal::Browse(_))));
         app.handle_modal_key(key(KeyCode::Tab));
-        assert!(popup(&app).current_title().contains("[agy]"));
+        assert_eq!(selected_tab(&app), "agy");
         app.handle_modal_key(key(KeyCode::BackTab));
         app.handle_modal_key(key(KeyCode::BackTab));
         assert!(app.ext_all);

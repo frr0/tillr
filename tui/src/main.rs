@@ -12,6 +12,7 @@ mod handoff;
 mod items;
 mod markdown;
 mod notify_claim;
+mod panel;
 mod popup;
 mod protocol;
 mod remote;

@@ -2,7 +2,8 @@
 //! the app wires the daemon calls. Catalog text is untrusted and is cleaned before drawing.
 
 use crate::client::BrowseError;
-use crate::extensions::{ExtView, view_title};
+use crate::extensions::{self, ExtView};
+use crate::panel::{self, truncate};
 use crate::protocol::{
     AgentType, BrowseItem, BrowseKind, BrowsePreview, BrowsePreviewVariable, BrowseResponse,
 };
@@ -12,12 +13,11 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::widgets::{Clear, Paragraph};
 use std::collections::BTreeMap;
 use unicode_width::UnicodeWidthChar;
 
 pub const PAGE: usize = 50;
-const MAX_WIDTH: u16 = 80;
 /// Matches daemon `q.length > 200` (`server.ts`).
 const MAX_QUERY_UTF16: usize = 200;
 /// Matches daemon `MAX_VALUE` (`browseMcp.ts`).
@@ -542,6 +542,12 @@ impl BrowseState {
                 self.editing = false;
                 return self.begin_load(seq, 0);
             }
+            KeyCode::Tab | KeyCode::BackTab => {
+                self.editing = false;
+                return Effect::View {
+                    back: key.code == KeyCode::BackTab,
+                };
+            }
             KeyCode::Esc => self.editing = false,
             KeyCode::Backspace => {
                 self.query.pop();
@@ -930,24 +936,6 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     out
 }
 
-fn truncate(text: &str, width: usize) -> String {
-    let total: usize = text.chars().map(|c| c.width().unwrap_or(0)).sum();
-    if total <= width {
-        return text.to_string();
-    }
-    let mut out = String::new();
-    let mut used = 0;
-    for c in text.chars() {
-        used += c.width().unwrap_or(0);
-        if used + 1 > width {
-            break;
-        }
-        out.push(c);
-    }
-    out.push('…');
-    out
-}
-
 fn size_label(bytes: u64) -> String {
     match bytes {
         0..1024 => format!("{bytes} B"),
@@ -1178,6 +1166,7 @@ fn list_header(s: &BrowseState, width: usize) -> Vec<Line<'static>> {
         }
     };
     let mut tabs = vec![
+        Span::raw(" "),
         tab("Skills", s.kind == BrowseKind::Skill),
         tab("MCP", s.kind == BrowseKind::Mcp),
     ];
@@ -1223,25 +1212,18 @@ fn list_lines(s: &BrowseState, width: usize) -> (Vec<Line<'static>>, (usize, usi
     for (i, item) in s.items.iter().enumerate() {
         let start = lines.len();
         let is_sel = i == s.selected;
-        let action = action_label(item);
-        let room = width.saturating_sub(action.len() + 4);
         let mut title = clean(&item.name);
         if let Some(c) = &item.category {
             title.push_str(&format!(" · {}", clean(c)));
         }
-        let title = truncate(&title, room);
-        let used: usize = title.chars().map(|c| c.width().unwrap_or(0)).sum();
-        let style = if is_sel {
-            bold(theme::TEXT_BODY).bg(theme::BG_SURFACE)
-        } else {
-            fg(theme::TEXT_BODY)
+        let row = panel::Row {
+            label: &title,
+            desc: None,
+            value: action_label(item),
+            mark: None,
+            arrow: false,
         };
-        let marker = if is_sel { "▶ " } else { "  " };
-        let pad = " ".repeat(room.saturating_sub(used) + 2);
-        lines.push(Line::from(Span::styled(
-            format!("{marker}{title}{pad}{action}"),
-            style,
-        )));
+        lines.push(panel::row_line(row, 0, width, is_sel));
         for text in [&item.summary, &item.repo].into_iter().flatten() {
             let text = truncate(&clean(text), width.saturating_sub(4));
             lines.push(Line::from(Span::styled(format!("    {text}"), dim)));
@@ -1264,7 +1246,7 @@ fn list_lines(s: &BrowseState, width: usize) -> (Vec<Line<'static>>, (usize, usi
     }
     if s.has_more() {
         let is_sel = s.selected == s.items.len();
-        let marker = if is_sel { "▶ " } else { "  " };
+        let marker = if is_sel { " > " } else { "   " };
         let text = format!("{marker}Load more ({} of {})", s.items.len(), s.total);
         lines.push(Line::from(Span::styled(text, bold(theme::ACCENT))));
         if is_sel {
@@ -1277,7 +1259,7 @@ fn list_lines(s: &BrowseState, width: usize) -> (Vec<Line<'static>>, (usize, usi
 /// Draws the Browse modal; `scroll` is clamped to the confirmation text.
 pub fn draw(frame: &mut Frame, s: &BrowseState, agent: AgentType, scroll: &mut usize) -> Rect {
     let screen = frame.area();
-    let width = MAX_WIDTH.min(screen.width);
+    let width = panel::WIDTH.min(screen.width);
     let height = screen.height.saturating_sub(2).max(5).min(screen.height);
     let area = Rect {
         x: screen.x + screen.width.saturating_sub(width) / 2,
@@ -1287,16 +1269,16 @@ pub fn draw(frame: &mut Frame, s: &BrowseState, agent: AgentType, scroll: &mut u
     };
     frame.render_widget(Clear, area);
     let title = match s.screen {
-        Screen::Confirm { .. } => " Review before installing ".to_string(),
-        _ => format!(" {} ", view_title(ExtView::Browse, agent)),
+        Screen::Confirm { .. } => "Review before installing",
+        _ => extensions::TITLE,
     };
-    let block = Block::default()
-        .title(title)
-        .borders(Borders::ALL)
-        .border_style(fg(theme::ACCENT))
-        .style(Style::default().bg(theme::BG_POPUP).fg(theme::TEXT_BODY));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    // The frame is drawn last, once the screen has chosen its key hints.
+    let inner = Rect {
+        x: area.x + 1,
+        y: area.y + 1,
+        width: area.width.saturating_sub(2),
+        height: area.height.saturating_sub(2),
+    };
     let w = inner.width as usize;
     let h = inner.height as usize;
     let dim = fg(theme::TEXT_DIM);
@@ -1304,9 +1286,12 @@ pub fn draw(frame: &mut Frame, s: &BrowseState, agent: AgentType, scroll: &mut u
     let mut footer = Vec::new();
     let mut body = Vec::new();
     let mut offset = 0;
+    let hint;
     match &s.screen {
         Screen::List => {
             header = list_header(s, w);
+            let tabs = extensions::view_tabs(ExtView::Browse, agent);
+            header.insert(0, panel::tabs_line(&tabs));
             if let Some(n) = &s.notice {
                 push(&mut footer, n, w, "", fg(theme::EMERALD_SOFT));
             }
@@ -1314,12 +1299,11 @@ pub fn draw(frame: &mut Frame, s: &BrowseState, agent: AgentType, scroll: &mut u
             if let Some(item) = s.items.get(s.selected) {
                 push(&mut footer, &visible(&item.url), w, "", dim);
             }
-            let hint = if s.editing {
-                "enter search · esc cancel"
+            hint = if s.editing {
+                "enter search · type to filter · tab view · esc back"
             } else {
-                "enter open · t skills/mcp · / search · o repo · tab view · esc back"
+                "enter open · tab view · / search · t skills/mcp · o repo · esc back"
             };
-            push(&mut footer, hint, w, "", dim);
             let (lines, (start, end)) = list_lines(s, w);
             let room = h.saturating_sub(header.len() + footer.len());
             offset = end.saturating_sub(room).min(start);
@@ -1328,17 +1312,18 @@ pub fn draw(frame: &mut Frame, s: &BrowseState, agent: AgentType, scroll: &mut u
         Screen::Previewing { name, .. } => {
             let text = format!("Preparing the preview of {}...", clean(name));
             push(&mut body, &text, w, "", fg(theme::TEXT_BODY));
-            push(&mut footer, "This can take a minute · esc back", w, "", dim);
+            push(&mut body, "This can take a minute", w, "", dim);
+            hint = "esc back";
         }
         Screen::Installing { name, .. } => {
             let text = format!("Installing {}...", clean(name));
             push(&mut body, &text, w, "", fg(theme::TEXT_BODY));
-            push(&mut footer, "esc back", w, "", dim);
+            hint = "esc back";
         }
         Screen::Failed { name, message, .. } => {
             push(&mut body, &clean(name), w, "", bold(theme::TEXT_BODY));
             push(&mut body, &clean(message), w, "", fg(theme::RED));
-            push(&mut footer, "enter/r preview again · esc back", w, "", dim);
+            hint = "enter/r preview again · esc back";
         }
         Screen::Confirm {
             preview,
@@ -1373,7 +1358,7 @@ pub fn draw(frame: &mut Frame, s: &BrowseState, agent: AgentType, scroll: &mut u
                 button("Cancel", on_buttons && *choice == Choice::Cancel),
                 button(proceed, on_buttons && *choice == Choice::Proceed),
             ]));
-            let hint = if *var_editing {
+            hint = if *var_editing {
                 "enter done · esc stop editing"
             } else if let Some(idx) = *var_selected {
                 if editable_var(preview, idx).is_some_and(|v| !v.choices.is_empty()) {
@@ -1382,11 +1367,10 @@ pub fn draw(frame: &mut Frame, s: &BrowseState, agent: AgentType, scroll: &mut u
                     "enter edit · tab next · esc back"
                 }
             } else if has_editable {
-                "←/→ choose · enter select · tab variables · ↑/↓ scroll · o repo · esc back"
+                "←/→ choose · enter select · tab vars · ↑/↓ scroll · o repo · esc back"
             } else {
                 "←/→ choose · enter select · ↑/↓ scroll · o repo · esc back"
             };
-            push(&mut footer, hint, w, "", dim);
             // One footer line is reserved for the "more below" marker.
             let room = h.saturating_sub(footer.len() + 1).max(1);
             let max = body.len().saturating_sub(room);
@@ -1407,6 +1391,7 @@ pub fn draw(frame: &mut Frame, s: &BrowseState, agent: AgentType, scroll: &mut u
             footer.insert(0, Line::from(Span::styled(more, fg(theme::AMBER_SOFT))));
         }
     }
+    frame.render_widget(panel::block(title, hint, area.width), area);
     let footer_h = footer.len().min(h);
     let header_h = header.len().min(h - footer_h);
     let body_h = h - footer_h - header_h;

@@ -55,6 +55,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 m,
                 app.active_session.as_ref().and_then(|s| s.model.as_deref()),
             ),
+            Modal::Popup(ref st) if st.popup.has_slash_search() => {
+                crate::panel::draw_popup(frame, &st.popup)
+            }
             Modal::Popup(ref st) => draw_popup_modal(frame, &st.popup),
             Modal::SystemDetail => draw_system_modal(frame, app),
             Modal::Help => draw_help_modal(frame, app.vim_mode, &mut app.modal_scroll),
@@ -2121,7 +2124,6 @@ fn draw_popup_modal(frame: &mut Frame, popup: &crate::popup::Popup) -> Rect {
     let filter = popup.filter();
     let filter_rows = usize::from(filter.is_some());
     let screen = frame.area();
-    // Levels with their own header (Extensions) carry longer rows.
     let max_width = if popup.current_hint().is_some() {
         76
     } else {
@@ -3693,29 +3695,41 @@ mod tests {
     #[test]
     fn extensions_list_shows_header_availability_and_hint() {
         use crate::popup::{ItemKind, Popup, PopupItem};
-        let mut item =
-            PopupItem::action("● context7         MCP", "noop").with_value("all engines");
-        item.kind = ItemKind::Toggle {
-            id: "extshared:mcp:context7".into(),
-            on: true,
-        };
-        let title = crate::extensions::view_title(
+        let item = PopupItem::new(
+            "context7",
+            ItemKind::Toggle {
+                id: "extshared:mcp:context7".into(),
+                on: true,
+            },
+        )
+        .with_desc("MCP")
+        .with_value("all engines");
+        let tabs = crate::extensions::view_tabs(
             crate::extensions::ExtView::All,
             crate::protocol::AgentType::Claude,
         );
-        let popup = Popup::new("Settings", vec![item]).with_level_header(
-            Vec::new(),
-            title.clone(),
-            crate::extensions::LIST_HINT,
-        );
-        let (area, buf) = render_popup(&popup);
+        let popup = Popup::new("Settings", vec![item])
+            .with_level_header(
+                Vec::new(),
+                crate::extensions::TITLE,
+                crate::extensions::LIST_HINT,
+            )
+            .with_tabs(tabs)
+            .with_slash_search();
+        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let mut area = Rect::default();
+        term.draw(|f| area = crate::panel::draw_popup(f, &popup))
+            .unwrap();
+        let buf = term.backend().buffer();
         let text: String = (area.y..area.y + area.height)
-            .map(|y| row(&buf, y))
+            .map(|y| row(buf, y))
             .collect();
         for expected in [
-            title.as_str(),
-            "context7         MCP",
-            "all engines",
+            crate::extensions::TITLE,
+            "[All]",
+            "Browse",
+            "context7  MCP",
+            "all engines [x]",
             crate::extensions::LIST_HINT,
         ] {
             assert!(text.contains(expected), "{expected}: {text}");

@@ -16,11 +16,8 @@ fn info(label: impl Into<String>, value: impl Into<String>) -> PopupItem {
 
 fn submenu(label: &str, value: Option<String>, children: Vec<PopupItem>) -> PopupItem {
     PopupItem {
-        label: label.to_string(),
-        search: None,
-        hidden_unfiltered: false,
         value,
-        kind: ItemKind::Submenu(children),
+        ..PopupItem::new(label, ItemKind::Submenu(children))
     }
 }
 
@@ -278,7 +275,7 @@ pub fn settings_popup(d: &SettingsData) -> Popup {
             ],
         ),
     };
-    let ext_title = crate::extensions::view_title(
+    let ext_tabs = crate::extensions::view_tabs(
         if d.ext.all {
             crate::extensions::ExtView::All
         } else {
@@ -300,9 +297,12 @@ pub fn settings_popup(d: &SettingsData) -> Popup {
     )
     .with_level_header(
         vec![EXTENSIONS_INDEX],
-        ext_title,
+        crate::extensions::TITLE,
         crate::extensions::LIST_HINT,
     )
+    .with_tabs(ext_tabs)
+    .with_scope(vec![EXTENSIONS_INDEX], "all chats")
+    .with_slash_search()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
