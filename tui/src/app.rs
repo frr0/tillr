@@ -10765,6 +10765,8 @@ mod tests {
                 browser_tools: None,
                 disable_skills: None,
                 billing_mode: None,
+                issue_worker: None,
+                extra: Default::default(),
             },
             missed_policy: schedules::ScheduleMissedPolicy::Skip,
             status: schedules::ScheduleJobStatus::Running,

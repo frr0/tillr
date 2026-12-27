@@ -118,6 +118,9 @@ pub enum ScheduleJobStatus {
     Failed,
     Paused,
     Cancelled,
+    /// A status introduced by a newer daemon.
+    #[serde(other)]
+    Unknown,
 }
 
 impl ScheduleJobStatus {
@@ -138,6 +141,7 @@ impl ScheduleJobStatus {
             Self::Failed => "Failed",
             Self::Paused => "Paused",
             Self::Cancelled => "Cancelled",
+            Self::Unknown => "Unknown",
         }
     }
 }
@@ -149,6 +153,8 @@ pub enum ScheduleRunStatus {
     Completed,
     Failed,
     Cancelled,
+    #[serde(other)]
+    Unknown,
 }
 
 impl ScheduleRunStatus {
@@ -158,6 +164,7 @@ impl ScheduleRunStatus {
             Self::Completed => "Completed",
             Self::Failed => "Failed",
             Self::Cancelled => "Cancelled",
+            Self::Unknown => "Unknown",
         }
     }
 }
@@ -167,6 +174,8 @@ impl ScheduleRunStatus {
 pub enum ScheduleMissedPolicy {
     Skip,
     RunNow,
+    #[serde(other)]
+    Unknown,
 }
 
 impl ScheduleMissedPolicy {
@@ -174,15 +183,54 @@ impl ScheduleMissedPolicy {
         match self {
             Self::Skip => "Skip missed",
             Self::RunNow => "Run immediately",
+            Self::Unknown => "Unknown",
         }
     }
 
     pub fn toggle(self) -> Self {
         match self {
             Self::Skip => Self::RunNow,
-            Self::RunNow => Self::Skip,
+            Self::RunNow | Self::Unknown => Self::Skip,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaPacedBucketConfig {
+    pub bucket: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<serde_json::Number>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrent: Option<serde_json::Number>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaPacedTimeWindow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days: Option<Vec<u8>>,
+    pub start_time: String,
+    pub end_time: String,
+    pub min_five_hour_pct: serde_json::Number,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_weekly_pct: Option<serde_json::Number>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_run: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_expiring_surplus: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expiring_threshold_ms: Option<serde_json::Number>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_duration_ms: Option<serde_json::Number>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -208,6 +256,25 @@ pub enum ScheduleTrigger {
         #[serde(skip_serializing_if = "Option::is_none")]
         wait_for_reset: Option<bool>,
     },
+    #[serde(rename_all = "camelCase")]
+    QuotaPaced {
+        buckets: Vec<QuotaPacedBucketConfig>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timezone: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        windows: Option<Vec<QuotaPacedTimeWindow>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_duration_ms: Option<serde_json::Number>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_duration_ms: Option<serde_json::Number>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grace_period_ms: Option<serde_json::Number>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_concurrent_global: Option<serde_json::Number>,
+    },
+    /// A trigger this client cannot decode; the raw JSON is preserved.
+    #[serde(untagged)]
+    Unsupported(serde_json::Value),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -234,6 +301,11 @@ pub enum ScheduleAction {
         disable_skills: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         billing_mode: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        issue_worker: Option<serde_json::Value>,
+        /// Fields added by newer daemons; preserved and never editable here.
+        #[serde(flatten)]
+        extra: serde_json::Map<String, serde_json::Value>,
     },
     #[serde(rename_all = "camelCase")]
     FollowUp { session_id: String, prompt: String },
@@ -244,6 +316,14 @@ pub enum ScheduleAction {
         #[serde(skip_serializing_if = "Option::is_none")]
         timeout_ms: Option<u64>,
     },
+    /// An action this client cannot decode; the raw JSON is preserved.
+    #[serde(untagged)]
+    Unsupported(serde_json::Value),
+}
+
+fn unsupported_label(raw: &serde_json::Value) -> String {
+    let kind = raw.get("kind").and_then(|k| k.as_str()).unwrap_or("?");
+    format!("Unsupported ({kind})")
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -259,6 +339,20 @@ pub struct ScheduleQuotaStatus {
     pub next_check_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<QuotaDecisionSummary>,
+}
+
+/// The subset of the daemon's quota-paced decision that the TUI shows.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaDecisionSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_bucket: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -301,7 +395,7 @@ pub struct ScheduleJob {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub quota_status: Option<ScheduleQuotaStatus>,
+    pub quota_status: Option<Box<ScheduleQuotaStatus>>,
     #[serde(default)]
     pub run_count: u32,
 }
@@ -329,10 +423,67 @@ pub struct UpdateScheduleRequest {
     pub missed_policy: Option<ScheduleMissedPolicy>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+pub const EDIT_ELSEWHERE_MESSAGE: &str = "Edit this schedule from desktop or mobile";
+
+impl ScheduleJob {
+    /// Why the TUI form cannot edit this job without losing data.
+    pub fn edit_blocker(&self) -> Option<&'static str> {
+        let trigger_blocked = matches!(
+            self.trigger,
+            ScheduleTrigger::QuotaPaced { .. } | ScheduleTrigger::Unsupported(_)
+        );
+        let action_blocked = match &self.action {
+            ScheduleAction::Unsupported(_) => true,
+            ScheduleAction::NewSession {
+                issue_worker,
+                extra,
+                ..
+            } => issue_worker.is_some() || !extra.is_empty(),
+            _ => false,
+        };
+        (trigger_blocked || action_blocked || self.missed_policy == ScheduleMissedPolicy::Unknown)
+            .then_some(EDIT_ELSEWHERE_MESSAGE)
+    }
+}
+
+/// Job list decoded job by job, so one malformed entry never hides the others.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(from = "RawScheduleList")]
 pub struct ScheduleListResponse {
     pub jobs: Vec<ScheduleJob>,
+    /// One `id: reason` entry per job that could not be decoded.
+    pub skipped: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct RawScheduleList {
+    jobs: Vec<serde_json::Value>,
+}
+
+impl From<RawScheduleList> for ScheduleListResponse {
+    fn from(raw: RawScheduleList) -> Self {
+        let mut list = Self::default();
+        for value in raw.jobs {
+            let id = value
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("?")
+                .to_string();
+            match serde_json::from_value(value) {
+                Ok(job) => list.jobs.push(job),
+                Err(e) => list.skipped.push(format!("{id}: {e}")),
+            }
+        }
+        list
+    }
+}
+
+fn skipped_jobs_message(skipped: &[String]) -> Option<String> {
+    let first = skipped.first()?;
+    Some(format!(
+        "Schedules: skipped {} unreadable job(s), first {first}",
+        skipped.len()
+    ))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -344,7 +495,7 @@ pub struct ScheduleRunsResponse {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ScheduleStreamEvent {
-    Snapshot { jobs: Vec<ScheduleJob> },
+    Snapshot(ScheduleListResponse),
     JobUpdated { job: Box<ScheduleJob> },
     JobDeleted { id: String },
     RunUpdated { run: ScheduleRun },
@@ -353,7 +504,7 @@ pub enum ScheduleStreamEvent {
 #[derive(Debug)]
 pub enum ScheduleAppAction {
     StreamEvent(ScheduleStreamEvent),
-    ListLoaded(Result<Vec<ScheduleJob>, String>),
+    ListLoaded(Result<ScheduleListResponse, String>),
     RunsLoaded {
         job_id: String,
         result: Result<Vec<ScheduleRun>, String>,
@@ -498,10 +649,58 @@ pub fn format_trigger_summary(trigger: &ScheduleTrigger) -> String {
             Some(pct) => format!("Quota {bucket} >= {}%", pct.round() as i64),
             None => format!("Quota {bucket}"),
         },
+        ScheduleTrigger::QuotaPaced {
+            buckets,
+            min_duration_ms,
+            max_duration_ms,
+            max_concurrent_global,
+            ..
+        } => {
+            let names: Vec<&str> = buckets
+                .iter()
+                .filter(|b| b.enabled != Some(false))
+                .map(|b| b.bucket.as_str())
+                .collect();
+            let mut parts = vec!["Quota paced".to_string(), names.join(", ")];
+            let duration = |n: &Option<serde_json::Number>| {
+                n.as_ref()
+                    .and_then(serde_json::Number::as_u64)
+                    .map(format_duration_ms)
+            };
+            if let Some(min) = duration(min_duration_ms) {
+                parts.push(format!("min {min}"));
+            }
+            if let Some(max) = duration(max_duration_ms) {
+                parts.push(format!("max {max}"));
+            }
+            if let Some(n) = max_concurrent_global {
+                parts.push(format!("{n} concurrent"));
+            }
+            parts.join(" · ")
+        }
+        ScheduleTrigger::Unsupported(raw) => unsupported_label(raw),
     }
 }
 
+fn last_decision_reason(job: &ScheduleJob) -> Option<&str> {
+    let qs = job.quota_status.as_ref()?;
+    qs.decision
+        .as_ref()
+        .and_then(|d| d.reason.as_deref())
+        .or(qs.reason.as_deref())
+        .or(qs.note.as_deref())
+}
+
 pub fn format_schedule_subtitle(job: &ScheduleJob, now: DateTime<Utc>) -> String {
+    if matches!(job.trigger, ScheduleTrigger::QuotaPaced { .. }) {
+        let mut parts = vec![if job.status == ScheduleJobStatus::Running {
+            "Running now".to_string()
+        } else {
+            job.status.label().to_string()
+        }];
+        parts.extend(last_decision_reason(job).map(str::to_string));
+        return parts.join(" · ");
+    }
     if job.status == ScheduleJobStatus::Running {
         return "Running now".to_string();
     }
@@ -557,17 +756,28 @@ pub fn format_schedule_subtitle(job: &ScheduleJob, now: DateTime<Utc>) -> String
 
 pub fn format_action_summary(action: &ScheduleAction) -> String {
     match action {
-        ScheduleAction::NewSession { cwd, agent, .. } => {
+        ScheduleAction::NewSession {
+            cwd,
+            agent,
+            issue_worker,
+            ..
+        } => {
             let folder = cwd
                 .split(['/', '\\'])
                 .rfind(|s| !s.is_empty())
                 .unwrap_or(cwd.as_str());
-            format!("New {} in {folder}", agent.label())
+            let worker = if issue_worker.is_some() {
+                " · issue worker"
+            } else {
+                ""
+            };
+            format!("New {} in {folder}{worker}", agent.label())
         }
         ScheduleAction::FollowUp { session_id, .. } => {
             let short: String = session_id.chars().take(12).collect();
             format!("Follow-up · {short}")
         }
+        ScheduleAction::Unsupported(raw) => unsupported_label(raw),
         ScheduleAction::Shell { command, .. } => {
             let short: String = command.trim().chars().take(48).collect();
             format!("Shell · {short}")
@@ -1201,6 +1411,8 @@ fn parse_add_args(
             browser_tools: None,
             disable_skills: None,
             billing_mode: None,
+            issue_worker: None,
+            extra: Default::default(),
         }
     };
 
@@ -1593,6 +1805,8 @@ impl ScheduleForm {
                 form.require_weekly_available = require_weekly_available.unwrap_or(true);
                 form.wait_for_reset = wait_for_reset.unwrap_or(false);
             }
+            // Not editable here: see `ScheduleJob::edit_blocker`.
+            ScheduleTrigger::QuotaPaced { .. } | ScheduleTrigger::Unsupported(_) => {}
         }
         match &job.action {
             ScheduleAction::NewSession {
@@ -1607,6 +1821,7 @@ impl ScheduleForm {
                 browser_tools,
                 disable_skills,
                 billing_mode,
+                ..
             } => {
                 form.action_kind = ActionKind::NewSession;
                 form.cwd = cwd.clone();
@@ -1638,6 +1853,7 @@ impl ScheduleForm {
                 form.shell_timeout_ms = timeout_ms.map(|v| v.to_string()).unwrap_or_default();
                 form.session_id.clear();
             }
+            ScheduleAction::Unsupported(_) => {}
         }
         form.original = Some(FormSnapshot {
             name: form.name.trim().to_string(),
@@ -1930,6 +2146,8 @@ impl ScheduleForm {
                     browser_tools: self.browser_tools.then_some(true),
                     disable_skills: self.disable_skills.then_some(true),
                     billing_mode: self.billing_mode.clone(),
+                    issue_worker: None,
+                    extra: Default::default(),
                 })
             }
             ActionKind::FollowUp => {
@@ -1984,6 +2202,7 @@ fn derive_default_name(action: &ScheduleAction) -> String {
         ScheduleAction::NewSession { prompt, .. } | ScheduleAction::FollowUp { prompt, .. } => {
             prompt.lines().next().unwrap_or("Scheduled chat").trim()
         }
+        ScheduleAction::Unsupported(_) => "Scheduled job",
         ScheduleAction::Shell { command, .. } => {
             command.lines().next().unwrap_or("Scheduled command").trim()
         }
@@ -2447,6 +2666,11 @@ impl SchedulesModalState {
                 let Some(job) = self.selected_job(state).cloned() else {
                     return Effect::None;
                 };
+                if let Some(reason) = job.edit_blocker() {
+                    self.notice = None;
+                    self.error = Some(reason.to_string());
+                    return Effect::None;
+                }
                 state.invalidate_submit();
                 self.form = ScheduleForm::from_job(&job);
                 self.form_field_idx = 0;
@@ -2631,6 +2855,11 @@ impl SchedulesModalState {
             }
             KeyCode::Char('e') => {
                 if let Some(job) = state.job_by_id(&job_id).cloned() {
+                    if let Some(reason) = job.edit_blocker() {
+                        self.notice = None;
+                        self.error = Some(reason.to_string());
+                        return Effect::None;
+                    }
                     state.invalidate_submit();
                     self.form = ScheduleForm::from_job(&job);
                     self.form_field_idx = 0;
@@ -2893,6 +3122,14 @@ impl SchedulesModalState {
                     Effect::None
                 }
             },
+            Some(job_id)
+                if state
+                    .job_by_id(&job_id)
+                    .is_some_and(|j| j.edit_blocker().is_some()) =>
+            {
+                self.error = Some(EDIT_ELSEWHERE_MESSAGE.to_string());
+                Effect::None
+            }
             Some(job_id) => match self.form.build_update_request() {
                 Ok(req) => {
                     if req == UpdateScheduleRequest::default() {
@@ -2925,13 +3162,18 @@ pub fn apply_schedule_action(
     match action {
         ScheduleAppAction::StreamEvent(ev) => {
             match ev {
-                ScheduleStreamEvent::Snapshot { jobs } => {
+                ScheduleStreamEvent::Snapshot(ScheduleListResponse { jobs, skipped }) => {
                     state.jobs = jobs;
                     state.sort_jobs();
+                    let message = skipped_jobs_message(&skipped);
                     if let Some(m) = modal.as_deref_mut() {
                         m.clamp_selection(state);
                         m.close_if_job_missing(state);
+                        if message.is_some() {
+                            m.notice = message.clone();
+                        }
                     }
+                    return message;
                 }
                 ScheduleStreamEvent::JobUpdated { job } => {
                     state.upsert_job(*job);
@@ -2958,7 +3200,7 @@ pub fn apply_schedule_action(
         ScheduleAppAction::ListLoaded(res) => {
             state.list_loading = false;
             match res {
-                Ok(jobs) => {
+                Ok(ScheduleListResponse { jobs, skipped }) => {
                     state.jobs = jobs;
                     state.sort_jobs();
                     state.list_error = None;
@@ -2966,7 +3208,13 @@ pub fn apply_schedule_action(
                         m.clamp_selection(state);
                         m.close_if_job_missing(state);
                     }
-                    None
+                    let message = skipped_jobs_message(&skipped);
+                    if message.is_some()
+                        && let Some(m) = modal
+                    {
+                        m.notice = message.clone();
+                    }
+                    message
                 }
                 Err(e) => {
                     state.list_error = Some(e.clone());
@@ -3208,6 +3456,8 @@ mod tests {
                 browser_tools: None,
                 disable_skills: None,
                 billing_mode: Some("subscription".into()),
+                issue_worker: None,
+                extra: Default::default(),
             },
         );
         let json = serde_json::to_string(&job).unwrap();
@@ -3237,7 +3487,7 @@ mod tests {
 
         let ev_snap: ScheduleStreamEvent =
             serde_json::from_str(&format!(r#"{{"type":"snapshot","jobs":[{json}]}}"#)).unwrap();
-        assert!(matches!(ev_snap, ScheduleStreamEvent::Snapshot { .. }));
+        assert!(matches!(ev_snap, ScheduleStreamEvent::Snapshot(_)));
         let ev_upd: ScheduleStreamEvent =
             serde_json::from_str(&format!(r#"{{"type":"job_updated","job":{json}}}"#)).unwrap();
         assert!(matches!(ev_upd, ScheduleStreamEvent::JobUpdated { .. }));
@@ -3577,7 +3827,7 @@ mod tests {
             serde_json::to_string(&list.jobs[0]).unwrap()
         );
         let ev: ScheduleStreamEvent = serde_json::from_str(&snap_json).unwrap();
-        assert!(matches!(ev, ScheduleStreamEvent::Snapshot { jobs } if jobs.len() == 1));
+        assert!(matches!(ev, ScheduleStreamEvent::Snapshot(list) if list.jobs.len() == 1));
     }
 
     #[test]
@@ -3816,12 +4066,140 @@ mod tests {
         apply_schedule_action(
             &mut state,
             Some(&mut modal),
-            ScheduleAppAction::StreamEvent(ScheduleStreamEvent::Snapshot { jobs: vec![job_b] }),
+            ScheduleAppAction::StreamEvent(ScheduleStreamEvent::Snapshot(ScheduleListResponse {
+                jobs: vec![job_b],
+                skipped: vec![],
+            })),
         );
         assert_eq!(modal.view, ScheduleModalView::List);
         assert_eq!(
             modal.handle_key(key(KeyCode::Esc), &mut state, &d),
             Effect::Close
         );
+    }
+
+    fn paced_job_json(id: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "name": "Issue solver",
+            "trigger": {
+                "kind": "quota_paced",
+                "buckets": [
+                    {"bucket": "claude", "enabled": true, "priority": 1},
+                    {"bucket": "agy:gemini", "enabled": true, "priority": 1},
+                    {"bucket": "agy:claude", "enabled": true, "priority": 1}
+                ],
+                "timezone": "Europe/Rome",
+                "windows": [{"name": "night", "days": [0, 6], "startTime": "22:00",
+                    "endTime": "07:00", "minFiveHourPct": 15, "allowRun": true}],
+                "minDurationMs": 600000,
+                "maxDurationMs": 2700000,
+                "gracePeriodMs": 180000,
+                "maxConcurrentGlobal": 1
+            },
+            "action": {"kind": "new_session", "cwd": "/work/project", "agent": "claude",
+                "prompt": "Solve an issue", "permissionMode": "auto"},
+            "missedPolicy": "skip",
+            "status": "running",
+            "createdAt": "2026-01-01T10:00:00.000Z",
+            "updatedAt": "2026-01-01T11:00:00.000Z",
+            "runCount": 26,
+            "quotaStatus": {
+                "remainingFiveHourPct": 100,
+                "reason": "Selected agy:claude (score 85)",
+                "decision": {"shouldRun": true, "selectedBucket": "agy:claude",
+                    "reason": "Selected agy:claude (score 85)", "candidates": []}
+            }
+        })
+    }
+
+    #[test]
+    fn quota_paced_list_decodes() {
+        let body = serde_json::json!({"jobs": [paced_job_json("job-1")]}).to_string();
+        let res: ScheduleListResponse = serde_json::from_str(&body).unwrap();
+        assert_eq!(res.jobs.len(), 1);
+    }
+
+    fn decode_list(jobs: Vec<serde_json::Value>) -> ScheduleListResponse {
+        serde_json::from_value(serde_json::json!({ "jobs": jobs })).unwrap()
+    }
+
+    #[test]
+    fn quota_paced_round_trips_and_is_summarised() {
+        let raw = paced_job_json("job-1");
+        let job = decode_list(vec![raw.clone()]).jobs.remove(0);
+        let encoded = serde_json::to_value(&job).unwrap();
+        assert_eq!(encoded["trigger"], raw["trigger"]);
+        assert_eq!(encoded["action"], raw["action"]);
+        assert_eq!(
+            format_trigger_summary(&job.trigger),
+            "Quota paced · claude, agy:gemini, agy:claude · min 10m · max 45m · 1 concurrent"
+        );
+        assert_eq!(
+            format_schedule_subtitle(&job, Utc::now()),
+            "Running now · Selected agy:claude (score 85)"
+        );
+    }
+
+    #[test]
+    fn unknown_kinds_and_values_keep_the_list_readable() {
+        let mut raw = paced_job_json("job-1");
+        raw["trigger"] = serde_json::json!({"kind": "lunar", "phase": "full"});
+        raw["action"] = serde_json::json!({"kind": "orch", "queue": [1, 2]});
+        raw["status"] = "hibernating".into();
+        raw["missedPolicy"] = "defer".into();
+        let list = decode_list(vec![raw.clone()]);
+        assert!(list.skipped.is_empty());
+        let job = &list.jobs[0];
+        assert_eq!(format_trigger_summary(&job.trigger), "Unsupported (lunar)");
+        assert_eq!(format_action_summary(&job.action), "Unsupported (orch)");
+        assert_eq!(job.status, ScheduleJobStatus::Unknown);
+        assert_eq!(job.missed_policy, ScheduleMissedPolicy::Unknown);
+        let encoded = serde_json::to_value(job).unwrap();
+        assert_eq!(encoded["trigger"], raw["trigger"]);
+        assert_eq!(encoded["action"], raw["action"]);
+    }
+
+    #[test]
+    fn malformed_job_is_skipped_and_reported() {
+        let body = serde_json::json!({"type": "snapshot", "jobs": [
+            paced_job_json("job-1"), {"id": "broken"}, paced_job_json("job-2")
+        ]});
+        let event: ScheduleStreamEvent = serde_json::from_value(body).unwrap();
+        let mut state = SchedulesState::default();
+        let mut modal = SchedulesModalState::new_list(&defaults());
+        let banner = apply_schedule_action(
+            &mut state,
+            Some(&mut modal),
+            ScheduleAppAction::StreamEvent(event),
+        )
+        .unwrap();
+        assert_eq!(state.jobs.len(), 2);
+        assert!(banner.contains("skipped 1") && banner.contains("broken"));
+        assert_eq!(modal.notice, Some(banner));
+    }
+
+    #[test]
+    fn edit_is_refused_when_the_form_would_lose_data() {
+        let mut worker = paced_job_json("job-1");
+        worker["trigger"] = serde_json::json!({"kind": "interval", "everyMs": 60000});
+        worker["action"]["issueWorker"] = serde_json::json!({"enabled": true});
+        let mut future = worker.clone();
+        future["action"] = serde_json::json!({"kind": "orch"});
+        for raw in [paced_job_json("job-1"), worker, future] {
+            let mut state = SchedulesState {
+                jobs: decode_list(vec![raw]).jobs,
+                ..Default::default()
+            };
+            let d = defaults();
+            let mut modal = SchedulesModalState::new_list(&d);
+            let effect = modal.handle_key(key(KeyCode::Char('e')), &mut state, &d);
+            assert_eq!(effect, Effect::None);
+            assert_eq!(modal.view, ScheduleModalView::List);
+            assert_eq!(modal.error.as_deref(), Some(EDIT_ELSEWHERE_MESSAGE));
+            // Actions other than editing keep working.
+            let effect = modal.handle_key(key(KeyCode::Char('r')), &mut state, &d);
+            assert_eq!(effect, Effect::RunNow("job-1".into()));
+        }
     }
 }

@@ -800,10 +800,9 @@ impl DaemonClient {
         Self::parse_response(resp).await
     }
 
-    pub async fn list_schedules(&self) -> Result<Vec<ScheduleJob>> {
+    pub async fn list_schedules(&self) -> Result<ScheduleListResponse> {
         let resp = self.http.get(self.url("/api/schedules")).send().await?;
-        let parsed: ScheduleListResponse = Self::parse_response(resp).await?;
-        Ok(parsed.jobs)
+        Self::parse_response(resp).await
     }
 
     #[allow(dead_code)]
