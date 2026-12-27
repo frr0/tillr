@@ -93,8 +93,9 @@ fn spinner_frame(tick: usize) -> &'static str {
     SPINNER_FRAMES[tick % SPINNER_FRAMES.len()]
 }
 
+/// Terminal columns taken by `spans` (wide characters count twice).
 fn text_width(spans: &[Span]) -> usize {
-    spans.iter().map(|s| s.content.chars().count()).sum()
+    spans.iter().map(Span::width).sum()
 }
 
 fn draw_chat_area(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -5217,6 +5218,17 @@ mod tests {
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert!(rows[0].starts_with(" ▸ ✕ "), "{rows:?}");
         assert!(rows[0].ends_with("42s · npm ci failed"), "{rows:?}");
+    }
+
+    #[test]
+    fn collapsed_side_card_with_wide_characters_fits_the_width() {
+        use crate::protocol::SideAgentStatus;
+        let mut entry = side_entry(SideAgentStatus::Failed, Some("失敗しました 🚨"));
+        entry.info.text = "修正 🚀 ".repeat(20);
+        let rows = side_card_rows(entry, &Default::default());
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let columns = unicode_width::UnicodeWidthStr::width(rows[0].as_str());
+        assert!(columns <= 80, "{columns}: {rows:?}");
     }
 
     #[test]

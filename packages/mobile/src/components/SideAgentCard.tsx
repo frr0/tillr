@@ -132,7 +132,7 @@ export function SideAgentCard({ entry, sessionId, client, onDiscarded, onToggle,
     onToggle?.(entry.id, next);
   };
 
-  const prompt = entry.text || '[image]';
+  const prompt = entry.text.trim() || '[image]';
   const failure = running || entry.status === 'done'
     ? null
     : entry.error || (entry.status === 'cancelled' ? 'Cancelled' : 'Parallel agent failed');
