@@ -1,8 +1,10 @@
 //! Drawing for voice dictation: prompt bar states, notice and settings card.
 
-use crate::dictation::{LEVEL_BARS, Phase, SUPPORTED};
+use crate::dictation::{LEVEL_BARS, Phase, SUPPORTED, StopReason};
 use crate::icons;
-use crate::protocol::{TranscriptionModel, TranscriptionState, UpdateTranscriptionConfigRequest};
+use crate::protocol::{
+    SessionStatus, TranscriptionModel, TranscriptionState, UpdateTranscriptionConfigRequest,
+};
 use crate::state::{SettingsSection, TillrApp};
 use crate::theme;
 use crate::ui::{SETTINGS_CONTROL_HEIGHT, apply_flat_settings_radii, ext_tab, settings_button};
@@ -47,17 +49,52 @@ fn square_button(ui: &mut Ui, label: &str, fill: Color32) -> (egui::Response, eg
     (resp, rect)
 }
 
-/// Keeps dictation in step with the app and inserts a finished transcription
-/// at the caret. Runs before the prompt is drawn.
+fn is_queue_mode(app: &TillrApp) -> bool {
+    app.active_session
+        .as_ref()
+        .is_some_and(|s| s.status == SessionStatus::Running)
+        || !app.queued_messages.is_empty()
+}
+
+pub(crate) fn can_auto_send_dictation(app: &TillrApp) -> bool {
+    if !app.composer.trim().is_empty() || !app.pending_images.is_empty() || app.opening_session {
+        return false;
+    }
+    if app.active_session.is_none() {
+        app.pending_initial_message.is_none()
+            && !app.native_launch_blocked()
+            && !app.active_cwd().trim().is_empty()
+    } else {
+        true
+    }
+}
+
+/// Keeps dictation in step with the app and sends or inserts a finished
+/// transcription. Runs before the prompt is drawn.
 pub(crate) fn tick(app: &mut TillrApp, ctx: &egui::Context, composer_id: egui::Id) {
     let minimized = ctx.input(|i| i.viewport().minimized) == Some(true);
     app.dictation_tick(minimized);
-    if let Some(text) = app.dictation.pending.take() {
-        let cursor = crate::ui::composer_cursor(ctx, composer_id, &app.composer);
-        let (composer, caret) = crate::dictation::insert_at_caret(&app.composer, cursor, &text);
-        app.composer = composer;
-        crate::ui::set_composer_cursor(ctx, composer_id, caret);
-        app.focus_composer = true;
+    if let Some(pending) = app.dictation.pending.take() {
+        let should_send = pending.auto_send
+            && pending.stop_reason == StopReason::Manual
+            && !pending.text.trim().is_empty()
+            && can_auto_send_dictation(app);
+        if should_send {
+            app.composer = pending.text.trim().to_string();
+            app.send_composer();
+            if !app.composer.is_empty() {
+                let caret = app.composer.chars().count();
+                crate::ui::set_composer_cursor(ctx, composer_id, caret);
+                app.focus_composer = true;
+            }
+        } else {
+            let cursor = crate::ui::composer_cursor(ctx, composer_id, &app.composer);
+            let (composer, caret) =
+                crate::dictation::insert_at_caret(&app.composer, cursor, &pending.text);
+            app.composer = composer;
+            crate::ui::set_composer_cursor(ctx, composer_id, caret);
+            app.focus_composer = true;
+        }
     }
     if app.dictation.is_active() {
         ctx.request_repaint_after(Duration::from_millis(100));
@@ -147,6 +184,8 @@ pub(crate) fn draw_active_row(app: &mut TillrApp, ui: &mut Ui) -> bool {
     if !app.dictation.is_active() {
         return false;
     }
+    let will_auto_send = app.dictation.recording_auto_send() && can_auto_send_dictation(app);
+    let queue_mode = is_queue_mode(app);
     ui.spacing_mut().item_spacing.x = 8.0;
     let (mut stop, mut cancel) = (false, false);
     match &app.dictation.phase {
@@ -175,11 +214,47 @@ pub(crate) fn draw_active_row(app: &mut TillrApp, ui: &mut Ui) -> bool {
             draw_levels(ui, &capture.levels());
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (resp, rect) = square_button(ui, "Stop recording", theme::RED);
-                icons::paint_stop_square(ui.painter(), rect.shrink(9.0), Color32::WHITE);
-                stop = resp
-                    .on_hover_text("Stop recording and transcribe")
-                    .clicked();
+                if will_auto_send {
+                    let (label, fill, border, icon_color) = if queue_mode {
+                        (
+                            "Stop and queue",
+                            theme::BG_ELEVATED,
+                            Some(Stroke::new(1.0_f32, theme::BORDER)),
+                            theme::TEXT_BODY,
+                        )
+                    } else {
+                        ("Stop and send", theme::ACCENT, None, theme::BG_BASE)
+                    };
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+                    named(&resp, label);
+                    let hovered = resp.hovered();
+                    if hovered {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    let fill = if hovered && !queue_mode {
+                        theme::ACCENT_HOVER
+                    } else {
+                        fill
+                    };
+                    let p = ui.painter();
+                    p.rect_filled(rect, CornerRadius::same(theme::RADIUS_MD), fill);
+                    if let Some(stroke) = border {
+                        p.rect_stroke(
+                            rect,
+                            CornerRadius::same(theme::RADIUS_MD),
+                            stroke,
+                            StrokeKind::Inside,
+                        );
+                    }
+                    icons::paint_send_arrow(p, rect.shrink(8.0), icon_color);
+                    stop = resp.on_hover_text(label).clicked();
+                } else {
+                    let (resp, rect) = square_button(ui, "Stop recording", theme::RED);
+                    icons::paint_stop_square(ui.painter(), rect.shrink(9.0), Color32::WHITE);
+                    stop = resp
+                        .on_hover_text("Stop recording and transcribe")
+                        .clicked();
+                }
             });
         }
         _ => {
@@ -269,6 +344,22 @@ fn heading(ui: &mut Ui, text: &str) -> egui::Response {
             .color(theme::TEXT_MUTED),
     );
     ui.add_space(4.0);
+    resp
+}
+
+fn checkbox(ui: &mut Ui, value: &mut bool, label: &str) -> egui::Response {
+    let widgets = ui.visuals().widgets.clone();
+    let w = &mut ui.visuals_mut().widgets;
+    w.inactive.bg_stroke = Stroke::new(1.0_f32, theme::TEXT_DIM);
+    for state in [&mut w.inactive, &mut w.hovered, &mut w.active] {
+        state.bg_fill = theme::BG_BASE;
+        state.corner_radius = CornerRadius::same(3);
+    }
+    let resp = ui.checkbox(value, label);
+    ui.visuals_mut().widgets = widgets;
+    if resp.hovered() && resp.enabled() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     resp
 }
 
@@ -398,6 +489,22 @@ pub(crate) fn draw_settings_card(app: &mut TillrApp, ui: &mut Ui) {
                 .labelled_by(label.id);
         });
         ui.add_space(10.0);
+        let mut auto_send = info.auto_send;
+        if ui
+            .add_enabled_ui(enabled, |ui| {
+                checkbox(ui, &mut auto_send, "Send immediately after dictation")
+            })
+            .inner
+            .changed()
+        {
+            update.auto_send = Some(auto_send);
+        }
+        note(
+            ui,
+            "Only sends when the draft is empty and you stop manually.",
+            theme::TEXT_DIM,
+        );
+        ui.add_space(10.0);
         note(
             ui,
             "Audio is processed on the daemon's PC and deleted afterwards.",
@@ -411,7 +518,7 @@ pub(crate) fn draw_settings_card(app: &mut TillrApp, ui: &mut Ui) {
         app.remove_transcription();
     } else if retry {
         app.fetch_transcription();
-    } else if update.model.is_some() || update.language.is_some() {
+    } else if update.model.is_some() || update.language.is_some() || update.auto_send.is_some() {
         app.update_transcription(update);
     }
 }

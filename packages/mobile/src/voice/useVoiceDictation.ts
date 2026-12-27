@@ -25,16 +25,28 @@ function describeError(err: unknown): string {
   return (err as Error).message || 'Voice dictation failed.';
 }
 
+export type DictationStopReason = 'manual' | 'maxDuration';
+
+export interface DictationMeta {
+  autoSend: boolean;
+  stopReason: DictationStopReason;
+}
+
 interface Run {
   abort: AbortController;
   recorder: Recorder | null;
+  autoSend: boolean;
 }
 
-export function useVoiceDictation(api: VoiceApi | undefined, onText: (text: string) => void) {
+export function useVoiceDictation(
+  api: VoiceApi | undefined,
+  onText: (text: string, meta: DictationMeta) => void,
+) {
   const [phase, setPhase] = useState<VoicePhase>('idle');
   const [elapsed, setElapsed] = useState(0);
   const [levels, setLevels] = useState<number[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [autoSend, setAutoSend] = useState(false);
   const phaseRef = useRef<VoicePhase>('idle');
   const runRef = useRef<Run | null>(null);
   const endedAtRef = useRef(0);
@@ -49,6 +61,7 @@ export function useVoiceDictation(api: VoiceApi | undefined, onText: (text: stri
   const finish = (message: string | null = null) => {
     runRef.current = null;
     endedAtRef.current = Date.now();
+    setAutoSend(false);
     setError(message);
     enter('idle');
   };
@@ -61,7 +74,7 @@ export function useVoiceDictation(api: VoiceApi | undefined, onText: (text: stri
     finish();
   };
 
-  const stop = async () => {
+  const stop = async (reason: DictationStopReason = 'manual') => {
     const run = runRef.current;
     if (!run?.recorder || !api || phaseRef.current !== 'recording') return;
     endedAtRef.current = Date.now();
@@ -71,7 +84,7 @@ export function useVoiceDictation(api: VoiceApi | undefined, onText: (text: stri
       const { text } = await api.transcribe(wav, run.abort.signal);
       if (runRef.current !== run) return;
       if (!text.trim()) throw new VoiceError('No speech detected.');
-      onTextRef.current(text.trim());
+      onTextRef.current(text.trim(), { autoSend: run.autoSend, stopReason: reason });
       finish();
     } catch (err) {
       if (runRef.current === run) finish(describeError(err));
@@ -80,16 +93,19 @@ export function useVoiceDictation(api: VoiceApi | undefined, onText: (text: stri
 
   const start = async () => {
     if (!api || runRef.current) return;
-    const run: Run = { abort: new AbortController(), recorder: null };
+    const run: Run = { abort: new AbortController(), recorder: null, autoSend: false };
     runRef.current = run;
     setError(null);
     setElapsed(0);
     setLevels([]);
+    setAutoSend(false);
     enter('starting');
     try {
       const info = await api.getTranscription();
       if (runRef.current !== run) return;
       if (info.state !== 'ready') throw new VoiceError(NOT_READY[info.state]);
+      run.autoSend = info.autoSend === true;
+      setAutoSend(run.autoSend);
       const recorder = await startRecorder({
         maxDurationSec: info.maxDurationSec,
         signal: run.abort.signal,
@@ -99,7 +115,7 @@ export function useVoiceDictation(api: VoiceApi | undefined, onText: (text: stri
           setLevels((prev) => [...prev.slice(1 - LEVEL_BARS), level]);
         },
         // Deferred: the callback runs inside audio processing.
-        onMaxDuration: () => queueMicrotask(() => runRef.current === run && void stopRef.current()),
+        onMaxDuration: () => queueMicrotask(() => runRef.current === run && void stopRef.current('maxDuration')),
       });
       if (!recorder) return;
       if (runRef.current !== run) return recorder.cancel();
@@ -151,6 +167,7 @@ export function useVoiceDictation(api: VoiceApi | undefined, onText: (text: stri
     elapsed,
     levels,
     error,
+    autoSend,
     /** True just after recording or transcribing, to swallow double taps landing on another button. */
     justEnded: () => Date.now() - endedAtRef.current < 400,
     start,

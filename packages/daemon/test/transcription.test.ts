@@ -88,9 +88,22 @@ describe('transcription helpers', () => {
   });
 
   it('normalizes the config', () => {
-    expect(normalizeTranscriptionConfig(undefined)).toEqual({ model: 'small', language: 'auto' });
-    expect(normalizeTranscriptionConfig({ model: 'huge', language: '--help' })).toEqual({ model: 'small', language: 'auto' });
-    expect(normalizeTranscriptionConfig({ model: 'base', language: 'it' })).toEqual({ model: 'base', language: 'it' });
+    expect(normalizeTranscriptionConfig(undefined)).toEqual({ model: 'small', language: 'auto', autoSend: true });
+    expect(normalizeTranscriptionConfig({ model: 'huge', language: '--help', autoSend: 'yes' })).toEqual({
+      model: 'small',
+      language: 'auto',
+      autoSend: true,
+    });
+    expect(normalizeTranscriptionConfig({ model: 'base', language: 'it', autoSend: false })).toEqual({
+      model: 'base',
+      language: 'it',
+      autoSend: false,
+    });
+    expect(normalizeTranscriptionConfig({ model: 'base', language: 'it', autoSend: true })).toEqual({
+      model: 'base',
+      language: 'it',
+      autoSend: true,
+    });
   });
 
   it.skipIf(!posix)('kills the process on abort and on timeout', async () => {
@@ -199,13 +212,16 @@ describe.skipIf(!posix)('transcription routes', () => {
 
   it('persists and validates the config', async () => {
     const { app } = start();
+    expect(await info(app)).toMatchObject({ model: 'small', language: 'auto', autoSend: true });
     const put = (payload: object) => app.inject({ method: 'PUT', url: '/api/transcription/config', headers: auth, payload });
-    for (const bad of [{ model: 'large' }, { language: 'english' }, { extra: 1 }, []]) {
+    for (const bad of [{ model: 'large' }, { language: 'english' }, { autoSend: 'false' }, { autoSend: 1 }, { extra: 1 }, []]) {
       expect((await put(bad)).statusCode).toBe(400);
     }
-    expect((await put({ language: 'it' })).json()).toMatchObject({ model: 'small', language: 'it' });
-    expect((await put({ model: 'base' })).json()).toMatchObject({ model: 'base', language: 'it' });
-    expect((await loadOrCreateConfig({ configPath })).transcription).toEqual({ model: 'base', language: 'it' });
+    expect((await put({ language: 'it' })).json()).toMatchObject({ model: 'small', language: 'it', autoSend: true });
+    expect((await put({ model: 'base' })).json()).toMatchObject({ model: 'base', language: 'it', autoSend: true });
+    expect((await put({ autoSend: false })).json()).toMatchObject({ model: 'base', language: 'it', autoSend: false });
+    expect(await info(app)).toMatchObject({ model: 'base', language: 'it', autoSend: false });
+    expect((await loadOrCreateConfig({ configPath })).transcription).toEqual({ model: 'base', language: 'it', autoSend: false });
   });
 
   it('reports unsupported platforms', async () => {
@@ -255,6 +271,14 @@ describe.skipIf(!posix)('transcription routes', () => {
       payload: { model: 'base' },
     });
     expect(change.statusCode).toBe(409);
+    const toggle = await app.inject({
+      method: 'PUT',
+      url: '/api/transcription/config',
+      headers: auth,
+      payload: { autoSend: false },
+    });
+    expect(toggle.statusCode).toBe(200);
+    expect(toggle.json()).toMatchObject({ autoSend: false, state: 'downloading' });
     const cancelled = await app.inject({ method: 'DELETE', url: '/api/transcription/install', headers: auth });
     expect(cancelled.json()).toMatchObject({ state: 'not_installed' });
     expect(cancelled.json().error).toBeUndefined();

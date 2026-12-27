@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { TranscriptionInfo, TranscriptionModel } from '@tillr/shared';
 import { TillrClient, type ConnectionConfig } from '../api/client';
 import { CONTROL, FIELD, tabClass } from './shapes';
+import { ToggleSwitch } from './ToggleSwitch';
 
 const POLL_MS = 1000;
 
@@ -232,6 +233,26 @@ export function VoiceDictationSettingsCard({ config, client: injected }: VoiceDi
                 </option>
               ))}
             </select>
+          </div>
+          <div className="space-y-1.5 border-t border-white/[0.06] pt-4">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                Send immediately after dictation
+              </span>
+              <ToggleSwitch
+                checked={info.autoSend === true}
+                label="Send immediately after dictation"
+                disabled={busy}
+                onClick={() =>
+                  void run(() =>
+                    client.updateTranscriptionConfig({ autoSend: !(info.autoSend === true) }),
+                  )
+                }
+              />
+            </div>
+            <p className="text-xs text-zinc-500">
+              Sends or queues right after you stop recording. Falls back to the draft if text or images are present, or if the time limit is reached.
+            </p>
           </div>
         </>
       )}

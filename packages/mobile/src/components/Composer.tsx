@@ -144,6 +144,14 @@ export function Composer({
   const pendingFocusRef = useRef(false);
   const textRef = useRef(text);
   textRef.current = text;
+  const imagesRef = useRef(images);
+  imagesRef.current = images;
+  const disabledRef = useRef(disabled);
+  disabledRef.current = disabled;
+  const sendDisabledRef = useRef(sendDisabled);
+  sendDisabledRef.current = sendDisabled;
+  const onSendRef = useRef(onSend);
+  onSendRef.current = onSend;
 
   useEffect(() => {
     if (!draftInsert || !draftInsert.text) return;
@@ -172,7 +180,35 @@ export function Composer({
 
   const caretRef = useRef<number | null>(null);
   const textareaUsedRef = useRef(false);
-  const voice = useVoiceDictation(voiceApi, (transcript) => {
+  const clearDraftText = () => {
+    setText('');
+    if (textareaRef.current) textareaRef.current.style.height = 'auto';
+  };
+
+  const clearDraft = () => {
+    setText('');
+    setImages([]);
+    if (textareaRef.current) {
+      textareaRef.current.style.height = 'auto';
+    }
+  };
+
+  const voice = useVoiceDictation(voiceApi, (transcript, meta) => {
+    const trimmed = transcript.trim();
+    if (
+      meta.autoSend === true &&
+      meta.stopReason === 'manual' &&
+      trimmed.length > 0 &&
+      textRef.current.trim().length === 0 &&
+      imagesRef.current.length === 0 &&
+      !disabledRef.current &&
+      !sendDisabledRef.current
+    ) {
+      // Bypass voice.justEnded() because the user intentionally confirmed send on stop.
+      onSendRef.current(trimmed, undefined);
+      if (textRef.current.length > 0) clearDraft();
+      return;
+    }
     const value = textRef.current;
     const el = textareaRef.current;
     // A never focused textarea reports the caret at 0: append instead.
@@ -184,6 +220,8 @@ export function Composer({
     setText(next.text);
   });
   const voiceBusy = voice.phase !== 'idle';
+  const willAutoSend =
+    voice.autoSend && text.trim().length === 0 && images.length === 0 && !disabled && !sendDisabled;
 
   useEffect(() => {
     const caret = caretRef.current;
@@ -252,19 +290,6 @@ export function Composer({
 
   const canSend =
     (text.trim().length > 0 || images.length > 0) && !disabled && !sendDisabled && !voiceBusy;
-
-  const clearDraftText = () => {
-    setText('');
-    if (textareaRef.current) textareaRef.current.style.height = 'auto';
-  };
-
-  const clearDraft = () => {
-    setText('');
-    setImages([]);
-    if (textareaRef.current) {
-      textareaRef.current.style.height = 'auto';
-    }
-  };
 
   const submit = () => {
     if (!canSend || voice.justEnded()) return;
@@ -553,15 +578,39 @@ export function Composer({
               <X className="w-5 h-5" />
             </button>
           ) : voiceBusy ? (
-            <button
-              type="button"
-              onClick={() => void voice.stop()}
-              disabled={voice.phase !== 'recording'}
-              aria-label="Stop recording"
-              className={`${ROUND_BUTTON} bg-zinc-100 hover:bg-white text-[#0a0a0b] active:scale-95`}
-            >
-              <Square className="w-3.5 h-3.5 fill-current" />
-            </button>
+            voice.phase === 'recording' && willAutoSend ? (
+              running || (queuedMessages?.length ?? 0) > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => void voice.stop('manual')}
+                  aria-label="Stop and queue"
+                  title="Stop and queue"
+                  className={`${ROUND_BUTTON} border border-white/[0.12] text-zinc-100 hover:bg-white/[0.06] active:scale-95`}
+                >
+                  <ArrowUp className="w-5 h-5 stroke-[2.25]" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void voice.stop('manual')}
+                  aria-label="Stop and send"
+                  title="Stop and send"
+                  className="shrink-0 w-11 h-11 rounded-full bg-zinc-100 hover:bg-white active:scale-95 disabled:bg-zinc-800 disabled:text-zinc-600 flex items-center justify-center text-[#0a0a0b] transition-all"
+                >
+                  <ArrowUp className="w-5 h-5 stroke-[2.25]" />
+                </button>
+              )
+            ) : (
+              <button
+                type="button"
+                onClick={() => void voice.stop('manual')}
+                disabled={voice.phase !== 'recording'}
+                aria-label="Stop recording"
+                className={`${ROUND_BUTTON} bg-zinc-100 hover:bg-white text-[#0a0a0b] active:scale-95`}
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+              </button>
+            )
           ) : running ? (
             <button
               type="button"

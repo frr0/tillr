@@ -33,7 +33,7 @@ export interface DaemonConfig {
   disabledSharedSkills?: string[];
   /** Session handoff (continue in a fresh session with a note). Defaults to `{ mode: 'ask', thresholdPct: 60, thresholdTokens: 150000 }`. */
   handoff?: Partial<HandoffConfig>;
-  /** Local dictation. Defaults to `{ model: 'small', language: 'auto' }`. */
+  /** Local dictation. Defaults to `{ model: 'small', language: 'auto', autoSend: true }`. */
   transcription?: Partial<TranscriptionConfig>;
   /**
    * Remote access toggle. `false` makes `serve` bind loopback only (like `--local-only`)
@@ -56,7 +56,7 @@ export function normalizeHandoffConfig(raw: unknown): HandoffConfig {
   return { mode, thresholdPct: pct, thresholdTokens: tokens };
 }
 
-export const DEFAULT_TRANSCRIPTION: TranscriptionConfig = { model: 'small', language: 'auto' };
+export const DEFAULT_TRANSCRIPTION: TranscriptionConfig = { model: 'small', language: 'auto', autoSend: true };
 
 /** Language codes Whisper accepts. */
 export const WHISPER_LANGUAGES: ReadonlySet<string> = new Set(
@@ -76,6 +76,7 @@ export function normalizeTranscriptionConfig(raw: unknown): TranscriptionConfig 
   return {
     model: r.model === 'base' || r.model === 'small' ? r.model : DEFAULT_TRANSCRIPTION.model,
     language: isTranscriptionLanguage(r.language) ? r.language : DEFAULT_TRANSCRIPTION.language,
+    autoSend: typeof r.autoSend === 'boolean' ? r.autoSend : DEFAULT_TRANSCRIPTION.autoSend,
   };
 }
 

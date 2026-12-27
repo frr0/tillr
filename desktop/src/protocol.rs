@@ -1006,14 +1006,19 @@ pub struct TranscriptionInfo {
     pub error: Option<String>,
     /// Longest clip accepted by `POST /api/transcribe`.
     pub max_duration_sec: u64,
+    #[serde(default)]
+    pub auto_send: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UpdateTranscriptionConfigRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<TranscriptionModel>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_send: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
