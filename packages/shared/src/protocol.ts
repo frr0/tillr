@@ -1003,6 +1003,42 @@ export const MANAGED_MCP_REDACTED = '********';
 export const KNOWN_QUOTA_BUCKETS = ['agy:gemini', 'agy:claude', 'claude'] as const;
 export type QuotaBucketId = (typeof KNOWN_QUOTA_BUCKETS)[number] | (string & {});
 
+export interface QuotaPacedBucketConfig {
+  bucket: QuotaBucketId;
+  enabled?: boolean;
+  model?: string;
+  effort?: string;
+  priority?: number;
+  maxConcurrent?: number;
+}
+
+export interface QuotaPacedTimeWindow {
+  name?: string;
+  /** 0 = Sunday .. 6 = Saturday in the configured timezone. */
+  days?: number[];
+  /** Local wall-clock start time (`HH:MM`, 00:00–23:59). */
+  startTime: string;
+  /** Local wall-clock end time (`HH:MM`, 00:00–23:59). May be earlier than startTime for overnight windows. */
+  endTime: string;
+  minFiveHourPct: number;
+  minWeeklyPct?: number;
+  allowRun?: boolean;
+  allowExpiringSurplus?: boolean;
+  expiringThresholdMs?: number;
+  maxDurationMs?: number;
+}
+
+export interface QuotaPacedTrigger {
+  kind: 'quota_paced';
+  buckets: QuotaPacedBucketConfig[];
+  timezone?: string;
+  windows?: QuotaPacedTimeWindow[];
+  minDurationMs?: number;
+  maxDurationMs?: number;
+  gracePeriodMs?: number;
+  maxConcurrentGlobal?: number;
+}
+
 export type ScheduleTrigger =
   | { kind: 'at'; runAt: string }
   | { kind: 'interval'; everyMs: number }
@@ -1013,7 +1049,8 @@ export type ScheduleTrigger =
       minFiveHourPct?: number;
       requireWeeklyAvailable?: boolean;
       waitForReset?: boolean;
-    };
+    }
+  | QuotaPacedTrigger;
 
 export type ScheduleAction =
   | {
@@ -1046,12 +1083,40 @@ export type ScheduleJobStatus =
 
 export type ScheduleRunStatus = 'running' | 'completed' | 'failed' | 'cancelled';
 
+export interface QuotaPacedBucketDecision {
+  bucket: QuotaBucketId;
+  eligible: boolean;
+  score?: number;
+  reason?: string;
+  fiveHourRemaining?: number;
+  weeklyRemaining?: number;
+  fiveHourResetsAt?: string;
+  weeklyResetsAt?: string;
+  weeklyPaceRatio?: number;
+  expiringSurplus?: boolean;
+}
+
+export interface QuotaPacedDecision {
+  shouldRun: boolean;
+  selectedBucket?: QuotaBucketId;
+  selectedModel?: string;
+  selectedEffort?: string;
+  reason: string;
+  activeWindowName?: string;
+  reserveFloorFiveHourPct?: number;
+  computedMaxDurationMs?: number;
+  nextWakeupAt?: string;
+  nextWakeupReason?: 'quota_reset' | 'window_transition' | 'poll_fallback' | 'concurrency_wait';
+  candidates: QuotaPacedBucketDecision[];
+}
+
 export interface ScheduleQuotaStatus {
   remainingFiveHourPct?: number;
   remainingWeeklyPct?: number;
   resetsAt?: string;
   nextCheckAt?: string;
   note?: string;
+  decision?: QuotaPacedDecision;
 }
 
 export interface ScheduleRun {
@@ -1065,6 +1130,14 @@ export interface ScheduleRun {
   exitCode?: number;
   output?: string;
   error?: string;
+  selectedBucket?: QuotaBucketId;
+  computedMaxDurationMs?: number;
+  decisionSummary?: string;
+  decision?: QuotaPacedDecision;
+  issueNumber?: number;
+  issueTitle?: string;
+  wrapUpSentAt?: string;
+  timedOut?: boolean;
 }
 
 export interface ScheduleJob {
