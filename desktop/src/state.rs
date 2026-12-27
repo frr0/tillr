@@ -5101,7 +5101,10 @@ impl TillrApp {
             AppAction::ExtToggled { agent, result } => {
                 self.ext_settings.toggling = None;
                 match result {
-                    Ok(()) => self.fetch_ext_catalog(agent),
+                    Ok(()) => {
+                        self.invalidate_extensions();
+                        self.fetch_ext_catalog(agent);
+                    }
                     Err(e) if agent == self.ext_settings.agent => self.ext_settings.error = Some(e),
                     Err(_) => {}
                 }
@@ -5170,6 +5173,7 @@ impl TillrApp {
                     Ok(resp) => {
                         self.ext_settings.skill = None;
                         self.ext_settings.apply_shared(resp);
+                        self.invalidate_extensions();
                         self.refresh_ext_engine_tab();
                     }
                     Err(e) => match self.ext_settings.skill.as_mut() {

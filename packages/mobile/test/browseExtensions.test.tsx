@@ -194,13 +194,17 @@ describe('Browse tab', () => {
     let release: (r: Response) => void = () => {};
     const calls = stub({ install: () => new Promise<Response>((r) => (release = r)) });
     openBrowse();
+    fireEvent.click(screen.getByRole('tab', { name: 'MCP' }));
     await installRow();
     fireEvent.click(await confirmButton());
     fireEvent.click(screen.getByRole('tab', { name: 'All', hidden: true }));
-    const loads = () => calls.filter((c) => c.path === '/api/extensions/shared').length;
-    await waitFor(() => expect(loads()).toBe(2));
+    const loads = (path: string) => calls.filter((c) => c.path === path).length;
+    await waitFor(() => expect(loads('/api/extensions/shared')).toBe(2));
+    expect(loads('/api/mcp/servers')).toBe(1);
     release(json({ items: [], browser: { connected: false } }));
-    await waitFor(() => expect(loads()).toBe(3));
+    await waitFor(() => expect(loads('/api/extensions/shared')).toBe(3));
+    // A later save must start from the config that includes the new server.
+    expect(loads('/api/mcp/servers')).toBe(2);
   });
 
   it('lists commands verbatim and says when there are no variables', async () => {

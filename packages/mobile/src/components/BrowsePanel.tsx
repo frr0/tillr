@@ -31,9 +31,9 @@ export function BrowsePanel({
   onChanged,
 }: {
   config: ConnectionConfig;
-  onInstalled: (res: SharedExtensionsResponse, kind: BrowseKind) => void;
+  onInstalled: (res: SharedExtensionsResponse) => void;
   /** An install finished, even if this panel was left meanwhile: other lists must reload. */
-  onChanged: () => void;
+  onChanged: (kind: BrowseKind) => void;
 }) {
   const [kind, setKind] = useState<BrowseKind>('skill');
   const [input, setInput] = useState('');
@@ -165,9 +165,9 @@ export function BrowsePanel({
     try {
       const req = values ? { previewId, confirm: true as const, values } : { previewId, confirm: true as const };
       const res = await new TillrClient(config).installExtension(forKind, req);
-      onChanged();
+      onChanged(forKind);
       if (actionGen.current !== gen) return;
-      onInstalled(res, forKind);
+      onInstalled(res);
       setInstalled((prev) => new Set(prev).add(`${forKind}:${item.id}`));
       setReview(null);
       setNotice(`Installed ${item.name}. Available in new chats.`);

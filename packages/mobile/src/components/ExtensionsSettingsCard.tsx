@@ -169,6 +169,8 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
   unsupportedRef.current = unsupported;
   const tabRef = useRef(tab);
   tabRef.current = tab;
+  const configRef = useRef(config);
+  configRef.current = config;
   const [mcpCfg, setMcpCfg] = useState<ManagedMcpConfig | null>(null);
   const [mcpError, setMcpError] = useState<string | null>(null);
   // null: form closed; { target: null }: add; { target }: edit that server.
@@ -502,11 +504,16 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
         {browsing && connected && config && (
           <BrowsePanel
             config={config}
-            onChanged={() => setReload((n) => n + 1)}
-            onInstalled={(res, kind) => {
+            onChanged={(kind) => {
+              // The panel may outlive its config: never load another daemon's servers.
+              if (configRef.current !== config) return;
+              setReload((n) => n + 1);
+              // Saving the old config would drop the server that was just added.
+              if (kind === 'mcp') void refreshMcpCfg();
+            }}
+            onInstalled={(res) => {
               setShared(res);
               setSharedUnsupported(false);
-              if (kind === 'mcp') void refreshMcpCfg();
             }}
           />
         )}
