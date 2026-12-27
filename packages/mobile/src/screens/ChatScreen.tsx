@@ -83,6 +83,7 @@ import {
   applySideEvent,
   failRunningSides,
   initSideState,
+  toggleSide,
   markSideDiscarded,
   type SideEntry,
 } from '../components/SideAgentCard';
@@ -1514,7 +1515,7 @@ export function ChatScreen({
               .map((entry) => <DelegationCard key={entry.id} entry={entry} sessionId={sessionId} client={client} onDiscarded={(id) => setDelegations((previous) => markDelegationDiscarded(previous, id))} />)}
             {sides.entries
               .filter((entry) => entry.afterMessageCount === 0)
-              .map((entry: SideEntry) => <SideAgentCard key={entry.id} entry={entry} sessionId={sessionId} client={client} onOpenLink={handleOpenLink} onDiscarded={(id) => setSides((previous) => markSideDiscarded(previous, id))} />)}
+              .map((entry: SideEntry) => <SideAgentCard key={entry.id} entry={entry} sessionId={sessionId} client={client} onOpenLink={handleOpenLink} onDiscarded={(id) => setSides((previous) => markSideDiscarded(previous, id))} onToggle={(id, toggled) => setSides((previous) => toggleSide(previous, id, toggled))} />)}
             {messages.map((msg, index) => (
               <Fragment key={msg.id}>
                 <MessageBubble
@@ -1546,7 +1547,7 @@ export function ChatScreen({
                   .map((entry) => <DelegationCard key={entry.id} entry={entry} sessionId={sessionId} client={client} onDiscarded={(id) => setDelegations((previous) => markDelegationDiscarded(previous, id))} />)}
                 {sides.entries
                   .filter((entry) => entry.afterMessageCount === index + 1)
-                  .map((entry: SideEntry) => <SideAgentCard key={entry.id} entry={entry} sessionId={sessionId} client={client} onOpenLink={handleOpenLink} onDiscarded={(id) => setSides((previous) => markSideDiscarded(previous, id))} />)}
+                  .map((entry: SideEntry) => <SideAgentCard key={entry.id} entry={entry} sessionId={sessionId} client={client} onOpenLink={handleOpenLink} onDiscarded={(id) => setSides((previous) => markSideDiscarded(previous, id))} onToggle={(id, toggled) => setSides((previous) => toggleSide(previous, id, toggled))} />)}
               </Fragment>
             ))}
             {Object.entries(rewindNotices).map(([seq, notice]) => (
@@ -1570,7 +1571,7 @@ export function ChatScreen({
               .map((entry) => <DelegationCard key={entry.id} entry={entry} sessionId={sessionId} client={client} onDiscarded={(id) => setDelegations((previous) => markDelegationDiscarded(previous, id))} />)}
             {sides.entries
               .filter((entry) => entry.afterMessageCount > messages.length)
-              .map((entry: SideEntry) => <SideAgentCard key={entry.id} entry={entry} sessionId={sessionId} client={client} onOpenLink={handleOpenLink} onDiscarded={(id) => setSides((previous) => markSideDiscarded(previous, id))} />)}
+              .map((entry: SideEntry) => <SideAgentCard key={entry.id} entry={entry} sessionId={sessionId} client={client} onOpenLink={handleOpenLink} onDiscarded={(id) => setSides((previous) => markSideDiscarded(previous, id))} onToggle={(id, toggled) => setSides((previous) => toggleSide(previous, id, toggled))} />)}
             {showThinkingPill && (
               <div className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-full bg-[#17171a] border border-white/[0.06] text-xs text-zinc-300">
                 <Loader2 data-testid="thinking-spinner" aria-hidden="true" className="w-[13px] h-[13px] text-zinc-200 animate-spin shrink-0" />

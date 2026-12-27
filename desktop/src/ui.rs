@@ -3148,6 +3148,8 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                         if let Some(act) = draw_side_agent_card(
                             ui,
                             entry,
+                            app.side_collapse
+                                .is_expanded(&entry.info.id, entry.info.status),
                             app.side_cancel_pending.contains(&entry.info.id),
                             app.side_discard_pending.contains(&entry.info.id),
                             app.side_confirm_discard.as_deref() == Some(entry.info.id.as_str()),
@@ -3738,6 +3740,8 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                     if let Some(act) = draw_side_agent_card(
                         ui,
                         entry,
+                        app.side_collapse
+                            .is_expanded(&entry.info.id, entry.info.status),
                         app.side_cancel_pending.contains(&entry.info.id),
                         app.side_discard_pending.contains(&entry.info.id),
                         app.side_confirm_discard.as_deref() == Some(entry.info.id.as_str()),
@@ -3848,6 +3852,11 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
     }
     if let Some(act) = side_action {
         match act {
+            SideCardAction::Toggle(id) => {
+                if let Some(status) = app.sides.find(&id).map(|e| e.info.status) {
+                    app.side_collapse.toggle(&id, status);
+                }
+            }
             SideCardAction::Cancel(id) => app.cancel_side(&id),
             SideCardAction::OpenDiff(id) => app.open_side_diff(&id),
             SideCardAction::RequestDiscard(id) => app.side_confirm_discard = Some(id),
@@ -4576,6 +4585,7 @@ fn draw_delegation_card(
 }
 
 enum SideCardAction {
+    Toggle(String),
     Cancel(String),
     OpenDiff(String),
     RequestDiscard(String),
@@ -4589,6 +4599,7 @@ enum SideCardAction {
 fn draw_side_agent_card(
     ui: &mut Ui,
     entry: &SideEntry,
+    open: bool,
     cancel_pending: bool,
     discard_pending: bool,
     confirm_discard: bool,
@@ -4600,44 +4611,60 @@ fn draw_side_agent_card(
             .request_repaint_after(std::time::Duration::from_secs(1));
     }
     let elapsed = format_elapsed_ms(side_elapsed_ms(entry, chrono::Utc::now()));
-    let (border, status_color, status_word) = match entry.info.status {
-        SideAgentStatus::Running => (theme::BORDER, theme::TEXT_MUTED, "running"),
-        SideAgentStatus::Done => (theme::EMERALD, theme::EMERALD_SOFT, "done"),
-        SideAgentStatus::Failed => (theme::RED, theme::RED, "failed"),
-        SideAgentStatus::Cancelled => (theme::RED, theme::RED, "cancelled"),
+    let status_color = match entry.info.status {
+        SideAgentStatus::Running => theme::AMBER,
+        SideAgentStatus::Done => theme::EMERALD,
+        SideAgentStatus::Failed | SideAgentStatus::Cancelled => theme::RED,
     };
     let busy = cancel_pending || discard_pending;
     let files = entry.info.files_changed.unwrap_or(0);
     let gone = entry.discarded || entry.info.branch.is_none();
+    let failure = matches!(
+        entry.info.status,
+        SideAgentStatus::Failed | SideAgentStatus::Cancelled
+    )
+    .then(|| {
+        entry
+            .info
+            .error
+            .as_deref()
+            .filter(|e| !e.trim().is_empty())
+            .unwrap_or(if entry.info.status == SideAgentStatus::Cancelled {
+                "Cancelled"
+            } else {
+                "Parallel agent failed"
+            })
+    });
     let mut action = None;
 
     ui.push_id(("side_card", &entry.info.id), |ui| {
         egui::Frame::new()
             .fill(theme::BG_SUBTLE)
-            .stroke(Stroke::new(1.0_f32, border))
-            .corner_radius(CornerRadius::same(theme::RADIUS_LG))
-            .inner_margin(Margin::symmetric(12, 8))
+            .stroke(Stroke::new(1.0_f32, theme::BORDER))
+            .corner_radius(CornerRadius::same(if open {
+                theme::RADIUS_CARD
+            } else {
+                theme::RADIUS_PILL
+            }))
+            .inner_margin(Margin::symmetric(11, 6))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 7.0;
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new("⚡ Your message")
-                                .size(12.5)
-                                .color(theme::TEXT_BODY),
-                        )
-                        .truncate(),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(format!("{status_word} {elapsed}"))
-                                .size(11.5)
-                                .color(status_color),
-                        );
+                let header = ui
+                    .horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 7.0;
+                        if open {
+                            icons::draw_icon(
+                                ui,
+                                12.0,
+                                theme::TEXT_MUTED,
+                                icons::paint_chevron_down,
+                            );
+                        } else {
+                            icons::draw_icon(ui, 12.0, theme::TEXT_DIM, icons::paint_chevron_right);
+                        }
                         match entry.info.status {
                             SideAgentStatus::Running => {
-                                icons::draw_icon(ui, 7.0, theme::AMBER, icons::paint_dot);
+                                icons::draw_icon(ui, 7.0, status_color, icons::paint_dot);
                             }
                             SideAgentStatus::Done => {
                                 icons::draw_icon(ui, 12.0, status_color, icons::paint_check);
@@ -4646,39 +4673,97 @@ fn draw_side_agent_card(
                                 icons::draw_icon(ui, 12.0, status_color, icons::paint_close);
                             }
                         }
-                    });
-                });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let dim = |text: String| {
+                                egui::Label::new(
+                                    RichText::new(text).size(11.5).color(theme::TEXT_DIM),
+                                )
+                                .selectable(false)
+                            };
+                            if !open {
+                                if let Some(reason) = failure {
+                                    let first = reason.lines().next().unwrap_or_default();
+                                    let mut short: String = first.chars().take(40).collect();
+                                    if short.len() < first.len() {
+                                        short.push('…');
+                                    }
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(short).size(11.5).color(theme::RED),
+                                        )
+                                        .selectable(false),
+                                    );
+                                    ui.add(dim("·".to_string()));
+                                } else if !running && files > 0 {
+                                    let word = if files == 1 { "file" } else { "files" };
+                                    ui.add(dim(format!("· {files} {word}")));
+                                }
+                            }
+                            ui.add(dim(elapsed));
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                let flat = entry
+                                    .info
+                                    .text
+                                    .split_whitespace()
+                                    .collect::<Vec<_>>()
+                                    .join(" ");
+                                let preview = if flat.is_empty() {
+                                    "[image]".to_string()
+                                } else {
+                                    flat
+                                };
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(preview).size(12.0).color(theme::TEXT_BODY),
+                                    )
+                                    .selectable(false)
+                                    .truncate(),
+                                );
+                            });
+                        });
+                    })
+                    .response
+                    .interact(Sense::click());
+                if header.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if header.clicked() {
+                    action = Some(SideCardAction::Toggle(entry.info.id.clone()));
+                }
+                if !open {
+                    if let Some(err) = inline_error {
+                        ui.add(
+                            egui::Label::new(RichText::new(err).size(11.5).color(theme::RED))
+                                .wrap(),
+                        );
+                    }
+                    return;
+                }
 
-                ui.add_space(2.0);
-                let snippet = if entry.info.text.trim().is_empty() {
-                    "[image]".to_string()
-                } else {
-                    format!("“{}”", entry.info.text)
-                };
-                ui.add(
-                    egui::Label::new(RichText::new(snippet).size(11.5).color(theme::TEXT_MUTED))
+                ui.add_space(4.0);
+                if !entry.info.text.trim().is_empty() {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(entry.info.text.trim())
+                                .size(11.5)
+                                .color(theme::TEXT_MUTED),
+                        )
                         .wrap(),
-                );
+                    );
+                }
 
                 if !entry.info.output.is_empty() {
                     ui.add_space(6.0);
-                    egui::Frame::new()
-                        .fill(theme::BG_BASE)
-                        .corner_radius(CornerRadius::same(theme::RADIUS_SM))
-                        .inner_margin(Margin::symmetric(10, 7))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            if let Some(md_act) = render_markdown(ui, &entry.info.output) {
-                                match md_act {
-                                    MarkdownAction::CopyCode(code) => {
-                                        action = Some(SideCardAction::CopyCode(code));
-                                    }
-                                    MarkdownAction::OpenLink(url) => {
-                                        action = Some(SideCardAction::OpenLink(url));
-                                    }
-                                }
+                    if let Some(md_act) = render_markdown(ui, &entry.info.output) {
+                        match md_act {
+                            MarkdownAction::CopyCode(code) => {
+                                action = Some(SideCardAction::CopyCode(code));
                             }
-                        });
+                            MarkdownAction::OpenLink(url) => {
+                                action = Some(SideCardAction::OpenLink(url));
+                            }
+                        }
+                    }
                 }
 
                 if running {
@@ -4707,25 +4792,11 @@ fn draw_side_agent_card(
                         }
                     });
                 } else {
-                    if entry.info.status != SideAgentStatus::Done {
-                        let reason = entry
-                            .info
-                            .error
-                            .as_deref()
-                            .filter(|e| !e.trim().is_empty())
-                            .unwrap_or(if entry.info.status == SideAgentStatus::Cancelled {
-                                "Cancelled"
-                            } else {
-                                "Parallel agent failed"
-                            });
+                    if let Some(reason) = failure {
                         ui.add_space(3.0);
                         ui.add(
-                            egui::Label::new(
-                                RichText::new(format!("✕ {reason}"))
-                                    .size(11.5)
-                                    .color(theme::RED),
-                            )
-                            .wrap(),
+                            egui::Label::new(RichText::new(reason).size(11.5).color(theme::RED))
+                                .wrap(),
                         );
                     }
                     if files > 0 {

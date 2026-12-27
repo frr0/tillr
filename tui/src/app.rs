@@ -712,6 +712,10 @@ pub struct App {
     /// Transcript as last drawn, and the mouse selection over it.
     pub chat_text: ChatText,
     pub selection: Option<Selection>,
+    /// Manual collapse toggles of side cards; survives session re-initialisation.
+    pub side_collapse: crate::side_agent::SideCollapse,
+    /// Visual row and side id of each card header, as last drawn (for clicks).
+    pub side_header_rows: Vec<(usize, String)>,
     drag: Option<Drag>,
     pub clipboard_writer: fn(&str) -> anyhow::Result<()>,
     pub url_opener: fn(&str) -> anyhow::Result<()>,
@@ -893,6 +897,8 @@ impl App {
             vim_mode: false,
             chat_text: ChatText::default(),
             selection: None,
+            side_collapse: Default::default(),
+            side_header_rows: Vec::new(),
             drag: None,
             clipboard_writer: copy_to_clipboard,
             url_opener: browse::open_url,
@@ -6158,7 +6164,17 @@ impl App {
             Some(Drag::Chat) => match &self.selection {
                 Some(sel) if sel.dragged => sel.text.clone(),
                 _ => {
-                    self.selection = None;
+                    let row = self.selection.take().map(|sel| sel.anchor.row);
+                    if let Some(id) = self
+                        .side_header_rows
+                        .iter()
+                        .find(|(r, _)| Some(*r) == row)
+                        .map(|(_, id)| id.clone())
+                    {
+                        self.toggle_side_card(&id);
+                        // Keep the clicked header where it is.
+                        self.auto_scroll = false;
+                    }
                     return;
                 }
             },
@@ -6530,8 +6546,43 @@ impl App {
         }
     }
 
+    /// Collapsible items in timeline order: tool/thinking rows and side cards.
+    fn chat_items(&self) -> Vec<crate::items::ItemKey> {
+        use crate::items::ItemKey;
+        let mut items = crate::items::collapsible_items(&self.messages);
+        let Some(s) = self.active_session.as_ref() else {
+            return items;
+        };
+        let position = |key: &ItemKey| {
+            self.messages
+                .iter()
+                .position(|m| m.id == key.msg_id)
+                .unwrap_or(self.messages.len())
+        };
+        for entry in &s.side_agents.entries {
+            let after = entry.after_message_count.min(self.messages.len());
+            let at = items
+                .iter()
+                .position(|key| !key.is_side() && position(key) >= after)
+                .unwrap_or(items.len());
+            items.insert(at, ItemKey::side(&entry.info.id));
+        }
+        items
+    }
+
+    fn toggle_side_card(&mut self, id: &str) {
+        let status = self
+            .active_session
+            .as_ref()
+            .and_then(|s| s.side_agents.entries.iter().find(|e| e.info.id == id))
+            .map(|e| e.info.status);
+        if let Some(status) = status {
+            self.side_collapse.toggle(id, status);
+        }
+    }
+
     fn move_item_cursor(&mut self, forward: bool) {
-        let items = crate::items::collapsible_items(&self.messages);
+        let items = self.chat_items();
         self.item_cursor = crate::items::step_cursor(&items, self.item_cursor.as_ref(), forward);
         self.reveal_item_cursor = true;
         if self.item_cursor.is_none() {
@@ -6544,11 +6595,13 @@ impl App {
         let Some(key) = self.item_cursor.clone() else {
             return false;
         };
-        if !crate::items::collapsible_items(&self.messages).contains(&key) {
+        if !self.chat_items().contains(&key) {
             self.item_cursor = None;
             return false;
         }
-        if !self.toggled_items.remove(&key) {
+        if key.is_side() {
+            self.toggle_side_card(&key.msg_id);
+        } else if !self.toggled_items.remove(&key) {
             self.toggled_items.insert(key);
         }
         self.reveal_item_cursor = true;
@@ -12194,6 +12247,48 @@ mod tests {
         });
         assert!(app.status_banner.starts_with("Send now failed:"));
         assert_eq!(app.composer, "keep2");
+    }
+
+    #[tokio::test]
+    async fn side_cards_toggle_by_keyboard_and_click_and_survive_reinit() {
+        let mut app = queue_app(SessionStatus::Idle);
+        let done = mk_side_info("side1", SideAgentStatus::Done, None);
+        app.active_session.as_mut().unwrap().side_agents =
+            crate::side_agent::init_side_state(std::slice::from_ref(&done), &app.messages);
+        let expanded = |app: &App| {
+            app.side_collapse
+                .is_expanded("side1", SideAgentStatus::Done)
+        };
+
+        app.handle_key(alt(']'));
+        while app.item_cursor.as_ref().is_some_and(|k| !k.is_side()) {
+            app.handle_key(alt(']'));
+        }
+        assert_eq!(app.item_cursor, Some(crate::items::ItemKey::side("side1")));
+        app.handle_key(alt('v'));
+        assert!(expanded(&app));
+
+        // Re-initialising the same session keeps the manual expand.
+        app.active_session.as_mut().unwrap().side_agents =
+            crate::side_agent::init_side_state(&[done], &app.messages);
+        assert!(expanded(&app));
+
+        app.layout.chat = Rect::new(0, 0, 80, 20);
+        app.chat_text = ChatText::new(vec![ratatui::text::Line::from("header")], 78);
+        app.side_header_rows = vec![(0, "side1".into())];
+        app.chat_scroll = 0;
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            app.handle_mouse(MouseEvent {
+                kind,
+                column: 5,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            });
+        }
+        assert!(!expanded(&app));
     }
 
     #[tokio::test]

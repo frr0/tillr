@@ -2,7 +2,7 @@
 
 use crate::protocol::{ChatMessage, SideAgentInfo, SideAgentStatus};
 use chrono::{DateTime, Utc};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// A side agent tracked by the client, anchored in the chat timeline.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,6 +198,36 @@ pub struct SideDiscardConfirm {
     pub files_changed: u64,
 }
 
+/// Collapse state of the side cards. Cards are expanded while running and collapsed
+/// once settled; only manual toggles are remembered. Lives outside `SideState` so it
+/// survives re-initialisation on reconnect or session reopen.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SideCollapse {
+    collapsed_running: HashSet<String>,
+    expanded_settled: HashSet<String>,
+}
+
+impl SideCollapse {
+    pub fn is_expanded(&self, id: &str, status: SideAgentStatus) -> bool {
+        if status == SideAgentStatus::Running {
+            !self.collapsed_running.contains(id)
+        } else {
+            self.expanded_settled.contains(id)
+        }
+    }
+
+    pub fn toggle(&mut self, id: &str, status: SideAgentStatus) {
+        let set = if status == SideAgentStatus::Running {
+            &mut self.collapsed_running
+        } else {
+            &mut self.expanded_settled
+        };
+        if !set.remove(id) {
+            set.insert(id.to_string());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,6 +266,40 @@ mod tests {
             worktree_path: Some("/tmp/wt".into()),
             files_changed: Some(2),
         }
+    }
+
+    #[test]
+    fn side_card_expanded_while_running_and_collapses_once_settled() {
+        let c = SideCollapse::default();
+        assert!(c.is_expanded("a", SideAgentStatus::Running));
+        for status in [
+            SideAgentStatus::Done,
+            SideAgentStatus::Failed,
+            SideAgentStatus::Cancelled,
+        ] {
+            assert!(!c.is_expanded("a", status));
+        }
+    }
+
+    #[test]
+    fn side_card_collapsed_while_running_stays_collapsed() {
+        let mut c = SideCollapse::default();
+        c.toggle("a", SideAgentStatus::Running);
+        assert!(!c.is_expanded("a", SideAgentStatus::Running));
+        assert!(!c.is_expanded("a", SideAgentStatus::Done));
+        c.toggle("a", SideAgentStatus::Running);
+        assert!(c.is_expanded("a", SideAgentStatus::Running));
+        assert!(!c.is_expanded("a", SideAgentStatus::Done));
+    }
+
+    #[test]
+    fn side_card_manual_expand_of_settled_card_persists_until_collapsed() {
+        let mut c = SideCollapse::default();
+        c.toggle("a", SideAgentStatus::Done);
+        assert!(c.is_expanded("a", SideAgentStatus::Done));
+        assert!(!c.is_expanded("b", SideAgentStatus::Done));
+        c.toggle("a", SideAgentStatus::Done);
+        assert!(!c.is_expanded("a", SideAgentStatus::Done));
     }
 
     #[test]

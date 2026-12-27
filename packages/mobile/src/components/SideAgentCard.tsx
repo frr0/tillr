@@ -1,14 +1,17 @@
 import { useState } from 'react';
+import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, Loader2 } from 'lucide-react';
 import type { ChatMessage, SideAgentInfo, StreamEventPayload } from '@tillr/shared';
 import type { TillrClient } from '../api/client';
 import { MessageBubble } from './MessageBubble';
-import { BUTTON, DiscardConfirm, SHELL, TextSheet, formatElapsed, useNow } from './DelegationCard';
+import { BUTTON, DiscardConfirm, TextSheet, formatElapsed, useNow } from './DelegationCard';
 
 type SideEvent = Extract<StreamEventPayload, { type: 'side_started' | 'side_progress' | 'side_finished' }>;
 
 export interface SideEntry extends SideAgentInfo {
   discarded: boolean;
   afterMessageCount: number;
+  /** Last manual expand/collapse, and whether the agent was still running then. */
+  toggled?: { open: boolean; running: boolean };
 }
 
 export interface SideState {
@@ -62,17 +65,23 @@ export function markSideDiscarded(state: SideState, id: string): SideState {
   return { ...state, entries: state.entries.map((entry) => (entry.id === id ? { ...entry, discarded: true } : entry)) };
 }
 
+export function toggleSide(state: SideState, id: string, toggled: SideEntry['toggled']): SideState {
+  return { ...state, entries: state.entries.map((entry) => (entry.id === id ? { ...entry, toggled } : entry)) };
+}
+
 interface SideAgentCardProps {
   entry: SideEntry;
   sessionId: string;
   client: Pick<TillrClient, 'cancelSide' | 'sideDiff' | 'discardSideWorktree'>;
   onDiscarded?: (sideId: string) => void;
+  onToggle?: (sideId: string, toggled: NonNullable<SideEntry['toggled']>) => void;
   onOpenLink?: (href: string) => void;
 }
 
-export function SideAgentCard({ entry, sessionId, client, onDiscarded, onOpenLink }: SideAgentCardProps) {
+export function SideAgentCard({ entry, sessionId, client, onDiscarded, onToggle, onOpenLink }: SideAgentCardProps) {
   const running = entry.status === 'running';
   const now = useNow(running);
+  const [toggled, setToggled] = useState(entry.toggled);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
@@ -115,69 +124,95 @@ export function SideAgentCard({ entry, sessionId, client, onDiscarded, onOpenLin
     });
   };
 
-  const border = running ? 'border-white/[0.06]' : entry.status === 'done' ? 'border-emerald-400/25' : 'border-red-400/25';
-  const statusColor = running ? 'text-zinc-300' : entry.status === 'done' ? 'text-emerald-300' : 'text-red-300';
-  const statusText = running
-    ? `● running ${elapsed}`
-    : entry.status === 'done' ? `✓ done ${elapsed}` : `✕ ${entry.status} ${elapsed}`;
+  // Open while running, collapsed once settled; a choice made while running only lasts that long if it was "open".
+  const expanded = toggled ? toggled.open && (running || !toggled.running) : running;
+  const toggle = () => {
+    const next = { open: !expanded, running };
+    setToggled(next);
+    onToggle?.(entry.id, next);
+  };
+
+  const prompt = entry.text.trim() || '[image]';
+  const failure = running || entry.status === 'done'
+    ? null
+    : entry.error || (entry.status === 'cancelled' ? 'Cancelled' : 'Parallel agent failed');
+  const fileCount = `${files} ${files === 1 ? 'file' : 'files'}`;
+  const label = [`Parallel message, ${entry.status}`, elapsed, failure, files > 0 ? fileCount : null]
+    .filter(Boolean).join(', ') + `: ${prompt}`;
+  const Chevron = expanded ? ChevronDown : ChevronRight;
 
   return (
     <section
       aria-label={`Parallel message: ${entry.text || 'image'}`}
-      className={`${SHELL} ${border}`}
+      className={`${expanded ? 'rounded-[24px]' : 'rounded-full'} overflow-hidden border border-white/[0.06] bg-[#17171a] text-xs`}
       data-testid="side-card"
       data-phase={entry.status}
     >
-      <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-zinc-200">⚡ Your message</span>
-        <span className={`shrink-0 text-xs ${statusColor}`}>{statusText}</span>
-      </div>
-      <p className="mt-1 whitespace-pre-wrap break-words text-xs text-zinc-400">{entry.text ? `“${entry.text}”` : '[image]'}</p>
+      <button
+        type="button"
+        aria-expanded={expanded}
+        aria-label={label}
+        onClick={toggle}
+        className="flex min-h-11 w-full items-center gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-white/[0.03]"
+      >
+        <Chevron className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+        {running && <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-zinc-300" />}
+        {entry.status === 'done' && <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />}
+        {!running && entry.status !== 'done' && <AlertCircle className="h-3.5 w-3.5 shrink-0 text-red-400" />}
+        <span className="min-w-0 flex-1 truncate text-zinc-200">{prompt}</span>
+        <span className="shrink-0 tabular-nums text-zinc-500">{elapsed}</span>
+        {!expanded && failure && <span className="max-w-[40%] shrink-0 truncate text-red-300">· {failure}</span>}
+        {!expanded && files > 0 && <span className="shrink-0 text-zinc-500">· {fileCount}</span>}
+      </button>
 
-      {entry.output && (
-        <div className="mt-2 min-w-0 break-words">
-          <MessageBubble
-            message={{ id: `side-${entry.id}`, role: 'assistant', text: entry.output, createdAt: entry.startedAt }}
-            onOpenLink={onOpenLink}
-          />
-        </div>
-      )}
+      {expanded && (
+        <div className="border-t border-white/[0.06] px-3.5 py-2.5 text-sm">
+          <p className="whitespace-pre-wrap break-words text-xs text-zinc-400">{prompt}</p>
 
-      {running ? (
-        <div className="mt-2 flex justify-end">
-          <button
-            type="button"
-            aria-label="Stop parallel message"
-            disabled={busy}
-            onClick={() => void act(() => client.cancelSide(sessionId, entry.id))}
-            className={`${BUTTON} min-h-9 px-4`}
-          >
-            Stop
-          </button>
-        </div>
-      ) : (
-        <>
-          {entry.status !== 'done' && (
-            <p className="mt-1.5 break-words text-xs text-red-300">{entry.error || (entry.status === 'cancelled' ? 'Cancelled' : 'Parallel agent failed')}</p>
+          {entry.output && (
+            <div className="mt-2 min-w-0 break-words">
+              <MessageBubble
+                message={{ id: `side-${entry.id}`, role: 'assistant', text: entry.output, createdAt: entry.startedAt }}
+                onOpenLink={onOpenLink}
+              />
+            </div>
           )}
-          {files > 0 && (
+
+          {running ? (
+            <div className="mt-2 flex justify-end">
+              <button
+                type="button"
+                aria-label="Stop parallel message"
+                disabled={busy}
+                onClick={() => void act(() => client.cancelSide(sessionId, entry.id))}
+                className={`${BUTTON} min-h-9 px-4`}
+              >
+                Stop
+              </button>
+            </div>
+          ) : (
             <>
-              <p className="mt-1.5 truncate font-mono text-[11px] text-zinc-500">
-                {files} {files === 1 ? 'file' : 'files'} changed{gone ? ' · discarded' : ` · ${entry.branch}`}
-              </p>
-              {!gone && (confirmDiscard ? (
-                <DiscardConfirm busy={busy} onConfirm={discard} onKeep={() => setConfirmDiscard(false)} />
-              ) : (
-                <div className="mt-2 flex flex-wrap gap-2">
-                  <button type="button" disabled={busy} onClick={openDiff} className={BUTTON}>View diff</button>
-                  <button type="button" disabled={busy} onClick={() => setConfirmDiscard(true)} className={BUTTON}>Discard worktree</button>
-                </div>
-              ))}
+              {failure && <p className="mt-1.5 break-words text-xs text-red-300">{failure}</p>}
+              {files > 0 && (
+                <>
+                  <p className="mt-1.5 truncate font-mono text-[11px] text-zinc-500">
+                    {fileCount} changed{gone ? ' · discarded' : ` · ${entry.branch}`}
+                  </p>
+                  {!gone && (confirmDiscard ? (
+                    <DiscardConfirm busy={busy} onConfirm={discard} onKeep={() => setConfirmDiscard(false)} />
+                  ) : (
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <button type="button" disabled={busy} onClick={openDiff} className={BUTTON}>View diff</button>
+                      <button type="button" disabled={busy} onClick={() => setConfirmDiscard(true)} className={BUTTON}>Discard worktree</button>
+                    </div>
+                  ))}
+                </>
+              )}
             </>
           )}
-        </>
+        </div>
       )}
-      {error && <p role="alert" className="mt-2 text-xs text-red-300">{error}</p>}
+      {error && <p role="alert" className="break-words px-3.5 pb-2.5 text-xs text-red-300">{error}</p>}
       <TextSheet open={diff !== null} onClose={() => setDiff(null)} title="Parallel agent diff" subtitle={entry.branch} label="Diff" text={diff?.text ?? null} />
     </section>
   );
