@@ -5,9 +5,10 @@ use crate::protocol::{
 };
 use crate::schedules::{
     ActionKind, CRON_PRESETS, DetailTab, INTERVAL_PRESETS, IntervalUnit, KNOWN_QUOTA_BUCKETS,
-    ScheduleJob, ScheduleJobStatus, ScheduleMissedPolicy, ScheduleModalView, ScheduleRun,
-    ScheduleRunStatus, SchedulesTab, TriggerKind, UNATTENDED_AUTO_PERMISSION_WARNING,
-    add_minutes_local_input, format_action_summary, format_clock_time, format_schedule_subtitle,
+    MAX_SHELL_TIMEOUT_MS, MIN_SHELL_TIMEOUT_MS, ScheduleJob, ScheduleJobStatus,
+    ScheduleMissedPolicy, ScheduleModalView, ScheduleRun, ScheduleRunStatus, SchedulesTab,
+    TriggerKind, UNATTENDED_AUTO_PERMISSION_WARNING, add_minutes_local_input,
+    agent_supports_effort, format_action_summary, format_clock_time, format_schedule_subtitle,
     format_timestamp, format_trigger_summary, permission_mode_warns_unattended, quota_bucket_label,
     tomorrow_at_local_input,
 };
@@ -364,7 +365,7 @@ pub(crate) fn draw_modal(app: &mut TillrApp, ctx: &egui::Context, backdrop_click
         .order(egui::Order::Foreground)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .fixed_size(vec2(680.0, 560.0))
-        .frame(modal_frame())
+        .frame(crate::ui::modal_frame())
         .show(ctx, |ui| match view {
             ScheduleModalView::Manager => draw_manager_view(app, ui, &mut close),
             ScheduleModalView::Create => draw_create_or_detail_view(app, ui, None, &mut close),
@@ -375,6 +376,7 @@ pub(crate) fn draw_modal(app: &mut TillrApp, ctx: &egui::Context, backdrop_click
 
     if close {
         app.schedules.confirm_delete_id = None;
+        app.schedules.invalidate_submit();
         app.modal = None;
     }
 }
@@ -652,11 +654,8 @@ fn draw_create_or_detail_view(
 
     if let Some(j) = &existing_job {
         ui.add_space(8.0);
-        let run_count = app
-            .schedules
-            .runs_by_job
-            .get(&j.id)
-            .map_or(j.run_count as usize, Vec::len);
+        let loaded = app.schedules.runs_by_job.get(&j.id).map_or(0, Vec::len);
+        let run_count = (j.run_count as usize).max(loaded);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             if pill_button(
@@ -695,6 +694,12 @@ fn draw_create_or_detail_view(
         ui.add_space(8.0);
         notice_banner(ui, &note, theme::EMERALD_SOFT);
     }
+    if existing_job.is_none()
+        && let Some(warn) = app.schedules.form_warning.clone()
+    {
+        ui.add_space(6.0);
+        notice_banner(ui, &warn, theme::AMBER_SOFT);
+    }
 
     ui.add_space(8.0);
 
@@ -707,7 +712,9 @@ fn draw_create_or_detail_view(
     }
 
     if go_back {
+        app.schedules.invalidate_submit();
         app.schedules.confirm_delete_id = None;
+        app.schedules.form_warning = None;
         app.schedules.form_error = None;
         app.schedules.view = ScheduleModalView::Manager;
     } else if let Some(id) = run_id {
@@ -723,16 +730,14 @@ fn draw_create_or_detail_view(
 
 fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mut bool) {
     let busy = app.schedules.busy;
-    let known_sessions: Vec<(String, String)> = app
-        .conversations
-        .iter()
-        .take(30)
-        .map(|c| (c.id.clone(), format!("{} ({})", c.title, c.agent.label())))
-        .collect();
     let active_sid = app.active_session.as_ref().map(|s| {
         (
             s.session_id.clone(),
-            format!("Current: {} ({})", s.title, s.agent.label()),
+            format!(
+                "Use current live session: {} ({})",
+                s.title,
+                s.agent.label()
+            ),
         )
     });
 
@@ -901,31 +906,37 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
                         form_label(ui, "Agent");
+                        let mut selected_agent = f.agent;
                         ComboBox::from_id_salt("schedule_agent")
                             .selected_text(f.agent.label())
                             .show_ui(ui, |ui| {
                                 for a in AGENT_ORDER {
-                                    ui.selectable_value(&mut f.agent, a, a.label());
+                                    ui.selectable_value(&mut selected_agent, a, a.label());
                                 }
                             });
+                        if selected_agent != f.agent {
+                            f.set_agent(selected_agent);
+                        }
                         form_label(ui, "Model (opt)");
                         ui.add(TextEdit::singleline(&mut f.model).desired_width(150.0));
-                        form_label(ui, "Effort");
-                        let effort_label = f.effort.map_or("Default", |e| e.label());
-                        ComboBox::from_id_salt("schedule_effort")
-                            .selected_text(effort_label)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut f.effort, None, "Default");
-                                for lv in [
-                                    EffortLevel::Low,
-                                    EffortLevel::Medium,
-                                    EffortLevel::High,
-                                    EffortLevel::Xhigh,
-                                    EffortLevel::Max,
-                                ] {
-                                    ui.selectable_value(&mut f.effort, Some(lv), lv.label());
-                                }
-                            });
+                        if agent_supports_effort(f.agent) {
+                            form_label(ui, "Effort");
+                            let effort_label = f.effort.map_or("Default", |e| e.label());
+                            ComboBox::from_id_salt("schedule_effort")
+                                .selected_text(effort_label)
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut f.effort, None, "Default");
+                                    for lv in [
+                                        EffortLevel::Low,
+                                        EffortLevel::Medium,
+                                        EffortLevel::High,
+                                        EffortLevel::Xhigh,
+                                        EffortLevel::Max,
+                                    ] {
+                                        ui.selectable_value(&mut f.effort, Some(lv), lv.label());
+                                    }
+                                });
+                        }
                     });
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
@@ -997,25 +1008,28 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
                     );
                 }
                 ActionKind::FollowUp => {
-                    form_label(ui, "Session ID");
-                    ui.horizontal(|ui| {
+                    form_label(ui, "Live session ID");
+                    ui.horizontal_wrapped(|ui| {
                         ui.add(
                             TextEdit::singleline(&mut f.session_id)
-                                .hint_text("Paste session ID or pick from known chats")
-                                .desired_width(260.0),
+                                .hint_text("Live session ID required (saved conversation IDs will fail)")
+                                .desired_width(300.0),
                         );
-                        ComboBox::from_id_salt("schedule_pick_session")
-                            .selected_text("Pick session…")
-                            .width(240.0)
-                            .show_ui(ui, |ui| {
-                                if let Some((sid, label)) = &active_sid {
-                                    ui.selectable_value(&mut f.session_id, sid.clone(), label);
-                                }
-                                for (cid, label) in &known_sessions {
-                                    ui.selectable_value(&mut f.session_id, cid.clone(), label);
-                                }
-                            });
+                        if let Some((sid, label)) = &active_sid
+                            && small_action_button(ui, "Use live session", theme::SKY, true)
+                                .on_hover_text(label)
+                                .clicked()
+                        {
+                            f.session_id = sid.clone();
+                        }
                     });
+                    ui.label(
+                        RichText::new(
+                            "Paste an active daemon session ID (saved chat history IDs will fail).",
+                        )
+                        .size(10.5)
+                        .color(theme::TEXT_DIM),
+                    );
                     ui.add_space(6.0);
                     form_label(ui, "Prompt");
                     ui.add(
@@ -1039,8 +1053,20 @@ fn draw_config_form(app: &mut TillrApp, ui: &mut Ui, is_edit: bool, go_back: &mu
                     );
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        form_label(ui, "Timeout (ms, optional)");
-                        ui.add(TextEdit::singleline(&mut f.shell_timeout_ms).desired_width(100.0));
+                        form_label(
+                            ui,
+                            &format!(
+                                "Timeout (ms, {MIN_SHELL_TIMEOUT_MS}–{MAX_SHELL_TIMEOUT_MS}, optional)"
+                            ),
+                        );
+                        ui.add(TextEdit::singleline(&mut f.shell_timeout_ms).desired_width(110.0));
+                        if let Ok(ms) = f.shell_timeout_ms.trim().parse::<u64>() {
+                            ui.label(
+                                RichText::new(format!("({}s)", ms / 1000))
+                                    .size(10.5)
+                                    .color(theme::TEXT_DIM),
+                            );
+                        }
                     });
                 }
             }
@@ -1093,17 +1119,18 @@ fn draw_runs_tab(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
     let mut open_session: Option<String> = None;
     let mut refresh = false;
 
+    let runs_loading = app.schedules.runs_loading.contains(&job.id);
+    let runs_error = app.schedules.runs_error.get(&job.id).cloned();
+
     ui.horizontal(|ui| {
         form_label(ui, "Run history");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if small_action_button(ui, "Refresh", theme::TEXT_BODY, !app.schedules.runs_loading)
-                .clicked()
-            {
+            if small_action_button(ui, "Refresh", theme::TEXT_BODY, !runs_loading).clicked() {
                 refresh = true;
             }
         });
     });
-    if let Some(err) = &app.schedules.runs_error {
+    if let Some(err) = &runs_error {
         ui.add_space(4.0);
         notice_banner(ui, err, theme::RED);
     }
@@ -1120,7 +1147,7 @@ fn draw_runs_tab(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
         .id_salt("schedule_runs_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            if app.schedules.runs_loading && runs.is_empty() {
+            if runs_loading && runs.is_empty() {
                 ui.label(
                     RichText::new("Loading runs…")
                         .size(12.0)
@@ -1224,8 +1251,4 @@ fn draw_runs_tab(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
     if let Some(sid) = open_session {
         app.open_schedule_run_session(sid, Some(job));
     }
-}
-
-fn modal_frame() -> egui::Frame {
-    crate::ui::modal_frame()
 }
