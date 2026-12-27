@@ -6,8 +6,8 @@ use crate::items::{
 };
 use crate::markdown::render_markdown;
 use crate::protocol::{
-    ActivityKind, AgentType, ChatMessage, ClaudePermissionMode, MessageRole, SessionStatus,
-    SubagentInfo, SubagentStatus, ToolCallBlock, ToolStatus,
+    ActivityKind, AgentType, ChatMessage, ClaudePermissionMode, EffortLevel, MessageRole,
+    SessionStatus, SubagentInfo, SubagentStatus, ToolCallBlock, ToolStatus,
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Position, Rect};
@@ -1499,6 +1499,15 @@ fn build_statusline_parts(info: &StatusInfo, width: usize) -> (Line<'static>, (u
     }
 }
 
+/// Status line text of the effort; the dot marks a value the running turn does not use yet.
+fn effort_label(effort: Option<EffortLevel>, pending: bool) -> Option<String> {
+    match (effort, pending) {
+        (Some(e), false) => Some(e.as_str().to_string()),
+        (e, true) => Some(format!("{} •", e.map_or("auto", |e| e.as_str()))),
+        (None, false) => None,
+    }
+}
+
 /// Draws the statusline and returns the screen rects of its right block
 /// (model/effort/permission) and of the agent label at the block's start.
 fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) -> (Rect, Rect) {
@@ -1539,9 +1548,7 @@ fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) -> (Rect, Rect) {
         model: session
             .and_then(|s| s.model.clone())
             .unwrap_or_else(|| "default".to_string()),
-        effort: session
-            .and_then(|s| s.effort)
-            .map(|e| e.as_str().to_string()),
+        effort: session.and_then(|s| effort_label(s.effort, s.effort_pending)),
         permission: session
             .and_then(|s| s.permission_mode)
             .map(|p| p.label().to_string()),
@@ -3492,6 +3499,7 @@ fn draw_help_modal(frame: &mut Frame, vim: bool, scroll: &mut usize) -> Rect {
         Line::from("   Alt+b / Alt+/ / Alt+e   Switch chat (type to search)"),
         Line::from("   Alt+n / Alt+N           New chat / in folder"),
         Line::from("   Alt+m  Model · Alt+c  Chrome · Alt+t  Expand/collapse all"),
+        Line::from("   Alt+i                   Cycle reasoning effort (Auto, then model levels)"),
         Line::from("   Alt+y / Alt+Y           Copy last reply / last code block to clipboard"),
         Line::from(
             "   Alt+p / Alt+a           Activity panel (↑/↓ move · Enter/Space details · Esc close)",
@@ -5270,5 +5278,34 @@ mod tests {
         // 3 wrapped lines for 80 'a's at inner_w=32 + 9 more lines = 12 total; height=8 -> inner=6 -> max_scroll=6.
         assert_eq!(modal.scroll, 6);
         assert!(modal.scroll < usize::from(u16::MAX));
+    }
+
+    #[test]
+    fn effort_label_marks_a_pending_value() {
+        assert_eq!(
+            effort_label(Some(EffortLevel::High), true).as_deref(),
+            Some("high •")
+        );
+        assert_eq!(effort_label(None, true).as_deref(), Some("auto •"));
+        assert_eq!(effort_label(None, false), None);
+    }
+
+    #[test]
+    fn help_modal_lists_alt_i() {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 70)).unwrap();
+        terminal
+            .draw(|f| {
+                draw_help_modal(f, false, &mut 0);
+            })
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(text.contains("Alt+i") && text.contains("Cycle reasoning effort"));
     }
 }

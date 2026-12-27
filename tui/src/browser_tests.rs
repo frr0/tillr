@@ -611,6 +611,7 @@ async fn draft_open_and_install_clear_stale_approval_and_draft_resets_browser() 
         model: None,
         chrome: None,
         effort: None,
+        effort_pending: None,
         disable_skills: None,
         safe_mode: None,
         enabled_mcps: None,

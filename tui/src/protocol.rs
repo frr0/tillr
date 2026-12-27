@@ -458,6 +458,16 @@ pub enum StreamEventPayload {
     },
     #[serde(rename = "handoff_failed")]
     HandoffFailed { error: String },
+    /// Model or effort of the chat changed; absent means the default. Live only.
+    #[serde(rename = "session_settings", rename_all = "camelCase")]
+    SessionSettings {
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<EffortLevel>,
+        #[serde(default)]
+        effort_pending: bool,
+    },
     /// A checkpoint rewind happened (possibly started by another client).
     #[serde(rename = "rewound", rename_all = "camelCase")]
     Rewound {
@@ -1090,6 +1100,8 @@ pub struct CreateSessionResponse {
     #[serde(default)]
     pub effort: Option<EffortLevel>,
     #[serde(default)]
+    pub effort_pending: Option<bool>,
+    #[serde(default)]
     pub disable_skills: Option<bool>,
     #[serde(default)]
     pub safe_mode: Option<bool>,
@@ -1140,6 +1152,8 @@ pub struct SessionSettingsResponse {
     pub chrome: bool,
     #[serde(default)]
     pub effort: Option<EffortLevel>,
+    #[serde(default)]
+    pub effort_pending: bool,
     #[serde(default)]
     pub disable_skills: bool,
     #[serde(default)]

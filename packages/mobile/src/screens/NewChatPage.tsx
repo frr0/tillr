@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import type { SettingsSection } from './SetupScreen';
 import { cycleEffort, effortsFor } from '../effort';
+import { EffortChip } from '../components/EffortChip';
 import { BottomSheet } from '../components/BottomSheet';
 import { SlashHelpSheet } from '../components/SlashHelpSheet';
 import { filterSlashCommands, type TillrAction, type SlashEntry } from '../slashCommands';
@@ -624,6 +625,12 @@ export function NewChatPage({
                   </button>
                 )}
 
+                {efforts.length > 0 && (!selectedModel || !onListModels || agentModels) && (
+                  <EffortChip
+                    effort={activeEffort}
+                    onCycle={() => setEffort(cycleEffort(activeEffort, efforts))}
+                  />
+                )}
               </div>
               {nativeBlocked && (
                 <p role="alert" className="px-1 text-[11px] text-amber-300">

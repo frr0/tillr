@@ -784,7 +784,7 @@ export class SessionManager {
     this.announceBrowser(session);
   }
 
-  /** The process was spawned with other restrictions or tools than the chat has now. */
+  /** The process was spawned with other restrictions, tools or effort than the chat has now. */
   private staleProcess(session: ManagedSession): { tightens: boolean } | null {
     const restricted = isRestricted(session);
     const tools = Boolean(session.browserTools);
@@ -795,7 +795,7 @@ export class SessionManager {
   }
 
   private retireIfStale(session: ManagedSession): void {
-    if (session.status === 'idle' && this.staleProcess(session)) this.retireProcess(session, 'approvals or browser tools');
+    if (session.status === 'idle' && this.staleProcess(session)) this.retireProcess(session, 'launch settings changed');
   }
 
   /** Whether the Browser grant of the chat is on. */

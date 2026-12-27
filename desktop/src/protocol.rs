@@ -947,6 +947,16 @@ pub enum StreamEventPayload {
     /// Browser grant of the chat changed. Live only: never replayed.
     #[serde(rename = "browser_status")]
     BrowserStatus { browser: SessionBrowserStatus },
+    /// Model or effort changed; absent means the default. Live only.
+    #[serde(rename = "session_settings")]
+    SessionSettings {
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<EffortLevel>,
+        #[serde(default, rename = "effortPending")]
+        effort_pending: bool,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -1181,6 +1191,8 @@ pub struct CreateSessionResponse {
     #[serde(default)]
     pub effort: Option<EffortLevel>,
     #[serde(default)]
+    pub effort_pending: bool,
+    #[serde(default)]
     pub disable_skills: Option<bool>,
     #[serde(default)]
     pub safe_mode: Option<bool>,
@@ -1258,6 +1270,8 @@ pub struct SessionSettingsResponse {
     pub chrome: bool,
     #[serde(default)]
     pub effort: Option<EffortLevel>,
+    #[serde(default)]
+    pub effort_pending: bool,
     #[serde(default)]
     pub disable_skills: bool,
     #[serde(default)]

@@ -53,6 +53,8 @@ export interface OptionsContentProps {
   agent: AgentType;
   /** True while a turn is running or a session mutation is in flight. */
   locked?: boolean;
+  /** Effort can stay editable while the rest is locked; follows `locked` by default. */
+  effortLocked?: boolean;
   error?: string | null;
 
   preset: LaunchPreset;
@@ -151,6 +153,7 @@ export function OptionsContent({
   mode,
   agent,
   locked = false,
+  effortLocked = locked,
   error,
   preset,
   onApplyPreset,
@@ -265,7 +268,7 @@ export function OptionsContent({
           <button
             type="button"
             onClick={onCycleEffort}
-            disabled={locked || efforts.length === 0}
+            disabled={effortLocked || efforts.length === 0}
             aria-label={`Effort: ${effortText}`}
             className={pillClass(Boolean(effort))}
           >

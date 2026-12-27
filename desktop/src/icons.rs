@@ -273,6 +273,19 @@ pub fn paint_folder(p: &egui::Painter, r: Rect, color: Color32) {
     p.add(egui::Shape::line(pts, Stroke::new(1.4_f32, color)));
 }
 
+/// Gauge (half dial with a needle), used for the reasoning effort
+pub fn paint_gauge(p: &egui::Painter, r: Rect, color: Color32) {
+    let radius = r.width().min(r.height()) * 0.44;
+    let c = pos2(r.center().x, r.center().y + radius * 0.4);
+    let at = |angle: f32, len: f32| pos2(c.x + angle.cos() * len, c.y - angle.sin() * len);
+    let arc = (0..=12)
+        .map(|i| at(std::f32::consts::PI * i as f32 / 12.0, radius))
+        .collect();
+    let stroke = Stroke::new(1.4_f32, color);
+    p.add(egui::Shape::line(arc, stroke));
+    p.line_segment([c, at(std::f32::consts::FRAC_PI_3, radius * 0.75)], stroke);
+}
+
 /// Copy (two overlapping rectangles) icon
 pub fn paint_copy(p: &egui::Painter, r: Rect, color: Color32) {
     let s = r.width().min(r.height()) * 0.58;

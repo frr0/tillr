@@ -60,6 +60,7 @@ interface ActiveChat {
   model?: string;
   chrome?: boolean;
   effort?: EffortLevel;
+  effortPending?: boolean;
   disableSkills?: boolean;
   safeMode?: boolean;
   billingMode?: NativeBillingMode;
@@ -342,6 +343,7 @@ export function App() {
             model: session.model,
             chrome: session.chrome,
             effort: session.effort,
+            effortPending: session.effortPending,
             disableSkills: session.disableSkills,
             safeMode: session.safeMode,
             billingMode: session.billingMode,
@@ -482,6 +484,7 @@ export function App() {
         model: created.model,
         chrome: created.chrome,
         effort: created.effort,
+        effortPending: created.effortPending,
         disableSkills: created.disableSkills,
         safeMode: created.safeMode,
         billingMode: created.billingMode,
@@ -519,6 +522,7 @@ export function App() {
       model: created.model,
       chrome: created.chrome,
       effort: created.effort,
+      effortPending: created.effortPending,
       disableSkills: created.disableSkills,
       safeMode: created.safeMode,
       billingMode: created.billingMode,
@@ -557,6 +561,7 @@ export function App() {
         model: created.model,
         chrome: created.chrome,
         effort: created.effort,
+        effortPending: created.effortPending,
         disableSkills: created.disableSkills,
         safeMode: created.safeMode,
         billingMode: created.billingMode,
@@ -623,6 +628,7 @@ export function App() {
       model: session.model,
       chrome: session.chrome,
       effort: session.effort,
+      effortPending: session.effortPending,
       disableSkills: session.disableSkills,
       safeMode: session.safeMode,
       billingMode: session.billingMode,
@@ -735,6 +741,7 @@ export function App() {
         model: session.model,
         chrome: session.chrome,
         effort: session.effort,
+        effortPending: session.effortPending,
         disableSkills: session.disableSkills,
         safeMode: session.safeMode,
         billingMode: session.billingMode,
@@ -879,6 +886,7 @@ export function App() {
           initialModel={activeChat.model}
           initialChrome={activeChat.chrome}
           initialEffort={activeChat.effort}
+          initialEffortPending={activeChat.effortPending}
           initialDisableSkills={activeChat.disableSkills}
           initialSafeMode={activeChat.safeMode}
           initialBillingMode={activeChat.billingMode}

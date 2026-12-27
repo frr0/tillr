@@ -1132,8 +1132,8 @@ describe('SessionManager', () => {
       expect(proc.cancelled).toBe(false);
       expect(sm.getLaunchSettings(sessionId).effort).toBe('high');
       expect(settings()).toEqual([{ type: 'session_settings', effort: 'high', effortPending: true }]);
-      const reattached = await sm.createSession({ agent: 'claude', cwd: tmpDir, effort: 'low' });
-      expect(reattached.effortPending).toBeUndefined();
+      const fresh = await sm.createSession({ agent: 'claude', cwd: tmpDir, effort: 'low' });
+      expect(fresh.effortPending).toBeUndefined();
       sm.shutdownAll();
     });
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type {
   AgentType,
@@ -16,6 +16,7 @@ import { NATIVE_MODELS_UNAVAILABLE, nativeBillingLabel } from '../nativeBilling'
 import { AgentIcon } from './AgentIcon';
 import { cycleEffort, effortsFor } from '../effort';
 import { BottomSheet } from './BottomSheet';
+import { EffortChip } from './EffortChip';
 import { derivePreset, OptionsSheet, type McpMode } from './OptionsSheet';
 import {
   DEFAULT_SUPERVISOR,
@@ -32,6 +33,14 @@ const CHIP =
 
 type SettingsSheet = 'models' | 'options';
 
+/** Latest `session_settings` event of this chat; `seq` tells two equal ones apart. */
+export interface LiveSessionSettings {
+  seq: number;
+  model?: string;
+  effort?: EffortLevel;
+  effortPending: boolean;
+}
+
 interface ChatSettingsBarProps {
   client: TillrClient;
   sessionId: string;
@@ -43,6 +52,8 @@ interface ChatSettingsBarProps {
   initialModel?: string;
   initialChrome: boolean;
   initialEffort?: EffortLevel;
+  initialEffortPending?: boolean;
+  liveSettings?: LiveSessionSettings | null;
   initialDisableSkills?: boolean;
   initialSafeMode?: boolean;
   initialEnabledMcps?: string[];
@@ -54,7 +65,7 @@ interface ChatSettingsBarProps {
   projectPath?: string;
   /** Latest supervisor state, shown on the Verify chip. */
   liveVerification?: LiveVerification | null;
-  /** Settings are locked while a turn is running. */
+  /** Settings other than effort and verification are locked while a turn is running. */
   disabled: boolean;
   onError: (message: string | null) => void;
   /** Opens a sheet from outside (slash commands); a new `seq` re-triggers it. */
@@ -74,6 +85,8 @@ export function ChatSettingsBar({
   initialModel,
   initialChrome,
   initialEffort,
+  initialEffortPending = false,
+  liveSettings = null,
   initialDisableSkills = false,
   initialSafeMode = false,
   initialEnabledMcps,
@@ -90,6 +103,16 @@ export function ChatSettingsBar({
   const [model, setModel] = useState(initialModel);
   const [chrome, setChrome] = useState(initialChrome);
   const [effort, setEffort] = useState<EffortLevel | undefined>(initialEffort);
+  const [effortPending, setEffortPending] = useState(initialEffortPending);
+  // Effort changes are optimistic: the ref is the latest local choice, `confirmed` the daemon's.
+  const effortRef = useRef(initialEffort);
+  const confirmedRef = useRef({ effort: initialEffort, pending: initialEffortPending });
+  const choiceRef = useRef(0);
+  const effortQueuedRef = useRef(false);
+  const busyRef = useRef(0);
+  const inFlightEventRef = useRef<LiveSessionSettings | null>(null);
+  const tailRef = useRef<Promise<void> | null>(null);
+  const modelsLoadRef = useRef<Promise<ModelsResponse> | null>(null);
   const [disableSkills, setDisableSkills] = useState(initialDisableSkills);
   const [safeMode, setSafeMode] = useState(initialSafeMode);
   const [enabledMcps, setEnabledMcps] = useState<string[] | undefined>(initialEnabledMcps);
@@ -209,16 +232,51 @@ export function ChatSettingsBar({
     }
   };
 
-  const save = async (changes: UpdateSessionRequest): Promise<boolean> => {
+  const setLocalEffort = (next: EffortLevel | undefined) => {
+    effortRef.current = next;
+    setEffort(next);
+  };
+
+  /** Runs session updates one at a time, so responses arrive in the order of the choices. */
+  const enqueue = <T,>(job: () => Promise<T>): Promise<T> => {
+    busyRef.current += 1;
+    const counted = () =>
+      job().finally(() => {
+        busyRef.current -= 1;
+      });
+    const run = tailRef.current ? tailRef.current.then(counted) : counted();
+    const tail: Promise<void> = run.then(
+      () => undefined,
+      () => undefined,
+    ).then(() => {
+      if (tailRef.current === tail) tailRef.current = null;
+    });
+    tailRef.current = tail;
+    return run;
+  };
+
+  const save = (changes: UpdateSessionRequest): Promise<boolean> => {
     setSaving(true);
     setSheetError(null);
     onError(null);
+    const touchesEffort = 'effort' in changes;
+    if (touchesEffort) {
+      choiceRef.current += 1;
+      effortRef.current = changes.effort ?? undefined;
+    }
+    const choice = choiceRef.current;
+    return enqueue(async () => {
     try {
       const saved = await client.updateSession(sessionId, changes);
       // The response holds every setting; a missing model or effort means "default".
       setModel(saved.model);
       onModelChange?.(saved.model);
-      setEffort(saved.effort);
+      confirmedRef.current = { effort: saved.effort, pending: Boolean(saved.effortPending) };
+      // A newer tap on the chip wins over this response.
+      if (choice === choiceRef.current) {
+        setLocalEffort(saved.effort);
+        setEffortPending(Boolean(saved.effortPending));
+      }
       if (typeof saved.chrome === 'boolean') setChrome(saved.chrome);
       if (typeof saved.disableSkills === 'boolean') {
         setDisableSkills(saved.disableSkills);
@@ -238,11 +296,42 @@ export function ChatSettingsBar({
       return true;
     } catch (err) {
       const msg = (err as Error).message || 'Failed to update chat settings';
+      if (touchesEffort && choice === choiceRef.current) setLocalEffort(confirmedRef.current.effort);
       setSheetError(msg);
       onError(msg);
       return false;
     } finally {
       setSaving(false);
+    }
+    });
+  };
+
+  const sendEffort = async () => {
+    effortQueuedRef.current = false;
+    inFlightEventRef.current = null;
+    const target = effortRef.current;
+    const choice = choiceRef.current;
+    if (target === confirmedRef.current.effort) {
+      setEffortPending(confirmedRef.current.pending);
+      return;
+    }
+    try {
+      const saved = await client.updateSession(sessionId, { effort: target ?? null });
+      // An event about the same effort that arrived meanwhile is at least as fresh.
+      const event = inFlightEventRef.current as LiveSessionSettings | null;
+      const pending =
+        event && event.effort === saved.effort ? event.effortPending : Boolean(saved.effortPending);
+      confirmedRef.current = { effort: saved.effort, pending };
+      if (choice !== choiceRef.current) return;
+      setLocalEffort(saved.effort);
+      setEffortPending(pending);
+    } catch (err) {
+      if (choice !== choiceRef.current) return;
+      setLocalEffort(confirmedRef.current.effort);
+      setEffortPending(confirmedRef.current.pending);
+      const msg = (err as Error).message || 'Failed to update effort';
+      setSheetError(msg);
+      onError(msg);
     }
   };
 
@@ -252,14 +341,38 @@ export function ChatSettingsBar({
   // OpenCode and Native have no effort levels; OpenCode also has no safe mode or Chrome.
   const efforts = noEffort ? [] : effortsFor(available?.models, model);
 
+  /** Shared by concurrent callers; a failed load is retried by the next one. */
+  const loadModels = () => {
+    modelsLoadRef.current ??= (async () => listModels())().catch((err) => {
+      modelsLoadRef.current = null;
+      throw err;
+    });
+    return modelsLoadRef.current;
+  };
+
+  // The levels depend on the selected model: the chip stays hidden until they are known.
+  const needsModels = !noEffort && Boolean(model) && !available;
+  useEffect(() => {
+    if (!needsModels || typeof client.listModels !== 'function') return;
+    let cancelled = false;
+    loadModels().then(
+      (list) => {
+        if (!cancelled) setAvailable(list);
+      },
+      () => {},
+    );
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [needsModels]);
+
   const changeEffort = async () => {
     let levels = efforts;
     if (model && !available) {
-      // The list is loaded lazily, but the levels depend on the selected model.
-      setSaving(true);
       setSheetError(null);
       try {
-        const list = await listModels();
+        const list = await loadModels();
         setAvailable(list);
         levels = effortsFor(list.models, model);
       } catch (err) {
@@ -267,13 +380,33 @@ export function ChatSettingsBar({
         setSheetError(msg);
         onError(msg);
         return;
-      } finally {
-        setSaving(false);
       }
-      if (levels.length === 0) return;
     }
-    await save({ effort: cycleEffort(effort, levels) ?? null });
+    if (levels.length === 0) return;
+    setSheetError(null);
+    onError(null);
+    choiceRef.current += 1;
+    setLocalEffort(cycleEffort(effortRef.current, levels));
+    if (effortQueuedRef.current) return;
+    effortQueuedRef.current = true;
+    void enqueue(sendEffort);
   };
+
+  const liveSeq = liveSettings?.seq;
+  useEffect(() => {
+    if (!liveSettings) return;
+    setModel(liveSettings.model);
+    onModelChange?.(liveSettings.model);
+    // While a request is pending, its response settles the effort.
+    if (busyRef.current > 0) {
+      inFlightEventRef.current = liveSettings;
+      return;
+    }
+    confirmedRef.current = { effort: liveSettings.effort, pending: liveSettings.effortPending };
+    setLocalEffort(liveSettings.effort);
+    setEffortPending(liveSettings.effortPending);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveSeq]);
 
   const mcpMode: McpMode =
     enabledMcps === undefined ? 'default' : enabledMcps.length === 0 ? 'none' : 'custom';
@@ -403,6 +536,10 @@ export function ChatSettingsBar({
         <ChevronDown className="w-3 h-3 shrink-0 text-zinc-500" />
       </button>
 
+      {efforts.length > 0 && (!model || available) && (
+        <EffortChip effort={effort} pending={effortPending} onCycle={() => void changeEffort()} />
+      )}
+
       {supervisor?.enabled && <VerifyChip live={liveVerification} />}
 
       {/* Sheets are portaled: the Composer has a backdrop-filter that would trap position: fixed. */}
@@ -482,6 +619,7 @@ export function ChatSettingsBar({
         effort={effort}
         efforts={efforts}
         onCycleEffort={() => void changeEffort()}
+        effortLocked={false}
         disableSkills={disableSkills}
         onToggleSkills={() => void save({ disableSkills: !disableSkills })}
         safeMode={safeMode}
