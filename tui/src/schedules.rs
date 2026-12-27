@@ -2,7 +2,9 @@
 //! and keyboard-first modal state machine for `lazytillr`.
 
 use crate::protocol::{AgentType, ClaudePermissionMode, EffortLevel};
-use chrono::{DateTime, Duration, Local, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc};
+use chrono::{
+    DateTime, Duration, Local, NaiveDateTime, NaiveTime, TimeDelta, TimeZone, Timelike, Utc,
+};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -23,6 +25,79 @@ pub const LIVE_SESSION_ONLY_HINT: &str =
 
 pub fn agent_supports_effort(agent: AgentType) -> bool {
     matches!(agent, AgentType::Agy | AgentType::Claude | AgentType::Codex)
+}
+
+/// Lossless agent identifier for schedule actions so daemon engines not yet in `AgentType`
+/// (e.g. `"native"`, `"kimi"`) deserialize and round-trip verbatim without breaking the list/stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScheduleAgent {
+    Known(AgentType),
+    Other(String),
+}
+
+impl ScheduleAgent {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Known(a) => a.as_str(),
+            Self::Other(s) => s.as_str(),
+        }
+    }
+
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Known(a) => a.label(),
+            Self::Other(s) => s.as_str(),
+        }
+    }
+
+    pub fn known(&self) -> Option<AgentType> {
+        match self {
+            Self::Known(a) => Some(*a),
+            Self::Other(_) => None,
+        }
+    }
+
+    pub fn supports_effort(&self) -> bool {
+        match self {
+            Self::Known(a) => agent_supports_effort(*a),
+            Self::Other(s) => s.eq_ignore_ascii_case("kimi"),
+        }
+    }
+
+    pub fn next(&self) -> Self {
+        match self {
+            Self::Known(a) => Self::Known(a.next()),
+            Self::Other(_) => Self::Known(AgentType::ALL[0]),
+        }
+    }
+
+    pub fn prev(&self) -> Self {
+        match self {
+            Self::Known(a) => Self::Known(a.prev()),
+            Self::Other(_) => Self::Known(*AgentType::ALL.last().unwrap()),
+        }
+    }
+}
+
+impl From<AgentType> for ScheduleAgent {
+    fn from(agent: AgentType) -> Self {
+        Self::Known(agent)
+    }
+}
+
+impl Serialize for ScheduleAgent {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for ScheduleAgent {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        Ok(AgentType::parse(&s)
+            .map(Self::Known)
+            .unwrap_or(Self::Other(s)))
+    }
 }
 
 pub fn permission_mode_warning(mode: ClaudePermissionMode) -> Option<&'static str> {
@@ -141,7 +216,7 @@ pub enum ScheduleAction {
     #[serde(rename_all = "camelCase")]
     NewSession {
         cwd: String,
-        agent: AgentType,
+        agent: ScheduleAgent,
         prompt: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         model: Option<String>,
@@ -297,10 +372,7 @@ pub enum ScheduleAppAction {
         result: Result<(), String>,
     },
     Toggled(Result<ScheduleJob, String>),
-    RanNow {
-        id: String,
-        result: Result<ScheduleRun, String>,
-    },
+    RanNow(Result<ScheduleRun, String>),
 }
 
 // ---------------------------------------------------------------------------
@@ -592,10 +664,14 @@ pub fn parse_at_arg(raw: &str, now: DateTime<Utc>) -> Result<String, String> {
     let trimmed = raw.trim();
     if let Some(rel) = trimmed.strip_prefix('+') {
         let ms = parse_duration_ms(rel)?;
-        let secs = ms / 1_000;
-        let rem_ms = ms % 1_000;
-        let delta = Duration::seconds(secs as i64) + Duration::milliseconds(rem_ms as i64);
-        return Ok((now + delta).to_rfc3339());
+        let ms_i64 = i64::try_from(ms)
+            .map_err(|_| format!("Relative --at offset '{raw}' is out of range."))?;
+        let delta = TimeDelta::try_milliseconds(ms_i64)
+            .ok_or_else(|| format!("Relative --at offset '{raw}' is out of range."))?;
+        let target = now
+            .checked_add_signed(delta)
+            .ok_or_else(|| format!("Relative --at offset '{raw}' overflows date range."))?;
+        return Ok(target.to_rfc3339());
     }
     parse_datetime_local_to_iso(trimmed).ok_or_else(|| {
         format!("Invalid --at value '{raw}': use +30m, +2h, YYYY-MM-DD HH:MM, or RFC 3339.")
@@ -680,7 +756,9 @@ fn tokenize_args(input: &str) -> Result<Vec<String>, String> {
                 }
             }
             None => match c {
-                '\'' | '"' => {
+                // Only open a quote at the start of a token or right after `=` in a `--flag=...`
+                // token, so mid-word apostrophes like `doesn't` / `it's` stay literal.
+                '\'' | '"' if !in_token || (cur.starts_with("--") && cur.ends_with('=')) => {
                     quote = Some(c);
                     in_token = true;
                 }
@@ -843,7 +921,7 @@ fn parse_add_args(
     let mut cwd_opt: Option<String> = None;
     let mut model_opt: Option<String> = None;
     let mut effort_opt: Option<EffortLevel> = None;
-    let mut permission_mode = ClaudePermissionMode::Auto;
+    let mut permission_opt: Option<ClaudePermissionMode> = None;
 
     let mut follow_up: Option<Option<String>> = None;
     let mut shell_cmd: Option<String> = None;
@@ -897,10 +975,14 @@ fn parse_add_args(
                 }
                 "--quota" => {
                     let v = next_flag_value(tokens, &mut i, "--quota")?;
-                    if v.trim().is_empty() {
-                        return Err("Quota bucket cannot be empty.".to_string());
+                    let bucket = v.trim();
+                    if !KNOWN_QUOTA_BUCKETS.contains(&bucket) {
+                        return Err(format!(
+                            "Invalid --quota bucket '{bucket}': expected one of {}.",
+                            KNOWN_QUOTA_BUCKETS.join(", ")
+                        ));
                     }
-                    trigger_quota = Some(v.trim().to_string());
+                    trigger_quota = Some(bucket.to_string());
                 }
                 "--min-pct" => {
                     let v = next_flag_value(tokens, &mut i, "--min-pct")?;
@@ -936,7 +1018,7 @@ fn parse_add_args(
                 }
                 "--permission" => {
                     let v = next_flag_value(tokens, &mut i, "--permission")?;
-                    permission_mode = parse_permission_flag(&v)?;
+                    permission_opt = Some(parse_permission_flag(&v)?);
                 }
                 "--follow-up" => {
                     // Optional session ID: consume only when a prompt follows AND the token looks
@@ -1031,6 +1113,22 @@ fn parse_add_args(
 
     let prompt = prompt_parts.join(" ").trim().to_string();
     let action = if let Some(command) = shell_cmd {
+        if !prompt_parts.is_empty() {
+            return Err(
+                "--shell takes a single quoted command string, e.g. --shell \"cargo test\"."
+                    .to_string(),
+            );
+        }
+        if agent_opt.is_some()
+            || model_opt.is_some()
+            || effort_opt.is_some()
+            || permission_opt.is_some()
+        {
+            return Err(
+                "--agent, --model, --effort, and --permission cannot be used with --shell."
+                    .to_string(),
+            );
+        }
         let cwd = cwd_opt.unwrap_or_else(|| ctx.cwd.clone());
         if cwd.trim().is_empty() {
             return Err("Working directory is required (--cwd).".to_string());
@@ -1044,6 +1142,17 @@ fn parse_add_args(
             timeout_ms,
         }
     } else if let Some(opt_sid) = follow_up {
+        if agent_opt.is_some()
+            || model_opt.is_some()
+            || effort_opt.is_some()
+            || permission_opt.is_some()
+            || cwd_opt.is_some()
+        {
+            return Err(
+                "--agent, --cwd, --model, --effort, and --permission cannot be used with --follow-up."
+                    .to_string(),
+            );
+        }
         let session_id = opt_sid
             .or_else(|| ctx.live_session_id.clone())
             .ok_or_else(|| {
@@ -1079,9 +1188,10 @@ fn parse_add_args(
         } else {
             None
         };
+        let permission_mode = permission_opt.unwrap_or(ClaudePermissionMode::Auto);
         ScheduleAction::NewSession {
             cwd: cwd.trim().to_string(),
-            agent,
+            agent: ScheduleAgent::Known(agent),
             prompt,
             model,
             effort,
@@ -1312,7 +1422,7 @@ struct TriggerSnapshot {
 struct ActionSnapshot {
     kind: ActionKind,
     cwd: String,
-    agent: AgentType,
+    agent: ScheduleAgent,
     prompt: String,
     model: String,
     effort: Option<EffortLevel>,
@@ -1366,7 +1476,7 @@ pub struct ScheduleForm {
     pub wait_for_reset: bool,
     // Action: new_session
     pub cwd: String,
-    pub agent: AgentType,
+    pub agent: ScheduleAgent,
     pub prompt: String,
     pub model: String,
     pub effort: Option<EffortLevel>,
@@ -1404,7 +1514,7 @@ impl ScheduleForm {
             require_weekly_available: true,
             wait_for_reset: false,
             cwd: defaults.cwd.clone(),
-            agent: defaults.agent,
+            agent: ScheduleAgent::Known(defaults.agent),
             prompt: String::new(),
             model: defaults.model.clone().unwrap_or_default(),
             effort: if agent_supports_effort(defaults.agent) {
@@ -1500,7 +1610,7 @@ impl ScheduleForm {
             } => {
                 form.action_kind = ActionKind::NewSession;
                 form.cwd = cwd.clone();
-                form.agent = *agent;
+                form.agent = agent.clone();
                 form.prompt = prompt.clone();
                 form.model = model.clone().unwrap_or_default();
                 form.effort = *effort;
@@ -1596,10 +1706,10 @@ impl ScheduleForm {
             ActionKind::NewSession => ActionSnapshot {
                 kind: ActionKind::NewSession,
                 cwd: self.cwd.trim().to_string(),
-                agent: self.agent,
+                agent: self.agent.clone(),
                 prompt: self.prompt.trim().to_string(),
                 model: self.model.trim().to_string(),
-                effort: if agent_supports_effort(self.agent) {
+                effort: if self.agent.supports_effort() {
                     self.effort
                 } else {
                     None
@@ -1617,7 +1727,7 @@ impl ScheduleForm {
             ActionKind::FollowUp => ActionSnapshot {
                 kind: ActionKind::FollowUp,
                 cwd: String::new(),
-                agent: AgentType::Agy,
+                agent: ScheduleAgent::Known(AgentType::Agy),
                 prompt: self.prompt.trim().to_string(),
                 model: String::new(),
                 effort: None,
@@ -1634,7 +1744,7 @@ impl ScheduleForm {
             ActionKind::Shell => ActionSnapshot {
                 kind: ActionKind::Shell,
                 cwd: self.cwd.trim().to_string(),
-                agent: AgentType::Agy,
+                agent: ScheduleAgent::Known(AgentType::Agy),
                 prompt: String::new(),
                 model: String::new(),
                 effort: None,
@@ -1651,7 +1761,7 @@ impl ScheduleForm {
         }
     }
 
-    pub fn set_agent(&mut self, agent: AgentType) {
+    pub fn set_agent(&mut self, agent: ScheduleAgent) {
         if self.agent != agent {
             self.agent = agent;
             self.model.clear();
@@ -1806,10 +1916,10 @@ impl ScheduleForm {
                 let model = self.model.trim();
                 Ok(ScheduleAction::NewSession {
                     cwd: cwd.to_string(),
-                    agent: self.agent,
+                    agent: self.agent.clone(),
                     prompt: prompt.to_string(),
                     model: (!model.is_empty()).then(|| model.to_string()),
-                    effort: if agent_supports_effort(self.agent) {
+                    effort: if self.agent.supports_effort() {
                         self.effort
                     } else {
                         None
@@ -1890,6 +2000,16 @@ fn derive_default_name(action: &ScheduleAction) -> String {
 // Persistent daemon schedule state (lives on App so stream updates persist)
 // ---------------------------------------------------------------------------
 
+fn is_strictly_older_timestamp(incoming: &str, existing: &str) -> bool {
+    match (
+        DateTime::parse_from_rfc3339(incoming),
+        DateTime::parse_from_rfc3339(existing),
+    ) {
+        (Ok(inc), Ok(ex)) => inc < ex,
+        _ => incoming < existing,
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct SchedulesState {
     pub jobs: Vec<ScheduleJob>,
@@ -1930,6 +2050,9 @@ impl SchedulesState {
 
     pub fn upsert_job(&mut self, job: ScheduleJob) {
         if let Some(existing) = self.jobs.iter_mut().find(|j| j.id == job.id) {
+            if is_strictly_older_timestamp(&job.updated_at, &existing.updated_at) {
+                return;
+            }
             *existing = job;
         } else {
             self.jobs.push(job);
@@ -1940,6 +2063,10 @@ impl SchedulesState {
     pub fn upsert_run(&mut self, run: ScheduleRun) {
         let list = self.runs_by_job.entry(run.job_id.clone()).or_default();
         if let Some(existing) = list.iter_mut().find(|r| r.id == run.id) {
+            let existing_terminal = !matches!(existing.status, ScheduleRunStatus::Running);
+            if existing_terminal && run.status == ScheduleRunStatus::Running {
+                return;
+            }
             *existing = run;
         } else {
             list.push(run);
@@ -2043,7 +2170,6 @@ impl FormField {
                 | Self::IntervalValue
                 | Self::CronExpression
                 | Self::CronTimezone
-                | Self::QuotaBucket
                 | Self::QuotaMinPct
                 | Self::Cwd
                 | Self::Model
@@ -2083,7 +2209,7 @@ pub fn visible_form_fields(form: &ScheduleForm) -> Vec<FormField> {
             f.push(FormField::Agent);
             f.push(FormField::Cwd);
             f.push(FormField::Model);
-            if agent_supports_effort(form.agent) {
+            if form.agent.supports_effort() {
                 f.push(FormField::Effort);
             }
             f.push(FormField::PermissionMode);
@@ -2214,7 +2340,6 @@ impl SchedulesModalState {
             FormField::IntervalValue => Some(&mut self.form.interval_value),
             FormField::CronExpression => Some(&mut self.form.cron_expression),
             FormField::CronTimezone => Some(&mut self.form.cron_timezone),
-            FormField::QuotaBucket => Some(&mut self.form.quota_bucket),
             FormField::QuotaMinPct => Some(&mut self.form.min_five_hour_pct),
             FormField::Cwd => Some(&mut self.form.cwd),
             FormField::Model => Some(&mut self.form.model),
@@ -2281,12 +2406,14 @@ impl SchedulesModalState {
             KeyCode::Tab => {
                 self.tab = self.tab.next();
                 self.selected = 0;
+                self.notice = None;
                 self.error = None;
                 Effect::None
             }
             KeyCode::BackTab => {
                 self.tab = self.tab.prev();
                 self.selected = 0;
+                self.notice = None;
                 self.error = None;
                 Effect::None
             }
@@ -2295,10 +2422,14 @@ impl SchedulesModalState {
                 if len > 0 {
                     self.selected = (self.selected + 1).min(len - 1);
                 }
+                self.notice = None;
+                self.error = None;
                 Effect::None
             }
             KeyCode::Char('k') | KeyCode::Up => {
                 self.selected = self.selected.saturating_sub(1);
+                self.notice = None;
+                self.error = None;
                 Effect::None
             }
             KeyCode::Char('n') => {
@@ -2435,6 +2566,8 @@ impl SchedulesModalState {
                     }
                     selected_run = next;
                 }
+                self.notice = None;
+                self.error = None;
                 self.view = ScheduleModalView::History {
                     job_id,
                     selected_run,
@@ -2447,6 +2580,8 @@ impl SchedulesModalState {
                 if next != selected_run {
                     output_scroll = 0;
                 }
+                self.notice = None;
+                self.error = None;
                 self.view = ScheduleModalView::History {
                     job_id,
                     selected_run: next,
@@ -2541,11 +2676,15 @@ impl SchedulesModalState {
         if key.code == KeyCode::Tab {
             self.form_editing = false;
             self.form_field_idx = (self.form_field_idx + 1) % fields.len();
+            self.notice = None;
+            self.error = None;
             return Effect::None;
         }
         if key.code == KeyCode::BackTab {
             self.form_editing = false;
             self.form_field_idx = (self.form_field_idx + fields.len() - 1) % fields.len();
+            self.notice = None;
+            self.error = None;
             return Effect::None;
         }
 
@@ -2581,10 +2720,14 @@ impl SchedulesModalState {
             }
             KeyCode::Char('j') | KeyCode::Down => {
                 self.form_field_idx = (self.form_field_idx + 1) % fields.len();
+                self.notice = None;
+                self.error = None;
                 Effect::None
             }
             KeyCode::Char('k') | KeyCode::Up => {
                 self.form_field_idx = (self.form_field_idx + fields.len() - 1) % fields.len();
+                self.notice = None;
+                self.error = None;
                 Effect::None
             }
             KeyCode::Left => {
@@ -2976,19 +3119,14 @@ pub fn apply_schedule_action(
                 }
             }
         }
-        ScheduleAppAction::RanNow { id, result } => {
+        ScheduleAppAction::RanNow(result) => {
             state.op_busy = false;
             match result {
                 Ok(run) => {
                     state.upsert_run(run);
-                    if let Some(m) = modal.as_deref_mut() {
+                    if let Some(m) = modal {
                         m.notice = Some("Run triggered.".to_string());
                         m.error = None;
-                        if matches!(&m.view, ScheduleModalView::List)
-                            && state.job_by_id(&id).is_some()
-                        {
-                            // Keep user in list; they can press h/Enter for history.
-                        }
                     }
                     Some("Schedule run triggered.".to_string())
                 }
@@ -3060,7 +3198,7 @@ mod tests {
             },
             ScheduleAction::NewSession {
                 cwd: "/repo".into(),
-                agent: AgentType::Claude,
+                agent: ScheduleAgent::Known(AgentType::Claude),
                 prompt: "Review PR".into(),
                 model: Some("claude-sonnet-4".into()),
                 effort: Some(EffortLevel::Medium),
@@ -3236,7 +3374,7 @@ mod tests {
         form.action_kind = ActionKind::NewSession;
         form.model = "gemini-2.5-pro".into();
         form.effort = Some(EffortLevel::High);
-        form.set_agent(AgentType::Opencode);
+        form.set_agent(ScheduleAgent::Known(AgentType::Opencode));
         assert_eq!(form.model, "");
         assert_eq!(form.effort, None);
         assert!(!visible_form_fields(&form).contains(&FormField::Effort));
@@ -3411,6 +3549,142 @@ mod tests {
         assert_eq!(resolve_job_id_prefix(&jobs, "abcd2").unwrap(), "abcd2222");
         assert!(resolve_job_id_prefix(&jobs, "abcd").is_err());
         assert!(resolve_job_id_prefix(&jobs, "zzz").is_err());
+    }
+
+    #[test]
+    fn tolerant_schedule_agent_roundtrips_native_and_kimi() {
+        let json_list = r#"{"jobs":[
+            {"id":"j-nat","name":"Native","trigger":{"kind":"interval","everyMs":60000},
+             "action":{"kind":"new_session","cwd":"/r","agent":"native","prompt":"hi"},
+             "missedPolicy":"skip","status":"scheduled","createdAt":"2026-12-27T08:00:00Z",
+             "updatedAt":"2026-12-27T08:00:00Z","runCount":0},
+            {"id":"j-kimi","name":"Kimi","trigger":{"kind":"interval","everyMs":60000},
+             "action":{"kind":"new_session","cwd":"/r","agent":"kimi","prompt":"hi","effort":"high"},
+             "missedPolicy":"skip","status":"scheduled","createdAt":"2026-12-27T08:00:00Z",
+             "updatedAt":"2026-12-27T08:00:00Z","runCount":0}
+        ]}"#;
+        let list: ScheduleListResponse = serde_json::from_str(json_list).unwrap();
+        assert_eq!(list.jobs.len(), 2);
+        let form = ScheduleForm::from_job(&list.jobs[1]);
+        assert_eq!(form.agent, ScheduleAgent::Other("kimi".into()));
+        assert_eq!(form.effort, Some(EffortLevel::High));
+        assert_eq!(
+            form.build_update_request().unwrap(),
+            UpdateScheduleRequest::default()
+        );
+        let snap_json = format!(
+            r#"{{"type":"snapshot","jobs":[{}]}}"#,
+            serde_json::to_string(&list.jobs[0]).unwrap()
+        );
+        let ev: ScheduleStreamEvent = serde_json::from_str(&snap_json).unwrap();
+        assert!(matches!(ev, ScheduleStreamEvent::Snapshot { jobs } if jobs.len() == 1));
+    }
+
+    #[test]
+    fn shell_rejects_extra_args_and_incompatible_flags_and_quota_bucket_validation() {
+        let ctx = ScheduleCommandContext {
+            cwd: "/repo".into(),
+            agent: AgentType::Agy,
+            model: None,
+            effort: None,
+            live_session_id: Some("live-1".into()),
+        };
+        let now = Utc::now();
+        assert!(matches!(
+            parse_schedule_command("add --every 1h --shell cargo test", &ctx, now),
+            ScheduleCommand::Error(e) if e.contains("--shell")
+        ));
+        assert!(matches!(
+            parse_schedule_command("add --every 1h --shell \"ls\" --agent claude", &ctx, now),
+            ScheduleCommand::Error(_)
+        ));
+        assert!(matches!(
+            parse_schedule_command("add --every 1h --follow-up --cwd /x hi", &ctx, now),
+            ScheduleCommand::Error(_)
+        ));
+        assert!(matches!(
+            parse_schedule_command("add --quota unknown:bucket hi", &ctx, now),
+            ScheduleCommand::Error(_)
+        ));
+    }
+
+    #[test]
+    fn parse_at_arg_handles_huge_offset_without_panicking() {
+        assert!(parse_at_arg("+999999999d", Utc::now()).is_err());
+    }
+
+    #[test]
+    fn apostrophes_in_prompts_are_preserved_literally() {
+        let ctx = ScheduleCommandContext {
+            cwd: "/repo".into(),
+            agent: AgentType::Agy,
+            model: None,
+            effort: None,
+            live_session_id: None,
+        };
+        let ScheduleCommand::Add(req) =
+            parse_schedule_command("add --at +30m check why it doesn't build", &ctx, Utc::now())
+        else {
+            panic!("expected Add");
+        };
+        match req.action {
+            ScheduleAction::NewSession { prompt, .. } => {
+                assert_eq!(prompt, "check why it doesn't build");
+            }
+            other => panic!("unexpected action: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn upsert_ignores_out_of_order_older_job_and_running_over_terminal_run() {
+        let mut state = SchedulesState::default();
+        let mut newer = sample_job(
+            "j1",
+            "Newer",
+            ScheduleJobStatus::Scheduled,
+            ScheduleTrigger::Interval { every_ms: 60_000 },
+            ScheduleAction::Shell {
+                cwd: "/r".into(),
+                command: "echo ok".into(),
+                timeout_ms: None,
+            },
+        );
+        newer.updated_at = "2026-12-27T10:00:00Z".into();
+        let mut older = newer.clone();
+        older.name = "Older".into();
+        older.updated_at = "2026-12-27T09:00:00Z".into();
+        state.upsert_job(newer);
+        state.upsert_job(older);
+        assert_eq!(state.job_by_id("j1").unwrap().name, "Newer");
+
+        state.upsert_run(ScheduleRun {
+            id: "r1".into(),
+            job_id: "j1".into(),
+            status: ScheduleRunStatus::Completed,
+            triggered_at: "2026-12-27T10:00:00Z".into(),
+            completed_at: Some("2026-12-27T10:01:00Z".into()),
+            trigger_reason: "manual".into(),
+            session_id: None,
+            exit_code: Some(0),
+            output: Some("done".into()),
+            error: None,
+        });
+        state.upsert_run(ScheduleRun {
+            id: "r1".into(),
+            job_id: "j1".into(),
+            status: ScheduleRunStatus::Running,
+            triggered_at: "2026-12-27T10:00:00Z".into(),
+            completed_at: None,
+            trigger_reason: "manual".into(),
+            session_id: None,
+            exit_code: None,
+            output: None,
+            error: None,
+        });
+        assert_eq!(
+            state.runs_by_job["j1"][0].status,
+            ScheduleRunStatus::Completed
+        );
     }
 
     #[test]

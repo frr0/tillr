@@ -446,7 +446,22 @@ fn draw_form(
     }
 
     let h = chunks[0].height as usize;
-    let scroll = sel_line.saturating_sub(h.saturating_sub(2)) as u16;
+    let w = chunks[0].width.max(1) as usize;
+    let mut rendered_rows = 0usize;
+    let mut sel_row_start = 0usize;
+    let mut sel_row_len = 1usize;
+    for (i, line) in lines.iter().enumerate() {
+        let len = line.width().max(1);
+        let wrapped = len.div_ceil(w);
+        if i == sel_line {
+            sel_row_start = rendered_rows;
+            sel_row_len = wrapped;
+        }
+        rendered_rows += wrapped;
+    }
+    let scroll = (sel_row_start + sel_row_len)
+        .saturating_sub(h)
+        .min(u16::MAX as usize) as u16;
     frame.render_widget(
         Paragraph::new(lines)
             .scroll((scroll, 0))
@@ -648,4 +663,134 @@ fn draw_delete_confirm(frame: &mut Frame, area: Rect, job_name: &str, busy: bool
         )),
     ];
     frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }), area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{AgentType, ClaudePermissionMode, EffortLevel};
+    use crate::schedules::{
+        ScheduleAction, ScheduleAgent, ScheduleDefaults, ScheduleMissedPolicy, ScheduleRun,
+        ScheduleTrigger,
+    };
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    fn sample_state() -> (SchedulesState, ScheduleDefaults) {
+        let mut state = SchedulesState::default();
+        state.jobs.push(ScheduleJob {
+            id: "job-123456".into(),
+            name: "Nightly build".into(),
+            trigger: ScheduleTrigger::Interval {
+                every_ms: 3_600_000,
+            },
+            action: ScheduleAction::NewSession {
+                cwd: "/repo".into(),
+                agent: ScheduleAgent::Known(AgentType::Claude),
+                prompt: "Check CI and report failures".into(),
+                model: Some("claude-sonnet-4".into()),
+                effort: Some(EffortLevel::High),
+                permission_mode: Some(ClaudePermissionMode::Auto),
+                safe_mode: None,
+                worktree: None,
+                browser_tools: None,
+                disable_skills: None,
+                billing_mode: None,
+            },
+            missed_policy: ScheduleMissedPolicy::Skip,
+            status: ScheduleJobStatus::Scheduled,
+            created_at: "2026-12-27T08:00:00Z".into(),
+            updated_at: "2026-12-27T08:00:00Z".into(),
+            next_run_at: Some("2026-12-27T09:00:00Z".into()),
+            last_run_at: None,
+            last_run_id: None,
+            last_error: None,
+            quota_status: None,
+            run_count: 1,
+        });
+        state.runs_by_job.insert(
+            "job-123456".into(),
+            vec![ScheduleRun {
+                id: "run-1".into(),
+                job_id: "job-123456".into(),
+                status: ScheduleRunStatus::Completed,
+                triggered_at: "2026-12-27T08:00:00Z".into(),
+                completed_at: Some("2026-12-27T08:01:00Z".into()),
+                trigger_reason: "manual".into(),
+                session_id: Some("sess-1".into()),
+                exit_code: Some(0),
+                output: Some("line 1\nline 2\nline 3".into()),
+                error: None,
+            }],
+        );
+        let defaults = ScheduleDefaults {
+            cwd: "/repo".into(),
+            agent: AgentType::Agy,
+            model: None,
+            effort: None,
+            live_session_id: Some("live-1".into()),
+        };
+        (state, defaults)
+    }
+
+    #[test]
+    fn renders_all_views_on_standard_and_small_terminals() {
+        let (state, defaults) = sample_state();
+        for (w, h) in [(100u16, 32u16), (60u16, 18u16)] {
+            let backend = TestBackend::new(w, h);
+            let mut terminal = Terminal::new(backend).unwrap();
+
+            let mut modal = SchedulesModalState::new_list(&defaults);
+            terminal
+                .draw(|f| {
+                    draw(f, &modal, &state);
+                })
+                .unwrap();
+
+            modal.view = ScheduleModalView::Create;
+            modal.form_field_idx = crate::schedules::visible_form_fields(&modal.form).len() - 1;
+            terminal
+                .draw(|f| {
+                    draw(f, &modal, &state);
+                })
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            let text: String = buf.content().iter().map(|c| c.symbol()).collect();
+            assert!(
+                text.contains("Create schedule"),
+                "Submit row must remain visible at {w}x{h}"
+            );
+
+            modal.view = ScheduleModalView::Edit {
+                job_id: "job-123456".into(),
+            };
+            modal.form_field_idx = 0;
+            terminal
+                .draw(|f| {
+                    draw(f, &modal, &state);
+                })
+                .unwrap();
+
+            modal.view = ScheduleModalView::History {
+                job_id: "job-123456".into(),
+                selected_run: 0,
+                output_scroll: 0,
+            };
+            terminal
+                .draw(|f| {
+                    draw(f, &modal, &state);
+                })
+                .unwrap();
+
+            modal.view = ScheduleModalView::DeleteConfirm {
+                job_id: "job-123456".into(),
+                job_name: "Nightly build".into(),
+            };
+            terminal
+                .draw(|f| {
+                    draw(f, &modal, &state);
+                })
+                .unwrap();
+        }
+    }
 }
