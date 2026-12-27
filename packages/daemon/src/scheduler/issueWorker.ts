@@ -4,7 +4,7 @@ import type { QuotaPacedPreflightHook } from './scheduler.js';
 
 export const DEFAULT_NO_ISSUE_RETRY_MS = 15 * 60 * 1000;
 export const MAX_ISSUE_BODY_CHARS = 16_000;
-export const GH_REPO_REGEX = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+export const GH_REPO_REGEX = /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+$/;
 const DEFAULT_GH_TIMEOUT_MS = 30_000;
 const MAX_GH_BUFFER_BYTES = 4 * 1024 * 1024;
 const MAX_GH_ERROR_RETRY_MS = 5 * 60 * 1000;
@@ -16,7 +16,11 @@ const PR_LIST_FIELDS = 'number,title,body,headRefName,closingIssuesReferences';
 const PR_TITLE_ISSUE_RE = /(?:^|[^\w])#(\d+)\b/g;
 const PR_BODY_ISSUE_RE =
   /\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?|part\s+of|refs?|references?|for)\s*:?\s+#(\d+)\b/gi;
-const PR_BRANCH_ISSUE_RE = /(?<=^|[-_/])(?:issue[-_/]?)?(\d+)(?=[-_/]|$)/gi;
+const PR_BRANCH_DATE_RE = /\b(?:19|20)\d{2}-\d{2}-\d{2}\b/g;
+const PR_BRANCH_ISSUE_KEYWORD_RE = /(?<=^|[-_/])issue[-_/](\d+)(?=[-_/]|$)/gi;
+const PR_BRANCH_CONVENTIONAL_RE =
+  /(?:^|\/)(?:feat|fix|bug|refactor|perf|docs|test|style|chore)\/(\d+)(?:[-_/]|$)/gi;
+const PR_BRANCH_LEADING_NUM_RE = /^(\d+)(?:[-_]|$)/;
 const TEMPLATE_TOKEN_RE = /\{\{(number|title|body|url|labels)\}\}/g;
 
 export interface GhIssueLabel {
@@ -107,10 +111,19 @@ export function extractLinkedIssueNumbersFromPrs(prs: GhOpenPr[]): Set<number> {
     }
 
     if (typeof pr.headRefName === 'string' && pr.headRefName.length > 0) {
-      PR_BRANCH_ISSUE_RE.lastIndex = 0;
+      const sanitizedBranch = pr.headRefName.replace(PR_BRANCH_DATE_RE, '');
+      PR_BRANCH_ISSUE_KEYWORD_RE.lastIndex = 0;
       let match: RegExpExecArray | null;
-      while ((match = PR_BRANCH_ISSUE_RE.exec(pr.headRefName)) !== null) {
+      while ((match = PR_BRANCH_ISSUE_KEYWORD_RE.exec(sanitizedBranch)) !== null) {
         addPositiveIssueNumber(linked, match[1]);
+      }
+      PR_BRANCH_CONVENTIONAL_RE.lastIndex = 0;
+      while ((match = PR_BRANCH_CONVENTIONAL_RE.exec(sanitizedBranch)) !== null) {
+        addPositiveIssueNumber(linked, match[1]);
+      }
+      const leadingMatch = PR_BRANCH_LEADING_NUM_RE.exec(sanitizedBranch);
+      if (leadingMatch) {
+        addPositiveIssueNumber(linked, leadingMatch[1]);
       }
     }
   }
@@ -148,7 +161,7 @@ export function selectNextIssue(
     if (linkedByPr.has(issue.number)) continue;
 
     const issueLabels = (issue.labels ?? [])
-      .map((l) => l.name.trim().toLowerCase())
+      .map((l) => (typeof l?.name === 'string' ? l.name.trim().toLowerCase() : ''))
       .filter(Boolean);
 
     if (includeLabelSet.size > 0 && !issueLabels.some((l) => includeLabelSet.has(l))) {
@@ -169,13 +182,20 @@ export function selectNextIssue(
       const assignees = issue.assignees ?? [];
       if (assigneeFilter === 'none') {
         if (assignees.length > 0) continue;
-      } else if (!assignees.some((a) => a.login.trim().toLowerCase() === assigneeFilter)) {
+      } else if (
+        !assignees.some(
+          (a) => typeof a?.login === 'string' && a.login.trim().toLowerCase() === assigneeFilter,
+        )
+      ) {
         continue;
       }
     }
 
     if (milestoneFilter) {
-      const milestoneTitle = issue.milestone?.title?.trim().toLowerCase();
+      const milestoneTitle =
+        typeof issue.milestone?.title === 'string'
+          ? issue.milestone.title.trim().toLowerCase()
+          : undefined;
       if (milestoneTitle !== milestoneFilter) continue;
     }
 
@@ -192,7 +212,7 @@ export function selectNextIssue(
       return (timeA - timeB) * direction;
     }
     if (validA !== validB) {
-      return validA ? -direction : direction;
+      return validA ? -1 : 1;
     }
     return (a.number - b.number) * direction;
   });
@@ -216,7 +236,7 @@ export function buildIssueWorkerPrompt(
       ? `${rawBody.slice(0, MAX_ISSUE_BODY_CHARS)}\n\n[truncated]`
       : rawBody;
   const labels = (issue.labels ?? [])
-    .map((l) => l.name.trim())
+    .map((l) => (typeof l?.name === 'string' ? l.name.trim() : ''))
     .filter(Boolean)
     .join(', ');
   const extra = basePrompt.trim();
@@ -370,7 +390,6 @@ export function createIssueWorkerPreflight(options?: {
     const selected = selection.selected;
     const prompt = buildIssueWorkerPrompt(selected, action.prompt, config);
     const worktree = action.worktree ?? true;
-    const sessionTitle = `Issue #${selected.number}: ${selected.title}`;
 
     return {
       ok: true,
@@ -378,7 +397,6 @@ export function createIssueWorkerPreflight(options?: {
       worktree,
       issueNumber: selected.number,
       issueTitle: selected.title,
-      sessionTitle,
     };
   };
 }

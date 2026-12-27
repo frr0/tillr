@@ -15,7 +15,7 @@ import type {
 import { KNOWN_QUOTA_BUCKETS, NATIVE_BILLING_MODES } from '@tillr/shared';
 import { isAgentType } from '../agents.js';
 import { isValidTimezone, validateCronExpression } from './cron.js';
-import { GH_REPO_REGEX } from './issueWorker.js';
+import { GH_REPO_REGEX, isIssueWorkerEnabled } from './issueWorker.js';
 import {
   DEFAULT_MAX_DURATION_MS,
   DEFAULT_MIN_DURATION_MS,
@@ -752,6 +752,12 @@ export function validateQuotaPacedAction(
     return {
       ok: false,
       error: 'action.kind must be "new_session" when trigger.kind is "quota_paced"',
+    };
+  }
+  if (isIssueWorkerEnabled(action) && trigger.kind !== 'quota_paced') {
+    return {
+      ok: false,
+      error: 'action.issueWorker is only supported when trigger.kind is "quota_paced"',
     };
   }
   return { ok: true, value: undefined };

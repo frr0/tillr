@@ -20,9 +20,11 @@ import {
   MIN_NO_ISSUE_RETRY_MS,
   ScheduleBusyError,
   SchedulerService,
+  ScheduleValidationError,
   selectNextIssue,
   validateAction,
   validateIssueWorkerConfig,
+  validateQuotaPacedAction,
   type GhOpenIssue,
   type GhOpenPr,
   type GhRunner,
@@ -105,6 +107,18 @@ describe('extractLinkedIssueNumbersFromPrs', () => {
         number: 504,
         headRefName: '205-quick-fix',
       },
+      {
+        number: 505,
+        headRefName: 'chore/2026-12-27-fix',
+      },
+      {
+        number: 506,
+        headRefName: 'node-22',
+      },
+      {
+        number: 507,
+        headRefName: 'feat/node-22-upgrade',
+      },
     ];
 
     const linked = extractLinkedIssueNumbersFromPrs(prs);
@@ -117,6 +131,10 @@ describe('extractLinkedIssueNumbersFromPrs', () => {
     expect(linked.has(1)).toBe(false);
     expect(linked.has(2)).toBe(false);
     expect(linked.has(3)).toBe(false);
+    expect(linked.has(2026)).toBe(false);
+    expect(linked.has(12)).toBe(true); // from PR 500 title (#12)
+    expect(linked.has(27)).toBe(false);
+    expect(linked.has(22)).toBe(false);
   });
 });
 
@@ -219,7 +237,7 @@ describe('selectNextIssue', () => {
     expect(includePr.selected?.number).toBe(5);
   });
 
-  it('sorts deterministically by oldest (default) and newest with number tie-break', () => {
+  it('sorts deterministically by oldest (default) and newest with number tie-break and invalid dates last', () => {
     const sameTime = [
       makeIssue({ number: 30, createdAt: '2026-12-01T10:00:00Z' }),
       makeIssue({ number: 10, createdAt: '2026-12-01T10:00:00Z' }),
@@ -237,6 +255,26 @@ describe('selectNextIssue', () => {
         { order: 'newest' },
       ).selected?.number,
     ).toBe(30);
+
+    const withInvalid = [
+      makeIssue({ number: 1, createdAt: 'not-a-date' }),
+      makeIssue({ number: 2, createdAt: '2026-12-05T10:00:00Z' }),
+    ];
+    expect(selectNextIssue(withInvalid, [], { order: 'oldest' }).selected?.number).toBe(2);
+    expect(selectNextIssue(withInvalid, [], { order: 'newest' }).selected?.number).toBe(2);
+  });
+
+  it('guards against nullish label/assignee entries from gh JSON', () => {
+    const dirtyIssue = makeIssue({
+      number: 77,
+      labels: [null as unknown as { name: string }, { name: 'Bug' }],
+      assignees: [null as unknown as { login: string }, { login: 'Bob' }],
+    });
+    expect(
+      selectNextIssue([dirtyIssue], [], { includeLabels: ['bug'], assignee: 'bob' }).selected
+        ?.number,
+    ).toBe(77);
+    expect(buildIssueWorkerPrompt(dirtyIssue, '', {})).toContain('Labels: Bug');
   });
 });
 
@@ -390,7 +428,6 @@ describe('createIssueWorkerPreflight', () => {
       expect(resDefault.worktree).toBe(true);
       expect(resDefault.issueNumber).toBe(33);
       expect(resDefault.issueTitle).toBe('Ship it');
-      expect(resDefault.sessionTitle).toBe('Issue #33: Ship it');
       expect(resDefault.prompt).toContain('Work on GitHub issue #33: Ship it');
       expect(resDefault.prompt).toContain('Follow repo rules.');
     }
@@ -443,6 +480,7 @@ describe('issueWorker validation', () => {
 
   it('rejects unsafe repo/assignee flags, bad excludeNumbers, invalid order, and out-of-bounds retryMs', () => {
     expect(validateIssueWorkerConfig({ repo: '--evil/repo' }).ok).toBe(false);
+    expect(validateIssueWorkerConfig({ repo: '-evil/repo' }).ok).toBe(false);
     expect(validateIssueWorkerConfig({ repo: 'not-a-repo' }).ok).toBe(false);
     expect(validateIssueWorkerConfig({ assignee: '--admin' }).ok).toBe(false);
     expect(validateIssueWorkerConfig({ excludeNumbers: [0] }).ok).toBe(false);
@@ -453,6 +491,33 @@ describe('issueWorker validation', () => {
     expect(validateIssueWorkerConfig({ noIssueRetryMs: MAX_NO_ISSUE_RETRY_MS + 1 }).ok).toBe(false);
     expect(validateIssueWorkerConfig({ noIssueRetryMs: MIN_NO_ISSUE_RETRY_MS }).ok).toBe(true);
     expect(validateIssueWorkerConfig({ noIssueRetryMs: MAX_NO_ISSUE_RETRY_MS }).ok).toBe(true);
+  });
+
+  it('rejects enabled issueWorker on non-quota_paced triggers', () => {
+    expect(
+      validateQuotaPacedAction(
+        { kind: 'interval', everyMs: 60_000 },
+        {
+          kind: 'new_session',
+          cwd: '/repo',
+          agent: 'claude',
+          prompt: '',
+          issueWorker: { enabled: true },
+        },
+      ).ok,
+    ).toBe(false);
+    expect(
+      validateQuotaPacedAction(
+        { kind: 'interval', everyMs: 60_000 },
+        {
+          kind: 'new_session',
+          cwd: '/repo',
+          agent: 'claude',
+          prompt: 'hi',
+          issueWorker: { enabled: false },
+        },
+      ).ok,
+    ).toBe(true);
   });
 });
 
@@ -548,7 +613,7 @@ describe('SchedulerService issueWorker integration', () => {
     svc.stop();
   });
 
-  it('launches with worktree: true, issue prompt, recorded issue metadata, and avoids duplicate in-flight issues across concurrent buckets', async () => {
+  it('enforces strict per-repo lock even when worktree is enabled, records issue metadata, and rejects switching trigger away from quota_paced', async () => {
     const issues = [
       makeIssue({ number: 10, title: 'First bug', createdAt: '2026-12-01T10:00:00Z' }),
       makeIssue({ number: 20, title: 'Second bug', createdAt: '2026-12-02T10:00:00Z' }),
@@ -592,22 +657,139 @@ describe('SchedulerService issueWorker integration', () => {
     await svc.pollQuotaNow();
     await svc.waitForIdle();
 
-    expect(sessionManager.createSession).toHaveBeenCalledTimes(2);
+    expect(sessionManager.createSession).toHaveBeenCalledTimes(1);
     expect(sessionManager.createSession.mock.calls[0][0]).toMatchObject({ worktree: true });
-    expect(sessionManager.createSession.mock.calls[1][0]).toMatchObject({ worktree: true });
 
-    const runA = svc.getRuns(jobA.id)[0];
-    const runB = svc.getRuns(jobB.id)[0];
-    expect(new Set([runA.issueNumber, runB.issueNumber])).toEqual(new Set([10, 20]));
-    expect(runA.decisionSummary).toContain(`#${runA.issueNumber}`);
-    expect(runB.decisionSummary).toContain(`#${runB.issueNumber}`);
+    const launchedJob = svc.getJob(jobA.id)!.status === 'running' ? jobA : jobB;
+    const deferredJob = launchedJob.id === jobA.id ? jobB : jobA;
+    const run = svc.getRuns(launchedJob.id)[0];
+    expect(run.issueNumber).toBe(10);
+    expect(run.issueTitle).toBe('First bug');
+    expect(run.decisionSummary).toContain('#10');
+    expect(svc.getJob(deferredJob.id)!.quotaStatus?.reason).toBe(
+      'Another autonomous run is already active for this repository',
+    );
+    expect(sessionManager.sendMessage.mock.calls[0][1]).toContain(
+      'Work on GitHub issue #10: First bug',
+    );
 
-    const sentPrompts = sessionManager.sendMessage.mock.calls.map((c) => c[1] as string);
-    expect(sentPrompts.some((p) => p.includes('Work on GitHub issue #10: First bug'))).toBe(true);
-    expect(sentPrompts.some((p) => p.includes('Work on GitHub issue #20: Second bug'))).toBe(true);
+    await expect(
+      svc.updateJob(deferredJob.id, { trigger: { kind: 'interval', everyMs: 60_000 } }),
+    ).rejects.toThrow(ScheduleValidationError);
 
-    emitTurnComplete(runA.sessionId!, 'agy');
-    emitTurnComplete(runB.sessionId!, 'claude');
+    emitTurnComplete(run.sessionId!, launchedJob.id === jobA.id ? 'claude' : 'agy');
+    svc.stop();
+  });
+
+  it('guards against concurrent runNow/pollQuotaNow preflight races and refreshes decision after await', async () => {
+    const otherRepoDir = path.join(tmpDir, 'other-repo');
+    await fs.mkdir(otherRepoDir, { recursive: true });
+
+    let releasePreflight!: () => void;
+    const preflightStarted = new Promise<void>((resolve) => {
+      releasePreflight = resolve;
+    });
+    let resolveDeferred!: () => void;
+    const preflightGate = new Promise<void>((resolve) => {
+      resolveDeferred = resolve;
+    });
+
+    const runGh = vi.fn<GhRunner>(async (args, cwd) => {
+      if (cwd === repoDir && args[0] === 'issue') {
+        releasePreflight();
+        await preflightGate;
+        return JSON.stringify([makeIssue({ number: 88, title: 'Raced pick' })]);
+      }
+      if (args[0] === 'issue') return JSON.stringify([makeIssue({ number: 99, title: 'Other' })]);
+      return JSON.stringify([]);
+    });
+
+    const svc = new SchedulerService({
+      storePath,
+      now: () => currentTimeMs,
+      quotaService: { getQuota: vi.fn(async () => quotaState) },
+      sessionManager,
+      preflight: createIssueWorkerPreflight({ runGh }),
+    });
+    svc.start();
+
+    const jobMain = await svc.createJob({
+      name: 'Main worker',
+      trigger: {
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude' }, { bucket: 'agy:gemini' }],
+        maxConcurrentGlobal: 2,
+      },
+      action: {
+        kind: 'new_session',
+        cwd: repoDir,
+        agent: 'claude',
+        prompt: '',
+        issueWorker: { enabled: true },
+      },
+    });
+    const jobSameRepo = await svc.createJob({
+      name: 'Same repo worker',
+      trigger: {
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'agy:gemini' }],
+        maxConcurrentGlobal: 2,
+      },
+      action: {
+        kind: 'new_session',
+        cwd: repoDir,
+        agent: 'agy',
+        prompt: '',
+        issueWorker: { enabled: true },
+      },
+    });
+    const jobOther = await svc.createJob({
+      name: 'Other repo claude',
+      trigger: {
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'claude' }],
+        maxConcurrentGlobal: 2,
+      },
+      action: {
+        kind: 'new_session',
+        cwd: otherRepoDir,
+        agent: 'claude',
+        prompt: 'Take claude bucket',
+      },
+    });
+
+    svc.pauseJob(jobOther.id);
+
+    const runNowPromise = svc.runNow(jobMain.id);
+    await preflightStarted;
+
+    // Concurrent runNow on the same job or repo must be rejected immediately.
+    await expect(svc.runNow(jobMain.id)).rejects.toThrow(ScheduleBusyError);
+    await expect(svc.runNow(jobSameRepo.id)).rejects.toThrow(
+      'Another autonomous run preflight is already active for this repository',
+    );
+    // pollQuotaNow must also defer while preflight is in flight on the same repo.
+    const callsBeforePoll = runGh.mock.calls.length;
+    await svc.pollQuotaNow();
+    expect(runGh.mock.calls.length).toBe(callsBeforePoll);
+    expect(svc.getJob(jobSameRepo.id)!.quotaStatus?.reason).toBe(
+      'Another autonomous run is already active for this repository',
+    );
+
+    // While jobMain awaits preflight, jobOther takes the claude bucket.
+    const otherRun = await svc.runNow(jobOther.id);
+    await svc.waitForIdle();
+    expect(otherRun.selectedBucket).toBe('claude');
+
+    // Releasing preflight should recompute decision and launch on agy:gemini (not busy claude).
+    resolveDeferred();
+    const mainRun = await runNowPromise;
+    await svc.waitForIdle();
+    expect(mainRun.selectedBucket).toBe('agy:gemini');
+    expect(mainRun.issueNumber).toBe(88);
+
+    emitTurnComplete(otherRun.sessionId!, 'claude');
+    emitTurnComplete(mainRun.sessionId!, 'agy');
     svc.stop();
   });
 
