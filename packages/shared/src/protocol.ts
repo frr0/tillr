@@ -1052,6 +1052,21 @@ export type ScheduleTrigger =
     }
   | QuotaPacedTrigger;
 
+export interface ScheduleIssueWorkerConfig {
+  enabled?: boolean; // default true when object is present
+  repo?: string; // optional "owner/name"; inferred from cwd by gh when omitted
+  includeLabels?: string[]; // case-insensitive; issue must match at least one when non-empty
+  excludeLabels?: string[]; // case-insensitive; skip if issue has any
+  excludeKeywords?: string[]; // case-insensitive substring match against title or body
+  excludeNumbers?: number[]; // skip specific issue numbers
+  assignee?: string; // 'none' for unassigned, or GitHub username (case-insensitive)
+  milestone?: string; // milestone title (case-insensitive)
+  order?: 'oldest' | 'newest'; // default 'oldest'
+  skipWithOpenPr?: boolean; // default true
+  promptTemplate?: string; // optional template supporting {{number}}, {{title}}, {{body}}, {{url}}, {{labels}}
+  noIssueRetryMs?: number; // delay when zero eligible issues exist (default 15m)
+}
+
 export type ScheduleAction =
   | {
       kind: 'new_session';
@@ -1066,6 +1081,7 @@ export type ScheduleAction =
       browserTools?: boolean;
       disableSkills?: boolean;
       billingMode?: NativeBillingMode;
+      issueWorker?: ScheduleIssueWorkerConfig;
     }
   | { kind: 'follow_up'; sessionId: string; prompt: string }
   | { kind: 'shell'; cwd: string; command: string; timeoutMs?: number };
