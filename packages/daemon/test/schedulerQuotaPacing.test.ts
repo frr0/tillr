@@ -10,7 +10,12 @@ import {
   parseTimeOfDayMinutes,
   resolveActiveTimeWindow,
 } from '../src/scheduler/quotaPacing.js';
-import { FALLBACK_QUOTA_POLL_MS, MAX_QUOTA_POLL_MS, MIN_QUOTA_POLL_MS } from '../src/scheduler/quotaReset.js';
+import {
+  FALLBACK_QUOTA_POLL_MS,
+  MAX_QUOTA_POLL_MS,
+  MIN_QUOTA_POLL_MS,
+  PAST_RESET_POLL_MS,
+} from '../src/scheduler/quotaReset.js';
 
 function makeQuota(overrides?: Partial<{
   gemini: Partial<QuotaResponse['agy']>;
@@ -192,6 +197,45 @@ describe('resolveActiveTimeWindow', () => {
     );
     expect(during.activeWindow?.name).toBe('overnight');
     expect(during.nextTransitionMs).toBe(Date.parse('2026-10-25T08:00:00Z'));
+  });
+
+  it('finds <30m windows inside DST spring-forward and fall-back hours without skipping', () => {
+    // Spring-forward: 01:50 CET (00:50Z) + 30m = 03:20 CEST (01:20Z), skipping over 03:05-03:15 CEST
+    const springMicro: QuotaPacedTimeWindow[] = [
+      { name: 'spring-micro', startTime: '03:05', endTime: '03:15', minFiveHourPct: 10 },
+    ];
+    const spring = resolveActiveTimeWindow(
+      springMicro,
+      'Europe/Rome',
+      Date.parse('2026-03-29T00:50:00Z'),
+    );
+    expect(spring.activeWindow).toBeUndefined();
+    expect(spring.nextWindow?.name).toBe('spring-micro');
+    expect(spring.nextTransitionMs).toBe(Date.parse('2026-03-29T01:05:00Z'));
+
+    // Fall-back: 02:50 CEST (00:50Z) + 30m = 02:20 CET (01:20Z), jumping over 02:05-02:15 CET
+    const fallMicro: QuotaPacedTimeWindow[] = [
+      { name: 'fall-micro', startTime: '02:05', endTime: '02:15', minFiveHourPct: 10 },
+    ];
+    const fall = resolveActiveTimeWindow(
+      fallMicro,
+      'Europe/Rome',
+      Date.parse('2026-10-25T00:50:00Z'),
+    );
+    expect(fall.activeWindow).toBeUndefined();
+    expect(fall.nextWindow?.name).toBe('fall-micro');
+    expect(fall.nextTransitionMs).toBe(Date.parse('2026-10-25T01:05:00Z'));
+  });
+
+  it('treats startTime === endTime as a full 24h window on matching days', () => {
+    const allDayWeekday: QuotaPacedTimeWindow[] = [
+      { name: 'mon-all-day', days: [1], startTime: '08:00', endTime: '08:00', minFiveHourPct: 20 },
+    ];
+    // 2026-12-14 is Monday
+    const mon = resolveActiveTimeWindow(allDayWeekday, 'UTC', Date.parse('2026-12-14T15:00:00Z'));
+    expect(mon.activeWindow?.name).toBe('mon-all-day');
+    expect(mon.nextWindow).toBeUndefined();
+    expect(mon.nextTransitionMs).toBe(Date.parse('2026-12-15T00:00:00Z'));
   });
 });
 
@@ -440,5 +484,215 @@ describe('evaluateQuotaPacedPlan', () => {
     });
     const soonRes = evaluateQuotaPacedPlan(trigger, soonQuota, { nowMs, jitterMs });
     expect(soonRes.nextWakeupAt).toBe(new Date(nowMs + MIN_QUOTA_POLL_MS).toISOString());
+  });
+
+  it('rejects 0% 5h quota even when minFiveHourPct is 0', () => {
+    const trigger: QuotaPacedTrigger = {
+      kind: 'quota_paced',
+      buckets: [{ bucket: 'agy:gemini' }],
+      timezone: 'UTC',
+      windows: [{ name: 'open', startTime: '00:00', endTime: '23:59', minFiveHourPct: 0 }],
+    };
+    const quota = makeQuota({
+      gemini: { fiveHourRemaining: 0, weeklyRemaining: 80, fiveHourResets: 'in 30m' },
+    });
+    const res = evaluateQuotaPacedPlan(trigger, quota, { nowMs, jitterMs });
+    expect(res.shouldRun).toBe(false);
+    expect(res.candidates[0]?.eligible).toBe(false);
+    expect(res.candidates[0]?.reason).toMatch(/exhausted/i);
+    expect(res.nextWakeupReason).toBe('quota_reset');
+    expect(res.nextWakeupAt).toBe(new Date(nowMs + 30 * 60_000 + jitterMs).toISOString());
+  });
+
+  it('does not let sub-2m expiring surplus beat a healthy eligible runner-up', () => {
+    const trigger: QuotaPacedTrigger = {
+      kind: 'quota_paced',
+      buckets: [{ bucket: 'agy:gemini' }, { bucket: 'claude' }],
+      timezone: 'UTC',
+      windows: [
+        {
+          name: 'high-floor',
+          startTime: '09:00',
+          endTime: '17:00',
+          minFiveHourPct: 30,
+          allowRun: true,
+          allowExpiringSurplus: true,
+          expiringThresholdMs: DEFAULT_EXPIRING_THRESHOLD_MS,
+        },
+      ],
+    };
+    const quota = makeQuota({
+      gemini: { fiveHourRemaining: 20, weeklyRemaining: 80, fiveHourResets: 'in 90s' },
+      claude: { fiveHourRemaining: 45, weeklyRemaining: 80, fiveHourResets: 'in 4h' },
+    });
+    const res = evaluateQuotaPacedPlan(trigger, quota, { nowMs, jitterMs });
+    expect(res.shouldRun).toBe(true);
+    expect(res.selectedBucket).toBe('claude');
+    expect(res.candidates.find((c) => c.bucket === 'agy:gemini')?.eligible).toBe(false);
+  });
+
+  it('isolates allowExpiringSurplus: false from weekly-pace bypass and surplus bonus, and never makes paused windows more permissive than open windows', () => {
+    const noSurplusTrigger: QuotaPacedTrigger = {
+      kind: 'quota_paced',
+      buckets: [{ bucket: 'agy:gemini' }],
+      timezone: 'UTC',
+      windows: [
+        {
+          name: 'no-surplus',
+          startTime: '09:00',
+          endTime: '17:00',
+          minFiveHourPct: 15,
+          allowRun: true,
+          allowExpiringSurplus: false,
+          expiringThresholdMs: DEFAULT_EXPIRING_THRESHOLD_MS,
+        },
+      ],
+    };
+    // Behind weekly pace (ratio ~0.14 < 0.35): must NOT be bypassed by 5h reset in 20m
+    const behindQuota = makeQuota({
+      gemini: {
+        fiveHourRemaining: 50,
+        weeklyRemaining: 10,
+        fiveHourResets: 'in 20m',
+        weeklyResets: 'in 5d',
+      },
+    });
+    const behindRes = evaluateQuotaPacedPlan(noSurplusTrigger, behindQuota, { nowMs, jitterMs });
+    expect(behindRes.shouldRun).toBe(false);
+    expect(behindRes.candidates[0]?.expiringSurplus).toBe(false);
+
+    // Healthy weekly pace: no surplusBonus awarded and headroom still subtracts reserveFloor
+    const healthyQuota = makeQuota({
+      gemini: {
+        fiveHourRemaining: 35,
+        weeklyRemaining: 80,
+        fiveHourResets: 'in 20m',
+        weeklyResets: 'in 4d',
+      },
+    });
+    const healthyRes = evaluateQuotaPacedPlan(noSurplusTrigger, healthyQuota, { nowMs, jitterMs });
+    expect(healthyRes.shouldRun).toBe(true);
+    expect(healthyRes.candidates[0]?.expiringSurplus).toBe(false);
+    expect(healthyRes.candidates[0]?.score).toBe(20); // 35 - 15 reserve floor, zero surplus bonus
+
+    // 8% remaining with reserveFloor=15 must be rejected in BOTH open and paused windows
+    const lowSurplusQuota = makeQuota({
+      gemini: { fiveHourRemaining: 8, weeklyRemaining: 80, fiveHourResets: 'in 20m' },
+    });
+    const openLow = evaluateQuotaPacedPlan(
+      {
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'agy:gemini' }],
+        timezone: 'UTC',
+        windows: [{ name: 'open', startTime: '09:00', endTime: '17:00', minFiveHourPct: 15, allowRun: true, allowExpiringSurplus: true }],
+      },
+      lowSurplusQuota,
+      { nowMs, jitterMs },
+    );
+    const pausedLow = evaluateQuotaPacedPlan(
+      {
+        kind: 'quota_paced',
+        buckets: [{ bucket: 'agy:gemini' }],
+        timezone: 'UTC',
+        windows: [{ name: 'paused', startTime: '09:00', endTime: '17:00', minFiveHourPct: 15, allowRun: false, allowExpiringSurplus: true }],
+      },
+      lowSurplusQuota,
+      { nowMs, jitterMs },
+    );
+    expect(openLow.shouldRun).toBe(false);
+    expect(pausedLow.shouldRun).toBe(false);
+  });
+
+  it('still clamps/defers a normal eligible bucket near 5h reset before a paused window', () => {
+    const quota = makeQuota({
+      gemini: { fiveHourRemaining: 60, weeklyRemaining: 80, fiveHourResets: 'in 30m' },
+    });
+    const trigger: QuotaPacedTrigger = {
+      kind: 'quota_paced',
+      buckets: [{ bucket: 'agy:gemini' }],
+      timezone: 'UTC',
+      minDurationMs: 10 * 60_000,
+      maxDurationMs: 45 * 60_000,
+      windows: [
+        { name: 'open', startTime: '08:00', endTime: '10:15', minFiveHourPct: 15 },
+        { name: 'paused', startTime: '10:15', endTime: '18:00', minFiveHourPct: 50, allowRun: false, allowExpiringSurplus: false },
+      ],
+    };
+    const res = evaluateQuotaPacedPlan(trigger, quota, { nowMs, jitterMs });
+    expect(res.shouldRun).toBe(true);
+    expect(res.computedMaxDurationMs).toBe(15 * 60_000);
+
+    // 5m before paused window (< 10m minDurationMs): defers even though 5h resets in 30m
+    const deferRes = evaluateQuotaPacedPlan(
+      {
+        ...trigger,
+        windows: [
+          { name: 'open', startTime: '08:00', endTime: '10:05', minFiveHourPct: 15 },
+          { name: 'paused', startTime: '10:05', endTime: '18:00', minFiveHourPct: 50, allowRun: false, allowExpiringSurplus: false },
+        ],
+      },
+      quota,
+      { nowMs, jitterMs },
+    );
+    expect(deferRes.shouldRun).toBe(false);
+    expect(deferRes.nextWakeupReason).toBe('window_transition');
+  });
+
+  it('prefers concurrency_wait over a distant quota reset, schedules expiring-surplus start wakeup, and polls 60s on past reset', () => {
+    // 1. Busy bucket (60s) beats quota-blocked bucket resetting in 4h
+    const busyTrigger: QuotaPacedTrigger = {
+      kind: 'quota_paced',
+      buckets: [{ bucket: 'agy:gemini' }, { bucket: 'claude' }],
+    };
+    const busyQuota = makeQuota({
+      gemini: { fiveHourRemaining: 80 },
+      claude: { fiveHourRemaining: 5, fiveHourResets: 'in 4h' },
+    });
+    const busyRes = evaluateQuotaPacedPlan(busyTrigger, busyQuota, {
+      nowMs,
+      busyBuckets: new Set(['agy:gemini']),
+      jitterMs,
+    });
+    expect(busyRes.shouldRun).toBe(false);
+    expect(busyRes.nextWakeupReason).toBe('concurrency_wait');
+    expect(busyRes.nextWakeupAt).toBe(new Date(nowMs + 60_000).toISOString());
+
+    // 2. Paused window with allowExpiringSurplus: true wakes when expiring-surplus window opens (90m - 60m = 30m)
+    const surplusWakeTrigger: QuotaPacedTrigger = {
+      kind: 'quota_paced',
+      buckets: [{ bucket: 'agy:gemini' }],
+      timezone: 'UTC',
+      windows: [
+        {
+          name: 'work',
+          startTime: '09:00',
+          endTime: '17:00',
+          minFiveHourPct: 50,
+          allowRun: false,
+          allowExpiringSurplus: true,
+          expiringThresholdMs: 60 * 60_000,
+        },
+      ],
+    };
+    const surplusWakeQuota = makeQuota({
+      gemini: { fiveHourRemaining: 25, fiveHourResets: 'in 90m' },
+    });
+    const surplusWakeRes = evaluateQuotaPacedPlan(surplusWakeTrigger, surplusWakeQuota, { nowMs, jitterMs });
+    expect(surplusWakeRes.shouldRun).toBe(false);
+    expect(surplusWakeRes.nextWakeupReason).toBe('quota_reset');
+    expect(surplusWakeRes.nextWakeupAt).toBe(new Date(nowMs + 30 * 60_000).toISOString());
+
+    // 3. Past reset timestamp wakes in PAST_RESET_POLL_MS (60s) instead of 10m fallback
+    const pastTrigger: QuotaPacedTrigger = {
+      kind: 'quota_paced',
+      buckets: [{ bucket: 'agy:gemini' }],
+    };
+    const pastQuota = makeQuota({
+      gemini: { fiveHourRemaining: 5, fiveHourResets: '2026-12-14T09:58:00Z' },
+    });
+    const pastRes = evaluateQuotaPacedPlan(pastTrigger, pastQuota, { nowMs, jitterMs });
+    expect(pastRes.shouldRun).toBe(false);
+    expect(pastRes.nextWakeupReason).toBe('quota_reset');
+    expect(pastRes.nextWakeupAt).toBe(new Date(nowMs + PAST_RESET_POLL_MS).toISOString());
   });
 });

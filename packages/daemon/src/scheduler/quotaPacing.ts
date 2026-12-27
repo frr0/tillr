@@ -14,6 +14,7 @@ import {
   MAX_QUOTA_POLL_MS,
   MIN_QUOTA_POLL_MS,
   parseResetTime,
+  PAST_RESET_POLL_MS,
   RESET_JITTER_MS,
 } from './quotaReset.js';
 
@@ -200,9 +201,15 @@ export function resolveActiveTimeWindow(
     const clock = readClock(cursorMs);
     const stepMin = minutesUntilNextBoundary(clock.minuteOfDay, boundaries);
     const nextMs = Math.min(limitMs, cursorMs + stepMin * 60_000);
-    const nextIdx = findMatchingCompiledIndex(compiled, readClock(nextMs));
+    const elapsedMin = Math.round((nextMs - cursorMs) / 60_000);
+    const nextClock = readClock(nextMs);
+    const wallDeltaMin =
+      (nextClock.minuteOfDay - clock.minuteOfDay + MINUTES_PER_DAY) % MINUTES_PER_DAY;
+    const nextIdx = findMatchingCompiledIndex(compiled, nextClock);
 
-    if (nextIdx !== currentIdx) {
+    // Probe minute-by-minute when the active window changed OR when DST warped wall-clock time
+    // across a multi-minute coarse step (prevents skipping <30m windows in jumped/repeated hours).
+    if (nextIdx !== currentIdx || (elapsedMin > 1 && wallDeltaMin !== elapsedMin)) {
       // Refine to the exact first minute boundary inside (cursorMs, nextMs].
       for (let probe = cursorMs + 60_000; probe <= nextMs; probe += 60_000) {
         const probeIdx = findMatchingCompiledIndex(compiled, readClock(probe));
@@ -316,6 +323,8 @@ export function evaluateQuotaPacedPlan(
   const candidates: QuotaPacedBucketDecision[] = [];
   const scored: ScoredCandidate[] = [];
   const quotaBlockedResetMs: number[] = [];
+  const surplusStartWakeupsMs: number[] = [];
+  let sawPastReset = false;
   let sawBusyBucket = false;
 
   for (let index = 0; index < trigger.buckets.length; index++) {
@@ -377,10 +386,30 @@ export function evaluateQuotaPacedPlan(
     const timeToWeeklyReset =
       weeklyResetsMs !== null && weeklyResetsMs > nowMs ? weeklyResetsMs - nowMs : null;
 
+    if (fiveHourRemaining <= 0) {
+      if (timeTo5hReset !== null && fiveHourResetsMs !== null) {
+        quotaBlockedResetMs.push(fiveHourResetsMs);
+      } else if (fiveHourResetsMs !== null && fiveHourResetsMs <= nowMs) {
+        sawPastReset = true;
+      }
+      candidates.push({
+        ...telemetryBase,
+        eligible: false,
+        expiringSurplus: false,
+        reason: 'Five-hour quota exhausted',
+      });
+      continue;
+    }
+
+    const minSurplusFloor = Math.min(reserveFloor, 10);
+    const qualifiesForSurplus =
+      allowExpiringSurplus && fiveHourRemaining >= minSurplusFloor;
+
     const expiringSurplus =
+      qualifiesForSurplus &&
       timeTo5hReset !== null &&
-      timeTo5hReset <= expiringThresholdMs &&
-      fiveHourRemaining > Math.min(reserveFloor, 5);
+      timeTo5hReset >= MIN_EXPIRING_TAIL_MS &&
+      timeTo5hReset <= expiringThresholdMs;
 
     const weeklyExpiring =
       timeToWeeklyReset !== null &&
@@ -397,6 +426,8 @@ export function evaluateQuotaPacedPlan(
     if (weeklyRemaining !== undefined && weeklyRemaining <= 0) {
       if (timeToWeeklyReset !== null && weeklyResetsMs !== null) {
         quotaBlockedResetMs.push(weeklyResetsMs);
+      } else if (weeklyResetsMs !== null && weeklyResetsMs <= nowMs) {
+        sawPastReset = true;
       }
       candidates.push({
         ...telemetryBase,
@@ -410,6 +441,8 @@ export function evaluateQuotaPacedPlan(
     if (weeklyRemaining !== undefined && weeklyRemaining <= minWeeklyPct && !weeklyExpiring) {
       if (timeToWeeklyReset !== null && weeklyResetsMs !== null) {
         quotaBlockedResetMs.push(weeklyResetsMs);
+      } else if (weeklyResetsMs !== null && weeklyResetsMs <= nowMs) {
+        sawPastReset = true;
       }
       candidates.push({
         ...telemetryBase,
@@ -434,6 +467,8 @@ export function evaluateQuotaPacedPlan(
     ) {
       if (timeToWeeklyReset !== null && weeklyResetsMs !== null) {
         quotaBlockedResetMs.push(weeklyResetsMs);
+      } else if (weeklyResetsMs !== null && weeklyResetsMs <= nowMs) {
+        sawPastReset = true;
       }
       candidates.push({
         ...telemetryBase,
@@ -446,7 +481,13 @@ export function evaluateQuotaPacedPlan(
     }
 
     if (!allowRun) {
-      if (!(allowExpiringSurplus && expiringSurplus)) {
+      if (!expiringSurplus) {
+        if (qualifiesForSurplus && timeTo5hReset !== null && fiveHourResetsMs !== null) {
+          const surplusStartMs = fiveHourResetsMs - expiringThresholdMs;
+          if (surplusStartMs > nowMs) {
+            surplusStartWakeupsMs.push(surplusStartMs);
+          }
+        }
         const winLabel = activeWindowName ? `"${activeWindowName}"` : 'paused';
         candidates.push({
           ...telemetryBase,
@@ -459,13 +500,17 @@ export function evaluateQuotaPacedPlan(
       }
     } else {
       const normalOk = fiveHourRemaining >= reserveFloor;
-      const surplusOk =
-        allowExpiringSurplus &&
-        expiringSurplus &&
-        fiveHourRemaining >= Math.min(reserveFloor, 10);
-      if (!normalOk && !surplusOk) {
+      if (!normalOk && !expiringSurplus) {
         if (timeTo5hReset !== null && fiveHourResetsMs !== null) {
           quotaBlockedResetMs.push(fiveHourResetsMs);
+          if (qualifiesForSurplus) {
+            const surplusStartMs = fiveHourResetsMs - expiringThresholdMs;
+            if (surplusStartMs > nowMs) {
+              surplusStartWakeupsMs.push(surplusStartMs);
+            }
+          }
+        } else if (fiveHourResetsMs !== null && fiveHourResetsMs <= nowMs) {
+          sawPastReset = true;
         }
         candidates.push({
           ...telemetryBase,
@@ -534,11 +579,13 @@ export function evaluateQuotaPacedPlan(
     const selectedSolelyDueToSurplus =
       winner.expiringSurplus &&
       (!allowRun || (winner.decision.fiveHourRemaining ?? 0) < reserveFloor);
+    const bypassStricterWindow =
+      selectedSolelyDueToSurplus && (resolved.nextWindow?.allowExpiringSurplus ?? true);
 
     if (
       resolved.nextTransitionMs !== undefined &&
       isWindowStricter(activeWindow, resolved.nextWindow) &&
-      !winner.expiringSurplus
+      !bypassStricterWindow
     ) {
       const remainingMs = resolved.nextTransitionMs - nowMs;
       const nextIsPaused = (resolved.nextWindow?.allowRun ?? true) === false;
@@ -557,17 +604,7 @@ export function evaluateQuotaPacedPlan(
 
     if (selectedSolelyDueToSurplus && winner.fiveHourResetsMs !== null && winner.fiveHourResetsMs > nowMs) {
       const timeLeft = winner.fiveHourResetsMs - nowMs;
-      if (timeLeft < MIN_EXPIRING_TAIL_MS) {
-        return {
-          shouldRun: false,
-          reason: `Expiring surplus resets in <2m; waiting for reset`,
-          ...baseMeta,
-          nextWakeupAt: clampWakeupIso(winner.fiveHourResetsMs + jitterMs, nowMs),
-          nextWakeupReason: 'quota_reset',
-          candidates,
-        };
-      }
-      computedMaxDurationMs = Math.min(cap, Math.max(MIN_EXPIRING_TAIL_MS, timeLeft));
+      computedMaxDurationMs = Math.min(computedMaxDurationMs, Math.max(MIN_EXPIRING_TAIL_MS, timeLeft));
     } else {
       computedMaxDurationMs = Math.max(minDur, Math.min(cap, computedMaxDurationMs));
     }
@@ -587,7 +624,10 @@ export function evaluateQuotaPacedPlan(
   }
 
   // No eligible candidates — choose the earliest meaningful wakeup.
-  const wakeups: Array<{ ms: number; reason: 'quota_reset' | 'window_transition' }> = [];
+  const wakeups: Array<{
+    ms: number;
+    reason: 'quota_reset' | 'window_transition' | 'concurrency_wait';
+  }> = [];
   if (
     resolved.nextTransitionMs !== undefined &&
     resolved.nextTransitionMs > nowMs &&
@@ -597,8 +637,16 @@ export function evaluateQuotaPacedPlan(
   }
   const futureResets = quotaBlockedResetMs.filter((ms) => ms > nowMs);
   if (futureResets.length > 0) {
-    const earliestReset = Math.min(...futureResets);
-    wakeups.push({ ms: earliestReset + jitterMs, reason: 'quota_reset' });
+    wakeups.push({ ms: Math.min(...futureResets) + jitterMs, reason: 'quota_reset' });
+  }
+  if (surplusStartWakeupsMs.length > 0) {
+    wakeups.push({ ms: Math.min(...surplusStartWakeupsMs), reason: 'quota_reset' });
+  }
+  if (sawPastReset) {
+    wakeups.push({ ms: nowMs + PAST_RESET_POLL_MS, reason: 'quota_reset' });
+  }
+  if (sawBusyBucket) {
+    wakeups.push({ ms: nowMs + CONCURRENCY_WAIT_MS, reason: 'concurrency_wait' });
   }
 
   let nextWakeupAt: string;
@@ -607,9 +655,6 @@ export function evaluateQuotaPacedPlan(
     wakeups.sort((a, b) => a.ms - b.ms);
     nextWakeupAt = clampWakeupIso(wakeups[0].ms, nowMs);
     nextWakeupReason = wakeups[0].reason;
-  } else if (sawBusyBucket) {
-    nextWakeupAt = clampWakeupIso(nowMs + CONCURRENCY_WAIT_MS, nowMs);
-    nextWakeupReason = 'concurrency_wait';
   } else {
     nextWakeupAt = clampWakeupIso(nowMs + FALLBACK_QUOTA_POLL_MS, nowMs);
     nextWakeupReason = 'poll_fallback';
