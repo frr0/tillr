@@ -148,10 +148,8 @@ describe('SchedulerService', () => {
     const runs = svc.getRuns(job.id);
     expect(runs).toHaveLength(1);
     expect(runs[0]).toMatchObject({ status: 'completed', sessionId: 'sess-new-1' });
-    expect(notifications.list().map((n) => n.kind)).toEqual([
-      'schedule_completed',
-      'schedule_started',
-    ]);
+    // The chat notifies its own completion: the schedule must not announce it at delivery time.
+    expect(notifications.list().map((n) => n.kind)).toEqual(['schedule_started']);
     expect(notifications.list()[0].scheduleId).toBe(job.id);
     svc.stop();
   });

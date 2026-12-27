@@ -1200,6 +1200,8 @@ export class SchedulerService {
     kind: 'schedule_started' | 'schedule_completed' | 'schedule_failed',
   ): void {
     if (!this.notificationStore) return;
+    // The prompt was only delivered: the chat reports its own completion when it is really finished.
+    if (kind === 'schedule_completed' && job.action.kind !== 'shell') return;
     let agent: AgentType = 'native';
     let cwd = process.cwd();
     if (job.action.kind === 'new_session') {
