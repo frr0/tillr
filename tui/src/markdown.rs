@@ -1,4 +1,4 @@
-use crate::links::{link_destination, url_len_at};
+use crate::links::{is_url_end, link_destination, starts_with_scheme, url_len_at};
 use crate::selection::soft_marker;
 use crate::theme::*;
 use ratatui::style::{Color, Modifier, Style};
@@ -624,10 +624,8 @@ fn parse_inline(text: &str, base: Style, links: &mut Vec<String>) -> Vec<Span<'s
         }
 
         // Bare URL: consumed whole so its characters are not read as markdown.
-        if matches!(chars[i], 'h' | 'H' | 'o' | 'O' | 'f' | 'F')
-            && !(i > 0 && chars[i - 1].is_ascii_alphanumeric())
-        {
-            let rest: String = chars[i..].iter().collect();
+        if starts_with_scheme(&chars[i..]) && !(i > 0 && chars[i - 1].is_ascii_alphanumeric()) {
+            let rest: String = chars[i..].iter().take_while(|c| !is_url_end(**c)).collect();
             if let Some(n) = url_len_at(&rest) {
                 flush(&mut buf, &mut spans);
                 let url = &rest[..n];

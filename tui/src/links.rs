@@ -56,11 +56,22 @@ pub fn open_uri(uri: &str) -> anyhow::Result<()> {
     }
 }
 
-fn is_url_end(c: char) -> bool {
+pub fn is_url_end(c: char) -> bool {
     c.is_whitespace()
         || c.is_control()
         || matches!(c, '<' | '>' | '"' | '`')
         || ('\u{2500}'..='\u{257f}').contains(&c)
+}
+
+/// Whether `chars` begins with a bare URL scheme (allocation-free pre-check).
+pub fn starts_with_scheme(chars: &[char]) -> bool {
+    BARE_SCHEMES.iter().any(|scheme| {
+        chars.len() >= scheme.len()
+            && scheme
+                .chars()
+                .zip(chars)
+                .all(|(s, c)| s.eq_ignore_ascii_case(c))
+    })
 }
 
 /// Byte length of the bare URL starting at `text`, without trailing punctuation.

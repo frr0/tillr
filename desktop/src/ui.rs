@@ -4,7 +4,7 @@ use crate::delegation::{
     is_delegate_tool_covered,
 };
 use crate::icons;
-use crate::markdown::{MarkdownAction, linkified_label, render_markdown};
+use crate::markdown::{MarkdownAction, linkified_label, linkified_label_response, render_markdown};
 use crate::protocol::{
     AGENT_ORDER, ActivityKind, AgentType, BrowserActivity, ChatMessage, ClaudePermissionMode,
     DEFAULT_MODEL_LABEL, EffortLevel, ExtensionItem, ExtensionsResponse,
@@ -3258,7 +3258,11 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                             let bubble_w = text_w.max(images_w).clamp(24.0, max_bubble_w);
 
                             let bubble_rect = ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
-                                let frame_resp = egui::Frame::new()
+                                // The bubble senses clicks underneath its contents, so links
+                                // and text selection inside it keep the primary button.
+                                let sense = egui::UiBuilder::new().sense(Sense::click());
+                                let mut label_resp = None;
+                                let bubble = ui.scope_builder(sense, |ui| egui::Frame::new()
                                     .fill(theme::BG_ELEVATED)
                                     .corner_radius(CornerRadius::same(theme::RADIUS_LG))
                                     .inner_margin(Margin::symmetric(14, 9))
@@ -3378,19 +3382,26 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                                             }
                                             if !display_text.is_empty() {
                                                 // Bubble text is literal (not markdown).
-                                                if let Some(url) = linkified_label(
+                                                let (resp, url) = linkified_label_response(
                                                     ui,
                                                     &display_text,
                                                     egui::FontId::proportional(14.0),
                                                     theme::TEXT_PRIMARY,
-                                                ) {
-                                                    clicked_link = Some(url);
+                                                );
+                                                label_resp = Some(resp);
+                                                if url.is_some() {
+                                                    clicked_link = url;
                                                 }
                                             }
                                         });
-                                    });
+                                    }));
                                 if let Some(cp) = checkpoint {
-                                    frame_resp.response.interact(Sense::click()).context_menu(|ui| {
+                                    // Union so a right-click on the text opens the menu too.
+                                    let mut menu_resp = bubble.response;
+                                    if let Some(label) = label_resp {
+                                        menu_resp = menu_resp.union(label);
+                                    }
+                                    menu_resp.context_menu(|ui| {
                                         if ui
                                             .add_enabled(can_rewind, egui::Button::new("Rewind to here"))
                                             .clicked()
@@ -3400,7 +3411,7 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                                         }
                                     });
                                 }
-                                frame_resp.response.rect
+                                bubble.inner.response.rect
                             }).inner;
                             if let Some(cp) = checkpoint
                                 && let Some(seq) = draw_rewind_hover_action(

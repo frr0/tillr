@@ -172,7 +172,7 @@ fn collect_links(lines: &mut [Line<'static>], urls: &[String]) -> Vec<Vec<(Range
 
 fn is_gutter(span: &Span<'_>) -> bool {
     let text = span.content.as_ref();
-    text.chars().all(char::is_whitespace) || matches!(text, " › " | "│ " | "▎ ")
+    text.chars().all(char::is_whitespace) || matches!(text, " › " | " │ " | "│ " | "▎ ")
 }
 
 impl ChatText {
@@ -335,7 +335,8 @@ impl ChatText {
         for i in self.lines_between(start, end) {
             let (full, glyphs) = self.layout(i);
             // Code block frames are decoration.
-            if full.trim_start().starts_with(['╭', '╰']) {
+            let body = full.strip_prefix(" │ ").unwrap_or(&full);
+            if body.trim_start().starts_with(['╭', '╰']) {
                 continue;
             }
             let mut range: Option<(usize, usize)> = None;
@@ -498,6 +499,36 @@ mod tests {
         // Plain lines wrapped by the widget itself.
         let plain = ChatText::new(vec![Line::from(url)], 12);
         assert_eq!(hits(&plain).len(), plain.rows());
+    }
+
+    #[test]
+    fn wrapped_url_behind_a_side_card_bar_stays_whole() {
+        let url = "https://example.com/a/very/long/path/that/wraps";
+        let mut urls = Vec::new();
+        let mut lines = crate::markdown::render_markdown_linked(
+            &format!("{url}\n\n```\n{url}\n```"),
+            "",
+            20,
+            &mut urls,
+        );
+        // Prompt and error rows: pre-wrapped bare text behind the bar.
+        let segments = vec![url[..20].to_string(), url[20..].to_string()];
+        for (row, marker) in segments.iter().zip(wrap_markers(url, &segments)) {
+            let mut spans: Vec<Span<'static>> = marker.into_iter().collect();
+            spans.push(Span::raw(row.clone()));
+            lines.push(Line::from(spans));
+        }
+        for line in &mut lines {
+            line.spans.insert(0, Span::raw(" │ "));
+        }
+        let text = ChatText::with_links(lines, 27, &urls);
+        let found = hits(&text);
+        assert!(found.len() > 4, "{found:?}");
+        assert!(found.iter().all(|(_, u)| u == url), "{found:?}");
+        let copied = all(&text);
+        assert!(copied.starts_with(url) && copied.ends_with(url), "{copied}");
+        assert!(!copied.contains(['╭', '╰']), "{copied}");
+        assert!(!copied.contains(" │ "), "{copied}");
     }
 
     #[test]

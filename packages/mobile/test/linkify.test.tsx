@@ -19,6 +19,14 @@ describe('Linkify', () => {
     expect(links[1]).not.toHaveAttribute('target');
   });
 
+  it('strips the same trailing punctuation as the TUI', () => {
+    render(<Linkify text={"http://a.dev/x'*]}). http://a.dev/[1]{2}"} />);
+    expect(screen.getAllByRole('link').map((a) => a.getAttribute('href'))).toEqual([
+      'http://a.dev/x',
+      'http://a.dev/[1]{2}',
+    ]);
+  });
+
   it('does not propagate link taps to the enclosing element', () => {
     const onClick = vi.fn();
     render(

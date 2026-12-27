@@ -7,9 +7,10 @@ function trimUrl(raw: string): string {
   let url = raw;
   for (;;) {
     const last = url.slice(-1);
-    if (/[.,;:!?\]'*]/.test(last)) url = url.slice(0, -1);
-    else if (last === ')' && url.split(')').length > url.split('(').length) url = url.slice(0, -1);
-    else return url;
+    const open = { ')': '(', ']': '[', '}': '{' }[last];
+    const unbalanced = open !== undefined && url.split(last).length > url.split(open).length;
+    if (!unbalanced && !/^[.,;:!?'*]$/.test(last)) return url;
+    url = url.slice(0, -1);
   }
 }
 
