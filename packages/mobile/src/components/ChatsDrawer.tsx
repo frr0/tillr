@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import type { ConversationSummary } from '@tillr/shared';
+import type { ConversationSummary, ScheduleJob } from '@tillr/shared';
 import {
+  CalendarClock,
   ChevronDown,
   ChevronRight,
   Plus,
@@ -8,11 +9,17 @@ import {
   Search,
   Settings,
   X,
+  Zap,
 } from 'lucide-react';
 import { AgentIcon } from './AgentIcon';
 import { agentMeta } from '../agents';
 import { TillrWordmark } from './TillrLogo';
 import { splitAutomated } from '../chatGroups';
+import {
+  formatScheduleSubtitle,
+  isActiveScheduleStatus,
+  scheduleStatusDotClass,
+} from '../schedules/scheduleFormat';
 
 export interface ChatsDrawerProps {
   open: boolean;
@@ -26,6 +33,11 @@ export interface ChatsDrawerProps {
   onOpenConversation: (conv: ConversationSummary) => void;
   onRefresh: () => void;
   onOpenSettings: () => void;
+  schedules?: ScheduleJob[];
+  onOpenSchedules?: () => void;
+  onCreateSchedule?: () => void;
+  onSelectSchedule?: (job: ScheduleJob) => void;
+  onRunScheduleNow?: (job: ScheduleJob) => void;
 }
 
 function projectNameFromCwd(cwd: string): string {
@@ -58,11 +70,21 @@ export function ChatsDrawer({
   onOpenConversation,
   onRefresh,
   onOpenSettings,
+  schedules,
+  onOpenSchedules,
+  onCreateSchedule,
+  onSelectSchedule,
+  onRunScheduleNow,
 }: ChatsDrawerProps) {
   const [query, setQuery] = useState('');
   const [showAllHistory, setShowAllHistory] = useState(false);
   const [showAutomated, setShowAutomated] = useState(false);
   const [showAllAutomated, setShowAllAutomated] = useState(false);
+  const [schedulesExpanded, setSchedulesExpanded] = useState(true);
+
+  const showSchedulesSection = Boolean(onOpenSchedules || (schedules && schedules.length > 0));
+  const activeSchedules = (schedules ?? []).filter((job) => isActiveScheduleStatus(job.status));
+  const totalSchedules = schedules?.length ?? 0;
 
   const q = query.trim().toLowerCase();
   const isFiltering = Boolean(q);
@@ -255,6 +277,118 @@ export function ChatsDrawer({
         {error && (
           <div className="mx-3 mb-2 rounded-xl bg-red-500/12 border border-red-500/25 px-3 py-2 text-[11px] text-red-300">
             {error}
+          </div>
+        )}
+
+        {showSchedulesSection && (
+          <div className="mx-2.5 mb-1 pb-2 border-b border-white/[0.06] space-y-1">
+            <div className="flex items-center justify-between gap-1">
+              <button
+                type="button"
+                aria-expanded={schedulesExpanded}
+                onClick={() => setSchedulesExpanded((v) => !v)}
+                className="flex-1 min-h-9 flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.05] transition-colors"
+              >
+                {schedulesExpanded ? (
+                  <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <CalendarClock className="w-3.5 h-3.5 text-accent-soft shrink-0" />
+                <span>Schedules</span>
+                {activeSchedules.length > 0 && (
+                  <span
+                    aria-label={`${activeSchedules.length} active schedules`}
+                    className="ml-1 inline-flex items-center justify-center rounded-full bg-accent/20 px-1.5 py-0.5 text-[10px] font-semibold text-accent-soft tabular-nums"
+                  >
+                    {activeSchedules.length}
+                  </span>
+                )}
+              </button>
+              {onCreateSchedule && (
+                <button
+                  type="button"
+                  aria-label="New schedule"
+                  title="New schedule"
+                  onClick={() => {
+                    onClose();
+                    onCreateSchedule();
+                  }}
+                  className="w-9 h-9 shrink-0 flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            {schedulesExpanded && (
+              <div className="space-y-0.5">
+                {activeSchedules.length === 0 ? (
+                  <p className="px-2 py-1 text-[11px] text-zinc-500">No active schedules</p>
+                ) : (
+                  activeSchedules.slice(0, 5).map((job) => (
+                    <div
+                      key={job.id}
+                      className="flex items-center gap-1 rounded-lg hover:bg-white/[0.05] transition-colors pr-1"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onSelectSchedule?.(job);
+                        }}
+                        className="flex-1 min-w-0 min-h-10 flex items-center gap-2 text-left px-2 py-1.5"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`w-2 h-2 rounded-full shrink-0 ${scheduleStatusDotClass(job.status)}`}
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-xs font-medium text-zinc-200 truncate">
+                            {job.name}
+                          </span>
+                          <span className="block text-[10px] text-zinc-500 truncate">
+                            {formatScheduleSubtitle(job)}
+                          </span>
+                        </span>
+                      </button>
+                      {onRunScheduleNow && (
+                        <button
+                          type="button"
+                          aria-label={`Run ${job.name} now`}
+                          title="Run now"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onRunScheduleNow(job);
+                          }}
+                          className="w-9 h-9 shrink-0 flex items-center justify-center rounded-lg text-zinc-400 hover:text-accent-soft hover:bg-white/[0.06] active:scale-95 transition-all"
+                        >
+                          <Zap className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))
+                )}
+
+                {onOpenSchedules && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenSchedules();
+                    }}
+                    className="w-full min-h-9 flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-[11px] font-medium text-accent-soft hover:bg-white/[0.05] transition-colors"
+                  >
+                    <span>View all schedules →</span>
+                    {totalSchedules > 0 && (
+                      <span className="text-[10px] text-zinc-500 tabular-nums">
+                        {totalSchedules}
+                      </span>
+                    )}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
 

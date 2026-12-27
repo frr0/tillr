@@ -11,6 +11,7 @@ import type {
   NotificationItem,
   ProjectInfo,
   QueuedMessage,
+  ScheduleJob,
   SideAgentInfo,
   SubagentInfo,
   TurnInterruption,
@@ -21,14 +22,19 @@ import { TillrClient, type ConnectionConfig } from './api/client';
 import { loadConnectionConfig, saveConnectionConfig } from './store/connectionStore';
 import { SetupScreen, type SettingsSection } from './screens/SetupScreen';
 import { NewChatPage } from './screens/NewChatPage';
+import { SchedulesScreen } from './screens/SchedulesScreen';
 import { ChatScreen, type HandoffCompletedInfo } from './screens/ChatScreen';
 import { reopenConversation } from './reopenChat';
 import type { ComposerDraft } from './components/Composer';
 import { ChatsDrawer } from './components/ChatsDrawer';
+import { ScheduleFormSheet, type ScheduleFormInitial } from './components/ScheduleFormSheet';
+import { useSchedules } from './hooks/useSchedules';
 import {
   dismissSyncedNotifications,
   initNotifications,
   isAppInForeground,
+  isScheduleNotificationKind,
+  notificationKindLabel,
   registerNotificationTapListener,
   showSyncedNotification,
   startBackgroundNotificationService,
@@ -89,13 +95,36 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [activeChat, setActiveChat] = useState<ActiveChat | null>(null);
   const [showDrawer, setShowDrawer] = useState(false);
+  const [showSchedules, setShowSchedules] = useState(false);
+  const [selectedScheduleId, setSelectedScheduleId] = useState<string | null>(null);
+  const [showQuickScheduleForm, setShowQuickScheduleForm] = useState(false);
+  const [quickScheduleInitial, setQuickScheduleInitial] = useState<ScheduleFormInitial | null>(null);
+  const [scheduleToast, setScheduleToast] = useState<NotificationItem | null>(null);
   const [unreadNotifications, setUnreadNotifications] = useState<NotificationItem[]>([]);
   const [pendingTapTarget, setPendingTapTarget] = useState<NotificationTapTarget | null>(null);
 
+  const schedules = useSchedules(client && !showSetup ? client : null);
+
   const inForegroundRef = useRef(typeof document !== 'undefined' ? !document.hidden : true);
   const tapRequestSeqRef = useRef(0);
-  const stateRef = useRef({ activeChat, showSetup, showDrawer, client, conversations });
-  stateRef.current = { activeChat, showSetup, showDrawer, client, conversations };
+  const stateRef = useRef({
+    activeChat,
+    showSetup,
+    showDrawer,
+    showSchedules,
+    showQuickScheduleForm,
+    client,
+    conversations,
+  });
+  stateRef.current = {
+    activeChat,
+    showSetup,
+    showDrawer,
+    showSchedules,
+    showQuickScheduleForm,
+    client,
+    conversations,
+  };
 
   useEffect(() => {
     initNotifications();
@@ -145,13 +174,28 @@ export function App() {
   useEffect(() => {
     let handle: { remove: () => Promise<void> } | null = null;
     CapacitorApp.addListener('backButton', () => {
-      const { activeChat: chat, showSetup: setup, showDrawer: drawer, client: c } = stateRef.current;
+      const {
+        activeChat: chat,
+        showSetup: setup,
+        showDrawer: drawer,
+        showSchedules: schedulesOpen,
+        showQuickScheduleForm: quickFormOpen,
+        client: c,
+      } = stateRef.current;
+      if (quickFormOpen) {
+        setShowQuickScheduleForm(false);
+        return;
+      }
       if (drawer) {
         setShowDrawer(false);
         return;
       }
       if (setup && c) {
         closeSettings();
+        return;
+      }
+      if (schedulesOpen) {
+        setShowSchedules(false);
         return;
       }
       if (chat) {
@@ -227,6 +271,16 @@ export function App() {
       setShowDrawer(false);
       closeSettings();
 
+      if (isScheduleNotificationKind(target.kind) && !target.sessionId && !target.conversationId) {
+        setActiveChat(null);
+        setShowSchedules(true);
+        if (target.scheduleId) setSelectedScheduleId(target.scheduleId);
+        if (target.notificationId) {
+          c.markNotificationsRead({ ids: [target.notificationId] }).catch(() => {});
+        }
+        return;
+      }
+
       const currentChat = stateRef.current.activeChat;
       const viewingSameChat = Boolean(
         currentChat &&
@@ -299,6 +353,7 @@ export function App() {
       if (target.sessionId) {
         const sessionId = target.sessionId;
         setError(null);
+        setShowSchedules(false);
         setActiveChat({
           sessionId,
           agent: target.agent,
@@ -356,6 +411,9 @@ export function App() {
             client.markNotificationsRead({ ids: [item.id] }).catch(() => {});
           } else {
             setUnreadNotifications((prev) => [item, ...prev.filter((n) => n.id !== item.id)]);
+            if (inForeground && isScheduleNotificationKind(item.kind)) {
+              setScheduleToast(item);
+            }
             await showSyncedNotification(item, viewingSameChat);
           }
           if (!stateRef.current.activeChat) {
@@ -564,9 +622,32 @@ export function App() {
     return true;
   };
 
+  const handleOpenScheduleSession = (sessionId: string, job: ScheduleJob) => {
+    const agent = job.action.kind === 'new_session' ? job.action.agent : 'native';
+    const cwd =
+      job.action.kind === 'new_session' || job.action.kind === 'shell'
+        ? job.action.cwd
+        : generalDir ?? projects[0]?.path ?? '';
+    setShowSchedules(false);
+    setActiveChat({
+      sessionId,
+      agent,
+      cwd,
+      title: job.name,
+      initialMessages: [],
+      initialSinceSeq: 0,
+    });
+  };
+
+  const openQuickSchedule = (initial?: ScheduleFormInitial | null) => {
+    setQuickScheduleInitial(initial ?? null);
+    setShowQuickScheduleForm(true);
+  };
+
   const handleOpenConversation = async (conv: ConversationSummary) => {
     if (!client) return;
     setError(null);
+    setShowSchedules(false);
     try {
       const [history, session] = await Promise.all([
         client.getConversation(conv.agent, conv.id),
@@ -637,7 +718,82 @@ export function App() {
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-surface-base">
-      {activeChat ? (
+      {scheduleToast && (
+        <div
+          role="status"
+          className="fixed top-3 left-3 right-3 z-50 mx-auto max-w-md rounded-2xl bg-[#1c1c20] border border-white/[0.12] px-3.5 py-2.5 shadow-2xl shadow-black/60 flex items-center justify-between gap-2.5 safe-top"
+        >
+          <div className="min-w-0 flex-1">
+            <p
+              className={`text-[11px] font-semibold ${
+                scheduleToast.kind === 'schedule_failed'
+                  ? 'text-red-300'
+                  : scheduleToast.kind === 'schedule_completed'
+                    ? 'text-emerald-300'
+                    : 'text-sky-300'
+              }`}
+            >
+              {notificationKindLabel(scheduleToast.kind)}
+            </p>
+            <p className="text-xs text-zinc-200 truncate">{scheduleToast.preview}</p>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                const toast = scheduleToast;
+                setScheduleToast(null);
+                void openChatFromNotification(client, {
+                  notificationId: toast.id,
+                  sessionId: toast.sessionId || undefined,
+                  conversationId: toast.conversationId,
+                  scheduleId: toast.scheduleId,
+                  kind: toast.kind,
+                  agent: toast.agent,
+                  cwd: toast.cwd,
+                  projectName: toast.projectName,
+                });
+              }}
+              className="min-h-9 rounded-lg bg-accent/20 hover:bg-accent/30 border border-accent/40 px-2.5 text-[11px] font-semibold text-accent-soft"
+            >
+              {scheduleToast.sessionId ? 'Open' : 'View'}
+            </button>
+            <button
+              type="button"
+              aria-label="Dismiss notification"
+              onClick={() => setScheduleToast(null)}
+              className="min-h-9 rounded-lg px-2 text-xs text-zinc-400 hover:text-zinc-100"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
+
+      {showSchedules ? (
+        <SchedulesScreen
+          jobs={schedules.jobs}
+          runsByJob={schedules.runsByJob}
+          loading={schedules.loading}
+          error={schedules.error}
+          projects={projects}
+          generalDir={generalDir}
+          conversations={conversations}
+          initialSelectedJobId={selectedScheduleId}
+          onInitialSelectedConsumed={() => setSelectedScheduleId(null)}
+          onOpenDrawer={openDrawer}
+          onRefresh={schedules.refresh}
+          onListModels={(agent) => client.listModels(agent)}
+          onCreate={schedules.createSchedule}
+          onUpdate={schedules.updateSchedule}
+          onDelete={schedules.deleteSchedule}
+          onPause={schedules.pauseSchedule}
+          onResume={schedules.resumeSchedule}
+          onRunNow={schedules.runScheduleNow}
+          onLoadRuns={schedules.getScheduleRuns}
+          onOpenSession={handleOpenScheduleSession}
+        />
+      ) : activeChat ? (
         <ChatScreen
           key={activeChat.sessionId}
           client={client}
@@ -676,8 +832,29 @@ export function App() {
           onHandoffCompleted={handleHandoffCompleted}
           initialNotice={activeChat.initialNotice}
           onOpenDrawer={openDrawer}
-          onNewChat={() => setActiveChat(null)}
+          onNewChat={() => {
+            setShowSchedules(false);
+            setActiveChat(null);
+          }}
           onOpenSettings={openSettings}
+          onScheduleFollowUp={(draft, opts) =>
+            openQuickSchedule({
+              trigger: opts?.quotaReset
+                ? {
+                    kind: 'quota_ready',
+                    bucket: opts.bucket ?? 'agy:gemini',
+                    minFiveHourPct: 20,
+                    requireWeeklyAvailable: true,
+                    waitForReset: true,
+                  }
+                : { kind: 'at', runAt: new Date(Date.now() + 30 * 60_000).toISOString() },
+              action: {
+                kind: 'follow_up',
+                sessionId: activeChat.sessionId,
+                prompt: draft,
+              },
+            })
+          }
           onBack={() => {
             setActiveChat(null);
             refreshData(client);
@@ -698,6 +875,7 @@ export function App() {
           onRefresh={() => refreshData(client, true)}
           onOpenSettings={openSettings}
           onStartChat={handleCreateSession}
+          onScheduleDraft={(prefill) => openQuickSchedule(prefill)}
           onCreateProject={handleCreateProject}
           onListModels={(agent, opts) => client.listModels(agent, opts)}
           onGetNativeConfig={() => client.getNativeConfig()}
@@ -720,6 +898,7 @@ export function App() {
         error={error}
         onClose={() => setShowDrawer(false)}
         onNewChat={() => {
+          setShowSchedules(false);
           setActiveChat(null);
           setShowDrawer(false);
         }}
@@ -729,6 +908,37 @@ export function App() {
           setShowDrawer(false);
           openSettings();
         }}
+        schedules={schedules.jobs}
+        onOpenSchedules={() => {
+          setActiveChat(null);
+          setShowSchedules(true);
+        }}
+        onCreateSchedule={() => openQuickSchedule(null)}
+        onSelectSchedule={(job) => {
+          setActiveChat(null);
+          setSelectedScheduleId(job.id);
+          setShowSchedules(true);
+        }}
+        onRunScheduleNow={(job) => {
+          void schedules.runScheduleNow(job.id).catch((err) => {
+            setError((err as Error).message || 'Failed to trigger schedule');
+          });
+        }}
+      />
+
+      <ScheduleFormSheet
+        open={showQuickScheduleForm}
+        initial={quickScheduleInitial}
+        projects={projects}
+        generalDir={generalDir}
+        conversations={conversations}
+        onListModels={(agent) => client.listModels(agent)}
+        onClose={() => {
+          setShowQuickScheduleForm(false);
+          setQuickScheduleInitial(null);
+        }}
+        onCreate={schedules.createSchedule}
+        onUpdate={schedules.updateSchedule}
       />
     </div>
   );

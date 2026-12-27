@@ -778,4 +778,86 @@ describe('App notification tap routing', () => {
       sessionId: 'sess-second',
     });
   });
+
+  it('extracts schedule notification tap targets and formats schedule_* notifications', async () => {
+    const {
+      extractTapTarget,
+      formatNotificationBody,
+      formatNotificationTitle,
+      showSyncedNotification,
+    } = await import('../src/notifications');
+
+    mocks.isNativePlatform.mockReturnValue(false);
+    mocks.appGetState.mockResolvedValue({ isActive: false });
+    mocks.localCheckPermissions.mockResolvedValue({ display: 'granted' });
+    mocks.localCreateChannel.mockResolvedValue(undefined);
+    mocks.localSchedule.mockResolvedValue(undefined);
+
+    expect(
+      extractTapTarget({
+        notificationId: 'n-sched',
+        scheduleId: 'job-42',
+        kind: 'schedule_completed',
+        sessionId: 'sess-42',
+        agent: 'claude',
+        cwd: '/home/user/proj',
+      }),
+    ).toEqual({
+      notificationId: 'n-sched',
+      scheduleId: 'job-42',
+      kind: 'schedule_completed',
+      sessionId: 'sess-42',
+      agent: 'claude',
+      cwd: '/home/user/proj',
+    });
+
+    // Schedule tap targets without cwd/agent remain valid so UI can open Schedules view
+    expect(
+      extractTapTarget({
+        scheduleId: 'job-shell',
+        kind: 'schedule_failed',
+      }),
+    ).toEqual({
+      scheduleId: 'job-shell',
+      kind: 'schedule_failed',
+      agent: 'native',
+      cwd: '',
+    });
+
+    const started: NotificationItem = {
+      id: 'ns-1',
+      sessionId: '',
+      scheduleId: 'job-1',
+      agent: 'native',
+      projectName: 'shellgui',
+      cwd: '/home/u/shellgui',
+      preview: '',
+      kind: 'schedule_started',
+      createdAt: '2026-12-27T10:00:00Z',
+      read: false,
+    };
+    const completed: NotificationItem = { ...started, id: 'ns-2', kind: 'schedule_completed' };
+    const failed: NotificationItem = { ...started, id: 'ns-3', kind: 'schedule_failed' };
+
+    expect(formatNotificationTitle(started)).toBe('Schedule · shellgui (Schedule started)');
+    expect(formatNotificationBody(started)).toBe('Scheduled job started.');
+    expect(formatNotificationTitle(completed)).toBe('Schedule · shellgui (Schedule completed)');
+    expect(formatNotificationBody(completed)).toBe('Scheduled job completed.');
+    expect(formatNotificationTitle(failed)).toBe('Schedule · shellgui (Schedule failed)');
+    expect(formatNotificationBody(failed)).toBe('Scheduled job failed.');
+
+    await showSyncedNotification(completed, false);
+    expect(mocks.localSchedule).toHaveBeenCalledWith({
+      notifications: [
+        expect.objectContaining({
+          title: 'Schedule · shellgui (Schedule completed)',
+          body: 'Scheduled job completed.',
+          extra: expect.objectContaining({
+            scheduleId: 'job-1',
+            kind: 'schedule_completed',
+          }),
+        }),
+      ],
+    });
+  });
 });

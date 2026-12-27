@@ -8,6 +8,7 @@ import type {
   ImageAttachment,
   NativeBillingMode,
   QueuedMessage,
+  QuotaBucketId,
   ResolveMcpRequestBody,
   SequencedEvent,
   SessionSupervisorSettings,
@@ -40,6 +41,7 @@ import { filterSlashCommands, type TillrAction, type SlashEntry } from '../slash
 import type { SettingsSection } from './SetupScreen';
 import { ChatSettingsBar } from '../components/ChatSettingsBar';
 import { ChatQuotaSummary, QuotaDetailsSheet, hasChatQuota } from '../components/QuotaStrip';
+import { getDepletedQuota, quotaBucketForAgent } from '../schedules/scheduleFormat';
 import { BottomSheet } from '../components/BottomSheet';
 import { SlashHelpSheet } from '../components/SlashHelpSheet';
 import { QuickTerminalSheet } from '../components/QuickTerminalSheet';
@@ -148,6 +150,11 @@ interface ChatScreenProps {
   onHandoffCompleted?: (info: HandoffCompletedInfo) => void;
   /** One-off notice shown on mount (e.g. where the handoff note was saved). */
   initialNotice?: string;
+  /** Opens the schedule form pre-populated as a follow-up to this session. */
+  onScheduleFollowUp?: (
+    draft: string,
+    options?: { quotaReset?: boolean; bucket?: QuotaBucketId },
+  ) => void;
 }
 
 export interface HandoffCompletedInfo {
@@ -301,6 +308,7 @@ export function ChatScreen({
   onHandoff,
   onHandoffCompleted,
   initialNotice,
+  onScheduleFollowUp,
 }: ChatScreenProps) {
   const browser = useSessionBrowser(client, sessionId);
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
@@ -1759,6 +1767,24 @@ export function ChatScreen({
         restoreDraft={restoreDraft}
         onRemoveQueued={handleRemoveQueued}
         onStop={handleStop}
+        onSchedule={
+          onScheduleFollowUp
+            ? (draft) =>
+                onScheduleFollowUp(draft, {
+                  bucket: quotaBucketForAgent(agent, initialModel),
+                })
+            : undefined
+        }
+        quotaDepletedAction={(() => {
+          if (!onScheduleFollowUp) return null;
+          const depleted = getDepletedQuota(agent, quota, initialModel);
+          if (!depleted) return null;
+          return {
+            label: depleted.label,
+            onClick: (draft: string) =>
+              onScheduleFollowUp(draft, { quotaReset: true, bucket: depleted.bucket }),
+          };
+        })()}
         footer={
           <ChatSettingsBar
             client={client}
