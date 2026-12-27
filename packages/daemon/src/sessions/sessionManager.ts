@@ -1559,6 +1559,7 @@ export class SessionManager {
   /** The automatic turn was not accepted: close it; the reports stay pending and nothing retries by itself. */
   private failAutoTurn(session: ManagedSession, started: boolean, err: unknown): void {
     this.pushEvent(session, { type: 'error', message: err instanceof Error ? err.message : String(err) });
+    session.autoHeld = true;
     if (!started) return;
     this.retireProcess(session, 'automatic turn failed');
     session.status = 'idle';

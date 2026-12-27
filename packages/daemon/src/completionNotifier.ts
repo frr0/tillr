@@ -29,12 +29,15 @@ interface PendingCompletion {
  */
 export class CompletionNotifier {
   private readonly pending = new Map<string, PendingCompletion>();
+  /** Chats running a handoff note turn, whose end is not a completion of the chat. */
+  private readonly noteTurns = new Set<string>();
 
   constructor(private readonly options: CompletionNotifierOptions) {}
 
   onEvent(ctx: SessionEventContext, event: StreamEventPayload): void {
     switch (event.type) {
       case 'turn_complete':
+        if (this.noteTurns.delete(ctx.sessionId)) break;
         this.complete({ ...ctx, conversationId: event.conversationId ?? ctx.conversationId }, ctx.lastAssistantText);
         break;
       case 'status_change':
@@ -43,6 +46,13 @@ export class CompletionNotifier {
         break;
       // A new turn reports its own completion; after a handoff the new chat does.
       case 'user_message':
+        if (event.source === 'handoff') {
+          // Keep what is held: it is reported if the handoff fails.
+          this.noteTurns.add(ctx.sessionId);
+          break;
+        }
+        this.discard(ctx.sessionId);
+        break;
       case 'rewound':
       case 'handoff_completed':
         this.discard(ctx.sessionId);
@@ -64,6 +74,7 @@ export class CompletionNotifier {
   }
 
   discard(sessionId: string): void {
+    this.noteTurns.delete(sessionId);
     const entry = this.pending.get(sessionId);
     if (!entry) return;
     clearTimeout(entry.timer);

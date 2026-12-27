@@ -134,6 +134,55 @@ describe('chat completion notifications', () => {
     expect(seen()).toEqual([['turn_complete', 'Second']]);
   });
 
+  const report = () => sm.addSideReport(id, { id: 'side-1', message: 'q', status: 'done', summary: 'a' });
+
+  it('waits for parallel agents and the turn their result starts', async () => {
+    let running = true;
+    sm.attachSideAgents({
+      list: () => [], hasRunning: () => running, knows: () => true, cancelForRewind: async () => {}, shutdown() {},
+    });
+    finishTurn('Main');
+    await advance(60_000);
+    expect(seen()).toEqual([]);
+    report();
+    running = false;
+    await vi.waitFor(async () => {
+      await advance(250);
+      expect(sm.getSupervisorContext(id).running).toBe(true);
+    });
+    expect(seen()).toEqual([]);
+    finishTurn('Merged');
+    await settleIo();
+    expect(seen()).toEqual([['turn_complete', 'Merged']]);
+  });
+
+  it('still reports the chat when the automatic turn cannot start', async () => {
+    finishTurn('Main');
+    vi.spyOn(sm, 'sendMessage').mockImplementation(() => { throw new Error('No slots'); });
+    report();
+    await advance(20_000);
+    expect(seen()).toEqual([['turn_complete', 'Main'], ['error', 'No slots']]);
+  });
+
+  it.each([
+    ['handoff_completed', []],
+    ['handoff_failed', [['turn_complete', 'Work']]],
+  ] as const)('handles a handoff that ends with %s', async (type, expected) => {
+    // A pending note turn keeps the chat in progress until the handoff is settled.
+    emit({ type: 'subagents_updated', subagents: [task('subagent')] });
+    finishTurn('Work');
+    sm.sendMessage(id, 'write the note', undefined, 'handoff');
+    finishTurn('The note');
+    await advance(10_000);
+    expect(seen()).toEqual([]);
+    sm.emitSessionEvent(id, type === 'handoff_completed'
+      ? { type, newSessionId: 's2', notePath: '/n.md', agent: 'claude' }
+      : { type, error: 'nope' });
+    emit({ type: 'subagents_updated', subagents: [] });
+    await advance(10_000);
+    expect(seen()).toEqual(expected);
+  });
+
   it('does not report a held completion after the user stops the chat', async () => {
     emit({ type: 'subagents_updated', subagents: [task('subagent')] });
     finishTurn('Waiting');
