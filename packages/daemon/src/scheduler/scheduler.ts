@@ -576,7 +576,7 @@ export class SchedulerService {
     this.preflight = deps.preflight ?? createIssueWorkerPreflight();
     this.orchBinary = deps.orchBinary;
     this.orchStateRoot =
-      deps.orchStateRoot ?? path.join(path.dirname(this.store.getFilePath()), 'orch-runs');
+      deps.orchStateRoot ?? path.join(path.dirname(this.store.getPath()), 'orch-runs');
     this.orchPollIntervalMs = Math.max(
       10,
       Math.floor(deps.orchPollIntervalMs ?? DEFAULT_ORCH_POLL_INTERVAL_MS),

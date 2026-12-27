@@ -10,6 +10,7 @@ import {
   checkOrchRepoConfig,
   DEFAULT_ORCH_MAX_ISSUES,
   findNewOrchSummary,
+  getSystemdUnitState,
   MAX_ORCH_MAX_ISSUES,
   ORCH_BINARY_NOT_FOUND_ERROR,
   parseGitHubRepoFromRemote,
@@ -337,6 +338,48 @@ describe('systemd-run launcher helpers', () => {
     });
     erroredChild.emit('error', new Error('ENOENT'));
     expect(await erroredPromise).toBe(false);
+  });
+
+  it('does not fall back on timeout when unit state is unknown or probe throws', async () => {
+    const unknownChild = Object.assign(new EventEmitter(), { kill: () => true });
+    const unknownOk = await trySpawnViaSystemd('tillr-orch-unk', '/repo', ['node', 'run.js'], {
+      timeoutMs: 25,
+      spawnFn: (() => unknownChild) as unknown as typeof import('node:child_process').spawn,
+      isUnitActiveFn: async () => 'unknown',
+    });
+    expect(unknownOk).toBe(true);
+
+    const throwChild = Object.assign(new EventEmitter(), { kill: () => true });
+    const throwOk = await trySpawnViaSystemd('tillr-orch-throw', '/repo', ['node', 'run.js'], {
+      timeoutMs: 25,
+      spawnFn: (() => throwChild) as unknown as typeof import('node:child_process').spawn,
+      isUnitActiveFn: async () => {
+        throw new Error('bus down');
+      },
+    });
+    expect(throwOk).toBe(true);
+  });
+
+  it('maps getSystemdUnitState stdout and errors to tri-state values', async () => {
+    const probe = (err: Error | null, stdout: string, stderr = '') =>
+      getSystemdUnitState('tillr-orch-u', {
+        execFileFn: ((_cmd: unknown, _args: unknown, _opts: unknown, cb: (e: Error | null, o: string, s: string) => void) => {
+          cb(err, stdout, stderr);
+        }) as unknown as typeof import('node:child_process').execFile,
+      });
+
+    expect(await probe(null, 'active\n')).toBe('active');
+    expect(await probe(new Error('exit 3'), 'activating\n')).toBe('active');
+    expect(await probe(new Error('exit 3'), 'reloading\n')).toBe('active');
+    expect(await probe(new Error('exit 3'), 'inactive\n')).toBe('inactive');
+    expect(await probe(new Error('exit 3'), 'failed\n')).toBe('inactive');
+    expect(await probe(new Error('exit 3'), 'dead\n')).toBe('inactive');
+    expect(await probe(new Error('exit 3'), 'deactivating\n')).toBe('inactive');
+    expect(await probe(new Error('exit 1'), '', 'Failed to connect to bus')).toBe('unknown');
+    expect(await probe(Object.assign(new Error('timeout'), { killed: true }), 'inactive\n')).toBe('unknown');
+    expect(await probe(Object.assign(new Error('missing'), { code: 'ENOENT' }), '')).toBe('unknown');
+    expect(await probe(null, 'unexpected\n')).toBe('unknown');
+    expect(await probe(new Error('exit 1'), '')).toBe('unknown');
   });
 });
 
@@ -697,6 +740,11 @@ describe('parseOrchRunOutcome', () => {
     );
     expect(unknownLiveResult).toEqual({ done: false });
 
+    // Definite 'inactive' systemd unit wins over a potentially reused live PID when exit.json is absent.
+    fs.writeFileSync(
+      path.join(stateDir, 'pid.json'),
+      JSON.stringify({ wrapperPid: process.pid, childPid: null, startedAt: new Date().toISOString() }),
+    );
     const inactiveLiveResult = await pollOrchRunStatus(
       {
         runId: 'r4',
@@ -710,7 +758,50 @@ describe('parseOrchRunOutcome', () => {
       },
       { isUnitActiveFn: async () => 'inactive' },
     );
-    expect(inactiveLiveResult).toEqual({ done: false });
+    expect(inactiveLiveResult).toMatchObject({
+      done: true,
+      runStatus: 'failed',
+      orchOutcome: 'error',
+      error: 'orch process terminated unexpectedly',
+    });
+
+    // When unit probe returns 'unknown' and pid.json is absent, extend grace up to 4x startTimeoutMs.
+    const noPidDir = makeTempDir('tillr-no-pid-');
+    const baseMs = Date.parse('2026-12-27T22:00:00.000Z');
+    const unknownWait = await pollOrchRunStatus(
+      {
+        runId: 'r5',
+        jobId: 'j5',
+        cwd: noPidDir,
+        maxIssues: 1,
+        stateDir: noPidDir,
+        startedAt: new Date(baseMs).toISOString(),
+        existingRunDirs: [],
+        unitName: 'tillr-orch-r5',
+      },
+      { nowMs: baseMs + 35_000, startTimeoutMs: 30_000, isUnitActiveFn: async () => 'unknown' },
+    );
+    expect(unknownWait).toEqual({ done: false });
+
+    const unknownExpired = await pollOrchRunStatus(
+      {
+        runId: 'r6',
+        jobId: 'j6',
+        cwd: noPidDir,
+        maxIssues: 1,
+        stateDir: noPidDir,
+        startedAt: new Date(baseMs).toISOString(),
+        existingRunDirs: [],
+        unitName: 'tillr-orch-r6',
+      },
+      { nowMs: baseMs + 120_000, startTimeoutMs: 30_000, isUnitActiveFn: async () => 'unknown' },
+    );
+    expect(unknownExpired).toMatchObject({
+      done: true,
+      runStatus: 'failed',
+      orchOutcome: 'error',
+      error: 'orch runner failed to start',
+    });
   });
 
   it('finds new summary.json ignoring existing run dirs and reads tail UTF-8 safely', () => {
@@ -1256,11 +1347,10 @@ describe('SchedulerService detached orch execution & restart reattachment', () =
 
     const origSave = ScheduleStore.prototype.save;
     let thrownOnce = false;
-    let callCount = 0;
+    let targetRunId = '';
     const spy = vi.spyOn(ScheduleStore.prototype, 'save').mockImplementation(function (this: ScheduleStore, state) {
-      callCount++;
-      // 1st save: launchRun initial persist, 2nd save: pre-launch activeOrchRuns persist, 3rd save: post-fallback unitName clear
-      if (!thrownOnce && callCount === 3) {
+      const rec = targetRunId ? state.activeOrchRuns?.[targetRunId] : undefined;
+      if (!thrownOnce && rec && rec.unitName === undefined) {
         thrownOnce = true;
         throw new Error('disk full');
       }
@@ -1268,6 +1358,7 @@ describe('SchedulerService detached orch execution & restart reattachment', () =
     });
     try {
       const run2 = await s2.runNow(job2.id);
+      targetRunId = run2.id;
       await waitForCondition(() => thrownOnce);
       const rec = new ScheduleStore(storePath2).load().activeOrchRuns?.[run2.id];
       expect(rec).toBeDefined();

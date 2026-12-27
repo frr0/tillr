@@ -828,8 +828,9 @@ export function trySpawnViaSystemd(
         return;
       }
       isUnitActiveFn(unitName)
-        .then((state) => done(state === 'active'))
-        .catch(() => done(false));
+        // Fall back only on a definite 'inactive' unit; never double-spawn on 'active'/'unknown'/error.
+        .then((state) => done(state !== 'inactive'))
+        .catch(() => done(true));
     }, timeoutMs);
     timer.unref?.();
 
@@ -920,19 +921,29 @@ function isPidAlive(pid: number | null | undefined): boolean {
   }
 }
 
-const SYSTEMD_INACTIVE_STATES = new Set(['inactive', 'failed', 'dead']);
+const SYSTEMD_ACTIVE_STATES = new Set(['active', 'activating', 'reloading']);
+const SYSTEMD_INACTIVE_STATES = new Set(['inactive', 'failed', 'dead', 'deactivating']);
 const SYSTEMD_PROBE_ERROR_RE =
   /failed to connect to bus|d-?bus|no such file|permission denied|timed? ?out|connection refused/i;
 
-export function getSystemdUnitState(unitName: string): Promise<SystemdUnitState> {
+export function getSystemdUnitState(
+  unitName: string,
+  options?: { execFileFn?: typeof execFile },
+): Promise<SystemdUnitState> {
+  const execFn = options?.execFileFn ?? execFile;
   return new Promise((resolve) => {
-    execFile(
+    execFn(
       'systemctl',
       ['--user', 'is-active', unitName],
       { timeout: SYSTEMD_START_TIMEOUT_MS, encoding: 'utf8' },
       (err, stdout, stderr) => {
-        if (!err) {
+        const status = String(stdout ?? '').trim().toLowerCase();
+        if (SYSTEMD_ACTIVE_STATES.has(status)) {
           resolve('active');
+          return;
+        }
+        if (!err) {
+          resolve('unknown');
           return;
         }
         const execErr = err as NodeJS.ErrnoException & { killed?: boolean; signal?: string | null };
@@ -940,13 +951,12 @@ export function getSystemdUnitState(unitName: string): Promise<SystemdUnitState>
           execErr.killed ||
           execErr.signal ||
           execErr.code === 'ENOENT' ||
-          SYSTEMD_PROBE_ERROR_RE.test(stderr ?? '') ||
+          SYSTEMD_PROBE_ERROR_RE.test(String(stderr ?? '')) ||
           SYSTEMD_PROBE_ERROR_RE.test(execErr.message ?? '')
         ) {
           resolve('unknown');
           return;
         }
-        const status = (stdout ?? '').trim().toLowerCase();
         if (SYSTEMD_INACTIVE_STATES.has(status)) {
           resolve('inactive');
           return;
@@ -1012,12 +1022,13 @@ export async function pollOrchRunStatus(
       if (unitState === 'active') {
         return { done: false };
       }
-      // For 'inactive' or 'unknown', re-check exit.json and fall back to PID liveness.
+      // Re-check exit.json once to avoid missing an atomic rename right before wrapper exit.
       const exitRetry = readJsonSafe<OrchExitFile>(exitPath);
       if (exitRetry) {
         return buildDoneResultFromExit(record, exitRetry, outputPath, options?.gitRunner);
       }
-      if (hasAlivePid) {
+      // Only fall back to PID liveness on 'unknown'; a definite 'inactive' unit wins over reused PIDs.
+      if (unitState === 'unknown' && hasAlivePid) {
         return { done: false };
       }
       return {
@@ -1032,7 +1043,6 @@ export async function pollOrchRunStatus(
     }
 
     if (!hasAlivePid) {
-      // Re-check exit.json once to avoid missing an atomic rename right before wrapper exit.
       const exitRetry = readJsonSafe<OrchExitFile>(exitPath);
       if (exitRetry) {
         return buildDoneResultFromExit(record, exitRetry, outputPath, options?.gitRunner);
@@ -1053,10 +1063,20 @@ export async function pollOrchRunStatus(
   const nowMs = options?.nowMs ?? Date.now();
   const startTimeoutMs = options?.startTimeoutMs ?? ORCH_START_TIMEOUT_MS;
   const startedAtMs = Date.parse(record.startedAt);
-  if (Number.isFinite(startedAtMs) && nowMs - startedAtMs >= startTimeoutMs) {
+  const elapsedMs = Number.isFinite(startedAtMs) ? nowMs - startedAtMs : 0;
+  if (elapsedMs >= startTimeoutMs) {
     if (record.unitName) {
       const unitState = await getUnitStateFn(record.unitName);
+      // Re-check exit.json and pid.json after the awaited probe.
+      const exitRetry = readJsonSafe<OrchExitFile>(exitPath);
+      if (exitRetry) {
+        return buildDoneResultFromExit(record, exitRetry, outputPath, options?.gitRunner);
+      }
+      if (readJsonSafe<OrchPidFile>(pidPath)) {
+        return { done: false };
+      }
       if (unitState === 'active') return { done: false };
+      if (unitState === 'unknown' && elapsedMs < startTimeoutMs * 4) return { done: false };
     }
     return {
       done: true,

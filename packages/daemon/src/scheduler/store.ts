@@ -90,10 +90,6 @@ export class ScheduleStore {
     return this.filePath;
   }
 
-  getFilePath(): string {
-    return this.filePath;
-  }
-
   hadLoadError(): boolean {
     return this.lastLoadHadError;
   }
