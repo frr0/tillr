@@ -6680,7 +6680,7 @@ fn draw_composer_controls(app: &mut TillrApp, ui: &mut Ui, chat: bool) {
                     .size(11.0)
                     .color(theme::RED),
             );
-            if ui.small_button("Retry").clicked() {
+            if ui.add(settings_button("Retry")).clicked() {
                 app.fetch_native_config();
             }
         });
@@ -10537,12 +10537,35 @@ fn parse_handoff_threshold(text: &str) -> Option<u32> {
         .filter(|v| (HANDOFF_MIN_PCT..=HANDOFF_MAX_PCT).contains(v))
 }
 
-const SETTINGS_RADIUS: CornerRadius = CornerRadius::same(6);
+// Settings shapes: every Settings control and card takes them from here.
+pub(crate) const SETTINGS_RADIUS: CornerRadius = CornerRadius::same(6);
+pub(crate) const SETTINGS_CARD_RADIUS: CornerRadius = CornerRadius::same(12);
+/// Height of Settings buttons, tabs and single-line fields.
+pub(crate) const SETTINGS_CONTROL_HEIGHT: f32 = 24.0;
+const SETTINGS_FIELD_MARGIN: Margin = Margin::symmetric(8, 2);
+
+pub(crate) fn settings_button<'a>(text: impl Into<egui::WidgetText>) -> egui::Button<'a> {
+    egui::Button::new(text.into())
+        .corner_radius(SETTINGS_RADIUS)
+        .min_size(vec2(0.0, SETTINGS_CONTROL_HEIGHT))
+}
+
+/// Shape of a single-line Settings field (search bars included).
+pub(crate) fn settings_field(edit: TextEdit<'_>) -> TextEdit<'_> {
+    edit.margin(SETTINGS_FIELD_MARGIN)
+        .min_size(vec2(0.0, SETTINGS_CONTROL_HEIGHT))
+        .vertical_align(Align::Center)
+}
 
 /// Overrides widget corner radii locally so Settings controls render as crisp rectangles (r=6)
-/// instead of inheriting the global pill radius from `theme.rs`.
-fn apply_flat_settings_radii(ui: &mut Ui) {
+/// instead of inheriting the global pill radius from `theme.rs`. Idle fields and buttons get an
+/// outline, otherwise they would vanish into the panel background.
+pub(crate) fn apply_flat_settings_radii(ui: &mut Ui) {
+    ui.visuals_mut().menu_corner_radius = SETTINGS_RADIUS;
+    // Small enough that `settings_button` is exactly SETTINGS_CONTROL_HEIGHT tall.
+    ui.spacing_mut().button_padding = vec2(10.0, 2.0);
     let w = &mut ui.visuals_mut().widgets;
+    w.inactive.bg_stroke = Stroke::new(1.0_f32, theme::BORDER);
     w.noninteractive.corner_radius = SETTINGS_RADIUS;
     w.inactive.corner_radius = SETTINGS_RADIUS;
     w.hovered.corner_radius = SETTINGS_RADIUS;
@@ -10611,31 +10634,10 @@ fn draw_handoff_settings_card(app: &mut TillrApp, ui: &mut Ui) {
             ui.spacing_mut().item_spacing.x = 6.0;
             for mode in crate::protocol::HandoffMode::ALL {
                 let on = cfg.mode == mode;
-                let text = RichText::new(mode.label()).size(11.5).color(if on {
-                    theme::BG_BASE
-                } else {
-                    theme::TEXT_MUTED
-                });
-                let text = if on { text.strong() } else { text };
-                let btn = ui.add_enabled(
-                    !saving,
-                    egui::Button::new(text)
-                        .min_size(vec2(52.0, 26.0))
-                        .fill(if on { theme::ACCENT } else { theme::BG_SUBTLE })
-                        .stroke(Stroke::new(
-                            1.0_f32,
-                            if on {
-                                theme::ACCENT
-                            } else {
-                                theme::BORDER_STRONG
-                            },
-                        ))
-                        .corner_radius(SETTINGS_RADIUS),
-                );
-                if btn.hovered() && !saving {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                if btn.clicked() && !on {
+                let clicked = ui
+                    .add_enabled_ui(!saving, |ui| ext_tab(ui, mode.label(), on))
+                    .inner;
+                if clicked {
                     set_mode = Some(mode);
                 }
             }
@@ -10658,10 +10660,8 @@ fn draw_handoff_settings_card(app: &mut TillrApp, ui: &mut Ui) {
             ui.spacing_mut().item_spacing.x = 6.0;
             let edit = ui.add_enabled(
                 !saving,
-                egui::TextEdit::singleline(&mut app.handoff_threshold_text)
-                    .desired_width(64.0)
-                    .min_size(vec2(64.0, 26.0))
-                    .margin(Margin::symmetric(8, 4)),
+                settings_field(egui::TextEdit::singleline(&mut app.handoff_threshold_text))
+                    .desired_width(64.0),
             );
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let parsed = parse_handoff_threshold(&app.handoff_threshold_text);
@@ -10669,9 +10669,8 @@ fn draw_handoff_settings_card(app: &mut TillrApp, ui: &mut Ui) {
             let can_save = !saving && changed;
             let save = ui.add_enabled(
                 can_save,
-                egui::Button::new(RichText::new("Save").size(11.5))
-                    .min_size(vec2(52.0, 26.0))
-                    .corner_radius(SETTINGS_RADIUS),
+                settings_button(RichText::new("Save").size(11.5))
+                    .min_size(vec2(52.0, SETTINGS_CONTROL_HEIGHT)),
             );
             if save.hovered() && can_save {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -10716,11 +10715,10 @@ const REMOTE_PAIR_TEXT_MIN_WIDTH: f32 = 130.0;
 /// Neutral bordered button used by the Remote access page.
 fn remote_button(ui: &mut Ui, label: &str) -> egui::Response {
     let resp = ui.add(
-        egui::Button::new(RichText::new(label).size(11.5).color(theme::TEXT_BODY))
-            .min_size(vec2(52.0, 26.0))
+        settings_button(RichText::new(label).size(11.5).color(theme::TEXT_BODY))
+            .min_size(vec2(52.0, SETTINGS_CONTROL_HEIGHT))
             .fill(theme::BG_ELEVATED)
-            .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-            .corner_radius(SETTINGS_RADIUS),
+            .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG)),
     );
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -10821,7 +10819,7 @@ fn draw_remote_apk_row(ui: &mut Ui, apk: &Result<String, &str>) -> bool {
         Ok(url) => {
             ui.scope(|ui| {
                 // Same height as the button, so both labels center on it.
-                ui.spacing_mut().interact_size.y = 26.0;
+                ui.spacing_mut().interact_size.y = SETTINGS_CONTROL_HEIGHT;
                 ui.horizontal(|ui| {
                     title(ui);
                     // Button on the right; the link takes the remaining width and truncates.
@@ -10866,7 +10864,7 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
     let frame = egui::Frame::new()
         .fill(theme::BG_SURFACE)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(SETTINGS_RADIUS)
+        .corner_radius(SETTINGS_CARD_RADIUS)
         .inner_margin(Margin::same(12));
     frame.show(ui, |ui| {
         apply_flat_settings_radii(ui);
@@ -12841,7 +12839,7 @@ fn draw_settings_menu_card(ui: &mut Ui, section: SettingsSection) -> bool {
                 theme::BORDER
             },
         ))
-        .corner_radius(CornerRadius::same(12))
+        .corner_radius(SETTINGS_CARD_RADIUS)
         .inner_margin(Margin::symmetric(12, 11))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -12906,10 +12904,9 @@ fn native_text_field(ui: &mut Ui, label: &str, value: &mut String, hint: &str, e
         );
         ui.add_enabled(
             enabled,
-            egui::TextEdit::singleline(value)
+            settings_field(egui::TextEdit::singleline(value))
                 .hint_text(hint)
-                .desired_width(f32::INFINITY)
-                .margin(Margin::symmetric(6, 4)),
+                .desired_width(f32::INFINITY),
         );
     });
 }
@@ -13002,7 +12999,7 @@ fn draw_native_save(app: &mut TillrApp, ui: &mut Ui) {
                     .size(10.0)
                     .color(theme::RED),
             );
-            if ui.small_button("Retry").clicked() {
+            if ui.add(settings_button("Retry")).clicked() {
                 app.fetch_native_config();
             }
         });
@@ -13012,12 +13009,11 @@ fn draw_native_save(app: &mut TillrApp, ui: &mut Ui) {
     if ui
         .add_enabled(
             can_save,
-            egui::Button::new(
+            settings_button(
                 RichText::new(if saving { "Saving..." } else { "Save" })
                     .size(10.5)
                     .strong(),
-            )
-            .corner_radius(SETTINGS_RADIUS),
+            ),
         )
         .clicked()
     {
@@ -13109,7 +13105,7 @@ fn draw_subscription_row(ui: &mut Ui, agent: AgentType, plan: Option<&str>) -> b
                 theme::BORDER
             },
         ))
-        .corner_radius(CornerRadius::same(12))
+        .corner_radius(SETTINGS_CARD_RADIUS)
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -13323,11 +13319,10 @@ fn draw_subscription_detail(
                     .unwrap_or("API key");
                 let resp = ui.add_enabled(
                     !key_saving,
-                    egui::TextEdit::singleline(&mut app.right_sidebar.key_draft)
+                    settings_field(egui::TextEdit::singleline(&mut app.right_sidebar.key_draft))
                         .password(true)
                         .hint_text(hint)
-                        .desired_width(f32::INFINITY)
-                        .margin(Margin::symmetric(8, 5)),
+                        .desired_width(f32::INFINITY),
                 );
                 let enter_pressed =
                     resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -13339,12 +13334,11 @@ fn draw_subscription_detail(
                     if ui
                         .add_enabled(
                             can_save,
-                            egui::Button::new(
+                            settings_button(
                                 RichText::new(if key_saving { "Saving..." } else { "Save" })
                                     .size(10.5)
                                     .strong(),
-                            )
-                            .corner_radius(SETTINGS_RADIUS),
+                            ),
                         )
                         .clicked()
                         || (enter_pressed && can_save)
@@ -13354,8 +13348,7 @@ fn draw_subscription_detail(
                     if ui
                         .add_enabled(
                             !key_saving,
-                            egui::Button::new(RichText::new("Cancel").size(10.5))
-                                .corner_radius(SETTINGS_RADIUS),
+                            settings_button(RichText::new("Cancel").size(10.5)),
                         )
                         .clicked()
                     {
@@ -13411,8 +13404,7 @@ fn draw_subscription_detail(
                     if ui
                         .add_enabled(
                             !key_saving,
-                            egui::Button::new(RichText::new(edit_label).size(10.5))
-                                .corner_radius(SETTINGS_RADIUS),
+                            settings_button(RichText::new(edit_label).size(10.5)),
                         )
                         .clicked()
                     {
@@ -13422,7 +13414,7 @@ fn draw_subscription_detail(
                         && ui
                             .add_enabled(
                                 !key_saving,
-                                egui::Button::new(
+                                settings_button(
                                     RichText::new(if key_saving {
                                         "Removing..."
                                     } else {
@@ -13430,8 +13422,7 @@ fn draw_subscription_detail(
                                     })
                                     .size(10.5)
                                     .color(theme::RED),
-                                )
-                                .corner_radius(SETTINGS_RADIUS),
+                                ),
                             )
                             .clicked()
                     {
@@ -13462,8 +13453,7 @@ fn draw_subscription_detail(
                 if ui
                     .add_enabled(
                         !key_saving,
-                        egui::Button::new(RichText::new("Add API key").size(10.5))
-                            .corner_radius(SETTINGS_RADIUS),
+                        settings_button(RichText::new("Add API key").size(10.5)),
                     )
                     .clicked()
                 {
@@ -13559,8 +13549,6 @@ fn draw_collapsible_header(ui: &mut Ui, title: &str, open: bool) -> bool {
     resp.clicked()
 }
 
-const EXT_BUTTON_HEIGHT: f32 = 24.0;
-
 /// (fill, stroke, text) of an Extensions button. Neutral on purpose: the primary action
 /// is a filled grey surface, the others are outlines.
 fn ext_button_colors(primary: bool, hovered: bool, focused: bool) -> (Color32, Color32, Color32) {
@@ -13582,7 +13570,7 @@ pub(crate) fn ext_small_button(ui: &mut Ui, label: &str, primary: bool) -> egui:
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_string(), font, Color32::PLACEHOLDER);
-    let size = vec2((galley.size().x + 20.0).max(56.0), EXT_BUTTON_HEIGHT);
+    let size = vec2((galley.size().x + 20.0).max(56.0), SETTINGS_CONTROL_HEIGHT);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     resp.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
@@ -13648,14 +13636,15 @@ fn ext_field_label(ui: &mut Ui, label: &str) {
 fn ext_text_field(ui: &mut Ui, label: &str, text: &mut String, lines: usize, hint: &str) {
     ext_field_label(ui, label);
     let edit = if lines <= 1 {
-        TextEdit::singleline(text)
+        settings_field(TextEdit::singleline(text))
     } else {
-        TextEdit::multiline(text).desired_rows(lines)
+        TextEdit::multiline(text)
+            .desired_rows(lines)
+            .margin(Margin::symmetric(8, 6))
     };
     ui.add(
         edit.id_salt(("ext_field", label))
             .hint_text(RichText::new(hint).size(12.0).color(theme::TEXT_DIM))
-            .margin(Margin::symmetric(8, 6))
             .desired_width(f32::INFINITY)
             .font(FontId::monospace(12.0)),
     );
@@ -13670,7 +13659,7 @@ fn ext_scope_select(ui: &mut Ui, scope: &mut String) {
             .map(|a| a.as_str().to_string()),
     );
     ui.scope(|ui| {
-        ui.spacing_mut().button_padding = vec2(8.0, 6.0);
+        ui.spacing_mut().button_padding = vec2(8.0, 4.0);
         ui.visuals_mut().menu_corner_radius = SETTINGS_RADIUS;
         egui::ComboBox::from_id_salt("ext_scope_select")
             .width(ui.available_width())
@@ -13765,7 +13754,7 @@ fn draw_ext_draft_form(ui: &mut Ui, app: &mut TillrApp, action: &mut Option<ExtA
     egui::Frame::new()
         .fill(theme::BG_SURFACE)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(CornerRadius::same(12))
+        .corner_radius(SETTINGS_CARD_RADIUS)
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
             apply_flat_settings_radii(ui);
@@ -13881,7 +13870,7 @@ fn draw_ext_skill_form(ui: &mut Ui, app: &mut TillrApp, action: &mut Option<ExtA
     egui::Frame::new()
         .fill(theme::BG_SURFACE)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(CornerRadius::same(12))
+        .corner_radius(SETTINGS_CARD_RADIUS)
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
             apply_flat_settings_radii(ui);
@@ -13954,7 +13943,8 @@ pub(crate) fn ext_tab(ui: &mut Ui, label: &str, selected: bool) -> bool {
                 theme::BORDER
             },
         ))
-        .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+        .corner_radius(SETTINGS_RADIUS)
+        .min_size(vec2(0.0, SETTINGS_CONTROL_HEIGHT)),
     );
     resp.clicked() && !selected
 }
@@ -13969,7 +13959,7 @@ pub(crate) fn ext_card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .fill(theme::BG_SURFACE)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(CornerRadius::same(12))
+        .corner_radius(SETTINGS_CARD_RADIUS)
         .inner_margin(Margin::symmetric(10, 2))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -14089,7 +14079,10 @@ fn draw_settings_extensions_section(app: &mut TillrApp, ui: &mut Ui) {
             right: reserved.ceil() as i8,
             ..Margin::ZERO
         })
-        .show(ui, |ui| draw_ext_content(app, ui));
+        .show(ui, |ui| {
+            apply_flat_settings_radii(ui);
+            draw_ext_content(app, ui)
+        });
 }
 
 fn draw_ext_content(app: &mut TillrApp, ui: &mut Ui) {
@@ -14662,17 +14655,7 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
         );
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if icons::icon_button(
-                ui,
-                26.0,
-                theme::BG_ELEVATED,
-                "Close (Esc)",
-                icons::paint_close,
-                theme::TEXT_MUTED,
-                theme::TEXT_PRIMARY,
-            )
-            .clicked()
-            {
+            if flat_rect_icon_button(ui, 26.0, "Close (Esc)", icons::paint_close).clicked() {
                 close = true;
             }
         });
@@ -14692,7 +14675,7 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
             } else {
                 Color32::TRANSPARENT
             })
-            .corner_radius(CornerRadius::same(8))
+            .corner_radius(SETTINGS_RADIUS)
             .inner_margin(Margin::symmetric(6, 4))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -14854,9 +14837,10 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                                 );
                                 let w0 = cols[0].available_width();
                                 cols[0].add(
-                                    TextEdit::singleline(&mut app.right_sidebar.price_input)
-                                        .desired_width(w0)
-                                        .margin(Margin::symmetric(6, 4)),
+                                    settings_field(TextEdit::singleline(
+                                        &mut app.right_sidebar.price_input,
+                                    ))
+                                    .desired_width(w0),
                                 );
 
                                 cols[1].label(
@@ -14866,9 +14850,10 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                                 );
                                 let w1 = cols[1].available_width();
                                 cols[1].add(
-                                    TextEdit::singleline(&mut app.right_sidebar.overhead_input)
-                                        .desired_width(w1)
-                                        .margin(Margin::symmetric(6, 4)),
+                                    settings_field(TextEdit::singleline(
+                                        &mut app.right_sidebar.overhead_input,
+                                    ))
+                                    .desired_width(w1),
                                 );
                             });
                             ui.add_space(8.0);
@@ -14878,14 +14863,13 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
 
                                 let reset_today = ui.add_enabled(
                                     !saving,
-                                    egui::Button::new(
+                                    settings_button(
                                         RichText::new("Reset today")
                                             .size(10.5)
                                             .color(theme::TEXT_BODY),
                                     )
                                     .fill(theme::BG_ELEVATED)
-                                    .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                                    .corner_radius(SETTINGS_RADIUS),
+                                    .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG)),
                                 );
                                 if reset_today.hovered() && !saving {
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -14899,14 +14883,13 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
 
                                 let reset_month = ui.add_enabled(
                                     !saving,
-                                    egui::Button::new(
+                                    settings_button(
                                         RichText::new("Reset month")
                                             .size(10.5)
                                             .color(theme::TEXT_BODY),
                                     )
                                     .fill(theme::BG_ELEVATED)
-                                    .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                                    .corner_radius(SETTINGS_RADIUS),
+                                    .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG)),
                                 );
                                 if reset_month.hovered() && !saving {
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -14920,15 +14903,14 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
 
                                 let save_btn = ui.add_enabled(
                                     !saving,
-                                    egui::Button::new(
+                                    settings_button(
                                         RichText::new(if saving { "Saving..." } else { "Save" })
                                             .size(11.0)
                                             .strong()
                                             .color(theme::BG_BASE),
                                     )
                                     .fill(theme::ACCENT)
-                                    .stroke(Stroke::new(1.0_f32, theme::ACCENT))
-                                    .corner_radius(SETTINGS_RADIUS),
+                                    .stroke(Stroke::new(1.0_f32, theme::ACCENT)),
                                 );
                                 if save_btn.hovered() && !saving {
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -15066,7 +15048,7 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                             let testing = app.right_sidebar.testing_connection;
                             let test_btn = ui.add_enabled(
                                 !testing,
-                                egui::Button::new(
+                                settings_button(
                                     RichText::new(if testing {
                                         "Checking..."
                                     } else {
@@ -15082,8 +15064,7 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                                 } else {
                                     theme::ACCENT
                                 })
-                                .stroke(Stroke::new(1.0_f32, theme::ACCENT))
-                                .corner_radius(SETTINGS_RADIUS),
+                                .stroke(Stroke::new(1.0_f32, theme::ACCENT)),
                             );
                             if test_btn.hovered() && !testing {
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -15123,12 +15104,11 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 let test_notif_btn = ui.add(
-                                    egui::Button::new(
+                                    settings_button(
                                         RichText::new("Test").size(11.0).color(theme::TEXT_BODY),
                                     )
                                     .fill(theme::BG_ELEVATED)
-                                    .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                                    .corner_radius(SETTINGS_RADIUS),
+                                    .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG)),
                                 );
                                 if test_notif_btn.hovered() {
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -15139,14 +15119,13 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
 
                                 if unread_count > 0 {
                                     let mark_btn = ui.add(
-                                        egui::Button::new(
+                                        settings_button(
                                             RichText::new("Mark read")
                                                 .size(10.5)
                                                 .color(theme::TEXT_MUTED),
                                         )
                                         .fill(theme::BG_ELEVATED)
-                                        .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                                        .corner_radius(SETTINGS_RADIUS),
+                                        .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG)),
                                     );
                                     if mark_btn.hovered() {
                                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -15227,6 +15206,32 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn settings_controls_share_one_shape() {
+        let ctx = egui::Context::default();
+        crate::theme::apply_theme(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                super::apply_flat_settings_radii(ui);
+                let w = &ui.visuals().widgets;
+                for state in [&w.inactive, &w.hovered, &w.active, &w.open] {
+                    assert_eq!(state.corner_radius, super::SETTINGS_RADIUS);
+                }
+                // Idle fields and buttons keep a visible outline.
+                assert!(w.inactive.bg_stroke.width > 0.0);
+                let mut text = String::new();
+                let field = ui.add(super::settings_field(egui::TextEdit::singleline(&mut text)));
+                let button = ui.add(super::settings_button("Save"));
+                let small = super::ext_small_button(ui, "Install", true);
+                // A TextEdit response reports the area inside its margin.
+                let field_height = (field.rect + super::SETTINGS_FIELD_MARGIN).height();
+                for height in [field_height, button.rect.height(), small.rect.height()] {
+                    assert_eq!(height, super::SETTINGS_CONTROL_HEIGHT);
+                }
+            });
+        });
+    }
+
     #[test]
     fn ext_buttons_are_neutral_and_states_differ() {
         use crate::theme;

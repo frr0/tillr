@@ -19,6 +19,7 @@ import {
 } from '../mcpServers';
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from './browseShared';
 import { useReveal } from './useReveal';
+import { CARD_RADIUS, COMPACT_BUTTON, CONTROL, FIELD } from './shapes';
 
 type Pair = { key: string; value: string };
 
@@ -40,11 +41,9 @@ const SCOPES: ReadonlyArray<{ value: McpScope; label: string }> = [
   ...MANAGED_MCP_ENGINES.map((a) => ({ value: a as McpScope, label: AGENT_META[a].label })),
 ];
 
-const INPUT =
-  'w-full min-w-0 px-2.5 py-1.5 rounded-md bg-[#0a0a0b] border border-white/[0.1] text-xs font-mono text-[#f4f4f5] placeholder:text-zinc-500 focus:outline-none focus:border-white/[0.25] disabled:opacity-60';
+const INPUT = `w-full ${FIELD} font-mono`;
 const LABEL = 'block text-xs font-medium text-zinc-400 mb-1.5';
-const GHOST_BTN =
-  'text-[11px] px-2.5 py-1.5 rounded-md bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300 transition-colors disabled:opacity-50';
+const GHOST_BTN = `${COMPACT_BUTTON} border-transparent bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300`;
 
 function toPairs(rec?: Record<string, string>): Pair[] {
   return Object.entries(rec ?? {}).map(([key, value]) => ({ key, value }));
@@ -174,7 +173,7 @@ function PairEditor({
               onClick={() => onChange(pairs.filter((_, j) => j !== i))}
               aria-label={`Remove ${label} ${i + 1}`}
               disabled={disabled}
-              className="p-1 text-zinc-400 hover:text-zinc-100 shrink-0"
+              className={`${CONTROL} inline-flex items-center justify-center text-zinc-400 hover:text-zinc-100 shrink-0`}
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -289,7 +288,7 @@ export function McpServersSettingsCard({ config, cfg, target, onSaved, onClose, 
         e.preventDefault();
         handleSave();
       }}
-      className="space-y-4 rounded-xl bg-surface-card border border-white/[0.06] p-4"
+      className={`space-y-4 ${CARD_RADIUS} bg-surface-card border border-white/[0.06] p-4`}
     >
       <h2 className="text-sm font-semibold text-[#f4f4f5]">
         {editing ? 'Edit server' : 'Add server'}
@@ -383,7 +382,7 @@ export function McpServersSettingsCard({ config, cfg, target, onSaved, onClose, 
                     type="button"
                     onClick={() => patch({ args: draft.args.filter((_, j) => j !== i) })}
                     aria-label={`Remove arg ${i + 1}`}
-                    className="p-1 text-zinc-400 hover:text-zinc-100 shrink-0"
+                    className={`${CONTROL} inline-flex items-center justify-center text-zinc-400 hover:text-zinc-100 shrink-0`}
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -463,7 +462,7 @@ export function McpServersSettingsCard({ config, cfg, target, onSaved, onClose, 
                 type="button"
                 onClick={handleDelete}
                 disabled={saving}
-                className="text-[11px] px-2.5 py-1.5 rounded-md bg-red-500/25 hover:bg-red-500/35 text-red-200 disabled:opacity-50"
+                className={`${COMPACT_BUTTON} border-transparent bg-red-500/25 hover:bg-red-500/35 text-red-200`}
               >
                 Confirm delete
               </button>
@@ -476,7 +475,7 @@ export function McpServersSettingsCard({ config, cfg, target, onSaved, onClose, 
               type="button"
               onClick={() => setConfirmingDelete(true)}
               disabled={saving}
-              className="text-[11px] px-2.5 py-1.5 rounded-md bg-red-500/15 hover:bg-red-500/25 text-red-300 disabled:opacity-50"
+              className={`${COMPACT_BUTTON} border-transparent bg-red-500/15 hover:bg-red-500/25 text-red-300`}
             >
               Delete
             </button>

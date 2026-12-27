@@ -2,11 +2,11 @@ import { useId, useState, type ReactNode } from 'react';
 import type { BrowseKind, BrowsePreview, BrowsePreviewVariable } from '@tillr/shared';
 import { BottomSheet } from './BottomSheet';
 import { isHttps, KIND_NOUN, openHttps, PRIMARY_BUTTON, SECONDARY_BUTTON } from './browseShared';
+import { CONTROL, CONTROL_RADIUS, FIELD } from './shapes';
 
 const WRAP = 'min-w-0 [overflow-wrap:anywhere]';
 const MAX_VALUE_LENGTH = 4096;
-const INPUT_CLASS =
-  'min-h-11 w-full min-w-0 rounded-md border border-white/[0.1] bg-[#0a0a0b] px-3 text-sm text-[#f4f4f5] placeholder:text-zinc-500 focus:border-white/[0.25] focus:outline-none disabled:opacity-50';
+const INPUT_CLASS = `w-full ${FIELD}`;
 
 function initialValues(preview?: BrowsePreview): Record<string, string> {
   const values: Record<string, string> = {};
@@ -118,7 +118,7 @@ function VariableField({
               aria-label={revealed ? `Hide ${variable.name}` : `Show ${variable.name}`}
               aria-pressed={revealed}
               onClick={onToggleReveal}
-              className={`shrink-0 ${SECONDARY_BUTTON}`}
+              className={`shrink-0 ${CONTROL} border border-white/[0.1] px-3 text-xs text-zinc-300 hover:bg-white/[0.08] disabled:opacity-50`}
             >
               {revealed ? 'Hide' : 'Show'}
             </button>
@@ -152,12 +152,12 @@ function PreviewDetails({
       <p className={`text-sm font-semibold text-[#f4f4f5] ${WRAP}`}>{preview.name}</p>
       {preview.summary && <p className={`text-zinc-400 ${WRAP}`}>{preview.summary}</p>}
       {preview.blocked && (
-        <p role="alert" className={`rounded-md border border-red-400/30 bg-red-400/10 p-3 text-red-300 ${WRAP}`}>
+        <p role="alert" className={`${CONTROL_RADIUS} border border-red-400/30 bg-red-400/10 p-3 text-red-300 ${WRAP}`}>
           {preview.blocked}
         </p>
       )}
       {warnings.length > 0 && (
-        <ul aria-label="Warnings" className="space-y-1 rounded-md border border-amber-300/30 bg-amber-300/10 p-3">
+        <ul aria-label="Warnings" className={`space-y-1 ${CONTROL_RADIUS} border border-amber-300/30 bg-amber-300/10 p-3`}>
           {warnings.map((w, i) => (
             <li key={i} className={`text-amber-200 ${WRAP}`}>
               {w}
@@ -192,7 +192,7 @@ function PreviewDetails({
           <p>Nothing runs by itself</p>
         ) : (
           commands.map((c, i) => (
-            <pre key={i} className={`whitespace-pre-wrap rounded-md bg-[#0a0a0b] p-2 font-mono ${WRAP}`}>
+            <pre key={i} className={`whitespace-pre-wrap ${CONTROL_RADIUS} bg-[#0a0a0b] p-2 font-mono ${WRAP}`}>
               {c}
             </pre>
           ))
@@ -203,7 +203,7 @@ function PreviewDetails({
           {files.length} {files.length === 1 ? 'file' : 'files'}, {formatSize(total)}
         </p>
         {files.length > 0 && (
-          <ul tabIndex={0} aria-label="File list" className="max-h-40 overflow-y-auto rounded-md bg-[#0a0a0b] p-2">
+          <ul tabIndex={0} aria-label="File list" className={`max-h-40 overflow-y-auto ${CONTROL_RADIUS} bg-[#0a0a0b] p-2`}>
             {files.map((f) => (
               <li key={f.path} className="flex items-start gap-2 py-0.5">
                 <span className={`flex-1 font-mono ${WRAP}`}>{f.path}</span>

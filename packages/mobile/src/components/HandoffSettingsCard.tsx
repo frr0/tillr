@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { HandoffConfigResponse, HandoffMode } from '@tillr/shared';
 import { TillrClient, type ConnectionConfig } from '../api/client';
+import { CONTROL, FIELD, tabClass } from './shapes';
 
 const MODES: ReadonlyArray<{ id: HandoffMode; label: string; hint: string }> = [
   { id: 'off', label: 'Off', hint: 'Never suggest a handoff.' },
@@ -91,11 +92,7 @@ export function HandoffSettingsCard({ config, client: injected }: HandoffSetting
               aria-checked={mode === m.id}
               disabled={!cfg || saving}
               onClick={() => void save({ mode: m.id })}
-              className={`rounded-lg px-3 py-2 text-xs font-medium border transition-colors disabled:opacity-50 ${
-                mode === m.id
-                  ? 'bg-zinc-100 text-[#0a0a0b] border-zinc-100'
-                  : 'border-white/[0.12] text-zinc-300 hover:bg-white/[0.06]'
-              }`}
+              className={tabClass(mode === m.id)}
             >
               {m.label}
             </button>
@@ -121,14 +118,14 @@ export function HandoffSettingsCard({ config, client: injected }: HandoffSetting
             value={threshold}
             disabled={!cfg || saving}
             onChange={(e) => setThreshold(e.target.value)}
-            className="w-24 rounded-lg bg-[#141417] border border-white/[0.1] px-3 py-2 text-sm text-[#f4f4f5] focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
+            className={`w-24 ${FIELD}`}
           />
           <span className="text-xs text-zinc-500">%</span>
           <button
             type="button"
             disabled={!cfg || saving || !thresholdValid || parsed === cfg.thresholdPct}
             onClick={() => void save({ thresholdPct: parsed })}
-            className="rounded-lg bg-zinc-100 text-[#0a0a0b] text-xs font-medium px-4 py-2 active:scale-95 disabled:opacity-50 transition-all"
+            className={`${CONTROL} bg-zinc-100 text-[#0a0a0b] text-xs font-medium px-4 active:scale-95 disabled:opacity-50 transition-all`}
           >
             Save
           </button>

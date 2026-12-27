@@ -18,6 +18,7 @@ import { McpServersSettingsCard } from './McpServersSettingsCard';
 import { KindBadge, SharedExtensionsList } from './SharedExtensionsList';
 import { SharedSkillForm } from './SharedSkillForm';
 import { ToggleSwitch } from './ToggleSwitch';
+import { CARD_RADIUS, COMPACT_BUTTON, CONTROL, tabClass } from './shapes';
 
 export const EXTENSION_ENGINES: readonly AgentType[] = ['claude', 'agy', 'opencode', 'codex', 'copilot', 'kimi', 'native'];
 
@@ -91,7 +92,7 @@ function ItemRow({
           onClick={() => onEdit(item)}
           aria-label={`Edit ${item.name}`}
           disabled={busy}
-          className="text-[11px] px-2.5 py-1.5 rounded-md bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300 transition-colors disabled:opacity-50"
+          className={`${COMPACT_BUTTON} border-transparent bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300`}
         >
           Edit
         </button>
@@ -456,8 +457,7 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
   const sharedRows = rows.filter((r) => r.kind !== 'plugin' && r.item.shared);
   const ownRows = rows.filter((r) => !sharedRows.includes(r));
   const heading = 'text-[11px] font-semibold uppercase tracking-wide text-zinc-500';
-  const addButton =
-    'inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-surface-card border border-white/[0.06] px-4 text-sm text-zinc-200 hover:bg-white/[0.04]';
+  const addButton = `inline-flex ${CONTROL} items-center gap-1.5 bg-surface-card border border-white/[0.06] px-4 text-sm text-zinc-200 hover:bg-white/[0.04]`;
 
   const mcpForm = mcpCfg && form && (
     <McpServersSettingsCard
@@ -492,9 +492,7 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
               changeTab(next);
               document.getElementById(`ext-tab-${next}`)?.focus();
             }}
-            className={`min-h-11 shrink-0 whitespace-nowrap rounded-lg px-3 text-sm ${
-              tab === t ? 'bg-white/[0.1] text-[#f4f4f5]' : 'text-zinc-400 hover:bg-white/[0.04]'
-            }`}
+            className={tabClass(tab === t)}
           >
             {t === 'all' ? 'All' : t === 'browse' ? 'Browse' : AGENT_META[t].label}
           </button>
@@ -625,7 +623,7 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
           </p>
         )}
         {!connected && (
-          <p className="rounded-xl bg-surface-card border border-white/[0.06] p-4 text-sm text-zinc-400">
+          <p className={`${CARD_RADIUS} bg-surface-card border border-white/[0.06] p-4 text-sm text-zinc-400`}>
             Connect to your daemon to manage MCP servers.
           </p>
         )}

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { AgentType, SharedExtensionItem, SharedExtensionsResponse } from '@tillr/shared';
 import { ToggleSwitch } from './ToggleSwitch';
+import { COMPACT_BUTTON } from './shapes';
 
 const KIND_LABEL: Record<SharedExtensionItem['kind'], string> = { mcp: 'MCP', skill: 'Skill' };
 
@@ -81,7 +82,7 @@ export function SharedExtensionsList({
                 onClick={() => onEdit(item)}
                 aria-label={`Edit ${item.name}`}
                 disabled={busy}
-                className="text-[11px] px-2.5 py-1.5 rounded-md bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300 transition-colors disabled:opacity-50"
+                className={`${COMPACT_BUTTON} border-transparent bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300`}
               >
                 Edit
               </button>
