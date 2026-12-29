@@ -227,6 +227,40 @@ pub fn is_loopback_url(base_url: &str) -> bool {
     }
 }
 
+/// True for an `http://` URL whose traffic leaves this computer outside Tailscale.
+pub fn is_unencrypted_url(input: &str) -> bool {
+    use url::Host;
+    let input = input.trim();
+    let Ok(u) = url::Url::parse(input) else {
+        return false;
+    };
+    let Some((_, rest)) = input.split_once("://").filter(|_| u.scheme() == "http") else {
+        return false;
+    };
+    match u.host() {
+        Some(Host::Domain(d)) => {
+            let d = d.trim_end_matches('.').to_ascii_lowercase();
+            d != "localhost" && !d.ends_with(".ts.net")
+        }
+        Some(Host::Ipv4(ip)) => {
+            // The parser also accepts partial and octal forms, so check what was typed.
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+            let host = authority.rsplit('@').next().unwrap_or_default();
+            let host = host.split(':').next().unwrap_or_default();
+            let parts: Vec<&str> = host.split('.').collect();
+            if parts.len() != 4 || parts.iter().any(|p| p.is_empty()) {
+                return false;
+            }
+            let [a, b, ..] = ip.octets();
+            let tailscale = a == 100 && (64..128).contains(&b);
+            let octal = parts.iter().any(|p| p.len() > 1 && p.starts_with('0'));
+            octal || !(ip.is_loopback() || tailscale)
+        }
+        Some(Host::Ipv6(ip)) => !ip.is_loopback(),
+        None => false,
+    }
+}
+
 /// `Ok(version)` or the user-facing failure text.
 pub async fn test_connection(url: &str, token: &str) -> Result<String, String> {
     let cfg = AppConfig {
@@ -442,6 +476,13 @@ pub fn draw_controls(ui: &mut Ui, app: &mut TillrApp) {
                 settings_field(egui::TextEdit::singleline(&mut c.url))
                     .hint_text("http://host:7890"),
             );
+            if is_unencrypted_url(&c.url) {
+                ui.label(
+                    RichText::new("Not encrypted: your token can be read on the network.")
+                        .size(11.0)
+                        .color(theme::AMBER),
+                );
+            }
             ui.label(RichText::new("Token").size(10.5).color(theme::TEXT_MUTED));
             ui.horizontal(|ui| {
                 ui.add(
@@ -655,6 +696,42 @@ mod tests {
         assert!(c.busy && c.result.is_none());
         c.finish(2, false, "new".into());
         assert!(!c.busy && c.result == Some((false, "new".into())));
+    }
+
+    #[test]
+    fn unencrypted_url_warning() {
+        for url in [
+            "http://192.168.1.5:7890",
+            "HTTP://Example.COM",
+            "http://user:pw@10.0.0.2/x",
+            "http://[fd00::1]:7890",
+            "http://100.63.0.1",
+            "http://100.128.0.1",
+            "http://100.063.0.1",
+            "http://100.0100.0.1",
+            "http://localhost@192.168.1.5",
+            "http://evil-ts.net",
+        ] {
+            assert!(is_unencrypted_url(url), "{url}");
+        }
+        for url in [
+            "",
+            "http://",
+            "http://192.168.",
+            "http://[fd00::",
+            "192.168.1.5",
+            "https://192.168.1.5",
+            "tillr://192.168.1.5",
+            "http://LocalHost:7890",
+            "http://127.0.0.1",
+            "http://[::1]:7890",
+            "http://100.64.0.1:7890",
+            "http://100.127.255.254",
+            "http://Box.Tail1234.TS.NET:7890",
+            "http://192.168.1.5@100.64.0.1",
+        ] {
+            assert!(!is_unencrypted_url(url), "{url}");
+        }
     }
 
     #[test]

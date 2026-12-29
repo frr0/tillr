@@ -552,6 +552,28 @@ pub struct RemoteAccessStatus {
     pub apk_available: bool,
     #[serde(default)]
     pub local_only: bool,
+    /// Outer `None`: older daemon without the field; `Some(None)`: unset (Tailscale).
+    #[serde(default, deserialize_with = "present")]
+    pub address: Option<Option<String>>,
+}
+
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(d).map(Some)
+}
+
+/// `POST /api/remote-access` body changing the address; `None` is sent as `null`.
+#[derive(Debug, Clone, Serialize)]
+pub struct SetRemoteAddressRequest {
+    pub address: Option<String>,
+}
+
+/// `202` answer to an address change.
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct SetRemoteAddressResponse {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub restarting: bool,
 }
 
 /// `POST /api/remote-access` body.
@@ -1843,6 +1865,24 @@ mod tests {
         .unwrap();
         assert_eq!((s.enabled, s.port, s.apk_url), (true, 7777, None));
         assert_eq!(s.tailscale_ip.as_deref(), Some("100.1.1.1"));
+    }
+
+    #[test]
+    fn remote_access_address_distinguishes_missing_from_null() {
+        let parse = |j: &str| {
+            serde_json::from_str::<RemoteAccessStatus>(j)
+                .unwrap()
+                .address
+        };
+        assert_eq!(parse("{}"), None);
+        assert_eq!(parse(r#"{"address":null}"#), Some(None));
+        assert_eq!(
+            parse(r#"{"address":"https://a.b"}"#),
+            Some(Some("https://a.b".into()))
+        );
+        let body = |address| serde_json::to_string(&SetRemoteAddressRequest { address }).unwrap();
+        assert_eq!(body(None), r#"{"address":null}"#);
+        assert_eq!(body(Some("x".into())), r#"{"address":"x"}"#);
     }
 
     #[test]

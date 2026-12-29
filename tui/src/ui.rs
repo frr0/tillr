@@ -2942,7 +2942,7 @@ fn draw_input_modal(frame: &mut Frame, m: &crate::settings::InputModal) -> Rect 
 
 /// "Remote access / Android app" detail: toggle state, pairing QR, pair URI and APK link.
 fn draw_remote_modal(frame: &mut Frame, m: &crate::remote::RemoteModal) -> Rect {
-    use crate::remote::{Phase, Tone, body_lines};
+    use crate::remote::{Phase, Tone};
     let screen = frame.area();
     let width = 72
         .min(screen.width.saturating_sub(2))
@@ -2960,16 +2960,20 @@ fn draw_remote_modal(frame: &mut Frame, m: &crate::remote::RemoteModal) -> Rect 
             Style::default().fg(theme::BORDER_STRONG),
         )),
     ];
-    if let Some(s) = &m.status {
-        for (tone, text) in body_lines(s, inner_w.saturating_sub(1), max_h as usize) {
-            let style = match tone {
-                Tone::Normal => Style::default().fg(theme::TEXT_BODY),
-                Tone::Dim => Style::default().fg(theme::TEXT_DIM),
-                Tone::Warn => Style::default().fg(theme::AMBER_SOFT),
-                Tone::Qr => Style::default().fg(theme::TEXT_PRIMARY),
-            };
-            lines.push(Line::from(Span::styled(format!(" {text}"), style)));
-        }
+    let footer = m.footer();
+    // A wrapped footer takes rows away from the QR.
+    let extra = footer.chars().count().saturating_sub(1) / inner_w.max(1);
+    for (tone, text) in m.body(
+        inner_w.saturating_sub(1),
+        (max_h as usize).saturating_sub(extra),
+    ) {
+        let style = match tone {
+            Tone::Normal => Style::default().fg(theme::TEXT_BODY),
+            Tone::Dim => Style::default().fg(theme::TEXT_DIM),
+            Tone::Warn => Style::default().fg(theme::AMBER_SOFT),
+            Tone::Qr => Style::default().fg(theme::TEXT_PRIMARY),
+        };
+        lines.push(Line::from(Span::styled(format!(" {text}"), style)));
     }
     lines.push(Line::from(""));
     match (&m.phase, &m.error) {
@@ -2990,16 +2994,8 @@ fn draw_remote_modal(frame: &mut Frame, m: &crate::remote::RemoteModal) -> Rect 
         ))),
         _ => lines.push(Line::from("")),
     }
-    let can_toggle = m
-        .status
-        .as_ref()
-        .is_some_and(|s| crate::remote::toggle_state(s).can_toggle());
     lines.push(Line::from(Span::styled(
-        if can_toggle {
-            " Enter toggle · r refresh · Esc back"
-        } else {
-            " r refresh · Esc back"
-        },
+        footer,
         Style::default().fg(theme::TEXT_DIM),
     )));
     let rows: usize = lines

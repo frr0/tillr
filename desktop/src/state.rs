@@ -835,6 +835,8 @@ pub enum AppAction {
         result: Result<crate::remote_access::RemoteAccessStatus, String>,
     },
     RemoteAccessToggled(Result<crate::remote_access::RemoteAccessStatus, String>),
+    /// Daemon answer to an address change: whether it is restarting, or its error text.
+    RemoteAddressPosted(Result<bool, String>),
     ConnectionTested(u64, Result<String, String>),
     ConnectionApplied(
         u64,
@@ -4745,6 +4747,60 @@ impl TillrApp {
         });
     }
 
+    pub fn save_remote_address(&mut self) {
+        if self.remote.toggling || self.remote.saving {
+            return;
+        }
+        let Some(address) = self.remote.address_change() else {
+            return;
+        };
+        self.remote.saving = true;
+        self.remote.error = None;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client.set_remote_address(address.as_deref()).await;
+            let res = res.map_err(|f| f.message);
+            Self::send_action(&tx, &repaint, AppAction::RemoteAddressPosted(res));
+        });
+    }
+
+    /// Follows up an accepted address change: wait out a restart, or just refresh.
+    fn remote_address_posted(&mut self, result: Result<bool, String>) {
+        if !self.remote.saving {
+            return;
+        }
+        self.remote.saving = false;
+        let restarting = match result {
+            Ok(restarting) => restarting,
+            Err(err) => {
+                self.remote.error = Some(err);
+                return;
+            }
+        };
+        // Saved: the next status may replace the text with the daemon's normalized form.
+        self.remote.address_synced = self.remote.address_input.clone();
+        if !restarting {
+            self.fetch_remote_access();
+            return;
+        }
+        self.remote.toggling = true;
+        self.remote.loading = false;
+        self.remote.req_id = self.remote.req_id.wrapping_add(1);
+        let previous = self.remote.status.as_ref().map(|s| s.address.clone());
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let res = crate::remote_access::wait_for_restart(client, None, move |st| {
+                Some(&st.address) != previous.as_ref()
+            })
+            .await;
+            Self::send_action(&tx, &repaint, AppAction::RemoteAccessToggled(res));
+        });
+    }
+
     pub fn toggle_remote_access(&mut self, enabled: bool) {
         if self.remote.toggling {
             return;
@@ -5313,7 +5369,7 @@ impl TillrApp {
                 self.remote.loading = false;
                 match result {
                     Ok(st) => {
-                        self.remote.status = Some(st);
+                        self.remote.set_status(st);
                         if !keep_error {
                             self.remote.error = None;
                         }
@@ -5329,7 +5385,7 @@ impl TillrApp {
                 self.remote.toggling = false;
                 match result {
                     Ok(st) => {
-                        self.remote.status = Some(st);
+                        self.remote.set_status(st);
                         self.remote.error = None;
                         self.fetch_health();
                     }
@@ -5339,6 +5395,7 @@ impl TillrApp {
                     }
                 }
             }
+            AppAction::RemoteAddressPosted(result) => self.remote_address_posted(result),
             AppAction::HandoffConfigLoaded(req_id, result) => {
                 if req_id == self.handoff_config_req_id {
                     self.handoff_config_loading = false;
@@ -11648,6 +11705,23 @@ mod tests {
             RemoteAccessStatus::default(),
         )));
         assert!(app.remote.error.is_none());
+    }
+
+    #[tokio::test]
+    async fn remote_address_save_keeps_text_on_failure_and_waits_on_restart() {
+        let mut app = quick_reply_app();
+        let st = serde_json::from_str(r#"{"address":null}"#).unwrap();
+        app.remote.set_status(st);
+        app.remote.address_input = "bad".into();
+        app.save_remote_address();
+        assert!(app.remote.saving);
+        app.handle_action(AppAction::RemoteAddressPosted(Err("Invalid".into())));
+        assert_eq!(app.remote.error.as_deref(), Some("Invalid"));
+        assert_eq!(app.remote.address_input, "bad");
+        assert!(!app.remote.saving && !app.remote.toggling);
+        app.save_remote_address();
+        app.handle_action(AppAction::RemoteAddressPosted(Ok(true)));
+        assert!(app.remote.toggling);
     }
 
     #[tokio::test]

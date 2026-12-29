@@ -733,6 +733,21 @@ impl DaemonClient {
         ))
     }
 
+    /// Changes the remote address; errors carry the daemon's own text.
+    pub async fn set_remote_address(
+        &self,
+        address: Option<String>,
+    ) -> Result<SetRemoteAddressResponse, String> {
+        let resp = self
+            .http
+            .post(self.url("/api/remote-access"))
+            .json(&SetRemoteAddressRequest { address })
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        Self::parse_response(resp).await.map_err(|e| e.to_string())
+    }
+
     pub async fn start_handoff(&self, session_id: &str, req: &HandoffRequest) -> Result<()> {
         let resp = self
             .http

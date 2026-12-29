@@ -474,11 +474,31 @@ impl DaemonClient {
         &self,
         enabled: bool,
     ) -> std::result::Result<(), crate::remote_access::RemoteAccessFailure> {
+        self.post_remote_access(serde_json::json!({ "enabled": enabled }))
+            .await
+            .map(|_| ())
+    }
+
+    /// Sets or clears the remote address. Returns whether the daemon is restarting.
+    pub async fn set_remote_address(
+        &self,
+        address: Option<&str>,
+    ) -> std::result::Result<bool, crate::remote_access::RemoteAccessFailure> {
+        let v = self
+            .post_remote_access(serde_json::json!({ "address": address }))
+            .await?;
+        Ok(v.get("restarting").and_then(|r| r.as_bool()) == Some(true))
+    }
+
+    async fn post_remote_access(
+        &self,
+        request: serde_json::Value,
+    ) -> std::result::Result<serde_json::Value, crate::remote_access::RemoteAccessFailure> {
         use crate::remote_access::RemoteAccessFailure;
         let resp = self
             .http
             .post(self.url("/api/remote-access"))
-            .json(&serde_json::json!({ "enabled": enabled }))
+            .json(&request)
             .send()
             .await
             .map_err(|e| RemoteAccessFailure {
@@ -486,11 +506,11 @@ impl DaemonClient {
                 message: e.to_string(),
             })?;
         let status = resp.status();
-        if status.is_success() {
-            return Ok(());
-        }
         let body = resp.text().await.unwrap_or_default();
         let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+        if status.is_success() {
+            return Ok(v);
+        }
         Err(RemoteAccessFailure {
             code: v.get("code").and_then(|c| c.as_str()).map(str::to_string),
             message: v

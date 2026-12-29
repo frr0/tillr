@@ -575,6 +575,8 @@ pub enum AppAction {
     },
     /// Result of `POST /api/remote-access` (Ok carries the requested state).
     RemoteToggled(Result<bool, String>),
+    /// Result of a remote address change.
+    RemoteAddressSaved(Result<SetRemoteAddressResponse, String>),
     /// Result of `POST /api/sessions/:id/handoff` (the outcome itself is a stream event).
     HandoffStarted(Result<(), String>),
     /// Result of a settings mutation (energy edit/reset, provider key set/clear).
@@ -2086,6 +2088,10 @@ impl App {
                 self.attach_image(attachment, bytes_len);
             }
             Ok(ClipboardContent::Text(text)) => {
+                if let Some(edit) = self.remote_editor() {
+                    edit.push_str(&text);
+                    return;
+                }
                 self.reset_composer_history_browse();
                 self.delete_composer_selection();
                 for c in text.chars() {
@@ -2114,6 +2120,10 @@ impl App {
         }
         if let Some(Modal::Input(m)) = self.modal.as_mut() {
             m.push_str(&text);
+            return;
+        }
+        if let Some(edit) = self.remote_editor() {
+            edit.push_str(&text);
             return;
         }
         if let Some(Modal::Browse(m)) = self.modal.as_mut() {
@@ -4788,6 +4798,9 @@ impl App {
     fn handle_remote_key(&mut self, mut m: crate::remote::RemoteModal, key: KeyEvent) {
         use crate::remote::{Phase, toggle_state};
         let idle = self.remote_phase.is_idle();
+        if m.edit.is_some() {
+            return self.handle_remote_edit_key(m, key);
+        }
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => {
                 self.show_settings_at(m.back);
@@ -4798,6 +4811,16 @@ impl App {
                 self.modal = Some(Modal::Remote(m));
                 self.fetch_remote_access();
                 return;
+            }
+            KeyCode::Char('e') if idle => {
+                if let Some(address) = m.status.as_ref().and_then(|s| s.address.as_ref()) {
+                    m.edit = Some(InputModal::new(
+                        InputKind::RemoteUrl,
+                        address.as_deref().unwrap_or(""),
+                        m.back.clone(),
+                    ));
+                    m.error = None;
+                }
             }
             KeyCode::Enter if idle => {
                 if let Some(s) = &m.status
@@ -4819,6 +4842,69 @@ impl App {
             _ => {}
         }
         self.modal = Some(Modal::Remote(m));
+    }
+
+    fn handle_remote_edit_key(&mut self, mut m: crate::remote::RemoteModal, key: KeyEvent) {
+        let idle = self.remote_phase.is_idle();
+        let Some(edit) = &mut m.edit else { return };
+        // While a request is in flight only Esc works, so no typed text gets lost.
+        let outcome = if idle || key.code == KeyCode::Esc {
+            edit.handle_key(key)
+        } else {
+            InputOutcome::None
+        };
+        match outcome {
+            InputOutcome::None => {}
+            InputOutcome::Cancel => {
+                m.edit = None;
+                m.error = None;
+            }
+            InputOutcome::Submit => {
+                let value = edit.buf.trim().to_string();
+                let stored = m.status.as_ref().and_then(|s| s.address.clone()).flatten();
+                if value == stored.unwrap_or_default() {
+                    m.edit = None;
+                } else {
+                    m.error = None;
+                    self.modal = Some(Modal::Remote(m));
+                    self.set_remote_phase(crate::remote::Phase::Sending);
+                    let client = self.client.clone();
+                    let tx = self.action_tx.clone();
+                    tokio::spawn(async move {
+                        let address = (!value.is_empty()).then_some(value);
+                        let res = client.set_remote_address(address).await;
+                        let _ = tx.send(AppAction::RemoteAddressSaved(res));
+                    });
+                    return;
+                }
+            }
+        }
+        self.modal = Some(Modal::Remote(m));
+    }
+
+    fn finish_remote_address(&mut self, res: Result<SetRemoteAddressResponse, String>) {
+        use crate::remote::Phase;
+        if res.is_ok()
+            && let Some(Modal::Remote(m)) = &mut self.modal
+        {
+            m.edit = None;
+        }
+        match res {
+            Ok(r) if r.restarting => self.finish_remote_toggle(Ok(r.enabled)),
+            Ok(_) => {
+                self.set_remote_phase(Phase::Idle);
+                self.fetch_remote_access();
+            }
+            Err(e) => self.finish_remote_toggle(Err(e)),
+        }
+    }
+
+    /// The remote address editor, when it is open and accepting input.
+    fn remote_editor(&mut self) -> Option<&mut InputModal> {
+        match &mut self.modal {
+            Some(Modal::Remote(m)) if self.remote_phase.is_idle() => m.edit.as_mut(),
+            _ => None,
+        }
     }
 
     fn finish_remote_toggle(&mut self, res: Result<bool, String>) {
@@ -4861,7 +4947,10 @@ impl App {
                 self.remote_access = Some(s.clone());
                 if let Some(Modal::Remote(m)) = &mut self.modal {
                     m.status = Some(s);
-                    m.error = None;
+                    // A failed save stays visible next to the text being corrected.
+                    if m.edit.is_none() {
+                        m.error = None;
+                    }
                 }
                 self.refresh_settings_popup();
             }
@@ -5773,6 +5862,7 @@ impl App {
                 recovery,
                 result,
             } => self.finish_remote_load(gen_id, recovery, result),
+            AppAction::RemoteAddressSaved(res) => self.finish_remote_address(res),
             AppAction::RemoteToggled(res) => self.finish_remote_toggle(res),
             AppAction::ObsidianOpened(Ok(resp)) => {
                 if resp.imported {
@@ -10332,6 +10422,7 @@ mod tests {
             apk_url: None,
             apk_available: false,
             local_only: !enabled,
+            address: None,
         }
     }
 
@@ -10449,6 +10540,59 @@ mod tests {
         });
         assert!(app.remote_phase.is_idle());
         assert_eq!(remote_modal(&app).error.as_deref(), Some("boom"));
+    }
+
+    #[tokio::test]
+    async fn remote_address_edit_flow() {
+        use crate::protocol::SetRemoteAddressResponse as Saved;
+        use crate::remote::Phase;
+        let buf = |app: &App| remote_modal(app).edit.as_ref().map(|e| e.buf.clone());
+        let mut app = remote_app();
+        // Older daemon: no address field, no editor.
+        app.remote_access = Some(remote_status(true));
+        app.open_remote_modal((vec![], 0));
+        app.handle_key(key(KeyCode::Char('e')));
+        assert_eq!(buf(&app), None);
+        let mut s = remote_status(true);
+        s.address = Some(Some("https://a".into()));
+        app.remote_access = Some(s.clone());
+        app.open_remote_modal((vec![], 0));
+        app.handle_key(key(KeyCode::Char('e')));
+        // Unchanged value sends nothing.
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.remote_phase.is_idle() && buf(&app).is_none());
+        app.handle_key(key(KeyCode::Char('e')));
+        type_text(&mut app, "qre");
+        app.handle_paste("x\ny".into());
+        assert_eq!(buf(&app).as_deref(), Some("https://aqrexy"));
+        // A status refresh leaves the text alone.
+        let g = app.remote_gen;
+        load(&mut app, g, false, true);
+        assert_eq!(buf(&app).as_deref(), Some("https://aqrexy"));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(buf(&app).is_none() && remote_modal(&app).error.is_none());
+        // A failed save keeps the text and shows the daemon's error.
+        // (The refresh above came from a daemon without the field: restore it.)
+        app.remote_access = Some(s);
+        app.open_remote_modal((vec![], 0));
+        app.handle_key(key(KeyCode::Char('e')));
+        type_text(&mut app, "b");
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.remote_phase, Phase::Sending);
+        app.handle_action(AppAction::RemoteAddressSaved(Err("bad address".into())));
+        assert!(app.remote_phase.is_idle());
+        assert_eq!(buf(&app).as_deref(), Some("https://ab"));
+        assert_eq!(remote_modal(&app).error.as_deref(), Some("bad address"));
+        let saved = |restarting| {
+            AppAction::RemoteAddressSaved(Ok(Saved {
+                enabled: true,
+                restarting,
+            }))
+        };
+        app.handle_action(saved(false));
+        assert!(app.remote_phase.is_idle() && buf(&app).is_none());
+        app.handle_action(saved(true));
+        assert_eq!(app.remote_phase, Phase::Restarting(true));
     }
 
     fn type_text(app: &mut App, text: &str) {
