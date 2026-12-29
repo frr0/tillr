@@ -19,6 +19,7 @@ import {
   formatClockTime,
   formatDurationMinutes,
   formatScheduleSubtitle,
+  formatCardTrigger,
   formatTriggerSummary,
   formatWakeupReason,
   orchOutcomeInfo,
@@ -78,6 +79,20 @@ const makeRun = (over: Partial<ScheduleRun> = {}): ScheduleRun => ({
   triggerReason: 'manual',
   ...over,
 });
+
+// The form is split into a root page and one page per section.
+const openPage = (page: 'Trigger' | 'Action' | 'Options') => {
+  const back = screen.queryByRole('button', { name: 'Back to schedule' });
+  if (back) fireEvent.click(back);
+  fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${page}(?!s)`) }));
+};
+const openRoot = () => fireEvent.click(screen.getByRole('button', { name: 'Back to schedule' }));
+const pick = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+const openSection = (name: RegExp) => fireEvent.click(screen.getByRole('button', { name }));
+const menuAction = (job: string, action: string, root: HTMLElement = document.body) => {
+  fireEvent.click(within(root).getByRole('button', { name: `Actions for ${job}` }));
+  fireEvent.click(within(root).getByRole('menuitem', { name: action }));
+};
 
 describe('useSchedules', () => {
   it('subscribes to schedules stream, handles live events, and closes on unmount', () => {
@@ -235,12 +250,17 @@ describe('ScheduleFormSheet', () => {
       />,
     );
 
+    openPage('Options');
     expect(screen.getByLabelText('Permission mode')).toHaveValue('auto');
     expect(screen.getByRole('status')).toHaveTextContent(/may block waiting for approval/i);
 
+    openRoot();
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Nightly audit' } });
+    openPage('Trigger');
     fireEvent.change(screen.getByLabelText('Quota bucket'), { target: { value: 'claude' } });
+    openPage('Action');
     fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: 'Run audit' } });
+    openPage('Options');
     fireEvent.change(screen.getByLabelText('Missed-run policy'), { target: { value: 'run_now' } });
 
     // Switching to bypassPermissions hides the unattended approval warning
@@ -289,14 +309,16 @@ describe('ScheduleFormSheet', () => {
     );
 
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Cron shell' } });
-    fireEvent.click(screen.getByRole('tab', { name: 'Recurring' }));
+    openPage('Trigger');
+    pick('Recurring');
     fireEvent.click(screen.getByRole('button', { name: 'Cron' }));
     fireEvent.click(screen.getByRole('button', { name: 'Weekdays 09:00' }));
-    fireEvent.change(screen.getByLabelText('Timezone (optional IANA)'), {
+    fireEvent.change(screen.getByLabelText('Timezone (IANA)'), {
       target: { value: 'Europe/Rome' },
     });
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Shell' }));
+    openPage('Action');
+    pick('Shell');
     fireEvent.change(screen.getByLabelText('Command'), { target: { value: 'npm test' } });
     fireEvent.change(screen.getByLabelText('Timeout (seconds)'), { target: { value: '120' } });
 
@@ -312,9 +334,12 @@ describe('ScheduleFormSheet', () => {
     );
 
     // Interval + follow_up (uses real active live session ID, never conversation ID)
+    // A save error without a field returns to the root page.
+    openPage('Trigger');
     fireEvent.click(screen.getByRole('button', { name: 'Interval' }));
     fireEvent.click(screen.getByRole('button', { name: '15m' }));
-    fireEvent.click(screen.getByRole('tab', { name: 'Follow-up' }));
+    openPage('Action');
+    pick('Follow-up');
     expect(screen.queryByRole('button', { name: /Fix scheduler bug/ })).not.toBeInTheDocument();
     expect(screen.getByText(/active live session ID/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Use current session: Live Refactor/i }));
@@ -331,7 +356,8 @@ describe('ScheduleFormSheet', () => {
     });
 
     // One-shot preset chip
-    fireEvent.click(screen.getByRole('tab', { name: 'One-shot' }));
+    openPage('Trigger');
+    pick('One-shot');
     fireEvent.click(screen.getByRole('button', { name: '+2h' }));
     fireEvent.click(screen.getByRole('button', { name: 'Create schedule' }));
     await waitFor(() => {
@@ -412,8 +438,10 @@ describe('ScheduleFormSheet', () => {
       />,
     );
 
+    openPage('Trigger');
     expect(screen.getByLabelText('Minimum 5h quota remaining (%)')).toHaveValue(null);
     fireEvent.change(screen.getByLabelText('Quota bucket'), { target: { value: 'claude' } });
+    openPage('Action');
     fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: 'Updated prompt' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
 
@@ -490,13 +518,12 @@ describe('SchedulesScreen', () => {
     expect(screen.queryByText('Paused Job')).not.toBeInTheDocument();
     expect(screen.queryByText('Shell Done')).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Pause Active Job' }));
+    menuAction('Active Job', 'Pause');
     await waitFor(() => expect(onPause).toHaveBeenCalledWith('j-active'));
 
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Run Active Job now' })).not.toBeDisabled(),
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Run Active Job now' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for Active Job' }));
+    await waitFor(() => expect(screen.getByRole('menuitem', { name: 'Run now' })).not.toBeDisabled());
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Run now' }));
     await waitFor(() => expect(onRunNow).toHaveBeenCalledWith('j-active'));
 
     // Open Active Job detail & click Open Session
@@ -509,7 +536,7 @@ describe('SchedulesScreen', () => {
     // Switch to Paused tab and resume
     fireEvent.click(screen.getByRole('tab', { name: /Paused/ }));
     expect(screen.getByText('Paused Job')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Resume Paused Job' }));
+    menuAction('Paused Job', 'Resume');
     expect(onResume).toHaveBeenCalledWith('j-paused');
 
     // Switch to History tab, open shell run, expand output, and delete
@@ -520,8 +547,9 @@ describe('SchedulesScreen', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: /View output/i }));
     expect(within(dialog).getByText(/hello from shell/)).toBeInTheDocument();
 
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm delete' }));
+    menuAction('Shell Done', 'Delete', dialog);
+    expect(onDelete).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('menuitem', { name: 'Confirm delete' }));
     await waitFor(() => {
       expect(onDelete).toHaveBeenCalledWith('j-done');
     });
@@ -734,6 +762,11 @@ describe('quota_paced helpers, UI, and tests', () => {
     });
     expect(formatScheduleSubtitle(idleJob)).toBe('Paced (1 bucket)');
 
+    // The card neither doubles "Waiting" nor repeats the Issue worker badge.
+    expect(
+      formatCardTrigger({ ...waitingJob, quotaStatus: { reason: 'Waiting for Off-peak window' } }),
+    ).toBe(`Waiting for Off-peak window · next ~${expectedClock}`);
+
     expect(formatDurationMinutes(45 * 60_000)).toBe('45m');
     expect(formatWakeupReason('quota_reset')).toBe('quota reset');
     expect(formatWakeupReason('window_transition')).toBe('window transition');
@@ -758,20 +791,13 @@ describe('quota_paced helpers, UI, and tests', () => {
     );
 
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Auto issue worker' } });
-    fireEvent.click(screen.getByRole('tab', { name: 'Quota paced' }));
-
-    // Action tabs Follow-up / Shell are disabled and the single Agent selector is hidden
-    expect(screen.getByRole('tab', { name: 'Follow-up' })).toBeDisabled();
-    expect(screen.getByRole('tab', { name: 'Shell' })).toBeDisabled();
-    expect(screen.queryByLabelText('Agent')).not.toBeInTheDocument();
-    expect(screen.getByText(/Agent is chosen dynamically by the quota planner/i)).toBeInTheDocument();
-    expect(screen.getByRole('switch', { name: 'Use isolated git worktree' })).toHaveAttribute(
-      'aria-checked',
-      'true',
-    );
+    openPage('Trigger');
+    pick('Quota paced');
 
     // Populate Day/Night windows preset
     fireEvent.click(screen.getByRole('button', { name: 'Preset: Day/Night' }));
+    openSection(/^Interactive/);
+    openSection(/^Off-peak/);
     expect(screen.getByLabelText('Window 1 name')).toHaveValue('Interactive');
     expect(screen.getByLabelText('Window 2 name')).toHaveValue('Off-peak');
 
@@ -780,6 +806,19 @@ describe('quota_paced helpers, UI, and tests', () => {
     fireEvent.change(screen.getByLabelText('claude effort'), { target: { value: 'high' } });
     fireEvent.change(screen.getByLabelText('Timezone (IANA)'), { target: { value: 'Europe/Rome' } });
 
+    // Action tabs Follow-up / Shell are disabled and the single Agent selector is hidden
+    openPage('Action');
+    expect(screen.getByRole('button', { name: 'Follow-up' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Shell' })).toBeDisabled();
+    expect(screen.queryByLabelText('Agent')).not.toBeInTheDocument();
+    expect(screen.getByText(/Agent is chosen dynamically by the quota planner/i)).toBeInTheDocument();
+    openPage('Options');
+    expect(screen.getByRole('switch', { name: 'Use isolated git worktree' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    openPage('Action');
+
     // Enable GitHub Issue Worker -> prompt becomes optional
     fireEvent.click(screen.getByRole('switch', { name: 'Enable GitHub Issue Worker' }));
     expect(screen.getByLabelText('Extra instructions (optional)')).toBeInTheDocument();
@@ -787,6 +826,7 @@ describe('quota_paced helpers, UI, and tests', () => {
       target: { value: 'acme/app' },
     });
     fireEvent.change(screen.getByLabelText('Order'), { target: { value: 'newest' } });
+    openSection(/^Filters/);
     fireEvent.change(screen.getByLabelText('Include labels'), { target: { value: 'ready, bug' } });
     fireEvent.change(screen.getByLabelText('Exclude labels'), { target: { value: 'blocked' } });
     fireEvent.change(screen.getByLabelText('Exclude keywords'), { target: { value: 'manual' } });
@@ -886,6 +926,9 @@ describe('quota_paced helpers, UI, and tests', () => {
       />,
     );
 
+    openPage('Trigger');
+    openSection(/^Night/);
+    openSection(/^Limits/);
     expect(screen.getByLabelText('Enable agy:claude bucket')).toBeChecked();
     expect(screen.getByLabelText('Enable claude bucket')).not.toBeChecked();
     expect(screen.getByLabelText('agy:claude priority')).toHaveValue(3);
@@ -896,6 +939,9 @@ describe('quota_paced helpers, UI, and tests', () => {
     expect(screen.getByLabelText('Max duration (min)')).toHaveValue(60);
     expect(screen.getByLabelText('Grace period (min)')).toHaveValue(5);
     expect(screen.getByLabelText('Max concurrent')).toHaveValue(2);
+    fireEvent.change(screen.getByLabelText('Max duration (min)'), { target: { value: '90' } });
+    openPage('Action');
+    openSection(/^Filters/);
     expect(screen.getByLabelText('Repo (optional, owner/name)')).toHaveValue('acme/repo');
     expect(screen.getByRole('switch', { name: 'Skip issues with open PR' })).toHaveAttribute(
       'aria-checked',
@@ -903,7 +949,6 @@ describe('quota_paced helpers, UI, and tests', () => {
     );
     expect(screen.getByLabelText('Include labels')).toHaveValue('good first issue');
 
-    fireEvent.change(screen.getByLabelText('Max duration (min)'), { target: { value: '90' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
 
     await waitFor(() => {
@@ -1027,6 +1072,30 @@ describe('quota_paced helpers, UI, and tests', () => {
     expect(screen.getByText('Selected claude (60% 5h left)')).toBeInTheDocument();
     expect(screen.getByText('Wrap-up sent')).toBeInTheDocument();
     expect(screen.getByText('Timed out')).toBeInTheDocument();
+    expect(screen.queryByText('Quota status')).not.toBeInTheDocument();
+  });
+
+  it('hides the scheduler decision section without decision data', () => {
+    render(
+      <ScheduleDetailSheet
+        open
+        job={makeJob({
+          trigger: { kind: 'quota_paced', buckets: [] },
+          action: { kind: 'orch', cwd: '/home/u/shellgui' },
+          quotaStatus: undefined,
+        })}
+        runs={[]}
+        onClose={() => {}}
+        onLoadRuns={vi.fn(async () => [])}
+        onEdit={() => {}}
+        onPause={vi.fn()}
+        onResume={vi.fn()}
+        onRunNow={vi.fn()}
+        onDelete={vi.fn()}
+        onOpenSession={() => {}}
+      />,
+    );
+    expect(screen.queryByRole('region', { name: 'Scheduler decision' })).not.toBeInTheDocument();
   });
 
   it('shows Issue worker badge and waiting subtitle in SchedulesScreen', () => {
@@ -1114,7 +1183,8 @@ describe('quota_paced helpers, UI, and tests', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Recurring' }));
+    openPage('Trigger');
+    pick('Recurring');
     fireEvent.click(screen.getByRole('button', { name: 'Cron' }));
     fireEvent.change(screen.getByLabelText('Cron expression (5 fields)'), {
       target: { value: '0 9 * * *' },
@@ -1189,6 +1259,8 @@ describe('quota_paced helpers, UI, and tests', () => {
       />,
     );
 
+    openPage('Trigger');
+    openSection(/^Limits/);
     fireEvent.change(screen.getByLabelText('Max duration (min)'), { target: { value: '60' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
 
@@ -1229,7 +1301,9 @@ describe('quota_paced helpers, UI, and tests', () => {
     );
 
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Bad Repo' } });
-    fireEvent.click(screen.getByRole('tab', { name: 'Quota paced' }));
+    openPage('Trigger');
+    pick('Quota paced');
+    openPage('Action');
     fireEvent.click(screen.getByRole('switch', { name: 'Enable GitHub Issue Worker' }));
     fireEvent.change(screen.getByLabelText('Repo (optional, owner/name)'), {
       target: { value: '-owner/repo' },
@@ -1266,7 +1340,9 @@ describe('quota_paced helpers, UI, and tests', () => {
         onUpdate={vi.fn()}
       />,
     );
-    fireEvent.click(screen.getByRole('tab', { name: 'Quota paced' }));
+    openPage('Trigger');
+    pick('Quota paced');
+    openPage('Options');
     expect(screen.getByRole('switch', { name: 'Use isolated git worktree' })).toHaveAttribute(
       'aria-checked',
       'false',
@@ -1312,7 +1388,8 @@ describe('orch schedules', () => {
   it('creates an orch job with the stepper value and no session fields', async () => {
     const { onCreate } = renderForm();
     nameIt();
-    fireEvent.click(screen.getByRole('tab', { name: 'Orch' }));
+    openPage('Action');
+    pick('Orch');
     expect(screen.queryByLabelText('Prompt')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Decrease max issues' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Increase max issues' }));
@@ -1329,28 +1406,37 @@ describe('orch schedules', () => {
   it('sends empty buckets for quota_paced orch and requires them again for new sessions', async () => {
     const { onCreate } = renderForm();
     nameIt();
-    fireEvent.click(screen.getByRole('tab', { name: 'Orch' }));
-    fireEvent.click(screen.getByRole('tab', { name: 'Quota paced' }));
-    expect(screen.getByRole('tab', { name: 'Orch' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByRole('tab', { name: 'Shell' })).toBeDisabled();
-    expect(screen.getByRole('tab', { name: 'Follow-up' })).toBeDisabled();
+    openPage('Action');
+    pick('Orch');
+    openPage('Trigger');
+    pick('Quota paced');
     expect(screen.queryByLabelText('Enable claude bucket')).not.toBeInTheDocument();
+    openPage('Action');
+    expect(screen.getByRole('button', { name: 'Orch' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'Shell' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Follow-up' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Create schedule' }));
     await waitFor(() => expect(onCreate).toHaveBeenCalled());
     expect(onCreate.mock.calls[0][0].trigger).toMatchObject({ kind: 'quota_paced', buckets: [] });
 
-    fireEvent.click(screen.getByRole('tab', { name: 'New session' }));
-    for (const box of screen.getAllByRole('checkbox', { name: /^Enable .* bucket$/ })) {
-      if ((box as HTMLInputElement).checked) fireEvent.click(box);
+    pick('New session');
+    openPage('Trigger');
+    for (const box of screen.getAllByRole('switch', { name: /^Enable .* bucket$/ })) {
+      if (box.getAttribute('aria-checked') === 'true') fireEvent.click(box);
     }
+    openPage('Action');
+    fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: 'Go' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create schedule' }));
     expect(screen.getByRole('alert')).toHaveTextContent('Enable at least one quota bucket.');
   });
 
   it('prefills an orch job and preserves trigger settings on edit', async () => {
     const { onUpdate } = renderForm({ editingJob: orchJob() });
+    openPage('Action');
     expect(screen.getByLabelText('Repository *')).toHaveValue('/home/u/shellgui');
     expect(screen.getByLabelText('Max issues value')).toHaveTextContent('4');
+    openPage('Trigger');
+    openSection(/^Limits/);
     fireEvent.change(screen.getByLabelText('Max duration (min)'), { target: { value: '60' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(onUpdate).toHaveBeenCalled());
@@ -1366,7 +1452,8 @@ describe('orch schedules', () => {
 
   it('rewrites the trigger buckets when a paced orch job becomes a new session', async () => {
     const { onUpdate } = renderForm({ editingJob: orchJob() });
-    fireEvent.click(screen.getByRole('tab', { name: 'New session' }));
+    openPage('Action');
+    pick('New session');
     fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: 'Go' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(onUpdate).toHaveBeenCalled());
@@ -1383,7 +1470,8 @@ describe('orch schedules', () => {
       }),
     });
     nameIt();
-    fireEvent.click(screen.getByRole('tab', { name: 'Orch' }));
+    openPage('Action');
+    pick('Orch');
     fireEvent.click(screen.getByRole('button', { name: 'Create schedule' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(message);
   });
@@ -1392,7 +1480,11 @@ describe('orch schedules', () => {
     const job = orchJob({ quotaStatus: undefined, nextRunAt: undefined });
     expect(formatActionSummary(job.action)).toBe('Orch \u00b7 shellgui (max 4)');
     expect(formatTriggerSummary(job.trigger)).toBe('Quota paced');
-    expect(formatScheduleSubtitle(job)).toBe('Paced');
+    expect(formatScheduleSubtitle(job)).toBe('Quota paced');
+    const soon = new Date(Date.now() + 3_600_000).toISOString();
+    expect(formatScheduleSubtitle(orchJob({ quotaStatus: undefined, nextRunAt: soon }))).toBe(
+      `Quota paced \u00b7 next ~${formatClockTime(soon)}`,
+    );
     // The timing line keeps showing the next run, as for every other action.
     const nextRunAt = new Date(Date.now() + 3_600_000).toISOString();
     const recurring = orchJob({

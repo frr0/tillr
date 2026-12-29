@@ -4,14 +4,16 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
-  Pause,
-  Pencil,
-  Play,
-  Trash2,
+  X,
   Zap,
 } from 'lucide-react';
-import { BottomSheet } from './BottomSheet';
+import { PRIMARY_BUTTON } from './browseShared';
+import { CARD_RADIUS, CONTROL } from './shapes';
+import { ActionsMenu } from './schedules/ActionsMenu';
+import { Collapsible } from './schedules/fields';
+import { FullPage } from './schedules/FullPage';
 import {
+  canTogglePauseSchedule,
   formatActionSummary,
   formatDurationMinutes,
   formatTimestamp,
@@ -62,7 +64,7 @@ function OrchLink({ url, label }: { url?: string; label: string }) {
       href={url}
       target="_blank"
       rel="noopener noreferrer"
-      className="inline-flex min-h-10 items-center font-medium text-amber-400 underline"
+      className="inline-flex min-h-11 min-w-11 items-center justify-center font-medium text-amber-400 underline"
     >
       {label}
     </a>
@@ -85,25 +87,20 @@ export function ScheduleDetailSheet({
 }: ScheduleDetailSheetProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const [expandedOutputs, setExpandedOutputs] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     if (!open || !job) return;
     setError(null);
-    setConfirmDelete(false);
     void onLoadRuns(job.id).catch((err) => {
       setError((err as Error).message || 'Failed to load run history.');
     });
   }, [open, job?.id, onLoadRuns]);
 
-  if (!job) return null;
+  if (!open || !job) return null;
 
   const isPaused = job.status === 'paused';
-  const canTogglePause =
-    job.status === 'paused' ||
-    job.status === 'scheduled' ||
-    job.status === 'waiting_quota';
+  const canTogglePause = canTogglePauseSchedule(job.status);
 
   const runAction = async (fn: () => Promise<unknown>, fallbackErr: string) => {
     setBusy(true);
@@ -118,24 +115,61 @@ export function ScheduleDetailSheet({
   };
 
   return (
-    <BottomSheet
-      open={open}
-      onClose={onClose}
-      title={job.name}
-      subtitle={formatTriggerSummary(job.trigger)}
-      bodyClassName="space-y-4"
+    <FullPage
+      label={job.name}
+      onDismiss={onClose}
+      header={
+        <>
+          <div className="min-w-0">
+            <h2 className="text-lg font-semibold text-[#f4f4f5] break-words">{job.name}</h2>
+            <p className="text-xs text-zinc-400 truncate">{formatTriggerSummary(job.trigger)}</p>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            <ActionsMenu
+              key={job.id}
+              name={job.name}
+              disabled={busy}
+              paused={isPaused}
+              onTogglePause={
+                canTogglePause
+                  ? () =>
+                      void runAction(
+                        () => (isPaused ? onResume(job.id) : onPause(job.id)),
+                        isPaused ? 'Failed to resume schedule.' : 'Failed to pause schedule.',
+                      )
+                  : undefined
+              }
+              onEdit={() => onEdit(job)}
+              onDelete={() =>
+                void runAction(async () => {
+                  await onDelete(job.id);
+                  onClose();
+                }, 'Failed to delete schedule.')
+              }
+            />
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              className={`inline-flex items-center justify-center ${CONTROL} text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100`}
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+        </>
+      }
     >
       {error && (
         <div
           role="alert"
-          className="rounded-xl bg-red-500/15 border border-red-500/30 px-3 py-2 text-xs text-red-200"
+          className="rounded-md bg-red-500/10 border border-red-500/20 px-3.5 py-2.5 text-sm text-red-300"
         >
           {error}
         </div>
       )}
 
       {/* Status + meta */}
-      <div className="rounded-2xl bg-[#111113] border border-white/[0.06] p-3.5 space-y-2.5 text-xs">
+      <div className={`${CARD_RADIUS} bg-surface-card border border-white/[0.06] p-4 space-y-2.5 text-xs`}>
         <div className="flex items-center justify-between gap-2">
           <span
             className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${scheduleStatusBadgeClass(job.status)}`}
@@ -146,36 +180,7 @@ export function ScheduleDetailSheet({
           <span className="text-zinc-500 tabular-nums">{job.runCount} runs</span>
         </div>
 
-        <div className="space-y-1 text-zinc-300">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <p className="font-medium text-zinc-100">{formatActionSummary(job.action)}</p>
-            {isIssueWorkerActionEnabled(job.action) && (
-              <span className="inline-flex items-center rounded-full border border-indigo-500/30 bg-indigo-500/15 px-2 py-0.5 text-[10px] font-medium text-indigo-300">
-                Issue worker
-              </span>
-            )}
-          </div>
-          {job.action.kind === 'new_session' && job.action.prompt && (
-            <p className="text-zinc-400 whitespace-pre-wrap break-words line-clamp-4">
-              {job.action.prompt}
-            </p>
-          )}
-          {job.action.kind === 'follow_up' && (
-            <p className="text-zinc-400 whitespace-pre-wrap break-words line-clamp-4">
-              {job.action.prompt}
-            </p>
-          )}
-          {job.action.kind === 'orch' && (
-            <p className="font-mono text-[11px] text-zinc-400 break-all">{job.action.cwd}</p>
-          )}
-          {job.action.kind === 'shell' && (
-            <p className="font-mono text-[11px] text-zinc-400 break-all">
-              {job.action.cwd} $ {job.action.command}
-            </p>
-          )}
-        </div>
-
-        <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 pt-2 border-t border-white/[0.06] text-[11px]">
+        <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px]">
           <div>
             <dt className="text-zinc-500">Next run</dt>
             <dd className="text-zinc-200">{formatTimestamp(job.nextRunAt)}</dd>
@@ -184,13 +189,57 @@ export function ScheduleDetailSheet({
             <dt className="text-zinc-500">Last run</dt>
             <dd className="text-zinc-200">{formatTimestamp(job.lastRunAt)}</dd>
           </div>
+        </dl>
+
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void runAction(() => onRunNow(job.id), 'Failed to trigger schedule.')}
+          className={`${PRIMARY_BUTTON} w-full gap-1.5`}
+        >
+          <Zap className="w-3.5 h-3.5" />
+          Run now
+        </button>
+
+        <div className="border-t border-white/[0.06] pt-2.5">
+          <div className="space-y-1 text-zinc-300">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <p className="font-medium text-zinc-100">{formatActionSummary(job.action)}</p>
+              {isIssueWorkerActionEnabled(job.action) && (
+                <span className="inline-flex items-center rounded-full border border-indigo-500/30 bg-indigo-500/15 px-2 py-0.5 text-[10px] font-medium text-indigo-300">
+                  Issue worker
+                </span>
+              )}
+            </div>
+            {job.action.kind === 'new_session' && job.action.prompt && (
+              <p className="text-zinc-400 whitespace-pre-wrap break-words line-clamp-4">
+                {job.action.prompt}
+              </p>
+            )}
+            {job.action.kind === 'follow_up' && (
+              <p className="text-zinc-400 whitespace-pre-wrap break-words line-clamp-4">
+                {job.action.prompt}
+              </p>
+            )}
+            {job.action.kind === 'orch' && (
+              <p className="font-mono text-[11px] text-zinc-400 break-all">{job.action.cwd}</p>
+            )}
+            {job.action.kind === 'shell' && (
+              <p className="font-mono text-[11px] text-zinc-400 break-all">
+                {job.action.cwd} $ {job.action.command}
+              </p>
+            )}
+          </div>
+        </div>
+
+        <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px]">
           <div>
-            <dt className="text-zinc-500">Missed policy</dt>
+            <dt className="text-zinc-500">Missed-run policy</dt>
             <dd className="text-zinc-200">
               {job.missedPolicy === 'run_now' ? 'Run on startup' : 'Skip missed'}
             </dd>
           </div>
-          {job.quotaStatus && (
+          {job.quotaStatus && !job.quotaStatus.decision && (
             <div>
               <dt className="text-zinc-500">Quota status</dt>
               <dd className="text-zinc-200">
@@ -218,17 +267,17 @@ export function ScheduleDetailSheet({
         const qs = job.quotaStatus;
         const decision = qs?.decision;
         const reason = qs?.reason ?? decision?.reason;
+        if (!decision && !reason) return null;
         const wakeupAt = job.nextRunAt ?? decision?.nextWakeupAt ?? qs?.nextCheckAt;
         const wakeupReason = formatWakeupReason(decision?.nextWakeupReason);
         return (
-          <section
-            aria-label="Scheduler decision"
-            className="rounded-2xl bg-[#111113] border border-white/[0.06] p-3.5 space-y-2.5 text-xs"
+          <Collapsible
+            key={job.id}
+            label="Scheduler decision"
+            title="Why waiting / Scheduler decision"
+            defaultOpen
           >
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                Why waiting / Scheduler decision
-              </h3>
+            <div className="flex justify-end">
               <span
                 className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${
                   decision?.shouldRun
@@ -288,11 +337,11 @@ export function ScheduleDetailSheet({
             {decision && decision.candidates.length > 0 && (
               <div className="space-y-1.5 pt-2 border-t border-white/[0.06]">
                 <p className="text-[11px] font-medium text-zinc-400">Candidates</p>
-                <div className="space-y-1.5">
+                <div className="divide-y divide-white/[0.05]">
                   {decision.candidates.map((cand) => (
                     <div
                       key={cand.bucket}
-                      className="rounded-xl bg-[#0a0a0b] border border-white/[0.06] px-2.5 py-2 space-y-1 text-[11px]"
+                      className="py-2 space-y-1 text-[11px]"
                     >
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <span className="font-mono font-medium text-zinc-100">{cand.bucket}</span>
@@ -331,96 +380,12 @@ export function ScheduleDetailSheet({
                 </div>
               </div>
             )}
-          </section>
+          </Collapsible>
         );
       })()}
 
-      {/* Actions */}
-      {!confirmDelete ? (
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void runAction(() => onRunNow(job.id), 'Failed to trigger schedule.')}
-            className="min-h-11 inline-flex items-center justify-center gap-1.5 rounded-xl bg-accent/20 hover:bg-accent/30 border border-accent/40 px-3 text-xs font-semibold text-accent-soft disabled:opacity-50 transition-colors"
-          >
-            <Zap className="w-3.5 h-3.5" />
-            Run now
-          </button>
-
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => onEdit(job)}
-            className="min-h-11 inline-flex items-center justify-center gap-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] px-3 text-xs font-medium text-zinc-100 disabled:opacity-50 transition-colors"
-          >
-            <Pencil className="w-3.5 h-3.5" />
-            Edit
-          </button>
-
-          {canTogglePause && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                void runAction(
-                  () => (isPaused ? onResume(job.id) : onPause(job.id)),
-                  isPaused ? 'Failed to resume schedule.' : 'Failed to pause schedule.',
-                )
-              }
-              className="min-h-11 inline-flex items-center justify-center gap-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] px-3 text-xs font-medium text-zinc-100 disabled:opacity-50 transition-colors"
-            >
-              {isPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-              {isPaused ? 'Resume' : 'Pause'}
-            </button>
-          )}
-
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => setConfirmDelete(true)}
-            className={`min-h-11 inline-flex items-center justify-center gap-1.5 rounded-xl bg-red-500/12 hover:bg-red-500/20 border border-red-500/25 px-3 text-xs font-medium text-red-300 disabled:opacity-50 transition-colors ${
-              canTogglePause ? '' : 'col-span-2'
-            }`}
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            Delete
-          </button>
-        </div>
-      ) : (
-        <div className="rounded-xl bg-red-500/10 border border-red-500/30 p-3 space-y-2.5">
-          <p className="text-xs text-red-200">Delete schedule &ldquo;{job.name}&rdquo;?</p>
-          <div className="flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setConfirmDelete(false)}
-              className="min-h-10 rounded-lg bg-white/[0.08] px-3 text-xs font-medium text-zinc-200"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                void runAction(async () => {
-                  await onDelete(job.id);
-                  onClose();
-                }, 'Failed to delete schedule.')
-              }
-              className="min-h-10 rounded-lg bg-red-500 hover:bg-red-400 px-3 text-xs font-semibold text-white disabled:opacity-50"
-            >
-              Confirm delete
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Run History */}
-      <section className="space-y-2">
-        <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
-          Run History
-        </h3>
-
+      <Collapsible key={`runs-${job.id}`} title="Run history" defaultOpen>
         {loadingRuns && runs.length === 0 ? (
           <p className="text-xs text-zinc-500 py-3">Loading runs...</p>
         ) : runs.length === 0 ? (
@@ -436,7 +401,7 @@ export function ScheduleDetailSheet({
               return (
                 <div
                   key={run.id}
-                  className="rounded-xl bg-[#111113] border border-white/[0.06] p-3 space-y-2 text-xs"
+                  className={`${CARD_RADIUS} bg-surface-card border border-white/[0.06] p-3 space-y-2 text-xs`}
                 >
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <span
@@ -530,7 +495,7 @@ export function ScheduleDetailSheet({
                       <button
                         type="button"
                         onClick={() => onOpenSession(run.sessionId!, job)}
-                        className="min-h-10 inline-flex items-center gap-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] px-3 text-xs font-medium text-zinc-100 transition-colors"
+                        className={`inline-flex items-center gap-1.5 ${CONTROL} bg-white/[0.07] hover:bg-white/[0.12] px-3 text-xs font-medium text-zinc-100 transition-colors`}
                       >
                         <ExternalLink className="w-3.5 h-3.5" />
                         Open Session
@@ -558,7 +523,7 @@ export function ScheduleDetailSheet({
                         onClick={() =>
                           setExpandedOutputs((prev) => ({ ...prev, [run.id]: !prev[run.id] }))
                         }
-                        className="min-h-10 inline-flex items-center gap-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] px-2.5 text-[11px] font-medium text-zinc-300 transition-colors"
+                        className={`inline-flex items-center gap-1 ${CONTROL} bg-white/[0.05] hover:bg-white/[0.09] px-2.5 text-[11px] font-medium text-zinc-300 transition-colors`}
                       >
                         {expanded ? (
                           <ChevronDown className="w-3.5 h-3.5" />
@@ -580,7 +545,7 @@ export function ScheduleDetailSheet({
             })}
           </div>
         )}
-      </section>
-    </BottomSheet>
+      </Collapsible>
+    </FullPage>
   );
 }

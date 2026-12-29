@@ -35,6 +35,10 @@ export function isHistoryScheduleStatus(status: ScheduleJobStatus): boolean {
   return HISTORY_SCHEDULE_STATUSES.has(status);
 }
 
+export function canTogglePauseSchedule(status: ScheduleJobStatus): boolean {
+  return status === 'paused' || status === 'scheduled' || status === 'waiting_quota';
+}
+
 export function scheduleStatusLabel(status: ScheduleJobStatus | ScheduleRunStatus): string {
   switch (status) {
     case 'scheduled':
@@ -279,7 +283,11 @@ export function formatTriggerSummary(trigger: ScheduleTrigger): string {
   }
 }
 
-export function formatScheduleSubtitle(job: ScheduleJob, now = Date.now()): string {
+export function formatScheduleSubtitle(
+  job: ScheduleJob,
+  now = Date.now(),
+  { issueWorker = true }: { issueWorker?: boolean } = {},
+): string {
   if (job.status === 'running') {
     return 'Running now';
   }
@@ -292,9 +300,9 @@ export function formatScheduleSubtitle(job: ScheduleJob, now = Date.now()): stri
     const reason = qs?.reason ?? qs?.decision?.reason;
     const nextIso = job.nextRunAt ?? qs?.decision?.nextWakeupAt ?? qs?.nextCheckAt;
     if (reason) {
-      parts.push(`Waiting: ${reason}`);
+      parts.push(/^waiting\b/i.test(reason) ? reason : `Waiting: ${reason}`);
     } else if (job.trigger.buckets.length === 0) {
-      parts.push('Paced');
+      parts.push('Quota paced');
     } else {
       const enabledCount = job.trigger.buckets.filter((b) => b.enabled !== false).length;
       const count = enabledCount > 0 ? enabledCount : job.trigger.buckets.length;
@@ -304,7 +312,7 @@ export function formatScheduleSubtitle(job: ScheduleJob, now = Date.now()): stri
       const clock = formatClockTime(nextIso);
       if (clock) parts.push(`next ~${clock}`);
     }
-    if (isIssueWorkerActionEnabled(job.action)) {
+    if (issueWorker && isIssueWorkerActionEnabled(job.action)) {
       parts.push('Issue worker');
     }
     return parts.join(' \u00b7 ');
@@ -333,6 +341,16 @@ export function formatScheduleSubtitle(job: ScheduleJob, now = Date.now()): stri
   if (job.status === 'paused') return `Paused \u00b7 ${formatTriggerSummary(job.trigger)}`;
   if (job.lastRunAt) return `${scheduleStatusLabel(job.status)} \u00b7 ${formatRelativeTimeFromNow(job.lastRunAt, now)}`;
   return formatTriggerSummary(job.trigger);
+}
+
+/** Trigger line of a list card: what fires the job, and when next if known. */
+export function formatCardTrigger(job: ScheduleJob, now = Date.now()): string {
+  // The card shows "Issue worker" as a badge of its own.
+  const subtitle = formatScheduleSubtitle(job, now, { issueWorker: false });
+  // Quota subtitles already describe the trigger.
+  if (job.trigger.kind === 'quota_ready' || job.trigger.kind === 'quota_paced') return subtitle;
+  const summary = formatTriggerSummary(job.trigger);
+  return subtitle.includes(summary) ? subtitle : `${summary} \u00b7 ${subtitle}`;
 }
 
 export function folderBasename(cwd: string): string {
