@@ -4151,7 +4151,11 @@ fn draw_question_card(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 icons::draw_icon(ui, 17.0, theme::TEXT_BODY, |p, r, color| {
-                    p.circle_stroke(r.center(), r.width() * 0.5, Stroke::new(1.4_f32, color));
+                    p.circle_stroke(
+                        r.center(),
+                        r.width() * 0.5 - 0.7,
+                        Stroke::new(1.4_f32, color),
+                    );
                     p.text(
                         r.center(),
                         egui::Align2::CENTER_CENTER,
@@ -4205,12 +4209,17 @@ fn draw_question_card(
                 ui.add_space(8.0);
                 // Many or long options scroll, so the composer stays on screen.
                 let max_h = (ui.ctx().screen_rect().height() * 0.3).clamp(96.0, 220.0);
+                // Overflowing lists reserve room for the bar, so it never covers the rows.
+                ui.spacing_mut().scroll.floating_allocated_width = 10.0;
                 ScrollArea::vertical()
                     .id_salt(("question_options", &current.request_id))
                     .max_height(max_h)
                     .min_scrolled_height(max_h)
+                    // Short lists stay compact; only the width fills the card.
+                    .auto_shrink([false, true])
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 6.0;
                         for (idx, option) in current.options.iter().enumerate() {
                             let selected = multi && questions.is_selected(option);
                             let width = ui.available_width();
@@ -4254,6 +4263,19 @@ fn draw_question_card(
                                 } else if hovered {
                                     p.rect_filled(rect, SETTINGS_RADIUS, theme::BG_ELEVATED);
                                 }
+                                let border = if selected {
+                                    theme::TERRACOTTA.gamma_multiply(0.45)
+                                } else if hovered {
+                                    theme::BORDER_STRONG
+                                } else {
+                                    theme::BORDER
+                                };
+                                p.rect_stroke(
+                                    rect,
+                                    SETTINGS_RADIUS,
+                                    Stroke::new(1.0_f32, dim(border)),
+                                    egui::StrokeKind::Inside,
+                                );
                                 let text_pos = pos2(
                                     rect.left() + 8.0,
                                     rect.center().y - galley.size().y * 0.5,
@@ -17949,5 +17971,45 @@ mod tests {
         assert_eq!(card.click_text("Alpha"), None);
         assert!(!card.questions.is_selected("Alpha"));
         assert_eq!(card.click_text("Send").as_deref(), Some("Beta"));
+    }
+
+    /// Height of the card frame, the tallest surface-filled rect.
+    fn question_card_height(card: &mut QuestionCardHarness) -> f32 {
+        let (output, _) = card.frame(Vec::new());
+        output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == crate::theme::BG_SURFACE => Some(r.rect.height()),
+                _ => None,
+            })
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn question_card_is_compact_for_few_options_and_capped_for_many() {
+        let one = question_card_height(&mut QuestionCardHarness::new(&["A"], false, 500.0, true));
+        let two = question_card_height(&mut QuestionCardHarness::new(
+            &["A", "B"],
+            false,
+            500.0,
+            true,
+        ));
+        assert!(one > 0.0);
+        assert!((two - one - 36.0).abs() < 1.0, "one {one}, two {two}");
+
+        let many = ["A"; 40];
+        let capped = question_card_height(&mut QuestionCardHarness::new(&many, true, 500.0, true));
+        assert!(capped > two && capped < one + 220.0, "capped {capped}");
+    }
+
+    #[test]
+    fn question_card_ignores_input_while_submitting() {
+        let mut card = QuestionCardHarness::new(&["Alpha", "Beta"], true, 500.0, true);
+        card.questions.toggle_option("Alpha");
+        card.questions.submitting = Some("q1".into());
+        assert_eq!(card.click_text("Beta"), None);
+        assert!(!card.questions.is_selected("Beta"));
+        assert_eq!(card.click_text("Send"), None);
     }
 }
