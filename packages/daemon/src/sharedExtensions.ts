@@ -28,6 +28,94 @@ function jsonServerIds(file: string): string[] {
   }
 }
 
+/** Parses enabled `[mcp_servers.<name>]` tables, subtables, dotted keys, and inline entries from a TOML config file. */
+export function tomlMcpServerIds(file: string): string[] {
+  let text: string;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch {
+    return [];
+  }
+  const servers = new Set<string>();
+  const disabled = new Set<string>();
+  const applyInlineEnabled = (id: string, rhs: string) => {
+    const enabledMatch = /[{,]\s*enabled\s*=\s*(false|true)\s*(?:[,}]|$)/i.exec(rhs);
+    if (!enabledMatch) return;
+    if (enabledMatch[1]!.toLowerCase() === 'false') disabled.add(id);
+    else disabled.delete(id);
+  };
+  let currentServer: string | null = null;
+  let inMcpServersTable = false;
+  let atRoot = true;
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const header = /^\[([^\[\]]+)\]\s*(?:#.*)?$/.exec(trimmed);
+    if (header) {
+      atRoot = false;
+      const body = header[1]!.trim();
+      if (body === 'mcp_servers') {
+        inMcpServersTable = true;
+        currentServer = null;
+        continue;
+      }
+      inMcpServersTable = false;
+      const m = /^mcp_servers\s*\.\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))(\s*\..+)?\s*$/.exec(body);
+      if (m) {
+        const id = m[1] ?? m[2] ?? m[3]!;
+        servers.add(id);
+        currentServer = m[4] ? null : id;
+      } else {
+        currentServer = null;
+      }
+      continue;
+    }
+    if (/^\[\[/.test(trimmed)) {
+      atRoot = false;
+      inMcpServersTable = false;
+      currentServer = null;
+      continue;
+    }
+    if (currentServer) {
+      if (/^enabled\s*=\s*false\s*(?:#.*)?$/i.test(trimmed)) disabled.add(currentServer);
+      else if (/^enabled\s*=\s*true\s*(?:#.*)?$/i.test(trimmed)) disabled.delete(currentServer);
+      continue;
+    }
+    if (atRoot) {
+      const dotted = /^mcp_servers\s*\.\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))(?:\s*\.\s*([A-Za-z0-9_-]+))?\s*=\s*(.+)$/.exec(
+        trimmed,
+      );
+      if (dotted) {
+        const id = dotted[1] ?? dotted[2] ?? dotted[3]!;
+        servers.add(id);
+        const subkey = dotted[4];
+        const rhs = dotted[5]!.trim();
+        if (!subkey) applyInlineEnabled(id, rhs);
+        else if (subkey === 'enabled') {
+          if (/^false\s*(?:#.*)?$/i.test(rhs)) disabled.add(id);
+          else if (/^true\s*(?:#.*)?$/i.test(rhs)) disabled.delete(id);
+        }
+      }
+      continue;
+    }
+    if (inMcpServersTable) {
+      const inline = /^(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))(?:\s*\.\s*([A-Za-z0-9_-]+))?\s*=\s*(.+)$/.exec(trimmed);
+      if (inline) {
+        const id = inline[1] ?? inline[2] ?? inline[3]!;
+        servers.add(id);
+        const subkey = inline[4];
+        const rhs = inline[5]!.trim();
+        if (!subkey) applyInlineEnabled(id, rhs);
+        else if (subkey === 'enabled') {
+          if (/^false\s*(?:#.*)?$/i.test(rhs)) disabled.add(id);
+          else if (/^true\s*(?:#.*)?$/i.test(rhs)) disabled.delete(id);
+        }
+      }
+    }
+  }
+  return [...servers].filter((id) => !disabled.has(id));
+}
+
 /**
  * True when an engine loads its own server with this id and tillr cannot switch it off per session.
  * claude runs in replace mode, opencode gets a deny rule, codex `enabled=false`, native has no own servers.
@@ -36,6 +124,7 @@ export function stillLoadsNativeMcp(agent: AgentType, id: string, homeDir: strin
   if (agent === 'agy') return listAgyMcpsSync(homeDir).some((m) => m.id === id && m.enabled);
   if (agent === 'copilot') return jsonServerIds(path.join(homeDir, '.copilot', 'mcp-config.json')).includes(id);
   if (agent === 'kimi') return jsonServerIds(path.join(homeDir, '.kimi-code', 'mcp.json')).includes(id);
+  if (agent === 'grok') return tomlMcpServerIds(path.join(homeDir, '.grok', 'config.toml')).includes(id);
   return false;
 }
 

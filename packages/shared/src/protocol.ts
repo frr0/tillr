@@ -1,6 +1,6 @@
 import type { SessionBrowserStatus } from './browser.js';
 
-export type AgentType = 'agy' | 'claude' | 'opencode' | 'codex' | 'copilot' | 'kimi' | 'native';
+export type AgentType = 'agy' | 'claude' | 'opencode' | 'codex' | 'copilot' | 'kimi' | 'grok' | 'native';
 
 /**
  * How the native agent loop is paid for: `api-key` = OpenAI-compatible API with the user's own key,
@@ -1006,7 +1006,7 @@ export interface ManagedMcpConfig {
 }
 
 /** Engines with a per-session MCP injection path. */
-export const MANAGED_MCP_ENGINES: readonly AgentType[] = ['claude', 'agy', 'opencode', 'codex', 'copilot', 'kimi', 'native'];
+export const MANAGED_MCP_ENGINES: readonly AgentType[] = ['claude', 'agy', 'opencode', 'codex', 'copilot', 'kimi', 'grok', 'native'];
 /** Placeholder returned in place of secret values by `GET /api/mcp/servers`. */
 export const MANAGED_MCP_REDACTED = '********';
 

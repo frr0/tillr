@@ -13,17 +13,19 @@ pub enum AgentType {
     Codex,
     Copilot,
     Kimi,
+    Grok,
     Native,
 }
 
 /// All harnesses in the order shown in pickers.
-pub const AGENT_ORDER: [AgentType; 7] = [
+pub const AGENT_ORDER: [AgentType; 8] = [
     AgentType::Agy,
     AgentType::Claude,
     AgentType::Opencode,
     AgentType::Codex,
     AgentType::Copilot,
     AgentType::Kimi,
+    AgentType::Grok,
     AgentType::Native,
 ];
 
@@ -48,6 +50,7 @@ impl AgentType {
             AgentType::Codex => "codex",
             AgentType::Copilot => "copilot",
             AgentType::Kimi => "kimi",
+            AgentType::Grok => "grok",
             AgentType::Native => "native",
         }
     }
@@ -60,6 +63,7 @@ impl AgentType {
             AgentType::Codex => "codex",
             AgentType::Copilot => "copilot",
             AgentType::Kimi => "kimi",
+            AgentType::Grok => "grok",
             AgentType::Native => "native",
         }
     }
@@ -81,6 +85,7 @@ impl AgentType {
             AgentType::Codex => "ChatGPT / OpenAI",
             AgentType::Copilot => "GitHub Copilot",
             AgentType::Kimi => "Kimi Code subscription",
+            AgentType::Grok => "Grok Build subscription",
             AgentType::Native => "API key or local model",
         }
     }
@@ -2161,6 +2166,7 @@ mod tests {
                 AgentType::Codex,
                 AgentType::Copilot,
                 AgentType::Kimi,
+                AgentType::Grok,
                 AgentType::Native
             ]
         );
@@ -2170,7 +2176,8 @@ mod tests {
     fn agent_next_prev_follow_order_and_wrap() {
         assert_eq!(AgentType::Codex.next(), AgentType::Copilot);
         assert_eq!(AgentType::Copilot.next(), AgentType::Kimi);
-        assert_eq!(AgentType::Kimi.next(), AgentType::Native);
+        assert_eq!(AgentType::Kimi.next(), AgentType::Grok);
+        assert_eq!(AgentType::Grok.next(), AgentType::Native);
         assert_eq!(AgentType::Native.next(), AgentType::Agy);
         assert_eq!(AgentType::Agy.prev(), AgentType::Native);
         assert_eq!(AgentType::Copilot.prev(), AgentType::Codex);
@@ -2197,6 +2204,16 @@ mod tests {
     }
 
     #[test]
+    fn grok_parses_and_round_trips() {
+        let a: AgentType = serde_json::from_str("\"grok\"").unwrap();
+        assert_eq!(a, AgentType::Grok);
+        assert_eq!(a.as_str(), "grok");
+        assert_eq!(a.label(), "grok");
+        assert_eq!(a.subscription_subtitle(), "Grok Build subscription");
+        assert_eq!(serde_json::to_string(&a).unwrap(), "\"grok\"");
+    }
+
+    #[test]
     fn handoff_targets_are_ordered_and_exclude_source() {
         assert_eq!(
             AgentType::handoff_targets(AgentType::Agy),
@@ -2206,6 +2223,7 @@ mod tests {
                 AgentType::Codex,
                 AgentType::Copilot,
                 AgentType::Kimi,
+                AgentType::Grok,
                 AgentType::Native
             ]
         );
@@ -2217,6 +2235,7 @@ mod tests {
                 AgentType::Codex,
                 AgentType::Copilot,
                 AgentType::Kimi,
+                AgentType::Grok,
                 AgentType::Native
             ]
         );
@@ -2228,6 +2247,7 @@ mod tests {
                 AgentType::Codex,
                 AgentType::Copilot,
                 AgentType::Kimi,
+                AgentType::Grok,
                 AgentType::Native
             ]
         );
@@ -2239,6 +2259,7 @@ mod tests {
                 AgentType::Opencode,
                 AgentType::Copilot,
                 AgentType::Kimi,
+                AgentType::Grok,
                 AgentType::Native
             ]
         );
@@ -2250,7 +2271,8 @@ mod tests {
                 AgentType::Opencode,
                 AgentType::Codex,
                 AgentType::Copilot,
-                AgentType::Kimi
+                AgentType::Kimi,
+                AgentType::Grok
             ]
         );
         assert_eq!(
@@ -2261,6 +2283,7 @@ mod tests {
                 AgentType::Opencode,
                 AgentType::Codex,
                 AgentType::Kimi,
+                AgentType::Grok,
                 AgentType::Native
             ]
         );

@@ -20,7 +20,7 @@ import { SharedSkillForm } from './SharedSkillForm';
 import { ToggleSwitch } from './ToggleSwitch';
 import { CARD_RADIUS, COMPACT_BUTTON, CONTROL, tabClass } from './shapes';
 
-export const EXTENSION_ENGINES: readonly AgentType[] = ['claude', 'agy', 'opencode', 'codex', 'copilot', 'kimi', 'native'];
+export const EXTENSION_ENGINES: readonly AgentType[] = ['claude', 'agy', 'opencode', 'codex', 'copilot', 'kimi', 'grok', 'native'];
 
 type Tab = 'all' | AgentType;
 const TABS: readonly Tab[] = ['all', ...EXTENSION_ENGINES];

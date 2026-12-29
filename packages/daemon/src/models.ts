@@ -5,6 +5,7 @@ import type { AgentType, EffortLevel, ModelOption, ModelsResponse, NativeBilling
 import { claudeDefaultModel } from './modelReset.js';
 import { NdjsonLineSplitter } from './adapters/ndjsonLineSplitter.js';
 import { resolveCopilotBinary } from './adapters/copilotAdapter.js';
+import { pickGrokAuthMethod, resolveGrokBinary } from './adapters/grokAdapter.js';
 import { resolveKimiBinary } from './adapters/kimiAdapter.js';
 import { OPENCODE_FALLBACK_MODEL, resolveOpencodeBinary } from './adapters/opencodeAdapter.js';
 
@@ -152,23 +153,27 @@ export function parseCopilotModels(result: unknown): ModelOption[] {
   return models;
 }
 
-/** Lists models via an ACP server (initialize + session/new); rejects on any failure. */
+type AcpAuthPicker = (methods: ReadonlyArray<{ id: string }>, env: NodeJS.ProcessEnv) => string | undefined;
+
+/** Lists models via an ACP server (initialize + optional authenticate + session/new); rejects on any failure. */
 function fetchAcpModels(
-  agent: 'copilot' | 'kimi',
+  agent: 'copilot' | 'kimi' | 'grok',
   binary: string,
   args: string[],
   parse: (result: unknown) => ModelOption[],
   getEnv: EnvForAgent,
   spawnChild: typeof spawn,
   timeoutMs: number,
+  pickAuthMethod?: AcpAuthPicker,
 ): Promise<ModelsResponse> {
   return new Promise((resolve, reject) => {
+    const env = getEnv(agent);
     let child: ReturnType<typeof spawn>;
     try {
       child = spawnChild(binary, args, {
         cwd: os.tmpdir(),
         stdio: ['pipe', 'pipe', 'ignore'],
-        env: getEnv(agent),
+        env,
       });
     } catch (err) {
       reject(err);
@@ -208,8 +213,20 @@ function fetchAcpModels(
           continue;
         }
         if (msg.error) finish(new Error(`${agent} ACP error (not signed in?)`));
-        else if (msg.id === 1) send(2, 'session/new', { cwd: os.tmpdir(), mcpServers: [] });
-        else if (msg.id === 2) finish(parse(msg.result));
+        else if (msg.id === 1) {
+          const rawMethods = (msg.result as { authMethods?: unknown } | null)?.authMethods;
+          const methods = Array.isArray(rawMethods)
+            ? rawMethods.filter(
+                (m): m is { id: string } =>
+                  Boolean(m) && typeof m === 'object' && typeof (m as { id?: unknown }).id === 'string',
+              )
+            : [];
+          const methodId = pickAuthMethod && methods.length > 0 ? pickAuthMethod(methods, env) : undefined;
+          if (methodId) send(3, 'authenticate', { methodId });
+          else send(2, 'session/new', { cwd: os.tmpdir(), mcpServers: [] });
+        } else if (msg.id === 3) {
+          send(2, 'session/new', { cwd: os.tmpdir(), mcpServers: [] });
+        } else if (msg.id === 2) finish(parse(msg.result));
       }
     });
     send(1, 'initialize', {
@@ -228,16 +245,14 @@ export function fetchCopilotModels(
   return fetchAcpModels('copilot', resolveCopilotBinary(), ['--acp'], parseCopilotModels, getEnv, spawnChild, timeoutMs);
 }
 
-/** Maps the `model` config option of `session/new` (falling back to `models.availableModels`). */
-export function parseKimiModels(result: unknown): ModelOption[] {
-  const configOptions = (result as { configOptions?: unknown } | null)?.configOptions;
-  const modelOption = Array.isArray(configOptions)
-    ? (configOptions.find((o) => (o as { id?: unknown })?.id === 'model') as { options?: unknown } | undefined)
-    : undefined;
-  if (!Array.isArray(modelOption?.options)) return parseCopilotModels(result).map((m) => ({ ...m, group: 'Kimi' }));
+function mapModelConfigOptions(
+  options: readonly unknown[],
+  group: string,
+  efforts?: readonly EffortLevel[],
+): ModelOption[] {
   const seen = new Set<string>();
   const models: ModelOption[] = [];
-  for (const o of modelOption.options) {
+  for (const o of options) {
     const value = (o as { value?: unknown })?.value;
     if (typeof value !== 'string' || !value || seen.has(value)) continue;
     seen.add(value);
@@ -247,11 +262,21 @@ export function parseKimiModels(result: unknown): ModelOption[] {
       value,
       label: typeof name === 'string' && name ? name : value,
       ...(typeof description === 'string' && description ? { description } : {}),
-      group: 'Kimi',
-      efforts: ['low', 'high', 'max'],
+      group,
+      ...(efforts ? { efforts: [...efforts] } : {}),
     });
   }
   return models;
+}
+
+/** Maps the `model` config option of `session/new` (falling back to `models.availableModels`). */
+export function parseKimiModels(result: unknown): ModelOption[] {
+  const configOptions = (result as { configOptions?: unknown } | null)?.configOptions;
+  const modelOption = Array.isArray(configOptions)
+    ? (configOptions.find((o) => (o as { id?: unknown })?.id === 'model') as { options?: unknown } | undefined)
+    : undefined;
+  if (!Array.isArray(modelOption?.options)) return parseCopilotModels(result).map((m) => ({ ...m, group: 'Kimi' }));
+  return mapModelConfigOptions(modelOption.options, 'Kimi', ['low', 'high', 'max']);
 }
 
 /** Lists models via `kimi acp` (initialize + session/new); rejects on any failure. */
@@ -261,6 +286,53 @@ export function fetchKimiModels(
   timeoutMs = 15_000,
 ): Promise<ModelsResponse> {
   return fetchAcpModels('kimi', resolveKimiBinary(), ['acp'], parseKimiModels, getEnv, spawnChild, timeoutMs);
+}
+
+const GROK_EFFORT_IDS = ['reasoning_effort', 'effort', 'thinking', 'thought_level'] as const;
+
+/** Maps the `model` and effort config options of `session/new` (falling back to `models.availableModels`). */
+export function parseGrokModels(result: unknown): ModelOption[] {
+  const configOptions = (result as { configOptions?: unknown } | null)?.configOptions;
+  const optionsList = Array.isArray(configOptions) ? configOptions : [];
+  const effortOption = optionsList.find((o) =>
+    GROK_EFFORT_IDS.includes((o as { id?: string })?.id as (typeof GROK_EFFORT_IDS)[number]),
+  ) as { options?: unknown } | undefined;
+  const parsedEfforts = Array.isArray(effortOption?.options)
+    ? effortOption.options
+        .map((o) => (typeof o === 'string' ? o : (o as { value?: unknown })?.value))
+        .filter((v): v is EffortLevel => typeof v === 'string' && EFFORT_ORDER.includes(v as EffortLevel))
+    : [];
+  const efforts = parsedEfforts.length ? [...new Set(parsedEfforts)] : undefined;
+
+  const modelOption = optionsList.find((o) => (o as { id?: unknown })?.id === 'model') as
+    | { options?: unknown }
+    | undefined;
+  if (!Array.isArray(modelOption?.options)) {
+    return parseCopilotModels(result).map((m) => ({
+      ...m,
+      group: 'Grok',
+      ...(efforts ? { efforts } : {}),
+    }));
+  }
+  return mapModelConfigOptions(modelOption.options, 'Grok', efforts);
+}
+
+/** Lists models via `grok agent stdio` (initialize + optional authenticate + session/new); rejects on any failure. */
+export function fetchGrokModels(
+  getEnv: EnvForAgent = defaultEnvForAgent,
+  spawnChild: typeof spawn = spawn,
+  timeoutMs = 15_000,
+): Promise<ModelsResponse> {
+  return fetchAcpModels(
+    'grok',
+    resolveGrokBinary(getEnv('grok')),
+    ['agent', 'stdio'],
+    parseGrokModels,
+    getEnv,
+    spawnChild,
+    timeoutMs,
+    pickGrokAuthMethod,
+  );
 }
 
 type EnvForAgent = (agent: AgentType) => Record<string, string | undefined>;
@@ -437,6 +509,7 @@ export function createDefaultModelFetchers(
     codex: fetchCodexModels,
     copilot: () => withDefault(fetchCopilotModels(getEnv), 'Copilot picks the model (auto)'),
     kimi: () => withDefault(fetchKimiModels(getEnv), 'Chosen by the Kimi CLI settings'),
+    grok: () => withDefault(fetchGrokModels(getEnv), 'Chosen by the Grok CLI settings'),
     native: async (opts) => {
       const models = (await nativeModels(opts?.billingMode)).map((id) => ({ value: id, label: id, group: 'Native' }));
       const model = nativeDefaultModel(opts?.billingMode);

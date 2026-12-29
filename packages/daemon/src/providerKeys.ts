@@ -14,6 +14,7 @@ export const PROVIDER_KEY_ENV_VARS: Record<AgentType, string> = {
   codex: 'OPENAI_API_KEY',
   copilot: 'COPILOT_GITHUB_TOKEN',
   kimi: 'KIMI_API_KEY',
+  grok: 'XAI_API_KEY',
   native: 'TILLR_NATIVE_API_KEY',
 };
 

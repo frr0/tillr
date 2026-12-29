@@ -23,7 +23,7 @@ const OPEN_CHAT = 'tillr.openChat';
 const LOCAL_CHATS = 'tillr.localChats';
 
 /** `GET /api/conversations` does not cover these agents, so the extension remembers their chats. */
-const UNLISTED_AGENTS: readonly AgentType[] = ['native', 'copilot', 'kimi'];
+const UNLISTED_AGENTS: readonly AgentType[] = ['native', 'copilot', 'kimi', 'grok'];
 const MAX_LOCAL_CHATS = 50;
 
 export interface LocalChat {

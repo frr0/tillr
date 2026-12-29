@@ -662,6 +662,7 @@ const SKILL_SELECTION: Record<AgentType, NonNullable<ExtensionsResponse['skillSe
   agy: 'all',
   copilot: 'all',
   kimi: 'none',
+  grok: 'none',
 };
 
 export async function listExtensions(
@@ -683,7 +684,7 @@ async function readExtensions(
   if (agent === 'opencode') {
     return { agent, mcps: listOpencodeMcpsSync(homeDir), plugins: [], skills: mergeSharedSkills(agent, [], homeDir, undefined, options.disabledSkills) };
   }
-  if (agent === 'codex' || agent === 'copilot' || agent === 'kimi' || agent === 'native') {
+  if (agent === 'codex' || agent === 'copilot' || agent === 'kimi' || agent === 'grok' || agent === 'native') {
     return { agent, mcps: [], plugins: [], skills: mergeSharedSkills(agent, [], homeDir, undefined, options.disabledSkills) };
   }
   if (agent === 'agy') {
@@ -717,7 +718,7 @@ export async function toggleExtension(
     await toggleOpencodeMcp(req.id, req.enabled, homeDir);
     return listExtensions('opencode', homeDir, env, { disabledSkills: options.disabledSkills });
   }
-  if (req.agent === 'codex' || req.agent === 'copilot' || req.agent === 'kimi' || req.agent === 'native') {
+  if (req.agent === 'codex' || req.agent === 'copilot' || req.agent === 'kimi' || req.agent === 'grok' || req.agent === 'native') {
     throw new Error(
       req.agent === 'native'
         ? 'Extensions are not supported for native'
@@ -802,7 +803,7 @@ export function writeSessionMcpOverride(
   enabledMcps: string[],
   homeDir: string = os.homedir(),
 ): string | null {
-  if (agent === 'codex' || agent === 'copilot' || agent === 'kimi' || agent === 'opencode' || agent === 'native') return null;
+  if (agent === 'codex' || agent === 'copilot' || agent === 'kimi' || agent === 'grok' || agent === 'opencode' || agent === 'native') return null;
   const enabledSet = new Set(enabledMcps);
   const outServers: Record<string, Record<string, unknown>> = {};
 

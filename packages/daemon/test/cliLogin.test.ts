@@ -150,7 +150,7 @@ describe('CliLoginService', () => {
       opencode: 'logged-out',
     });
     const callsAfterFirst = runner.mock.calls.length;
-    expect(callsAfterFirst).toBe(4);
+    expect(callsAfterFirst).toBe(5);
 
     await service.getStatuses();
     expect(runner.mock.calls.length).toBe(callsAfterFirst);
@@ -168,7 +168,7 @@ describe('CliLoginService', () => {
     let call = 0;
     const runner = vi.fn<CliRunner>(async (binary) => {
       call += 1;
-      const isStale = call <= 4;
+      const isStale = call <= 5;
       if (isStale) await gate;
       if (binary === 'claude') {
         return { stdout: `{"loggedIn":${isStale ? 'false' : 'true'}}`, stderr: '', exitCode: 0 };
@@ -190,7 +190,7 @@ describe('CliLoginService', () => {
     expect(freshResult.agy).toBe('logged-in');
 
     const callsAfter = runner.mock.calls.length;
-    expect(callsAfter).toBe(8);
+    expect(callsAfter).toBe(10);
     const cached = await service.getStatuses();
     expect(cached.claude).toBe('logged-in');
     expect(cached.agy).toBe('logged-in');

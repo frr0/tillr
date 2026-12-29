@@ -801,6 +801,17 @@ pub fn paint_kimi_logo(p: &egui::Painter, r: Rect, color: Color32) {
     p.line_segment([pos2(x, c.y), pos2(c.x + size * 0.24, c.y + h)], stroke);
 }
 
+/// Stylized geometric slash-circle glyph for Grok.
+pub fn paint_grok_logo(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    let size = r.width().min(r.height());
+    let stroke = Stroke::new((size * 0.11).clamp(1.15, 2.0), color);
+    let radius = size * 0.34;
+    p.circle_stroke(c, radius, stroke);
+    let d = size * 0.44;
+    p.line_segment([pos2(c.x - d, c.y + d), pos2(c.x + d, c.y - d)], stroke);
+}
+
 /// Simple diamond with a center dot for the native (API key / local model) agent.
 pub fn paint_native_logo(p: &egui::Painter, r: Rect, color: Color32) {
     let c = r.center();
@@ -833,6 +844,7 @@ pub fn paint_agent_logo(
         crate::protocol::AgentType::Codex => paint_codex_logo(p, r, color),
         crate::protocol::AgentType::Copilot => paint_copilot_logo(p, r, color),
         crate::protocol::AgentType::Kimi => paint_kimi_logo(p, r, color),
+        crate::protocol::AgentType::Grok => paint_grok_logo(p, r, color),
         crate::protocol::AgentType::Native => paint_native_logo(p, r, color),
     }
 }

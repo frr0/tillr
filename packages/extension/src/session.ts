@@ -5,7 +5,7 @@ import {
   type NativeBillingMode,
 } from '@tillr/shared';
 
-export const AGENTS: readonly AgentType[] = ['claude', 'native', 'agy', 'codex', 'opencode', 'copilot', 'kimi'];
+export const AGENTS: readonly AgentType[] = ['claude', 'native', 'agy', 'codex', 'opencode', 'copilot', 'kimi', 'grok'];
 
 export const isReadOnlyAgent = (agent: AgentType) => !APPROVAL_CAPABLE_AGENTS.includes(agent);
 

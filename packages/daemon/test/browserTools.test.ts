@@ -18,6 +18,7 @@ import { AgyAdapter } from '../src/adapters/agyAdapter.js';
 import { ClaudeAdapter } from '../src/adapters/claudeAdapter.js';
 import { CodexAdapter } from '../src/adapters/codexAdapter.js';
 import { CopilotAdapter } from '../src/adapters/copilotAdapter.js';
+import { GrokAdapter } from '../src/adapters/grokAdapter.js';
 import { KimiAdapter } from '../src/adapters/kimiAdapter.js';
 import { prepareOpencodeSession } from '../src/adapters/opencodePermissions.js';
 import { evaluate, normalizeClaudeCall, SessionGrants } from '../src/permissions/index.js';
@@ -254,10 +255,11 @@ describe('browser tool registration and permissions', () => {
     expect(await permission(kimi, { title: 'mcp__tillr__browser_open' }, { tillrMcp: { ...tillrMcp, browserTools: false } })).toBe('no');
   });
 
-  it('agy: stays denied, since its approval shape cannot be matched safely', async () => {
-    const agy = new AgyAdapter();
-    expect(await permission(agy, { title: 'mcp__tillr__browser_open' })).toBe('no');
-    expect(await permission(agy, { kind: 'execute', rawInput: { command: 'touch x' } })).toBe('no');
+  it('agy and grok: stay denied, since their approval shapes cannot be matched safely', async () => {
+    for (const adapter of [new AgyAdapter(), new GrokAdapter()]) {
+      expect(await permission(adapter, { title: 'mcp__tillr__browser_open' })).toBe('no');
+      expect(await permission(adapter, { kind: 'execute', rawInput: { command: 'touch x' } })).toBe('no');
+    }
   });
 
   it.skipIf(process.platform === 'win32')('opencode: allows the six tools and still denies shell and edit', async () => {

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AgentType, CliLoginStatus } from '@tillr/shared';
+import { resolveGrokBinary } from './adapters/grokAdapter.js';
 import { resolveOpencodeBinary } from './adapters/opencodeAdapter.js';
 import { spawnCommand } from './platform/spawnCommand.js';
 import { killChild } from './platform/shell.js';
@@ -14,7 +15,12 @@ export interface CliRunResult {
   spawnError?: string;
 }
 
-export type CliRunner = (binary: string, args: string[], timeoutMs?: number) => Promise<CliRunResult>;
+export type CliRunner = (
+  binary: string,
+  args: string[],
+  timeoutMs?: number,
+  env?: Record<string, string | undefined>,
+) => Promise<CliRunResult>;
 
 const DEFAULT_TIMEOUT_MS = 8_000;
 const MAX_OUTPUT_BYTES = 64 * 1024;
@@ -25,7 +31,7 @@ function appendCapped(current: string, chunk: unknown): string {
 }
 
 /** Runs a CLI status command without ever reading credential files. */
-export const defaultCliRunner: CliRunner = (binary, args, timeoutMs = DEFAULT_TIMEOUT_MS) =>
+export const defaultCliRunner: CliRunner = (binary, args, timeoutMs = DEFAULT_TIMEOUT_MS, env) =>
   new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
@@ -43,7 +49,7 @@ export const defaultCliRunner: CliRunner = (binary, args, timeoutMs = DEFAULT_TI
       // stdin is ignored so a probing command can never block on interactive input.
       child = spawnCommand(binary, args, {
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env, FORCE_COLOR: '0' },
+        env: { ...(env ?? process.env), FORCE_COLOR: '0' },
       });
     } catch (err) {
       resolve({
@@ -172,6 +178,37 @@ export function detectKimiLogin(
   }
 }
 
+/**
+ * Grok has no `login status` command: logged in when `XAI_API_KEY` is set or `grok models` exits 0
+ * with model output and no auth/login error. Credential files are never read.
+ */
+export async function detectGrokLogin(
+  env: Record<string, string | undefined> = process.env,
+  runner: CliRunner = defaultCliRunner,
+  homeDir: string = os.homedir(),
+  exists: (file: string) => boolean = fs.existsSync,
+): Promise<CliLoginStatus> {
+  if (env.XAI_API_KEY?.trim()) return 'logged-in';
+  const binary = resolveGrokBinary(env, homeDir, exists);
+  try {
+    const result = await runner(binary, ['models'], 5_000, env);
+    if (result.spawnError === 'ENOENT') return 'logged-out';
+    if (result.spawnError) return 'unknown';
+    const text = `${result.stdout}\n${result.stderr}`;
+    if (
+      /not (?:logged|signed) in|please (?:log|sign) in|login required|auth(?:entication)? required|unauthorized|api key.*(?:missing|required|invalid)/i.test(
+        text,
+      )
+    ) {
+      return 'logged-out';
+    }
+    if (result.exitCode === 0) return result.stdout.trim() ? 'logged-in' : 'unknown';
+    return 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
 export async function detectCliLogin(
   agent: Exclude<AgentType, 'native'>,
   runner: CliRunner = defaultCliRunner,
@@ -191,6 +228,8 @@ export async function detectCliLogin(
         return detectCopilotLogin();
       case 'kimi':
         return detectKimiLogin();
+      case 'grok':
+        return detectGrokLogin(process.env, runner);
       case 'agy':
         return parseAgyLoginStatus(await runner('agy', ['login', '--status']));
     }
@@ -199,7 +238,7 @@ export async function detectCliLogin(
   }
 }
 
-const CLI_AGENTS: readonly Exclude<AgentType, 'native'>[] = ['agy', 'claude', 'opencode', 'codex', 'copilot', 'kimi'];
+const CLI_AGENTS: readonly Exclude<AgentType, 'native'>[] = ['agy', 'claude', 'opencode', 'codex', 'copilot', 'kimi', 'grok'];
 
 export class CliLoginService {
   private cache: { value: Partial<Record<AgentType, CliLoginStatus>>; expiresAt: number } | null =

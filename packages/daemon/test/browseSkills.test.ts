@@ -414,7 +414,7 @@ describe('/api/browse', () => {
     expect(res.json<SharedExtensionsResponse>().items.map((i) => i.id)).toContain('local-tool');
     expect(config.disabledSharedSkills).toBeUndefined();
     expect(fs.existsSync(path.join(home, '.claude', 'skills', 'local-tool', 'SKILL.md'))).toBe(true);
-    for (const agent of ['opencode', 'codex', 'copilot', 'kimi', 'native']) {
+    for (const agent of ['opencode', 'codex', 'copilot', 'kimi', 'grok', 'native']) {
       const { skills } = (await get(`/api/extensions/catalog?agent=${agent}`)).json<ExtensionsCatalog>();
       expect(skills.filter((s) => s.name === 'local-tool'), agent).toEqual([expect.objectContaining({ shared: true, enabled: true })]);
     }
