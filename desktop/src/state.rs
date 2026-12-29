@@ -3086,7 +3086,10 @@ impl TillrApp {
     }
 
     pub fn fetch_ext_catalog(&mut self, agent: AgentType) {
-        if matches!(agent, AgentType::Copilot | AgentType::Kimi | AgentType::Grok) {
+        if matches!(
+            agent,
+            AgentType::Copilot | AgentType::Kimi | AgentType::Grok
+        ) {
             self.ext_settings.loading = false;
             return;
         }
