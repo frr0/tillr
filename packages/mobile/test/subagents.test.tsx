@@ -97,6 +97,29 @@ describe('SubagentsPanel', () => {
     expect(header.querySelectorAll('.animate-spin')).toHaveLength(1);
   });
 
+  it('counts only running items in the collapsed summary, but all items when expanded', () => {
+    const endedAt = '2026-12-20T10:00:20Z';
+    render(
+      <SubagentsPanel
+        subagents={[
+          agent({ id: 's1', name: 'Explore' }),
+          agent({ id: 's2', name: 'Old search', status: 'done', endedAt }),
+          agent({ id: 'd1', name: 'Fix auth', kind: 'delegation', engine: 'claude' }),
+          agent({ id: 'd2', name: 'Old fix', kind: 'delegation', engine: 'codex', status: 'done', endedAt }),
+          agent({ id: 'b1', name: 'Old build', kind: 'background', status: 'done', endedAt }),
+          agent({ id: 'e1', name: 'Broken', status: 'error', endedAt }),
+        ]}
+      />,
+    );
+    const header = screen.getByTestId('activity-panel-header');
+    expect(header).toHaveTextContent('1 subagent · 1 worker (claude)');
+    expect(header).not.toHaveTextContent(/subagents|workers|codex|bg/);
+
+    fireEvent.click(header);
+    expect(header).toHaveTextContent('Activity · 2 active, 3 done, 1 failed');
+    expect(screen.getAllByTestId('subagent-row')).toHaveLength(6);
+  });
+
   it('defaults closed on wide viewports, does not auto-expand on new batches, and auto-collapses manually opened panel when finished', () => {
     Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: 1024 });
     const { rerender, container } = render(
@@ -126,7 +149,8 @@ describe('SubagentsPanel', () => {
       />,
     );
     expect(header).toHaveAttribute('aria-expanded', 'false');
-    expect(header).toHaveTextContent('2 subagents · 1 worker · 40s');
+    expect(header).toHaveTextContent('Activity · 40s');
+    expect(header).not.toHaveTextContent(/subagent|worker|bg/);
     expect(container.querySelector('.animate-spin')).toBeNull();
 
     // Still re-openable to inspect
