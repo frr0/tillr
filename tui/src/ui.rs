@@ -3018,7 +3018,10 @@ fn draw_remote_modal(frame: &mut Frame, m: &crate::remote::RemoteModal) -> Rect 
                 lines.push(Line::from(Span::styled(format!(" {part}"), style)));
             }
         } else {
-            lines.push(Line::from(Span::styled(format!(" {text}"), style)));
+            // Without trailing spaces: the wrapping turns a row of only spaces, like the QR margin,
+            // into two.
+            let row = format!(" {text}");
+            lines.push(Line::from(Span::styled(row.trim_end().to_string(), style)));
         }
     }
     lines.push(Line::from(""));
@@ -3727,7 +3730,6 @@ mod tests {
                 "supported": true, "service": "active", "enabled": true,
                 "tailscaleIp": "100.120.184.62", "host": "100.120.184.62", "port": 17891,
                 "pairingUri": format!("tillr://100.120.184.62:17891?token={token}"),
-                "qrText": vec!["█".repeat(45); 29].join("\n"),
                 "apkUrl": format!("http://100.120.184.62:17891/api/apk?ticket={token}"),
                 "apkAvailable": true, "localOnly": false, "address": null
             }))
@@ -3735,6 +3737,12 @@ mod tests {
         );
         let error = "Invalid remote address: use https://host[:port] or a private or Tailscale \
                      IP address (no http:// URL, port, path or public address).";
+        // Real QR codes have a blank margin.
+        let blank = " ".repeat(45);
+        let mut qr = vec![blank.clone(), blank.clone()];
+        qr.extend(vec!["█".repeat(45); 25]);
+        qr.extend([blank.clone(), blank]);
+        m.status.as_mut().unwrap().qr_text = Some(qr.join("\n"));
         let mut qr_shown = false;
         for error in [None, Some(error.to_string())] {
             m.error = error;
