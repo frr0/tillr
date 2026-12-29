@@ -14,12 +14,14 @@ import { Collapsible } from './schedules/fields';
 import { FullPage } from './schedules/FullPage';
 import {
   canTogglePauseSchedule,
+  describeActionFailure,
   formatActionSummary,
   formatDurationMinutes,
   formatTimestamp,
   formatTriggerSummary,
   formatCandidateWeekly,
   formatWakeupReason,
+  humanizeLastError,
   isHttpUrl,
   isIssueWorkerActionEnabled,
   orchOutcomeInfo,
@@ -27,6 +29,7 @@ import {
   scheduleStatusBadgeClass,
   scheduleStatusDotClass,
   scheduleStatusLabel,
+  type ActionFeedback,
 } from '../schedules/scheduleFormat';
 
 export interface ScheduleDetailSheetProps {
@@ -86,14 +89,14 @@ export function ScheduleDetailSheet({
   onOpenSession,
 }: ScheduleDetailSheetProps) {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<ActionFeedback | null>(null);
   const [expandedOutputs, setExpandedOutputs] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     if (!open || !job) return;
-    setError(null);
+    setFeedback(null);
     void onLoadRuns(job.id).catch((err) => {
-      setError((err as Error).message || 'Failed to load run history.');
+      setFeedback(describeActionFailure(err, 'Failed to load run history.'));
     });
   }, [open, job?.id, onLoadRuns]);
 
@@ -104,11 +107,11 @@ export function ScheduleDetailSheet({
 
   const runAction = async (fn: () => Promise<unknown>, fallbackErr: string) => {
     setBusy(true);
-    setError(null);
+    setFeedback(null);
     try {
       await fn();
     } catch (err) {
-      setError((err as Error).message || fallbackErr);
+      setFeedback(describeActionFailure(err, fallbackErr));
     } finally {
       setBusy(false);
     }
@@ -159,12 +162,24 @@ export function ScheduleDetailSheet({
         </>
       }
     >
-      {error && (
+      {feedback && (
         <div
-          role="alert"
-          className="rounded-md bg-red-500/10 border border-red-500/20 px-3.5 py-2.5 text-sm text-red-300"
+          role={feedback.kind === 'error' ? 'alert' : 'status'}
+          className={`flex items-start gap-2 rounded-md border px-3.5 py-2.5 text-sm ${
+            feedback.kind === 'error'
+              ? 'bg-red-500/10 border-red-500/20 text-red-300'
+              : 'bg-amber-500/10 border-amber-500/20 text-amber-200'
+          }`}
         >
-          {error}
+          <span className="min-w-0 flex-1 break-words">{feedback.message}</span>
+          <button
+            type="button"
+            aria-label="Dismiss notice"
+            onClick={() => setFeedback(null)}
+            className="shrink-0 opacity-70 hover:opacity-100"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
 
@@ -258,7 +273,27 @@ export function ScheduleDetailSheet({
           <p className="text-[11px] text-amber-300/90 pt-1">{job.quotaStatus.note}</p>
         )}
         {job.lastError && (
-          <p className="text-[11px] text-red-300 pt-1 break-words">Last error: {job.lastError}</p>
+          <div className="mt-1 rounded-md border border-red-500/20 bg-red-500/10 px-2.5 py-2 space-y-1">
+            <p className="text-[11px] font-medium text-red-300">
+              Last run failed{job.lastRunAt ? ` · ${formatTimestamp(job.lastRunAt)}` : ''}
+            </p>
+            <p className="text-[11px] text-red-200/90 break-words">
+              {humanizeLastError(job.lastError)}
+            </p>
+            {(() => {
+              const failedRun = runs.find((r) => r.sessionId && r.status === 'failed');
+              return failedRun?.sessionId ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenSession(failedRun.sessionId!, job)}
+                  className="inline-flex items-center gap-1 text-[11px] text-sky-300 hover:text-sky-200"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  Open failed session
+                </button>
+              ) : null;
+            })()}
+          </div>
         )}
       </div>
 

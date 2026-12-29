@@ -193,13 +193,21 @@ export class TillrClient {
     const res = await this.fetchImpl(`${this.baseUrl}${path}`, { ...init, headers });
     if (!res.ok) {
       let msg = `HTTP ${res.status}`;
+      let code: string | undefined;
+      let detail: string | undefined;
       try {
-        const err = (await res.json()) as { error?: string };
+        const err = (await res.json()) as { error?: string; code?: string; detail?: string };
         if (err.error) msg = err.error;
+        if (typeof err.code === 'string') code = err.code;
+        if (typeof err.detail === 'string') detail = err.detail;
       } catch {
         // Ignore non-JSON error body.
       }
-      throw Object.assign(new Error(msg), { status: res.status });
+      throw Object.assign(new Error(msg), {
+        status: res.status,
+        ...(code ? { code } : {}),
+        ...(detail ? { detail } : {}),
+      });
     }
     return (await res.json()) as T;
   }

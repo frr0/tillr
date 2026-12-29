@@ -116,7 +116,15 @@ export type QuotaPacedPreflightOkResult = {
 
 export type QuotaPacedPreflightResult =
   | QuotaPacedPreflightOkResult
-  | { ok: false; reason: string; nextWakeupMs?: number };
+  | {
+      ok: false;
+      reason: string;
+      /** Machine-readable cause; `no_eligible_issues` is a benign "nothing to do" outcome. */
+      code?: string;
+      /** Extra human-readable context (e.g. why issues were skipped). */
+      detail?: string;
+      nextWakeupMs?: number;
+    };
 
 export type QuotaPacedPreflightHook = (ctx: {
   job: ScheduleJob;
@@ -141,9 +149,16 @@ export class ScheduleValidationError extends Error {
 }
 
 export class ScheduleBusyError extends Error {
-  constructor(id: string, message?: string) {
+  /** Machine-readable cause exposed to API clients alongside the message. */
+  readonly code?: string;
+  /** Optional extra context for the user (never required to interpret `code`). */
+  readonly detail?: string;
+
+  constructor(id: string, message?: string, opts: { code?: string; detail?: string } = {}) {
     super(message ?? `Schedule "${id}" is already running`);
     this.name = 'ScheduleBusyError';
+    this.code = opts.code;
+    this.detail = opts.detail;
   }
 }
 
@@ -1397,7 +1412,10 @@ export class SchedulerService {
         postJob.updatedAt = nowIso;
         this.persist();
         this.broadcast({ type: 'job_updated', job: cloneJob(postJob) });
-        throw new ScheduleBusyError(id, preflightResult.reason);
+        throw new ScheduleBusyError(id, preflightResult.reason, {
+          code: preflightResult.code,
+          detail: preflightResult.detail,
+        });
       }
       const postCwdKey = normalizeCwdKey(postJob.action.cwd);
       if (
@@ -2488,7 +2506,7 @@ export class SchedulerService {
             run,
             job,
             'failed',
-            'Session stopped before completing turn',
+            'The session ended before the run finished',
           );
         }
       });

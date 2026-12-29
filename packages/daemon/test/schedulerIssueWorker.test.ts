@@ -22,6 +22,7 @@ import {
   SchedulerService,
   ScheduleValidationError,
   selectNextIssue,
+  formatSkipReasons,
   validateAction,
   validateIssueWorkerConfig,
   validateQuotaPacedAction,
@@ -200,7 +201,7 @@ describe('selectNextIssue', () => {
       },
       new Set<number>(),
     );
-    expect(res).toEqual({
+    expect(res).toMatchObject({
       selected: issues[5],
       totalOpen: 6,
       skippedCount: 5,
@@ -223,6 +224,9 @@ describe('selectNextIssue', () => {
     expect(skippedInFlight.selected).toBeNull();
     expect(skippedInFlight.eligibleCount).toBe(0);
     expect(skippedInFlight.skippedCount).toBe(6);
+    expect(formatSkipReasons(skippedInFlight.skipReasons)).toBe(
+      '1 excluded by number, 1 already taken by another chat, 1 with an open PR, 1 not matching labels, 1 with an excluded keyword, 1 not matching assignee',
+    );
   });
 
   it('filters by specific assignee case-insensitively and allows open PRs when skipWithOpenPr is false', () => {
@@ -368,6 +372,8 @@ describe('createIssueWorkerPreflight', () => {
     expect(emptyRes).toEqual({
       ok: false,
       reason: 'No eligible open issues (checked 1, skipped 1)',
+      code: 'no_eligible_issues',
+      detail: '1 with an open PR',
       nextWakeupMs: DEFAULT_NO_ISSUE_RETRY_MS,
     });
 
@@ -820,7 +826,10 @@ describe('SchedulerService issueWorker integration', () => {
       },
     });
 
-    await expect(svc.runNow(job.id)).rejects.toThrow(ScheduleBusyError);
+    await expect(svc.runNow(job.id)).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof ScheduleBusyError && err.code === 'no_eligible_issues',
+    );
     expect(svc.getJob(job.id)!.quotaStatus?.reason).toBe(
       'No eligible open issues (checked 0, skipped 0)',
     );

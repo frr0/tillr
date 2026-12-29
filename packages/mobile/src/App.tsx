@@ -29,7 +29,7 @@ import type { ComposerDraft } from './components/Composer';
 import { ChatsDrawer } from './components/ChatsDrawer';
 import { ScheduleFormSheet, type ScheduleFormInitial } from './components/ScheduleFormSheet';
 import { useSchedules } from './hooks/useSchedules';
-import { buildQuickScheduleTrigger } from './schedules/scheduleFormat';
+import { buildQuickScheduleTrigger, describeActionFailure } from './schedules/scheduleFormat';
 import { dismissTopLayer } from './components/schedules/layers';
 import {
   dismissSyncedNotifications,
@@ -1001,7 +1001,7 @@ export function App() {
         }}
         onRunScheduleNow={(job) => {
           void schedules.runScheduleNow(job.id).catch((err) => {
-            setError((err as Error).message || 'Failed to trigger schedule');
+            setError(describeActionFailure(err, 'Failed to trigger schedule').message);
           });
         }}
       />

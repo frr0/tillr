@@ -65,6 +65,29 @@ describe('schedules client', () => {
     ]);
   });
 
+  it('exposes structured error code and detail from non-2xx responses', async () => {
+    const client = new TillrClient(
+      { host: '127.0.0.1', port: 4200, token: 'tok' },
+      {
+        fetchImpl: (async () =>
+          new Response(
+            JSON.stringify({
+              error: 'No eligible open issues (checked 6, skipped 6)',
+              code: 'no_eligible_issues',
+              detail: '6 with an open PR',
+            }),
+            { status: 409, headers: { 'Content-Type': 'application/json' } },
+          )) as unknown as typeof fetch,
+      },
+    );
+    await expect(client.runScheduleNow('a')).rejects.toMatchObject({
+      message: 'No eligible open issues (checked 6, skipped 6)',
+      status: 409,
+      code: 'no_eligible_issues',
+      detail: '6 with an open PR',
+    });
+  });
+
   it('streams events and does not emit duplicate reconnecting status on retry', async () => {
     vi.useFakeTimers();
     const { client, sockets, requests } = makeClient();

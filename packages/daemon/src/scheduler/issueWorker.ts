@@ -3,6 +3,7 @@ import type { ScheduleAction, ScheduleIssueWorkerConfig } from '@tillr/shared';
 import type { QuotaPacedPreflightHook } from './scheduler.js';
 
 export const DEFAULT_NO_ISSUE_RETRY_MS = 60 * 60 * 1000;
+export const NO_ELIGIBLE_ISSUES_CODE = 'no_eligible_issues';
 export const MAX_ISSUE_BODY_CHARS = 16_000;
 export const GH_REPO_REGEX = /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+$/;
 const DEFAULT_GH_TIMEOUT_MS = 30_000;
@@ -61,6 +62,35 @@ export interface IssueSelectionResult {
   totalOpen: number;
   skippedCount: number;
   eligibleCount: number;
+  /** Per-cause tally of skipped issues (an issue is counted once, under its first matching cause). */
+  skipReasons: Partial<Record<IssueSkipReason, number>>;
+}
+
+export type IssueSkipReason =
+  | 'excluded'
+  | 'in_flight'
+  | 'open_pr'
+  | 'labels'
+  | 'keywords'
+  | 'assignee'
+  | 'milestone';
+
+const SKIP_REASON_LABELS: Record<IssueSkipReason, string> = {
+  excluded: 'excluded by number',
+  in_flight: 'already taken by another chat',
+  open_pr: 'with an open PR',
+  labels: 'not matching labels',
+  keywords: 'with an excluded keyword',
+  assignee: 'not matching assignee',
+  milestone: 'not matching milestone',
+};
+
+/** Human-readable breakdown such as "2 with an open PR, 1 not matching labels". */
+export function formatSkipReasons(reasons: Partial<Record<IssueSkipReason, number>>): string {
+  return (Object.keys(SKIP_REASON_LABELS) as IssueSkipReason[])
+    .filter((k) => (reasons[k] ?? 0) > 0)
+    .map((k) => `${reasons[k]} ${SKIP_REASON_LABELS[k]}`)
+    .join(', ');
 }
 
 export function isIssueWorkerEnabled(
@@ -155,25 +185,41 @@ export function selectNextIssue(
   const milestoneFilter = config.milestone?.trim().toLowerCase() || undefined;
 
   const eligible: GhOpenIssue[] = [];
+  const skipReasons: Partial<Record<IssueSkipReason, number>> = {};
+  const skip = (reason: IssueSkipReason): void => {
+    skipReasons[reason] = (skipReasons[reason] ?? 0) + 1;
+  };
   for (const issue of issues) {
-    if (excludeNumbers.has(issue.number)) continue;
-    if (inFlightIssueNumbers?.has(issue.number)) continue;
-    if (linkedByPr.has(issue.number)) continue;
+    if (excludeNumbers.has(issue.number)) {
+      skip('excluded');
+      continue;
+    }
+    if (inFlightIssueNumbers?.has(issue.number)) {
+      skip('in_flight');
+      continue;
+    }
+    if (linkedByPr.has(issue.number)) {
+      skip('open_pr');
+      continue;
+    }
 
     const issueLabels = (issue.labels ?? [])
       .map((l) => (typeof l?.name === 'string' ? l.name.trim().toLowerCase() : ''))
       .filter(Boolean);
 
     if (includeLabelSet.size > 0 && !issueLabels.some((l) => includeLabelSet.has(l))) {
+      skip('labels');
       continue;
     }
     if (excludeLabelSet.size > 0 && issueLabels.some((l) => excludeLabelSet.has(l))) {
+      skip('labels');
       continue;
     }
 
     if (excludeKeywords.length > 0) {
       const haystack = `${issue.title ?? ''}\n${issue.body ?? ''}`.toLowerCase();
       if (excludeKeywords.some((kw) => haystack.includes(kw))) {
+        skip('keywords');
         continue;
       }
     }
@@ -181,12 +227,16 @@ export function selectNextIssue(
     if (assigneeFilter) {
       const assignees = issue.assignees ?? [];
       if (assigneeFilter === 'none') {
-        if (assignees.length > 0) continue;
+        if (assignees.length > 0) {
+          skip('assignee');
+          continue;
+        }
       } else if (
         !assignees.some(
           (a) => typeof a?.login === 'string' && a.login.trim().toLowerCase() === assigneeFilter,
         )
       ) {
+        skip('assignee');
         continue;
       }
     }
@@ -196,7 +246,10 @@ export function selectNextIssue(
         typeof issue.milestone?.title === 'string'
           ? issue.milestone.title.trim().toLowerCase()
           : undefined;
-      if (milestoneTitle !== milestoneFilter) continue;
+      if (milestoneTitle !== milestoneFilter) {
+        skip('milestone');
+        continue;
+      }
     }
 
     eligible.push(issue);
@@ -222,6 +275,7 @@ export function selectNextIssue(
     totalOpen,
     skippedCount: totalOpen - eligible.length,
     eligibleCount: eligible.length,
+    skipReasons,
   };
 }
 
@@ -383,6 +437,8 @@ export function createIssueWorkerPreflight(options?: {
       return {
         ok: false,
         reason: `No eligible open issues (checked ${selection.totalOpen}, skipped ${selection.skippedCount})`,
+        code: NO_ELIGIBLE_ISSUES_CODE,
+        detail: formatSkipReasons(selection.skipReasons) || undefined,
         nextWakeupMs: noIssueRetryMs,
       };
     }

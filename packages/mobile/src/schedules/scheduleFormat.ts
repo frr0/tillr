@@ -123,6 +123,42 @@ export function isIssueWorkerActionEnabled(action: ScheduleAction): boolean {
   );
 }
 
+export const NO_ELIGIBLE_ISSUES_CODE = 'no_eligible_issues';
+
+/** Rewrites daemon-internal failure strings into plain language; unknown text passes through. */
+export function humanizeLastError(raw: string): string {
+  switch (raw.trim()) {
+    case 'Session stopped before completing turn':
+    case 'The session ended before the run finished':
+      return 'The session ended before the run finished.';
+    case 'Session turn interrupted':
+      return 'The session was interrupted before the run finished.';
+    case 'Session removed while running':
+      return 'The session was removed while the run was in progress.';
+    default:
+      return raw;
+  }
+}
+
+export interface ActionFeedback {
+  /** `info` is a benign outcome (e.g. nothing eligible to run); `error` is a real failure. */
+  kind: 'info' | 'error';
+  message: string;
+}
+
+/** Classifies a failed schedule action so benign preflight skips are not styled as errors. */
+export function describeActionFailure(err: unknown, fallback: string): ActionFeedback {
+  const e = err as { message?: string; code?: string; detail?: string } | undefined;
+  const message = e?.message?.trim() || fallback;
+  if (e?.code === NO_ELIGIBLE_ISSUES_CODE) {
+    return {
+      kind: 'info',
+      message: e.detail ? `${message}. Skipped: ${e.detail}.` : `${message}.`,
+    };
+  }
+  return { kind: 'error', message };
+}
+
 export function formatDurationMinutes(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return '0m';
   return `${Math.round(ms / 60_000)}m`;
