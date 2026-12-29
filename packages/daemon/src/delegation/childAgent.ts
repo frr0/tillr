@@ -6,6 +6,8 @@ export interface ChildPermissions {
   permissionMode?: ClaudePermissionMode;
   safeMode: boolean;
   disableSkills?: boolean;
+  /** Inherited whatever the child's agent: skill names match across engines and unknown ones are ignored. */
+  chatDisabledSkillIds?: string[];
   permissionPolicy?: PermissionPolicy;
 }
 
@@ -41,7 +43,7 @@ export function spawnChildAgent(options: {
     ...extra,
     cwd,
     permissionMode: parent?.permissionMode,
-    ...(parent ? { permissionPolicy: parent.permissionPolicy, safeMode: parent.safeMode, disableSkills: parent.disableSkills } : {}),
+    ...(parent ? { permissionPolicy: parent.permissionPolicy, safeMode: parent.safeMode, disableSkills: parent.disableSkills, chatDisabledSkillIds: parent.chatDisabledSkillIds } : {}),
     ...(mcp && registration
       ? { tillrMcp: { sessionId: childSessionId, ...registration, ...(hookUrl ? { hookUrl } : {}) } }
       : {}),

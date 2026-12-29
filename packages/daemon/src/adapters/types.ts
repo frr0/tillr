@@ -40,6 +40,8 @@ export interface SpawnOptions {
   disabledMcps?: string[];
   /** Shared skills turned off for every engine. */
   disabledSkills?: string[];
+  /** Skills turned off for this chat only (claude, opencode, codex, native). Never written to disk. */
+  chatDisabledSkillIds?: string[];
   binary?: string;
   /** Native agent only: billing mode resolved for this session. */
   billingMode?: NativeBillingMode;

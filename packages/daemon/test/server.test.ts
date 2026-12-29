@@ -921,7 +921,7 @@ describe('daemon HTTP/WS server', () => {
     const models = await app.inject({ method: 'GET', url: '/api/models?agent=opencode', headers });
     expect(models.json().models[0].value).toBe('opencode/big-pickle');
     const ext = await app.inject({ method: 'GET', url: '/api/extensions?agent=opencode', headers });
-    expect(ext.json()).toEqual({ agent: 'opencode', mcps: [], plugins: [], skills: [] });
+    expect(ext.json()).toEqual({ agent: 'opencode', mcps: [], plugins: [], skills: [], skillSelection: 'each' });
     const toggle = await app.inject({
       method: 'POST',
       url: '/api/extensions/toggle',
