@@ -75,6 +75,8 @@ interface SessionState {
   pendingNote?: string;
   waiter?: NoteWaiter;
   inProgress: boolean;
+  /** The handoff in progress was given up: it must not start a new chat. */
+  aborted?: boolean;
   /** A handoff completed: never suggest or start another one for this session. */
   handedOff: boolean;
   /** A note turn outlived its timeout: `expected` = not started yet, `active` = running. Swallowed when it completes. */
@@ -102,6 +104,8 @@ function pad(n: number): string {
   return String(n).padStart(2, '0');
 }
 
+const ABORTED_MESSAGE = 'The handoff was cancelled';
+
 export class HandoffManager {
   private readonly states = new Map<string, SessionState>();
   private readonly removeHook: () => void;
@@ -121,6 +125,14 @@ export class HandoffManager {
   isInProgress(sessionId: string): boolean {
     const state = this.states.get(sessionId);
     return Boolean(state && (state.inProgress || state.waiter || state.lateNoteTurn));
+  }
+
+  /** Gives up a handoff in progress before its new chat starts working. */
+  abort(sessionId: string): void {
+    const state = this.states.get(sessionId);
+    if (!state?.inProgress) return;
+    state.aborted = true;
+    state.waiter?.reject(new Error(ABORTED_MESSAGE));
   }
 
   dispose(): void {
@@ -281,6 +293,7 @@ export class HandoffManager {
     const state = this.state(sessionId);
     if (state.inProgress) throw new HandoffConflictError();
     state.inProgress = true;
+    state.aborted = false;
     return { info, state };
   }
 
@@ -293,6 +306,7 @@ export class HandoffManager {
       }
       const agent = opts.agent ?? info.agent;
       const notePath = await this.persistNote(info, agent, note);
+      if (state.aborted) throw new Error(ABORTED_MESSAGE);
       const sameAgent = agent === info.agent;
       const model = opts.model ?? (sameAgent ? info.model : undefined);
       // Inherit the old effort only when the model is inherited too: a new model may not support it.
@@ -307,6 +321,7 @@ export class HandoffManager {
         ...(effort ? { effort } : {}),
         ...(billingMode && agent === 'native' ? { billingMode } : {}),
       });
+      if (state.aborted) throw new Error(ABORTED_MESSAGE);
       this.options.manager.sendMessage(
         created.sessionId,
         `${note}\n\n---\nContinue from here. (Handoff from a previous tillr session; full note saved at ${notePath}.)`,

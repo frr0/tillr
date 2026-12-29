@@ -685,16 +685,19 @@ describe('SchedulerService quota_paced integration', () => {
   describe('runs that continue after turn_complete', () => {
     let pendingWork: Set<string>;
     let pendingFollowUp: Set<string>;
+    let abortHandoff: ReturnType<typeof vi.fn>;
 
     async function startRun() {
       pendingWork = new Set();
       pendingFollowUp = new Set();
+      abortHandoff = vi.fn();
       const svc = new SchedulerService({
         storePath,
         now: () => currentTimeMs,
         quotaService: { getQuota },
         sessionManager: { ...sessionManager, hasPendingWork: (id) => pendingWork.has(id) },
         hasPendingFollowUp: (id) => pendingFollowUp.has(id),
+        abortHandoff,
         notificationStore: notifications,
       });
       svc.start();
@@ -762,9 +765,46 @@ describe('SchedulerService quota_paced integration', () => {
       pendingFollowUp.add('sess-1');
       emitSessionEvent('sess-1', 'claude', { type: 'turn_complete' });
       completeHandoff('sess-1', 'handoff-1');
+      // The new chat is told to wrap up too.
+      expect(sessionManager.queueOrSend).toHaveBeenLastCalledWith('handoff-1', expect.any(String), undefined, 'scheduler');
       await advance(60_000);
       expect(sessionManager.cancelTurn).toHaveBeenCalledWith('handoff-1');
       expect(svc.getRuns(job.id)[0]).toMatchObject({ status: 'failed', timedOut: true });
+      svc.stop();
+    });
+
+    it('does not wrap up a chat that is handing off, and stops what still runs in it', async () => {
+      const { svc, job } = await startRun();
+      await advance(10 * 60_000 - 100);
+      pendingFollowUp.add('sess-1');
+      emitSessionEvent('sess-1', 'claude', { type: 'turn_complete' });
+      await advance(1_000);
+      expect(sessionManager.queueOrSend).not.toHaveBeenCalled();
+      pendingWork.add('sess-1');
+      completeHandoff('sess-1', 'handoff-1');
+      expect(sessionManager.cancelTurn).toHaveBeenCalledWith('sess-1');
+      expect(svc.getRuns(job.id)[0]).toMatchObject({ status: 'running', sessionId: 'handoff-1' });
+      svc.stop();
+    });
+
+    it('aborts the handoff when the job is paused', async () => {
+      const { svc, job } = await startRun();
+      pendingFollowUp.add('sess-1');
+      emitSessionEvent('sess-1', 'claude', { type: 'turn_complete' });
+      await svc.pauseJob(job.id);
+      expect(abortHandoff).toHaveBeenCalledWith('sess-1');
+      svc.stop();
+    });
+
+    it('reports a wrapped-up run as completed when only background work is left', async () => {
+      const { svc, job } = await startRun();
+      await advance(10 * 60_000);
+      pendingWork.add('sess-1');
+      emitSessionEvent('sess-1', 'claude', { type: 'turn_complete' });
+      await advance(60_000);
+      expect(sessionManager.cancelTurn).toHaveBeenCalledWith('sess-1');
+      expect(svc.getRuns(job.id)[0].status).toBe('completed');
+      expect(svc.getRuns(job.id)[0].timedOut).toBeUndefined();
       svc.stop();
     });
 

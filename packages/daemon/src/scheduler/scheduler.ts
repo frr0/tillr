@@ -177,6 +177,8 @@ export interface SchedulerDeps {
     >;
   /** Automatic follow-ups of a finished turn (verification, handoff) that keep the run open. */
   hasPendingFollowUp?: (sessionId: string) => boolean;
+  /** Gives up a handoff in progress, so a stopped run cannot continue in a new chat. */
+  abortHandoff?: (sessionId: string) => void;
   notificationStore?: Pick<NotificationStore, 'push'>;
   shellRunner?: ShellRunner;
   validateCwd?: (cwd: string) => Promise<string>;
@@ -225,6 +227,8 @@ interface ActiveQuotaPacedRun {
   stopTimer?: NodeJS.Timeout;
   /** Set while a completed turn is held because the chat still has work to do. */
   settleTimer?: NodeJS.Timeout;
+  /** Latest time the wrap-up may wait for a handoff or verification to end. */
+  wrapUpDeferUntilMs?: number;
   wrapUpSent: boolean;
   wrapUpPendingDispatch: boolean;
   settled: boolean;
@@ -606,6 +610,7 @@ export class SchedulerService {
   private readonly quotaService?: SchedulerDeps['quotaService'];
   private readonly sessionManager?: SchedulerDeps['sessionManager'];
   private readonly hasPendingFollowUp?: SchedulerDeps['hasPendingFollowUp'];
+  private readonly abortHandoff?: SchedulerDeps['abortHandoff'];
   private readonly notificationStore?: SchedulerDeps['notificationStore'];
   private readonly shellRunner: ShellRunner;
   private readonly validateCwd?: (cwd: string) => Promise<string>;
@@ -658,6 +663,7 @@ export class SchedulerService {
     this.quotaService = deps.quotaService;
     this.sessionManager = deps.sessionManager;
     this.hasPendingFollowUp = deps.hasPendingFollowUp;
+    this.abortHandoff = deps.abortHandoff;
     this.notificationStore = deps.notificationStore;
     this.shellRunner = deps.shellRunner ?? defaultShellRunner;
     this.validateCwd = deps.validateCwd;
@@ -2603,10 +2609,14 @@ export class SchedulerService {
     active.wrapUpPendingDispatch = false;
     run.sessionId = newSessionId;
     // The new chat gets its own time budget, unless the run was already told to wrap up.
-    if (!active.wrapUpSent) this.armQuotaPacedWrapUp(active, run, job, trigger);
+    active.wrapUpDeferUntilMs = undefined;
+    if (active.wrapUpSent) this.dispatchQuotaPacedWrapUp(active);
+    else this.armQuotaPacedWrapUp(active, run, job, trigger);
     if (previousSessionId) {
       try {
-        this.sessionManager?.retireSessionProcess?.(previousSessionId, 'scheduled run handed off');
+        // Anything still running in the old chat would work next to the new one.
+        if (this.sessionManager?.hasPendingWork?.(previousSessionId)) this.sessionManager.cancelTurn?.(previousSessionId);
+        else this.sessionManager?.retireSessionProcess?.(previousSessionId, 'scheduled run handed off');
       } catch (err) {
         console.warn('[scheduler] Failed to retire handed-off session process:', (err as Error).message);
       }
@@ -2622,9 +2632,60 @@ export class SchedulerService {
     trigger: QuotaPacedTrigger,
   ): void {
     if (active.settled || !active.sessionId || !this.sessionManager) return;
+    const graceMs = Math.min(
+      Math.max(0, Math.round(trigger.gracePeriodMs ?? DEFAULT_GRACE_PERIOD_MS)),
+      MAX_TIMEOUT_MS,
+    );
+    // A wrap-up turn on a chat that is handing off would run next to the new chat.
+    if (this.hasPendingFollowUp?.(active.sessionId)) {
+      active.wrapUpDeferUntilMs ??= this.now() + graceMs;
+      if (this.now() < active.wrapUpDeferUntilMs) {
+        active.wrapUpTimer = setTimeout(() => {
+          active.wrapUpTimer = undefined;
+          if (this.started) this.sendQuotaPacedWrapUp(active, run, job, trigger);
+        }, RUN_SETTLE_POLL_MS);
+        active.wrapUpTimer.unref?.();
+        return;
+      }
+    }
     active.wrapUpSent = true;
     const nowIso = new Date(this.now()).toISOString();
     run.wrapUpSentAt = nowIso;
+    this.dispatchQuotaPacedWrapUp(active);
+
+    if (active.settled) return;
+
+    this.persist();
+    this.broadcast({ type: 'run_updated', run: cloneRun(run) });
+
+    const stopTimer = setTimeout(() => {
+      active.stopTimer = undefined;
+      if (active.settled || !this.started || !active.sessionId) return;
+      const sessionId = active.sessionId;
+      // The last turn did complete: only background work is left, and it is stopped below.
+      const turnCompleted = active.settleTimer !== undefined && !this.hasPendingFollowUp?.(sessionId);
+      // Detach timers and hooks BEFORE cancelTurn so its synchronous idle event cannot pre-settle the run.
+      this.detachActiveQuotaPacedListeners(active);
+      this.stopQuotaPacedSession(sessionId);
+      if (turnCompleted) {
+        this.finalizeActiveQuotaPacedRun(active, run, job, 'completed');
+        return;
+      }
+      this.finalizeActiveQuotaPacedRun(
+        active,
+        run,
+        job,
+        'failed',
+        'Run exceeded time budget and grace period',
+        true,
+      );
+    }, graceMs);
+    stopTimer.unref?.();
+    active.stopTimer = stopTimer;
+  }
+
+  private dispatchQuotaPacedWrapUp(active: ActiveQuotaPacedRun): void {
+    if (!active.sessionId || !this.sessionManager) return;
     try {
       const res = this.sessionManager.queueOrSend(
         active.sessionId,
@@ -2638,38 +2699,15 @@ export class SchedulerService {
     } catch (err) {
       console.warn('[scheduler] Failed to send quota_paced wrap-up message:', (err as Error).message);
     }
+  }
 
-    if (active.settled) return;
-
-    this.persist();
-    this.broadcast({ type: 'run_updated', run: cloneRun(run) });
-
-    const graceMs = Math.min(
-      Math.max(0, Math.round(trigger.gracePeriodMs ?? DEFAULT_GRACE_PERIOD_MS)),
-      MAX_TIMEOUT_MS,
-    );
-    const stopTimer = setTimeout(() => {
-      active.stopTimer = undefined;
-      if (active.settled || !this.started || !active.sessionId) return;
-      const sessionId = active.sessionId;
-      // Detach timers and hooks BEFORE cancelTurn so its synchronous idle event cannot pre-settle the run.
-      this.detachActiveQuotaPacedListeners(active);
-      try {
-        this.sessionManager?.cancelTurn?.(sessionId);
-      } catch (err) {
-        console.warn('[scheduler] Failed to stop timed-out quota_paced turn:', (err as Error).message);
-      }
-      this.finalizeActiveQuotaPacedRun(
-        active,
-        run,
-        job,
-        'failed',
-        'Run exceeded time budget and grace period',
-        true,
-      );
-    }, graceMs);
-    stopTimer.unref?.();
-    active.stopTimer = stopTimer;
+  private stopQuotaPacedSession(sessionId: string): void {
+    try {
+      this.abortHandoff?.(sessionId);
+      this.sessionManager?.cancelTurn?.(sessionId);
+    } catch (err) {
+      console.warn('[scheduler] Failed to stop quota_paced session:', (err as Error).message);
+    }
   }
 
   private detachActiveQuotaPacedListeners(active: ActiveQuotaPacedRun): void {
@@ -2701,11 +2739,7 @@ export class SchedulerService {
       const sessionId = active.sessionId;
       this.cleanupActiveQuotaPacedRun(active);
       if (sessionId) {
-        try {
-          this.sessionManager?.cancelTurn?.(sessionId);
-        } catch (err) {
-          console.warn('[scheduler] Failed to cancel active quota_paced turn:', (err as Error).message);
-        }
+        this.stopQuotaPacedSession(sessionId);
       }
       this.activeQuotaPacedRuns.delete(runId);
       this.activeJobs.delete(jobId);

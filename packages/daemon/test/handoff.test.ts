@@ -223,6 +223,27 @@ describe('HandoffManager.handoff', () => {
     await expect(first).resolves.toMatchObject({ sessionId: 'new1' });
   });
 
+  it('abort during the note turn or while the new session is created never starts the new chat', async () => {
+    const f = await setup();
+    f.manager.autoAnswer = false;
+    const waiting = f.hm.handoff('s1');
+    f.hm.abort('s1');
+    await expect(waiting).rejects.toThrow('cancelled');
+    expect(f.hm.isInProgress('s1')).toBe(false);
+    expect(f.manager.created).toEqual([]);
+
+    const create = f.manager.createSession.bind(f.manager);
+    f.manager.createSession = async (req) => {
+      f.hm.abort('s1');
+      return create(req);
+    };
+    await expect(f.hm.handoff('s1', { note: 'n' })).rejects.toThrow('cancelled');
+    expect(f.manager.sent).toEqual([]);
+
+    f.manager.createSession = create;
+    await expect(f.hm.handoff('s1', { note: 'n' })).resolves.toMatchObject({ sessionId: 'new1' });
+  });
+
   it('fails with handoff_failed on timeout', async () => {
     const f = await setup(undefined, 20);
     f.manager.autoAnswer = false;

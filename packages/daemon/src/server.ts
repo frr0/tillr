@@ -282,6 +282,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     quotaService,
     sessionManager,
     hasPendingFollowUp,
+    abortHandoff: (id) => handoffManager.abort(id),
     notificationStore,
     validateCwd,
   });
