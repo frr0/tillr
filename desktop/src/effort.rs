@@ -317,6 +317,7 @@ mod tests {
             chrome: false,
             effort: None,
             disable_skills: false,
+            disabled_skill_ids: None,
             safe_mode: false,
             enabled_mcps: None,
             billing_mode: None,
