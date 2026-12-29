@@ -11962,6 +11962,15 @@ fn draw_skills_search(ui: &mut Ui, query: &mut String) {
         });
 }
 
+/// Whether a chat really uses a skill, given what its agent lets tillr turn off.
+fn skill_in_use(selection: SkillSelection, all_off: bool, disabled: bool) -> bool {
+    match selection {
+        SkillSelection::None => true,
+        SkillSelection::All => !all_off,
+        SkillSelection::Each => !all_off && !disabled,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_session_skills_section(
     ui: &mut Ui,
@@ -11980,7 +11989,8 @@ fn draw_session_skills_section(
     let skills: Vec<&ExtensionItem> = ext_data
         .map(|d| listed_skills(&d.skills).collect())
         .unwrap_or_default();
-    let is_on = |s: &ExtensionItem| !off && !view.disabled_skills.contains(&s.id);
+    let is_on =
+        |s: &ExtensionItem| skill_in_use(selection, off, view.disabled_skills.contains(&s.id));
     let active = skills.iter().filter(|s| is_on(s)).count();
     let detail = (!skills.is_empty()).then(|| format!("{active} of {}", skills.len()));
     let unlocked = controls_enabled && !safe_locked;
@@ -12013,7 +12023,7 @@ fn draw_session_skills_section(
     }
     ui.add_space(6.0);
 
-    if safe_locked {
+    if safe_locked && selection != SkillSelection::None {
         draw_section_note(ui, "Safe mode turns skills off.");
     }
     match selection {
@@ -12066,9 +12076,7 @@ fn draw_session_skills_section(
             ui.add_space(6.0);
         }
         let on = is_on(skill);
-        // Without per-skill switches every row follows All/Off.
-        let lit = selection != SkillSelection::Each || on;
-        draw_extension_row(ui, &skill.name, None, lit, |ui| {
+        draw_extension_row(ui, &skill.name, None, on, |ui| {
             if selection != SkillSelection::Each {
                 return;
             }
@@ -17992,6 +18000,19 @@ mod options_panel_tests {
             billing_mode: None,
             last_seq: 0,
             resume_user_seq: None,
+        }
+    }
+
+    #[test]
+    fn skill_in_use_follows_what_the_agent_supports() {
+        use SkillSelection::{All, Each, None};
+        for (all_off, disabled) in [(false, false), (false, true), (true, false), (true, true)] {
+            assert!(super::skill_in_use(None, all_off, disabled));
+            assert_eq!(super::skill_in_use(All, all_off, disabled), !all_off);
+            assert_eq!(
+                super::skill_in_use(Each, all_off, disabled),
+                !all_off && !disabled
+            );
         }
     }
 
