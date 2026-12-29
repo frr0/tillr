@@ -662,6 +662,7 @@ const SKILL_SELECTION: Record<AgentType, NonNullable<ExtensionsResponse['skillSe
   agy: 'all',
   copilot: 'all',
   kimi: 'none',
+  grok: 'none',
 };
 
 export async function listExtensions(
