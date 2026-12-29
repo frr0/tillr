@@ -178,6 +178,8 @@ export interface AcpEngine {
   planModeValue?: string | readonly string[];
   /** Optional selector for the ACP `authenticate` handshake before `session/new` / `session/load`. */
   pickAuthMethod?: (methods: ReadonlyArray<{ id: string }>, env: NodeJS.ProcessEnv) => string | undefined;
+  /** Set true to apply `opts.model` via `session/set_config_option` (`configId: 'model'`) when advertised in `configOptions`. */
+  setModelViaConfigOption?: boolean;
   /** Set only when permission titles are the engine's own tool names; see `isBrowserToolRequest`. */
   browserToolTitlePrefix?: string;
 }
@@ -425,10 +427,18 @@ export function spawnAcpProcess(
     emit({ type: 'session_started', sessionId, conversationId: sessionId });
 
     // ACP has no model/effort CLI flags in current `agy acp --help`; apply advertised session options instead.
-    const modelOptions = configOptionValues(result.configOptions, 'model');
+    let configOptions = result.configOptions;
+    const modelOptions = configOptionValues(configOptions, 'model');
     const models = availableModelIds(result.models);
     if (opts.model && (modelOptions.has(opts.model) || models.has(opts.model))) {
-      await request('session/set_model', { sessionId, modelId: opts.model });
+      const modelResult = (
+        engine.setModelViaConfigOption && modelOptions.has(opts.model)
+          ? await request('session/set_config_option', { sessionId, configId: 'model', value: opts.model })
+          : await request('session/set_model', { sessionId, modelId: opts.model })
+      ) as { configOptions?: unknown } | undefined;
+      if (Array.isArray(modelResult?.configOptions)) {
+        configOptions = modelResult.configOptions;
+      }
     }
     if (opts.effort && engine.applyEffort) {
       const configIds = typeof engine.effortConfigId === 'string'
@@ -438,8 +448,15 @@ export function spawnAcpProcess(
       const candidates = typeof rawValue === 'string' ? [rawValue] : (rawValue ?? []);
       outer: for (const thoughtLevel of candidates) {
         for (const id of configIds) {
-          if (configOptionValues(result.configOptions, id).has(thoughtLevel)) {
-            await request('session/set_config_option', { sessionId, configId: id, value: thoughtLevel });
+          if (configOptionValues(configOptions, id).has(thoughtLevel)) {
+            const effortResult = (await request('session/set_config_option', {
+              sessionId,
+              configId: id,
+              value: thoughtLevel,
+            })) as { configOptions?: unknown } | undefined;
+            if (Array.isArray(effortResult?.configOptions)) {
+              configOptions = effortResult.configOptions;
+            }
             break outer;
           }
         }
@@ -453,7 +470,7 @@ export function spawnAcpProcess(
       if (matchedAvailableMode) {
         await request('session/set_mode', { sessionId, modeId: matchedAvailableMode });
       } else {
-        const modeOptions = configOptionValues(result.configOptions, 'mode');
+        const modeOptions = configOptionValues(configOptions, 'mode');
         const matchedOption = modeCandidates.find((value) => modeOptions.has(value));
         if (matchedOption) {
           await request('session/set_config_option', {
@@ -465,7 +482,7 @@ export function spawnAcpProcess(
       }
     } else if (engine.autoModeValue && !opts.permissionPolicy) {
       const modeCandidates = typeof engine.autoModeValue === 'string' ? [engine.autoModeValue] : engine.autoModeValue;
-      const modeOptions = configOptionValues(result.configOptions, 'mode');
+      const modeOptions = configOptionValues(configOptions, 'mode');
       const matchedMode = modeCandidates.find((value) => modeOptions.has(value));
       if (matchedMode) {
         await request('session/set_config_option', {

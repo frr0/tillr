@@ -12,6 +12,7 @@ import { CodexAdapter } from '../src/adapters/codexAdapter.js';
 import { CopilotAdapter } from '../src/adapters/copilotAdapter.js';
 import { GrokAdapter } from '../src/adapters/grokAdapter.js';
 import { KimiAdapter } from '../src/adapters/kimiAdapter.js';
+import { MistralAdapter } from '../src/adapters/mistralAdapter.js';
 import { AgyAdapter } from '../src/adapters/agyAdapter.js';
 import { listExtensions, toggleExtension } from '../src/extensions.js';
 import { MAX_READ_BYTES } from '../src/native/fsTools.js';
@@ -20,7 +21,7 @@ import type { ModelProvider, ToolSpec } from '../src/native/modelProvider.js';
 import { MAX_SKILL_DESCRIPTION_CHARS, skillToolExecutor } from '../src/native/skillTool.js';
 import { discoverSharedSkills, linkClaudeSkills, parseSkillEngines } from '../src/sharedSkills.js';
 
-const ALL: AgentType[] = ['claude', 'agy', 'opencode', 'codex', 'copilot', 'kimi', 'grok', 'native'];
+const ALL: AgentType[] = ['claude', 'agy', 'opencode', 'codex', 'copilot', 'kimi', 'grok', 'mistral', 'native'];
 const posix = process.platform !== 'win32';
 const tmpDirs: string[] = [];
 
@@ -189,6 +190,7 @@ describe('catalog', () => {
       ['copilot', '.copilot/skills'],
       ['kimi', '.kimi-code/skills'],
       ['grok', '.grok/skills'],
+      ['mistral', '.vibe/skills'],
       ['opencode', '.config/opencode/skills'],
       ['opencode', '.claude/skills'],
       ['claude', '.claude/skills'],
@@ -367,6 +369,7 @@ describe('turning skills off per engine', () => {
     const adapters = [
       new KimiAdapter(() => ({ HOME: home }), (() => fakeChild()) as never),
       new GrokAdapter(() => ({ HOME: home }), (() => fakeChild()) as never),
+      new MistralAdapter(() => ({ HOME: home }), (() => fakeChild()) as never),
       new AgyAdapter(() => ({ HOME: home }), (() => fakeChild()) as never),
     ];
     for (const adapter of adapters) {

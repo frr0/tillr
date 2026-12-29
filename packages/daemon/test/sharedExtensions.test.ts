@@ -268,7 +268,7 @@ describe('routes', () => {
     const res = await shared();
     expect(res.browser).toEqual({ connected: false });
     expect(res.items.map((i) => `${i.kind}:${i.id}`)).toEqual(['mcp:docs', 'skill:one', 'mcp:pw']);
-    expect(Object.keys(res.items[0]!.engines)).toHaveLength(8);
+    expect(Object.keys(res.items[0]!.engines)).toHaveLength(9);
     expect(JSON.stringify(res)).not.toContain('SECRET');
   });
 
@@ -336,7 +336,7 @@ describe('routes', () => {
     const res = (await toggle({ kind: 'skill', id: 'one', enabled: false })).json<SharedExtensionsResponse>();
     const one = res.items.find((i) => i.id === 'one')!;
     for (const agent of ['claude', 'opencode', 'codex', 'native'] as const) expect(one.engines[agent].active).toBe(false);
-    for (const agent of ['agy', 'copilot', 'kimi', 'grok'] as const) expect(one.engines[agent].reason).toContain('still loads');
+    for (const agent of ['agy', 'copilot', 'kimi', 'grok', 'mistral'] as const) expect(one.engines[agent].reason).toContain('still loads');
     const pw = res.items.find((i) => i.id === 'pw')!;
     expect(pw.engines.kimi).toMatchObject({ active: true, reason: expect.stringContaining('still loads') });
     expect((await catalog('kimi')).skills[0]).toMatchObject({ enabled: false, inactive: true });
@@ -405,5 +405,64 @@ describe('routes', () => {
     expect(stillLoadsNativeMcp('grok', 'quoted-one', home)).toBe(true);
     expect(stillLoadsNativeMcp('grok', 'off_one', home)).toBe(false);
     expect(stillLoadsNativeMcp('grok', 'commented', home)).toBe(false);
+  });
+
+  it('detects enabled TOML [[mcp_servers]] array-of-tables entries for mistral', async () => {
+    const vibeDir = path.join(home, '.vibe');
+    fs.mkdirSync(vibeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(vibeDir, 'config.toml'),
+      [
+        '# [[mcp_servers]]',
+        '# name = "commented"',
+        '[[mcp_servers]]',
+        'name = "stdio_srv" # inline comment',
+        'transport = "stdio"',
+        'command = "npx"',
+        'args = ["-y", "@example/mcp"]',
+        '[mcp_servers.env]',
+        'name = "wrong_nested_name"',
+        'enabled = false',
+        '[[mcp_servers]]',
+        "name = 'http_srv'",
+        'transport = "streamable-http"',
+        'url = "https://example.com/mcp"',
+        '[mcp_servers.auth]',
+        'type = "bearer"',
+        'enabled = false',
+        '[[mcp_servers]]',
+        'enabled = false',
+        'name = "disabled_first"',
+        'command = "node"',
+        '[[mcp_servers]]',
+        'name = "disabled_last"',
+        'url = "https://example.com/off"',
+        'enabled = false',
+        '[[other_array]]',
+        'name = "not_mcp"',
+      ].join('\n'),
+    );
+    const { parseTomlMcpServerArray, stillLoadsNativeMcp, tomlMcpServerArrayIds } = await import('../src/sharedExtensions.js');
+    const configPath = path.join(vibeDir, 'config.toml');
+    expect(parseTomlMcpServerArray(configPath)).toEqual([
+      { name: 'stdio_srv', command: 'npx', args: ['-y', '@example/mcp'], enabled: true },
+      { name: 'http_srv', url: 'https://example.com/mcp', enabled: true },
+      { name: 'disabled_first', command: 'node', enabled: false },
+      { name: 'disabled_last', url: 'https://example.com/off', enabled: false },
+    ]);
+    expect(tomlMcpServerArrayIds(configPath)).toEqual(['stdio_srv', 'http_srv']);
+    expect(stillLoadsNativeMcp('mistral', 'stdio_srv', home, {})).toBe(true);
+    expect(stillLoadsNativeMcp('mistral', 'http_srv', home, {})).toBe(true);
+    expect(stillLoadsNativeMcp('mistral', 'wrong_nested_name', home, {})).toBe(false);
+    expect(stillLoadsNativeMcp('mistral', 'disabled_first', home, {})).toBe(false);
+    expect(stillLoadsNativeMcp('mistral', 'disabled_last', home, {})).toBe(false);
+    expect(stillLoadsNativeMcp('mistral', 'commented', home, {})).toBe(false);
+    expect(stillLoadsNativeMcp('mistral', 'not_mcp', home, {})).toBe(false);
+
+    const customVibe = path.join(home, 'custom-vibe');
+    fs.mkdirSync(customVibe, { recursive: true });
+    fs.writeFileSync(path.join(customVibe, 'config.toml'), '[[mcp_servers]]\nname = "custom_srv"\nurl = "https://example.com"\n');
+    expect(stillLoadsNativeMcp('mistral', 'custom_srv', home, { VIBE_HOME: customVibe })).toBe(true);
+    expect(stillLoadsNativeMcp('mistral', 'stdio_srv', home, { VIBE_HOME: customVibe })).toBe(false);
   });
 });

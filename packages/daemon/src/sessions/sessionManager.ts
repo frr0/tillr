@@ -1053,7 +1053,7 @@ export class SessionManager {
       ...(session.disabledSkillIds ? { chatDisabledSkillIds: session.disabledSkillIds } : {}),
       billingMode: session.billingMode,
       tillrMcp:
-        ['claude', 'codex', 'opencode', 'agy', 'copilot', 'kimi', 'grok', 'native'].includes(session.agent) && this.tillrMcp
+        ['claude', 'codex', 'opencode', 'agy', 'copilot', 'kimi', 'grok', 'mistral', 'native'].includes(session.agent) && this.tillrMcp
           ? (() => {
               const registration = this.tillrMcp.registerSession(
                 session.sessionId,

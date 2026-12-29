@@ -20,6 +20,7 @@ import { CodexAdapter } from '../src/adapters/codexAdapter.js';
 import { CopilotAdapter } from '../src/adapters/copilotAdapter.js';
 import { GrokAdapter } from '../src/adapters/grokAdapter.js';
 import { KimiAdapter } from '../src/adapters/kimiAdapter.js';
+import { MistralAdapter } from '../src/adapters/mistralAdapter.js';
 import { prepareOpencodeSession } from '../src/adapters/opencodePermissions.js';
 import { evaluate, normalizeClaudeCall, SessionGrants } from '../src/permissions/index.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from '../src/adapters/types.js';
@@ -255,8 +256,8 @@ describe('browser tool registration and permissions', () => {
     expect(await permission(kimi, { title: 'mcp__tillr__browser_open' }, { tillrMcp: { ...tillrMcp, browserTools: false } })).toBe('no');
   });
 
-  it('agy and grok: stay denied, since their approval shapes cannot be matched safely', async () => {
-    for (const adapter of [new AgyAdapter(), new GrokAdapter()]) {
+  it('agy, grok, and mistral: stay denied, since their approval shapes cannot be matched safely', async () => {
+    for (const adapter of [new AgyAdapter(), new GrokAdapter(), new MistralAdapter()]) {
       expect(await permission(adapter, { title: 'mcp__tillr__browser_open' })).toBe('no');
       expect(await permission(adapter, { kind: 'execute', rawInput: { command: 'touch x' } })).toBe('no');
     }

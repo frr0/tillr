@@ -1,5 +1,5 @@
 /**
- * Skills shared by every engine, kept in `~/.agents/skills`. codex, copilot, kimi, grok, opencode and agy
+ * Skills shared by every engine, kept in `~/.agents/skills`. codex, copilot, kimi, grok, mistral, opencode and agy
  * read that folder themselves; claude only reads `~/.claude/skills`, so it gets links; native gets
  * the `skill` tool (native/skillTool.ts).
  */
@@ -9,7 +9,7 @@ import path from 'node:path';
 import type { AgentType, ExtensionItem } from '@tillr/shared';
 
 export const SHARED_SKILLS_ORIGIN = '~/.agents/skills';
-const ENGINES: readonly AgentType[] = ['claude', 'agy', 'opencode', 'codex', 'copilot', 'kimi', 'grok', 'native'];
+const ENGINES: readonly AgentType[] = ['claude', 'agy', 'opencode', 'codex', 'copilot', 'kimi', 'grok', 'mistral', 'native'];
 /** Engines where tillr controls what gets loaded, so `tillr-engines` is really enforced. */
 const ENFORCED: readonly AgentType[] = ['claude', 'native'];
 /** Folders an engine reads besides the shared one, relative to the home directory. */
@@ -18,6 +18,7 @@ const ENGINE_SKILL_DIRS: Partial<Record<AgentType, string[]>> = {
   copilot: ['.copilot/skills'],
   kimi: ['.kimi-code/skills'],
   grok: ['.grok/skills'],
+  mistral: ['.vibe/skills'],
   opencode: ['.config/opencode/skills', '.claude/skills'],
 };
 const SUMMARY_MAX = 100;
@@ -304,7 +305,7 @@ export function claudeChatSkillKeys(homeDir: string = os.homedir(), ids: readonl
 }
 
 /** Engines that read the shared folder themselves and offer tillr no per-skill switch. */
-const NO_SKILL_SWITCH: readonly AgentType[] = ['agy', 'copilot', 'kimi', 'grok'];
+const NO_SKILL_SWITCH: readonly AgentType[] = ['agy', 'copilot', 'kimi', 'grok', 'mistral'];
 const DISABLED_REASON = 'Turned off for all engines.';
 const stillLoadsReason = (agent: AgentType) =>
   `Turned off, but ${agent} still loads it by itself from ${SHARED_SKILLS_ORIGIN}: tillr has no switch for it.`;

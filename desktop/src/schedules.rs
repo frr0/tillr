@@ -48,7 +48,12 @@ pub const UNATTENDED_AUTO_PERMISSION_WARNING: &str = "Unattended scheduled runs 
 pub fn agent_supports_effort(agent: AgentType) -> bool {
     matches!(
         agent,
-        AgentType::Agy | AgentType::Claude | AgentType::Codex | AgentType::Kimi | AgentType::Grok
+        AgentType::Agy
+            | AgentType::Claude
+            | AgentType::Codex
+            | AgentType::Kimi
+            | AgentType::Grok
+            | AgentType::Mistral
     )
 }
 
@@ -3592,6 +3597,7 @@ mod tests {
         form.effort = Some(EffortLevel::High);
         assert!(agent_supports_effort(AgentType::Claude));
         assert!(agent_supports_effort(AgentType::Grok));
+        assert!(agent_supports_effort(AgentType::Mistral));
         assert!(!agent_supports_effort(AgentType::Opencode));
         assert!(!agent_supports_effort(AgentType::Copilot));
         assert!(!agent_supports_effort(AgentType::Native));

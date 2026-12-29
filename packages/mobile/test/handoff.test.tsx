@@ -65,14 +65,15 @@ describe('handoff helpers', () => {
   });
 
   it('lists every other harness in display order', () => {
-    expect(handoffTargets('agy')).toEqual(['claude', 'opencode', 'codex', 'copilot', 'kimi', 'grok', 'native']);
-    expect(handoffTargets('claude')).toEqual(['agy', 'opencode', 'codex', 'copilot', 'kimi', 'grok', 'native']);
-    expect(handoffTargets('opencode')).toEqual(['agy', 'claude', 'codex', 'copilot', 'kimi', 'grok', 'native']);
-    expect(handoffTargets('codex')).toEqual(['agy', 'claude', 'opencode', 'copilot', 'kimi', 'grok', 'native']);
-    expect(handoffTargets('native')).toEqual(['agy', 'claude', 'opencode', 'codex', 'copilot', 'kimi', 'grok']);
-    expect(handoffTargets('copilot')).toEqual(['agy', 'claude', 'opencode', 'codex', 'kimi', 'grok', 'native']);
-    expect(handoffTargets('kimi')).toEqual(['agy', 'claude', 'opencode', 'codex', 'copilot', 'grok', 'native']);
-    expect(handoffTargets('grok')).toEqual(['agy', 'claude', 'opencode', 'codex', 'copilot', 'kimi', 'native']);
+    expect(handoffTargets('agy')).toEqual(['claude', 'opencode', 'codex', 'copilot', 'kimi', 'grok', 'mistral', 'native']);
+    expect(handoffTargets('claude')).toEqual(['agy', 'opencode', 'codex', 'copilot', 'kimi', 'grok', 'mistral', 'native']);
+    expect(handoffTargets('opencode')).toEqual(['agy', 'claude', 'codex', 'copilot', 'kimi', 'grok', 'mistral', 'native']);
+    expect(handoffTargets('codex')).toEqual(['agy', 'claude', 'opencode', 'copilot', 'kimi', 'grok', 'mistral', 'native']);
+    expect(handoffTargets('native')).toEqual(['agy', 'claude', 'opencode', 'codex', 'copilot', 'kimi', 'grok', 'mistral']);
+    expect(handoffTargets('copilot')).toEqual(['agy', 'claude', 'opencode', 'codex', 'kimi', 'grok', 'mistral', 'native']);
+    expect(handoffTargets('kimi')).toEqual(['agy', 'claude', 'opencode', 'codex', 'copilot', 'grok', 'mistral', 'native']);
+    expect(handoffTargets('grok')).toEqual(['agy', 'claude', 'opencode', 'codex', 'copilot', 'kimi', 'mistral', 'native']);
+    expect(handoffTargets('mistral')).toEqual(['agy', 'claude', 'opencode', 'codex', 'copilot', 'kimi', 'grok', 'native']);
   });
 
   it('describes the subscription behind each harness', () => {
@@ -83,6 +84,7 @@ describe('handoff helpers', () => {
     expect(agentSubscription('copilot')).toBe('GitHub Copilot');
     expect(agentSubscription('kimi')).toBe('Kimi Code subscription');
     expect(agentSubscription('grok')).toBe('Grok Build subscription');
+    expect(agentSubscription('mistral')).toBe('Mistral Vibe subscription');
     expect(agentSubscription('native')).toBe('API key or local model');
   });
 

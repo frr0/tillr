@@ -219,3 +219,21 @@ describe('copilot login detection', () => {
     }
   });
 });
+
+describe('mistral login detection', () => {
+  it('checks MISTRAL_API_KEY or existence of ${VIBE_HOME || ~/.vibe}/.env without reading contents', async () => {
+    const path = await import('node:path');
+    const { detectMistralLogin } = await import('../src/cliLogin.js');
+    const checked: string[] = [];
+    const fakeExists = (target: string) => {
+      checked.push(target);
+      return target === path.join('/custom-vibe', '.env') || target === path.join('/fake-home', '.vibe', '.env');
+    };
+    expect(detectMistralLogin({ MISTRAL_API_KEY: 'sk-mistral' }, '/empty-home', fakeExists)).toBe('logged-in');
+    expect(checked).toHaveLength(0);
+    expect(detectMistralLogin({ MISTRAL_API_KEY: '   ' }, '/empty-home', fakeExists)).toBe('logged-out');
+    expect(detectMistralLogin({ VIBE_HOME: '/custom-vibe' }, '/empty-home', fakeExists)).toBe('logged-in');
+    expect(detectMistralLogin({}, '/fake-home', fakeExists)).toBe('logged-in');
+    expect(detectMistralLogin({}, '/empty-home', fakeExists)).toBe('logged-out');
+  });
+});

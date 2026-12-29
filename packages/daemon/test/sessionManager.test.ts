@@ -1030,7 +1030,7 @@ describe('SessionManager', () => {
     const make = () => {
       const adapter = new FakeAdapter();
       const sm = new SessionManager(
-        { claude: adapter, native: adapter, agy: adapter, opencode: adapter, codex: adapter, copilot: adapter, kimi: adapter, grok: adapter },
+        { claude: adapter, native: adapter, agy: adapter, opencode: adapter, codex: adapter, copilot: adapter, kimi: adapter, grok: adapter, mistral: adapter },
         { permissions: { preset: 'bypass' } },
       );
       return { adapter, sm };
@@ -1052,7 +1052,7 @@ describe('SessionManager', () => {
 
     it('forces plan mode on agents that cannot ask for approval', async () => {
       const { adapter, sm } = make();
-      for (const agent of ['agy', 'codex', 'opencode', 'copilot', 'kimi', 'grok'] as const) {
+      for (const agent of ['agy', 'codex', 'opencode', 'copilot', 'kimi', 'grok', 'mistral'] as const) {
         const s = await sm.createSession({ agent, cwd: tmpDir, permissionMode: 'bypassPermissions', requireApprovals: true });
         sm.sendMessage(s.sessionId, 'hi');
         expect(lastSpawn(adapter).permissionMode).toBe('plan');

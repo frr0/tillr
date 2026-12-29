@@ -244,8 +244,8 @@ pub fn engine_title(agent: AgentType) -> &'static str {
 }
 
 /// Engine names the daemon reports, in display order.
-const AGENT_ORDER: [&str; 8] = [
-    "agy", "claude", "opencode", "codex", "copilot", "kimi", "grok", "native",
+const AGENT_ORDER: [&str; 9] = [
+    "agy", "claude", "opencode", "codex", "copilot", "kimi", "grok", "mistral", "native",
 ];
 
 /// Availability wording, plus `engine: reason` lines for the engines called out.
@@ -962,6 +962,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(availability(&r_grok.items[0]).0, "not on grok");
+        let r_mistral: SharedExtensionsResponse = serde_json::from_str(
+            r#"{"items":[{"kind":"skill","id":"s","name":"s","enabled":true,"engines":{"mistral":{"active":false,"reason":"no"}}}],"browser":{"connected":false}}"#,
+        )
+        .unwrap();
+        assert_eq!(availability(&r_mistral.items[0]).0, "not on mistral");
         let i: ExtensionItem = serde_json::from_str(
             r#"{"id":"s","name":"s","enabled":true,"shared":true,"inactiveReason":"x"}"#,
         )

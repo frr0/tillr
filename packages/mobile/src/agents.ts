@@ -10,7 +10,7 @@ export interface AgentMeta {
   buttonActive: string;
 }
 
-export const AGENT_ORDER: readonly AgentType[] = ['agy', 'claude', 'opencode', 'codex', 'copilot', 'kimi', 'grok', 'native'];
+export const AGENT_ORDER: readonly AgentType[] = ['agy', 'claude', 'opencode', 'codex', 'copilot', 'kimi', 'grok', 'mistral', 'native'];
 
 export const AGENT_META: Record<AgentType, AgentMeta> = {
   agy: {
@@ -55,6 +55,12 @@ export const AGENT_META: Record<AgentType, AgentMeta> = {
     chipActive: 'bg-zinc-500/20 text-zinc-200 ring-1 ring-zinc-400/50',
     buttonActive: 'bg-zinc-500/15 border-zinc-400/60 text-zinc-200',
   },
+  mistral: {
+    label: 'Mistral',
+    text: 'text-amber-400',
+    chipActive: 'bg-amber-500/20 text-amber-400 ring-1 ring-amber-400/50',
+    buttonActive: 'bg-amber-500/15 border-amber-400/60 text-amber-400',
+  },
   native: {
     label: 'Native',
     text: 'text-violet-300',
@@ -72,6 +78,7 @@ export const AGENT_SUBSCRIPTION: Record<AgentType, string> = {
   copilot: 'GitHub Copilot',
   kimi: 'Kimi Code subscription',
   grok: 'Grok Build subscription',
+  mistral: 'Mistral Vibe subscription',
   native: 'API key or local model',
 };
 

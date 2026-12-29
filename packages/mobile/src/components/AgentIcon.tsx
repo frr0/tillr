@@ -97,6 +97,24 @@ export function AgentIcon({ agent, className = 'w-3.5 h-3.5' }: AgentIconProps) 
     );
   }
 
+  if (agent === 'mistral') {
+    // Crisp geometric pixel-"M" mark inspired by Mistral.
+    return (
+      <svg
+        viewBox="0 0 24 24"
+        fill="currentColor"
+        aria-hidden="true"
+        className={className}
+      >
+        <rect x="2" y="2" width="4" height="20" />
+        <rect x="18" y="2" width="4" height="20" />
+        <rect x="6" y="6" width="4" height="4" />
+        <rect x="14" y="6" width="4" height="4" />
+        <rect x="10" y="10" width="4" height="4" />
+      </svg>
+    );
+  }
+
   if (agent === 'copilot') {
     // Goggles: two lenses joined by a bridge, with a head strap.
     return (

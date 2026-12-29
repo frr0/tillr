@@ -7,6 +7,7 @@ import { NdjsonLineSplitter } from './adapters/ndjsonLineSplitter.js';
 import { resolveCopilotBinary } from './adapters/copilotAdapter.js';
 import { pickGrokAuthMethod, resolveGrokBinary } from './adapters/grokAdapter.js';
 import { resolveKimiBinary } from './adapters/kimiAdapter.js';
+import { resolveMistralBinary } from './adapters/mistralAdapter.js';
 import { OPENCODE_FALLBACK_MODEL, resolveOpencodeBinary } from './adapters/opencodeAdapter.js';
 
 const execFileAsync = promisify(execFile);
@@ -157,7 +158,7 @@ type AcpAuthPicker = (methods: ReadonlyArray<{ id: string }>, env: NodeJS.Proces
 
 /** Lists models via an ACP server (initialize + optional authenticate + session/new); rejects on any failure. */
 function fetchAcpModels(
-  agent: 'copilot' | 'kimi' | 'grok',
+  agent: 'copilot' | 'kimi' | 'grok' | 'mistral',
   binary: string,
   args: string[],
   parse: (result: unknown) => ModelOption[],
@@ -289,32 +290,61 @@ export function fetchKimiModels(
 }
 
 const GROK_EFFORT_IDS = ['reasoning_effort', 'effort', 'thinking', 'thought_level'] as const;
+const MISTRAL_EFFORT_IDS = ['thinking', 'thought_level', 'reasoning_effort', 'effort'] as const;
+
+export const MISTRAL_FALLBACK_MODELS: ModelOption[] = [
+  { value: 'devstral-2', label: 'Devstral 2', group: 'Mistral', efforts: ['low', 'medium', 'high'] },
+];
+
+function flattenSelectOptions(options: readonly unknown[]): unknown[] {
+  const flat: unknown[] = [];
+  for (const item of options) {
+    const grouped = (item as { options?: unknown } | null)?.options;
+    if (Array.isArray(grouped)) flat.push(...grouped);
+    else flat.push(item);
+  }
+  return flat;
+}
+
+function parseAcpConfigEfforts(
+  optionsList: readonly unknown[],
+  effortIds: readonly string[],
+): EffortLevel[] | undefined {
+  const effortOption = optionsList.find((o) => effortIds.includes((o as { id?: string })?.id ?? '')) as
+    | { options?: unknown }
+    | undefined;
+  if (!Array.isArray(effortOption?.options)) return undefined;
+  const parsed = flattenSelectOptions(effortOption.options)
+    .map((o) => (typeof o === 'string' ? o : (o as { value?: unknown })?.value))
+    .filter((v): v is EffortLevel => typeof v === 'string' && EFFORT_ORDER.includes(v as EffortLevel));
+  return parsed.length ? [...new Set(parsed)] : undefined;
+}
 
 /** Maps the `model` and effort config options of `session/new` (falling back to `models.availableModels`). */
-export function parseGrokModels(result: unknown): ModelOption[] {
+function parseAcpConfigModels(
+  result: unknown,
+  group: string,
+  effortIds: readonly string[],
+): ModelOption[] {
   const configOptions = (result as { configOptions?: unknown } | null)?.configOptions;
   const optionsList = Array.isArray(configOptions) ? configOptions : [];
-  const effortOption = optionsList.find((o) =>
-    GROK_EFFORT_IDS.includes((o as { id?: string })?.id as (typeof GROK_EFFORT_IDS)[number]),
-  ) as { options?: unknown } | undefined;
-  const parsedEfforts = Array.isArray(effortOption?.options)
-    ? effortOption.options
-        .map((o) => (typeof o === 'string' ? o : (o as { value?: unknown })?.value))
-        .filter((v): v is EffortLevel => typeof v === 'string' && EFFORT_ORDER.includes(v as EffortLevel))
-    : [];
-  const efforts = parsedEfforts.length ? [...new Set(parsedEfforts)] : undefined;
-
+  const efforts = parseAcpConfigEfforts(optionsList, effortIds);
   const modelOption = optionsList.find((o) => (o as { id?: unknown })?.id === 'model') as
     | { options?: unknown }
     | undefined;
   if (!Array.isArray(modelOption?.options)) {
     return parseCopilotModels(result).map((m) => ({
       ...m,
-      group: 'Grok',
+      group,
       ...(efforts ? { efforts } : {}),
     }));
   }
-  return mapModelConfigOptions(modelOption.options, 'Grok', efforts);
+  return mapModelConfigOptions(flattenSelectOptions(modelOption.options), group, efforts);
+}
+
+/** Maps the `model` and effort config options of `session/new` (falling back to `models.availableModels`). */
+export function parseGrokModels(result: unknown): ModelOption[] {
+  return parseAcpConfigModels(result, 'Grok', GROK_EFFORT_IDS);
 }
 
 /** Lists models via `grok agent stdio` (initialize + optional authenticate + session/new); rejects on any failure. */
@@ -332,6 +362,29 @@ export function fetchGrokModels(
     spawnChild,
     timeoutMs,
     pickGrokAuthMethod,
+  );
+}
+
+/** Maps Mistral Vibe ACP `configOptions` (`model` + `thinking` levels), falling back to `models.availableModels`. */
+export function parseMistralModels(result: unknown): ModelOption[] {
+  return parseAcpConfigModels(result, 'Mistral', MISTRAL_EFFORT_IDS);
+}
+
+/** Lists models via `vibe-acp` (initialize + session/new); rejects on any failure. */
+export function fetchMistralModels(
+  getEnv: EnvForAgent = defaultEnvForAgent,
+  spawnChild: typeof spawn = spawn,
+  timeoutMs = 15_000,
+): Promise<ModelsResponse> {
+  const env = getEnv('mistral');
+  return fetchAcpModels(
+    'mistral',
+    resolveMistralBinary(env, env.HOME || os.homedir()),
+    [],
+    parseMistralModels,
+    getEnv,
+    spawnChild,
+    timeoutMs,
   );
 }
 
@@ -510,6 +563,10 @@ export function createDefaultModelFetchers(
     copilot: () => withDefault(fetchCopilotModels(getEnv), 'Copilot picks the model (auto)'),
     kimi: () => withDefault(fetchKimiModels(getEnv), 'Chosen by the Kimi CLI settings'),
     grok: () => withDefault(fetchGrokModels(getEnv), 'Chosen by the Grok CLI settings'),
+    mistral: () =>
+      withDefault(fetchMistralModels(getEnv), 'Chosen by the Mistral Vibe settings').then((res) =>
+        res.models.length > 0 ? res : { ...res, models: MISTRAL_FALLBACK_MODELS },
+      ),
     native: async (opts) => {
       const models = (await nativeModels(opts?.billingMode)).map((id) => ({ value: id, label: id, group: 'Native' }));
       const model = nativeDefaultModel(opts?.billingMode);
