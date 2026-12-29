@@ -19,6 +19,7 @@ import {
   formatClockTime,
   formatDurationMinutes,
   formatScheduleSubtitle,
+  formatCardTrigger,
   formatTriggerSummary,
   formatWakeupReason,
   orchOutcomeInfo,
@@ -761,6 +762,11 @@ describe('quota_paced helpers, UI, and tests', () => {
     });
     expect(formatScheduleSubtitle(idleJob)).toBe('Paced (1 bucket)');
 
+    // The card neither doubles "Waiting" nor repeats the Issue worker badge.
+    expect(
+      formatCardTrigger({ ...waitingJob, quotaStatus: { reason: 'Waiting for Off-peak window' } }),
+    ).toBe(`Waiting for Off-peak window · next ~${expectedClock}`);
+
     expect(formatDurationMinutes(45 * 60_000)).toBe('45m');
     expect(formatWakeupReason('quota_reset')).toBe('quota reset');
     expect(formatWakeupReason('window_transition')).toBe('window transition');
@@ -1066,6 +1072,30 @@ describe('quota_paced helpers, UI, and tests', () => {
     expect(screen.getByText('Selected claude (60% 5h left)')).toBeInTheDocument();
     expect(screen.getByText('Wrap-up sent')).toBeInTheDocument();
     expect(screen.getByText('Timed out')).toBeInTheDocument();
+    expect(screen.queryByText('Quota status')).not.toBeInTheDocument();
+  });
+
+  it('hides the scheduler decision section without decision data', () => {
+    render(
+      <ScheduleDetailSheet
+        open
+        job={makeJob({
+          trigger: { kind: 'quota_paced', buckets: [] },
+          action: { kind: 'orch', cwd: '/home/u/shellgui' },
+          quotaStatus: undefined,
+        })}
+        runs={[]}
+        onClose={() => {}}
+        onLoadRuns={vi.fn(async () => [])}
+        onEdit={() => {}}
+        onPause={vi.fn()}
+        onResume={vi.fn()}
+        onRunNow={vi.fn()}
+        onDelete={vi.fn()}
+        onOpenSession={() => {}}
+      />,
+    );
+    expect(screen.queryByRole('region', { name: 'Scheduler decision' })).not.toBeInTheDocument();
   });
 
   it('shows Issue worker badge and waiting subtitle in SchedulesScreen', () => {
@@ -1450,7 +1480,11 @@ describe('orch schedules', () => {
     const job = orchJob({ quotaStatus: undefined, nextRunAt: undefined });
     expect(formatActionSummary(job.action)).toBe('Orch \u00b7 shellgui (max 4)');
     expect(formatTriggerSummary(job.trigger)).toBe('Quota paced');
-    expect(formatScheduleSubtitle(job)).toBe('Paced');
+    expect(formatScheduleSubtitle(job)).toBe('Quota paced');
+    const soon = new Date(Date.now() + 3_600_000).toISOString();
+    expect(formatScheduleSubtitle(orchJob({ quotaStatus: undefined, nextRunAt: soon }))).toBe(
+      `Quota paced \u00b7 next ~${formatClockTime(soon)}`,
+    );
     // The timing line keeps showing the next run, as for every other action.
     const nextRunAt = new Date(Date.now() + 3_600_000).toISOString();
     const recurring = orchJob({

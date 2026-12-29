@@ -64,7 +64,7 @@ function OrchLink({ url, label }: { url?: string; label: string }) {
       href={url}
       target="_blank"
       rel="noopener noreferrer"
-      className="inline-flex min-h-11 items-center font-medium text-amber-400 underline"
+      className="inline-flex min-h-11 min-w-11 items-center justify-center font-medium text-amber-400 underline"
     >
       {label}
     </a>
@@ -121,7 +121,7 @@ export function ScheduleDetailSheet({
       header={
         <>
           <div className="min-w-0">
-            <h2 className="text-lg font-semibold text-[#f4f4f5] truncate">{job.name}</h2>
+            <h2 className="text-lg font-semibold text-[#f4f4f5] break-words">{job.name}</h2>
             <p className="text-xs text-zinc-400 truncate">{formatTriggerSummary(job.trigger)}</p>
           </div>
           <div className="flex shrink-0 items-center gap-1">
@@ -202,34 +202,34 @@ export function ScheduleDetailSheet({
         </button>
 
         <div className="border-t border-white/[0.06] pt-2.5">
-        <div className="space-y-1 text-zinc-300">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <p className="font-medium text-zinc-100">{formatActionSummary(job.action)}</p>
-            {isIssueWorkerActionEnabled(job.action) && (
-              <span className="inline-flex items-center rounded-full border border-indigo-500/30 bg-indigo-500/15 px-2 py-0.5 text-[10px] font-medium text-indigo-300">
-                Issue worker
-              </span>
+          <div className="space-y-1 text-zinc-300">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <p className="font-medium text-zinc-100">{formatActionSummary(job.action)}</p>
+              {isIssueWorkerActionEnabled(job.action) && (
+                <span className="inline-flex items-center rounded-full border border-indigo-500/30 bg-indigo-500/15 px-2 py-0.5 text-[10px] font-medium text-indigo-300">
+                  Issue worker
+                </span>
+              )}
+            </div>
+            {job.action.kind === 'new_session' && job.action.prompt && (
+              <p className="text-zinc-400 whitespace-pre-wrap break-words line-clamp-4">
+                {job.action.prompt}
+              </p>
+            )}
+            {job.action.kind === 'follow_up' && (
+              <p className="text-zinc-400 whitespace-pre-wrap break-words line-clamp-4">
+                {job.action.prompt}
+              </p>
+            )}
+            {job.action.kind === 'orch' && (
+              <p className="font-mono text-[11px] text-zinc-400 break-all">{job.action.cwd}</p>
+            )}
+            {job.action.kind === 'shell' && (
+              <p className="font-mono text-[11px] text-zinc-400 break-all">
+                {job.action.cwd} $ {job.action.command}
+              </p>
             )}
           </div>
-          {job.action.kind === 'new_session' && job.action.prompt && (
-            <p className="text-zinc-400 whitespace-pre-wrap break-words line-clamp-4">
-              {job.action.prompt}
-            </p>
-          )}
-          {job.action.kind === 'follow_up' && (
-            <p className="text-zinc-400 whitespace-pre-wrap break-words line-clamp-4">
-              {job.action.prompt}
-            </p>
-          )}
-          {job.action.kind === 'orch' && (
-            <p className="font-mono text-[11px] text-zinc-400 break-all">{job.action.cwd}</p>
-          )}
-          {job.action.kind === 'shell' && (
-            <p className="font-mono text-[11px] text-zinc-400 break-all">
-              {job.action.cwd} $ {job.action.command}
-            </p>
-          )}
-        </div>
         </div>
 
         <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px]">
@@ -239,7 +239,7 @@ export function ScheduleDetailSheet({
               {job.missedPolicy === 'run_now' ? 'Run on startup' : 'Skip missed'}
             </dd>
           </div>
-          {job.quotaStatus && (
+          {job.quotaStatus && !job.quotaStatus.decision && (
             <div>
               <dt className="text-zinc-500">Quota status</dt>
               <dd className="text-zinc-200">
@@ -267,6 +267,7 @@ export function ScheduleDetailSheet({
         const qs = job.quotaStatus;
         const decision = qs?.decision;
         const reason = qs?.reason ?? decision?.reason;
+        if (!decision && !reason) return null;
         const wakeupAt = job.nextRunAt ?? decision?.nextWakeupAt ?? qs?.nextCheckAt;
         const wakeupReason = formatWakeupReason(decision?.nextWakeupReason);
         return (

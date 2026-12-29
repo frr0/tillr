@@ -40,7 +40,7 @@ export function triggerLine({ trigger: t, isOrch }: ScheduleForm): string {
       const mins = Number(t.intervalMinutes);
       const detail =
         t.recurringMode === 'cron'
-          ? `Cron ${t.cronExpression.trim()}`
+          ? `Cron ${t.cronExpression}`.trim()
           : mins >= 1 && `Every ${formatDurationMs(mins * 60_000)}`;
       return join(['Recurring', detail]);
     }

@@ -470,14 +470,17 @@ function WindowEditor({
   ] as const;
   return (
     <div className="space-y-2.5 pb-3">
-      <input
-        type="text"
-        value={w.name}
-        aria-label={`Window ${n} name`}
-        onChange={(e) => update({ name: e.target.value })}
-        placeholder="Window name"
-        className={INPUT_CLASS}
-      />
+      <Field id={`window-${w.id}-name`} label="Name">
+        <input
+          id={`window-${w.id}-name`}
+          type="text"
+          value={w.name}
+          aria-label={`Window ${n} name`}
+          onChange={(e) => update({ name: e.target.value })}
+          placeholder="Window name"
+          className={INPUT_CLASS}
+        />
+      </Field>
       <div className="grid grid-cols-3 gap-2">
         {inputs.map((input) => {
           const id = `window-${w.id}-${input.part}`;

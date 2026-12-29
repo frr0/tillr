@@ -72,6 +72,16 @@ describe('schedule form pages', () => {
     );
   });
 
+  it('leaves no trailing space on the trigger card for a blank cron expression', () => {
+    renderForm();
+    openPage(/^Trigger/);
+    openPage(/^Recurring$/);
+    openPage(/^Cron/);
+    type('Cron expression (5 fields)', '  ');
+    back();
+    expect(screen.getByRole('button', { name: /^Trigger/ }).textContent).toMatch(/Recurring · Cron$/);
+  });
+
   it('jumps to the page holding an invalid field and shows the message there', () => {
     const { onCreate } = renderForm();
     type('Name', 'x');

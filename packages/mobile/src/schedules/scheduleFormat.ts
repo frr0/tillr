@@ -283,7 +283,11 @@ export function formatTriggerSummary(trigger: ScheduleTrigger): string {
   }
 }
 
-export function formatScheduleSubtitle(job: ScheduleJob, now = Date.now()): string {
+export function formatScheduleSubtitle(
+  job: ScheduleJob,
+  now = Date.now(),
+  { issueWorker = true }: { issueWorker?: boolean } = {},
+): string {
   if (job.status === 'running') {
     return 'Running now';
   }
@@ -296,9 +300,9 @@ export function formatScheduleSubtitle(job: ScheduleJob, now = Date.now()): stri
     const reason = qs?.reason ?? qs?.decision?.reason;
     const nextIso = job.nextRunAt ?? qs?.decision?.nextWakeupAt ?? qs?.nextCheckAt;
     if (reason) {
-      parts.push(`Waiting: ${reason}`);
+      parts.push(/^waiting\b/i.test(reason) ? reason : `Waiting: ${reason}`);
     } else if (job.trigger.buckets.length === 0) {
-      parts.push('Paced');
+      parts.push('Quota paced');
     } else {
       const enabledCount = job.trigger.buckets.filter((b) => b.enabled !== false).length;
       const count = enabledCount > 0 ? enabledCount : job.trigger.buckets.length;
@@ -308,7 +312,7 @@ export function formatScheduleSubtitle(job: ScheduleJob, now = Date.now()): stri
       const clock = formatClockTime(nextIso);
       if (clock) parts.push(`next ~${clock}`);
     }
-    if (isIssueWorkerActionEnabled(job.action)) {
+    if (issueWorker && isIssueWorkerActionEnabled(job.action)) {
       parts.push('Issue worker');
     }
     return parts.join(' \u00b7 ');
@@ -341,7 +345,8 @@ export function formatScheduleSubtitle(job: ScheduleJob, now = Date.now()): stri
 
 /** Trigger line of a list card: what fires the job, and when next if known. */
 export function formatCardTrigger(job: ScheduleJob, now = Date.now()): string {
-  const subtitle = formatScheduleSubtitle(job, now);
+  // The card shows "Issue worker" as a badge of its own.
+  const subtitle = formatScheduleSubtitle(job, now, { issueWorker: false });
   // Quota subtitles already describe the trigger.
   if (job.trigger.kind === 'quota_ready' || job.trigger.kind === 'quota_paced') return subtitle;
   const summary = formatTriggerSummary(job.trigger);

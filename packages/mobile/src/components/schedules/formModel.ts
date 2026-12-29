@@ -264,186 +264,186 @@ export function initialSnapshots(
   initial: ScheduleFormInitial | null | undefined,
   fallbackCwd: string,
 ): { trigger: TriggerSnapshot; action: ActionSnapshot } {
-        const sourceTrigger = editingJob?.trigger ?? initial?.trigger;
-    const sourceAction = editingJob?.action ?? initial?.action;
+  const sourceTrigger = editingJob?.trigger ?? initial?.trigger;
+  const sourceAction = editingJob?.action ?? initial?.action;
 
-    const nextRunAtDefault = defaultRunAtLocal();
-    const triggerSnap: TriggerSnapshot = {
-      triggerTab: 'quota_ready',
-      bucket: 'agy:gemini',
-      minFiveHourPct: '20',
-      requireWeeklyAvailable: true,
-      waitForReset: true,
-      runAtLocal: nextRunAtDefault,
-      recurringMode: 'interval',
-      intervalMinutes: '60',
-      cronExpression: '30 8 * * *',
-      cronTimezone: '',
-      pacedBuckets: defaultPacedBuckets(),
-      pacedTimezone: defaultBrowserTimezone(),
-      pacedWindows: [],
-      pacedMinDurationMin: '10',
-      pacedMaxDurationMin: '45',
-      pacedGracePeriodMin: '3',
-      pacedMaxConcurrent: '1',
-    };
+  const nextRunAtDefault = defaultRunAtLocal();
+  const triggerSnap: TriggerSnapshot = {
+    triggerTab: 'quota_ready',
+    bucket: 'agy:gemini',
+    minFiveHourPct: '20',
+    requireWeeklyAvailable: true,
+    waitForReset: true,
+    runAtLocal: nextRunAtDefault,
+    recurringMode: 'interval',
+    intervalMinutes: '60',
+    cronExpression: '30 8 * * *',
+    cronTimezone: '',
+    pacedBuckets: defaultPacedBuckets(),
+    pacedTimezone: defaultBrowserTimezone(),
+    pacedWindows: [],
+    pacedMinDurationMin: '10',
+    pacedMaxDurationMin: '45',
+    pacedGracePeriodMin: '3',
+    pacedMaxConcurrent: '1',
+  };
 
-    if (!sourceTrigger || sourceTrigger.kind === 'quota_ready') {
-      triggerSnap.triggerTab = 'quota_ready';
-      if (sourceTrigger?.kind === 'quota_ready') {
-        triggerSnap.bucket = sourceTrigger.bucket || 'agy:gemini';
-        triggerSnap.minFiveHourPct =
-          sourceTrigger.minFiveHourPct !== undefined
-            ? String(sourceTrigger.minFiveHourPct)
-            : editingJob
-              ? ''
-              : '20';
-        triggerSnap.requireWeeklyAvailable = editingJob
-          ? sourceTrigger.requireWeeklyAvailable
-          : sourceTrigger.requireWeeklyAvailable ?? true;
-        triggerSnap.waitForReset = editingJob
-          ? sourceTrigger.waitForReset
-          : sourceTrigger.waitForReset ?? true;
-      }
-    } else if (sourceTrigger.kind === 'at') {
-      triggerSnap.triggerTab = 'at';
-      triggerSnap.runAtLocal = sourceTrigger.runAt
-        ? formatDateTimeLocalInput(sourceTrigger.runAt) || nextRunAtDefault
-        : nextRunAtDefault;
-    } else if (sourceTrigger.kind === 'interval') {
-      triggerSnap.triggerTab = 'recurring';
-      triggerSnap.recurringMode = 'interval';
-      triggerSnap.intervalMinutes = sourceTrigger.everyMs
-        ? String(Math.max(1, Math.round(sourceTrigger.everyMs / 60_000)))
-        : '60';
-    } else if (sourceTrigger.kind === 'cron') {
-      triggerSnap.triggerTab = 'recurring';
-      triggerSnap.recurringMode = 'cron';
-      triggerSnap.cronExpression = sourceTrigger.expression ?? '30 8 * * *';
-      triggerSnap.cronTimezone = sourceTrigger.timezone ?? '';
-    } else if (sourceTrigger.kind === 'quota_paced') {
-      triggerSnap.triggerTab = 'quota_paced';
-      const configured = sourceTrigger.buckets ?? [];
-      if (configured.length > 0) {
-        const byBucket = new Map(configured.map((b) => [b.bucket, b]));
-        const drafts: PacedBucketDraft[] = PACED_BUCKET_ORDER.map((bucket) => {
-          const existing = byBucket.get(bucket);
-          if (!existing) {
-            return { bucket, enabled: false, priority: '1', model: '', effort: '' };
-          }
-          return {
-            bucket,
-            enabled: existing.enabled !== false,
-            priority: existing.priority !== undefined ? String(existing.priority) : '1',
-            model: existing.model ?? '',
-            effort: (existing.effort as EffortLevel | undefined) ?? '',
-            ...(existing.maxConcurrent !== undefined ? { maxConcurrent: existing.maxConcurrent } : {}),
-          };
-        });
-        for (const extra of configured) {
-          if (!PACED_BUCKET_ORDER.includes(extra.bucket)) {
-            drafts.push({
-              bucket: extra.bucket,
-              enabled: extra.enabled !== false,
-              priority: extra.priority !== undefined ? String(extra.priority) : '1',
-              model: extra.model ?? '',
-              effort: (extra.effort as EffortLevel | undefined) ?? '',
-              ...(extra.maxConcurrent !== undefined ? { maxConcurrent: extra.maxConcurrent } : {}),
-            });
-          }
-        }
-        triggerSnap.pacedBuckets = drafts;
-      }
-      triggerSnap.pacedTimezone = sourceTrigger.timezone ?? (editingJob ? '' : defaultBrowserTimezone());
-      triggerSnap.pacedWindows = sourceTrigger.windows ? windowsToDrafts(sourceTrigger.windows) : [];
-      triggerSnap.pacedMinDurationMin =
-        sourceTrigger.minDurationMs !== undefined
-          ? msToMinutesInput(sourceTrigger.minDurationMs)
-          : '10';
-      triggerSnap.pacedMaxDurationMin =
-        sourceTrigger.maxDurationMs !== undefined
-          ? msToMinutesInput(sourceTrigger.maxDurationMs)
-          : '45';
-      triggerSnap.pacedGracePeriodMin =
-        sourceTrigger.gracePeriodMs !== undefined
-          ? msToMinutesInput(sourceTrigger.gracePeriodMs)
-          : '3';
-      triggerSnap.pacedMaxConcurrent =
-        sourceTrigger.maxConcurrentGlobal !== undefined
-          ? String(sourceTrigger.maxConcurrentGlobal)
-          : '1';
+  if (!sourceTrigger || sourceTrigger.kind === 'quota_ready') {
+    triggerSnap.triggerTab = 'quota_ready';
+    if (sourceTrigger?.kind === 'quota_ready') {
+      triggerSnap.bucket = sourceTrigger.bucket || 'agy:gemini';
+      triggerSnap.minFiveHourPct =
+        sourceTrigger.minFiveHourPct !== undefined
+          ? String(sourceTrigger.minFiveHourPct)
+          : editingJob
+            ? ''
+            : '20';
+      triggerSnap.requireWeeklyAvailable = editingJob
+        ? sourceTrigger.requireWeeklyAvailable
+        : sourceTrigger.requireWeeklyAvailable ?? true;
+      triggerSnap.waitForReset = editingJob
+        ? sourceTrigger.waitForReset
+        : sourceTrigger.waitForReset ?? true;
     }
-
-    const actionSnap: ActionSnapshot = {
-      actionTab: 'new_session',
-      agent: 'agy',
-      cwd: fallbackCwd,
-      model: '',
-      effort: '',
-      permissionMode: 'auto',
-      worktree: triggerSnap.triggerTab === 'quota_paced' && !editingJob ? true : undefined,
-      prompt: '',
-      followUpSessionId: '',
-      shellCommand: '',
-      shellTimeoutSec: '300',
-      maxIssues: MIN_ORCH_ISSUES,
-      hiddenFields: {},
-      issueWorkerEnabled: false,
-      iwRepo: '',
-      iwOrder: 'oldest',
-      iwSkipWithOpenPr: true,
-      iwIncludeLabels: '',
-      iwExcludeLabels: '',
-      iwExcludeKeywords: '',
-      iwExcludeNumbers: '',
-      iwHiddenFields: {},
-    };
-
-    if (!sourceAction || sourceAction.kind === 'new_session') {
-      actionSnap.actionTab = 'new_session';
-      if (sourceAction?.kind === 'new_session') {
-        actionSnap.agent = sourceAction.agent || 'agy';
-        actionSnap.cwd = sourceAction.cwd || fallbackCwd;
-        actionSnap.model = sourceAction.model ?? '';
-        actionSnap.effort = sourceAction.effort ?? '';
-        actionSnap.permissionMode = sourceAction.permissionMode ?? 'auto';
-        actionSnap.worktree = sourceAction.worktree;
-        actionSnap.prompt = sourceAction.prompt ?? '';
-        actionSnap.hiddenFields = extractHiddenActionFields(sourceAction);
-        const iw = sourceAction.issueWorker;
-        if (iw) {
-          actionSnap.issueWorkerEnabled = iw.enabled !== false;
-          actionSnap.iwRepo = iw.repo ?? '';
-          actionSnap.iwOrder = iw.order ?? 'oldest';
-          actionSnap.iwSkipWithOpenPr = iw.skipWithOpenPr !== false;
-          actionSnap.iwIncludeLabels = (iw.includeLabels ?? []).join(', ');
-          actionSnap.iwExcludeLabels = (iw.excludeLabels ?? []).join(', ');
-          actionSnap.iwExcludeKeywords = (iw.excludeKeywords ?? []).join(', ');
-          actionSnap.iwExcludeNumbers = (iw.excludeNumbers ?? []).join(', ');
-          actionSnap.iwHiddenFields = {
-            ...(iw.assignee !== undefined ? { assignee: iw.assignee } : {}),
-            ...(iw.milestone !== undefined ? { milestone: iw.milestone } : {}),
-            ...(iw.promptTemplate !== undefined ? { promptTemplate: iw.promptTemplate } : {}),
-            ...(iw.noIssueRetryMs !== undefined ? { noIssueRetryMs: iw.noIssueRetryMs } : {}),
-          };
+  } else if (sourceTrigger.kind === 'at') {
+    triggerSnap.triggerTab = 'at';
+    triggerSnap.runAtLocal = sourceTrigger.runAt
+      ? formatDateTimeLocalInput(sourceTrigger.runAt) || nextRunAtDefault
+      : nextRunAtDefault;
+  } else if (sourceTrigger.kind === 'interval') {
+    triggerSnap.triggerTab = 'recurring';
+    triggerSnap.recurringMode = 'interval';
+    triggerSnap.intervalMinutes = sourceTrigger.everyMs
+      ? String(Math.max(1, Math.round(sourceTrigger.everyMs / 60_000)))
+      : '60';
+  } else if (sourceTrigger.kind === 'cron') {
+    triggerSnap.triggerTab = 'recurring';
+    triggerSnap.recurringMode = 'cron';
+    triggerSnap.cronExpression = sourceTrigger.expression ?? '30 8 * * *';
+    triggerSnap.cronTimezone = sourceTrigger.timezone ?? '';
+  } else if (sourceTrigger.kind === 'quota_paced') {
+    triggerSnap.triggerTab = 'quota_paced';
+    const configured = sourceTrigger.buckets ?? [];
+    if (configured.length > 0) {
+      const byBucket = new Map(configured.map((b) => [b.bucket, b]));
+      const drafts: PacedBucketDraft[] = PACED_BUCKET_ORDER.map((bucket) => {
+        const existing = byBucket.get(bucket);
+        if (!existing) {
+          return { bucket, enabled: false, priority: '1', model: '', effort: '' };
+        }
+        return {
+          bucket,
+          enabled: existing.enabled !== false,
+          priority: existing.priority !== undefined ? String(existing.priority) : '1',
+          model: existing.model ?? '',
+          effort: (existing.effort as EffortLevel | undefined) ?? '',
+          ...(existing.maxConcurrent !== undefined ? { maxConcurrent: existing.maxConcurrent } : {}),
+        };
+      });
+      for (const extra of configured) {
+        if (!PACED_BUCKET_ORDER.includes(extra.bucket)) {
+          drafts.push({
+            bucket: extra.bucket,
+            enabled: extra.enabled !== false,
+            priority: extra.priority !== undefined ? String(extra.priority) : '1',
+            model: extra.model ?? '',
+            effort: (extra.effort as EffortLevel | undefined) ?? '',
+            ...(extra.maxConcurrent !== undefined ? { maxConcurrent: extra.maxConcurrent } : {}),
+          });
         }
       }
-    } else if (sourceAction.kind === 'orch') {
-      actionSnap.actionTab = 'orch';
+      triggerSnap.pacedBuckets = drafts;
+    }
+    triggerSnap.pacedTimezone = sourceTrigger.timezone ?? (editingJob ? '' : defaultBrowserTimezone());
+    triggerSnap.pacedWindows = sourceTrigger.windows ? windowsToDrafts(sourceTrigger.windows) : [];
+    triggerSnap.pacedMinDurationMin =
+      sourceTrigger.minDurationMs !== undefined
+        ? msToMinutesInput(sourceTrigger.minDurationMs)
+        : '10';
+    triggerSnap.pacedMaxDurationMin =
+      sourceTrigger.maxDurationMs !== undefined
+        ? msToMinutesInput(sourceTrigger.maxDurationMs)
+        : '45';
+    triggerSnap.pacedGracePeriodMin =
+      sourceTrigger.gracePeriodMs !== undefined
+        ? msToMinutesInput(sourceTrigger.gracePeriodMs)
+        : '3';
+    triggerSnap.pacedMaxConcurrent =
+      sourceTrigger.maxConcurrentGlobal !== undefined
+        ? String(sourceTrigger.maxConcurrentGlobal)
+        : '1';
+  }
+
+  const actionSnap: ActionSnapshot = {
+    actionTab: 'new_session',
+    agent: 'agy',
+    cwd: fallbackCwd,
+    model: '',
+    effort: '',
+    permissionMode: 'auto',
+    worktree: triggerSnap.triggerTab === 'quota_paced' && !editingJob ? true : undefined,
+    prompt: '',
+    followUpSessionId: '',
+    shellCommand: '',
+    shellTimeoutSec: '300',
+    maxIssues: MIN_ORCH_ISSUES,
+    hiddenFields: {},
+    issueWorkerEnabled: false,
+    iwRepo: '',
+    iwOrder: 'oldest',
+    iwSkipWithOpenPr: true,
+    iwIncludeLabels: '',
+    iwExcludeLabels: '',
+    iwExcludeKeywords: '',
+    iwExcludeNumbers: '',
+    iwHiddenFields: {},
+  };
+
+  if (!sourceAction || sourceAction.kind === 'new_session') {
+    actionSnap.actionTab = 'new_session';
+    if (sourceAction?.kind === 'new_session') {
+      actionSnap.agent = sourceAction.agent || 'agy';
       actionSnap.cwd = sourceAction.cwd || fallbackCwd;
-      actionSnap.maxIssues = sourceAction.maxIssues ?? MIN_ORCH_ISSUES;
-    } else if (sourceAction.kind === 'follow_up' && triggerSnap.triggerTab !== 'quota_paced') {
-      actionSnap.actionTab = 'follow_up';
-      actionSnap.followUpSessionId = sourceAction.sessionId ?? '';
+      actionSnap.model = sourceAction.model ?? '';
+      actionSnap.effort = sourceAction.effort ?? '';
+      actionSnap.permissionMode = sourceAction.permissionMode ?? 'auto';
+      actionSnap.worktree = sourceAction.worktree;
       actionSnap.prompt = sourceAction.prompt ?? '';
-    } else if (sourceAction.kind === 'shell' && triggerSnap.triggerTab !== 'quota_paced') {
-      actionSnap.actionTab = 'shell';
-      actionSnap.cwd = sourceAction.cwd ?? fallbackCwd;
-      actionSnap.shellCommand = sourceAction.command ?? '';
-      actionSnap.shellTimeoutSec = sourceAction.timeoutMs
-        ? String(Math.max(1, Math.round(sourceAction.timeoutMs / 1000)))
-        : '300';
+      actionSnap.hiddenFields = extractHiddenActionFields(sourceAction);
+      const iw = sourceAction.issueWorker;
+      if (iw) {
+        actionSnap.issueWorkerEnabled = iw.enabled !== false;
+        actionSnap.iwRepo = iw.repo ?? '';
+        actionSnap.iwOrder = iw.order ?? 'oldest';
+        actionSnap.iwSkipWithOpenPr = iw.skipWithOpenPr !== false;
+        actionSnap.iwIncludeLabels = (iw.includeLabels ?? []).join(', ');
+        actionSnap.iwExcludeLabels = (iw.excludeLabels ?? []).join(', ');
+        actionSnap.iwExcludeKeywords = (iw.excludeKeywords ?? []).join(', ');
+        actionSnap.iwExcludeNumbers = (iw.excludeNumbers ?? []).join(', ');
+        actionSnap.iwHiddenFields = {
+          ...(iw.assignee !== undefined ? { assignee: iw.assignee } : {}),
+          ...(iw.milestone !== undefined ? { milestone: iw.milestone } : {}),
+          ...(iw.promptTemplate !== undefined ? { promptTemplate: iw.promptTemplate } : {}),
+          ...(iw.noIssueRetryMs !== undefined ? { noIssueRetryMs: iw.noIssueRetryMs } : {}),
+        };
+      }
     }
+  } else if (sourceAction.kind === 'orch') {
+    actionSnap.actionTab = 'orch';
+    actionSnap.cwd = sourceAction.cwd || fallbackCwd;
+    actionSnap.maxIssues = sourceAction.maxIssues ?? MIN_ORCH_ISSUES;
+  } else if (sourceAction.kind === 'follow_up' && triggerSnap.triggerTab !== 'quota_paced') {
+    actionSnap.actionTab = 'follow_up';
+    actionSnap.followUpSessionId = sourceAction.sessionId ?? '';
+    actionSnap.prompt = sourceAction.prompt ?? '';
+  } else if (sourceAction.kind === 'shell' && triggerSnap.triggerTab !== 'quota_paced') {
+    actionSnap.actionTab = 'shell';
+    actionSnap.cwd = sourceAction.cwd ?? fallbackCwd;
+    actionSnap.shellCommand = sourceAction.command ?? '';
+    actionSnap.shellTimeoutSec = sourceAction.timeoutMs
+      ? String(Math.max(1, Math.round(sourceAction.timeoutMs / 1000)))
+      : '300';
+  }
 
   return { trigger: triggerSnap, action: actionSnap };
 }

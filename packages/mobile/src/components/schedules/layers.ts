@@ -11,6 +11,7 @@ export function dismissTopLayer(): boolean {
   return Boolean(top);
 }
 
+// Nested layers must not mount active in the same commit as their parent: effects run bottom-up.
 export function useDismissLayer(active: boolean, onDismiss: () => void): void {
   const ref = useRef(onDismiss);
   ref.current = onDismiss;

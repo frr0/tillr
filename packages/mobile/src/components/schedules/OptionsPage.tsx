@@ -5,21 +5,23 @@ import type { ScheduleForm } from './useScheduleForm';
 
 export function OptionsPage({ form }: { form: ScheduleForm }) {
   const { action: a, patchAction } = form;
+  const missedPolicyField = (
+    <Field id="schedule-missed-policy" label="Missed-run policy">
+      <select
+        id="schedule-missed-policy"
+        value={form.missedPolicy}
+        onChange={(e) => form.setMissedPolicy(e.target.value as ScheduleMissedPolicy)}
+        className={INPUT_CLASS}
+      >
+        <option value="skip">Skip missed</option>
+        <option value="run_now">Run immediately on startup</option>
+      </select>
+    </Field>
+  );
   return (
     <>
-      <Group title="Schedule">
-        <Field id="schedule-missed-policy" label="Missed-run policy">
-          <select
-            id="schedule-missed-policy"
-            value={form.missedPolicy}
-            onChange={(e) => form.setMissedPolicy(e.target.value as ScheduleMissedPolicy)}
-            className={INPUT_CLASS}
-          >
-            <option value="skip">Skip missed</option>
-            <option value="run_now">Run immediately on startup</option>
-          </select>
-        </Field>
-      </Group>
+      {/* A group divider only makes sense with a second group to separate from. */}
+      {form.isSession ? <Group title="Schedule">{missedPolicyField}</Group> : missedPolicyField}
 
       {form.isSession && (
         <Group title="Session">
