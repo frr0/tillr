@@ -6432,12 +6432,14 @@ fn home_chip_w_id(ui: &Ui, chat: bool, idx: usize) -> egui::Id {
     ui.make_persistent_id(("home_chip_w", chat, idx))
 }
 
-/// Chip indices of the composer controls row (folder, subscription, model, effort).
+/// Chip indices of the composer controls row (folder, subscription, model, effort,
+/// options).
 const CHIP_FOLDER: usize = 0;
 const CHIP_AGENT: usize = 1;
 const CHIP_MODEL: usize = 2;
 const CHIP_EFFORT: usize = 3;
-const CHIP_COUNT: usize = 4;
+const CHIP_OPTIONS: usize = 4;
+const CHIP_COUNT: usize = 5;
 
 /// Behaviour of chip `idx` in the composer controls. On the home screen every
 /// chip is a menu; in an open chat the project folder is plain information,
@@ -6447,6 +6449,13 @@ fn composer_chip_kind(chat: bool, running: bool, idx: usize) -> ChipKind {
     if idx == CHIP_EFFORT {
         // Cycles on click, also while a turn runs.
         return ChipKind::Action;
+    }
+    if idx == CHIP_OPTIONS {
+        return if chat && running {
+            ChipKind::Locked
+        } else {
+            ChipKind::Action
+        };
     }
     if !chat {
         return ChipKind::Menu;
@@ -6458,7 +6467,7 @@ fn composer_chip_kind(chat: bool, running: bool, idx: usize) -> ChipKind {
     }
 }
 
-/// Folder / agent / model / effort controls shown inside the
+/// Folder / agent / model / effort / options controls shown inside the
 /// composer card, on the home screen (`chat == false`, launch controls) and in
 /// an open chat (`chat == true`, controls of the active session). Chips are
 /// packed into as many rows as the card width requires.
@@ -6487,7 +6496,7 @@ fn draw_composer_controls(app: &mut TillrApp, ui: &mut Ui, chat: bool) {
         *w = ui
             .ctx()
             .data(|d| d.get_temp::<f32>(id))
-            .unwrap_or([110.0, 110.0, 110.0, 70.0][i]);
+            .unwrap_or([110.0, 110.0, 110.0, 70.0, 90.0][i]);
     }
     let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
     let mut used = 0.0_f32;
@@ -6519,6 +6528,7 @@ fn draw_composer_controls(app: &mut TillrApp, ui: &mut Ui, chat: bool) {
     let mut open_model_picker = false;
     let mut clear_launch_model = false;
     let mut open_handoff = false;
+    let mut open_options = false;
     let max_label_w = (avail_w - 60.0).clamp(40.0, 130.0);
     let n_rows = rows.len();
     for (r, row) in rows.into_iter().enumerate() {
@@ -6603,6 +6613,9 @@ fn draw_composer_controls(app: &mut TillrApp, ui: &mut Ui, chat: bool) {
                         &mut clear_launch_model,
                     ),
                     (CHIP_EFFORT, _) => draw_effort_chip(app, ui, chat, max_label_w),
+                    (CHIP_OPTIONS, _) => {
+                        draw_options_chip(ui, chat, kind, max_label_w, &mut open_options)
+                    }
                     _ => egui::Rect::NOTHING,
                 };
                 let id = home_chip_w_id(ui, chat, i);
@@ -6657,6 +6670,45 @@ fn draw_composer_controls(app: &mut TillrApp, ui: &mut Ui, chat: bool) {
     if open_handoff {
         app.open_handoff_modal();
     }
+    if open_options {
+        app.open_options_modal(!chat);
+    }
+}
+
+/// Chip that opens the Options modal (launch options on the home screen).
+fn draw_options_chip(
+    ui: &mut Ui,
+    chat: bool,
+    kind: ChipKind,
+    max_label_w: f32,
+    open_options: &mut bool,
+) -> egui::Rect {
+    let locked = kind == ChipKind::Locked;
+    let (resp, _) = home_chip_colored(
+        ui,
+        ui.make_persistent_id(("options_chip", chat)),
+        Some(&icons::paint_sliders),
+        None,
+        "Options",
+        // No explicit colour when locked, so the label dims with the icon.
+        (!locked).then_some(theme::TEXT_MUTED),
+        max_label_w,
+        false,
+        false,
+        None,
+        false,
+        // It never opens a dropdown, so no chevron when locked either.
+        if locked { ChipKind::LockedAction } else { kind },
+        match (locked, chat) {
+            (true, _) => "Locked while turn is running",
+            (false, true) => "Chat options",
+            (false, false) => "Launch options",
+        },
+    );
+    if resp.clicked() {
+        *open_options = true;
+    }
+    resp.rect
 }
 
 /// Label, colour and tooltip of the effort chip.
@@ -6734,9 +6786,15 @@ enum ChipKind {
     Info,
     /// Clickable like `Menu` but triggers an action directly, so no dropdown chevron.
     Action,
+    /// A disabled `Action`: dimmed like `Locked`, without the chevron.
+    LockedAction,
 }
 
 impl ChipKind {
+    fn is_locked(self) -> bool {
+        matches!(self, ChipKind::Locked | ChipKind::LockedAction)
+    }
+
     fn is_clickable(self) -> bool {
         matches!(self, ChipKind::Menu | ChipKind::Action)
     }
@@ -6808,7 +6866,7 @@ fn home_chip_colored(
     } else {
         Color32::TRANSPARENT
     };
-    let fg = if kind == ChipKind::Locked {
+    let fg = if kind.is_locked() {
         theme::TEXT_DIM
     } else if highlighted {
         theme::ACCENT
@@ -6818,14 +6876,14 @@ fn home_chip_colored(
         theme::TEXT_MUTED
     };
     let icon_col = if let Some(tint) = icon_tint {
-        if kind == ChipKind::Locked {
+        if kind.is_locked() {
             tint.gamma_multiply(0.45)
         } else if highlighted || hovered {
             tint
         } else {
             tint.gamma_multiply(0.85)
         }
-    } else if kind == ChipKind::Locked {
+    } else if kind.is_locked() {
         theme::TEXT_DIM
     } else if highlighted {
         theme::ACCENT
@@ -6834,7 +6892,7 @@ fn home_chip_colored(
     } else {
         theme::TEXT_DIM
     };
-    let chevron_col = if kind == ChipKind::Locked {
+    let chevron_col = if kind.is_locked() {
         theme::TEXT_DIM
     } else if highlighted {
         theme::ACCENT
@@ -17667,12 +17725,37 @@ mod tests {
     }
 
     #[test]
-    fn composer_chip_set_is_folder_agent_model_effort() {
-        assert_eq!(CHIP_COUNT, 4);
+    fn composer_chip_set_is_folder_agent_model_effort_options() {
+        assert_eq!(CHIP_COUNT, 5);
         assert_eq!(
-            [CHIP_FOLDER, CHIP_AGENT, CHIP_MODEL, CHIP_EFFORT],
-            [0, 1, 2, 3]
+            [
+                CHIP_FOLDER,
+                CHIP_AGENT,
+                CHIP_MODEL,
+                CHIP_EFFORT,
+                CHIP_OPTIONS
+            ],
+            [0, 1, 2, 3, 4]
         );
+    }
+
+    #[test]
+    fn options_chip_is_an_action_locked_only_in_a_running_chat() {
+        for running in [false, true] {
+            assert_eq!(
+                composer_chip_kind(false, running, CHIP_OPTIONS),
+                ChipKind::Action
+            );
+        }
+        assert_eq!(
+            composer_chip_kind(true, false, CHIP_OPTIONS),
+            ChipKind::Action
+        );
+        assert_eq!(
+            composer_chip_kind(true, true, CHIP_OPTIONS),
+            ChipKind::Locked
+        );
+        assert!(!ChipKind::LockedAction.is_clickable());
     }
 
     #[test]

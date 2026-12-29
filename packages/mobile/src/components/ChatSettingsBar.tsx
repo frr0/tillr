@@ -18,6 +18,7 @@ import { AgentIcon } from './AgentIcon';
 import { cycleEffort, effortsFor } from '../effort';
 import { BottomSheet } from './BottomSheet';
 import { EffortChip } from './EffortChip';
+import { OptionsChip } from './OptionsChip';
 import { derivePreset, OptionsSheet, type McpMode } from './OptionsSheet';
 import {
   DEFAULT_SUPERVISOR,
@@ -555,6 +556,13 @@ export function ChatSettingsBar({
       {efforts.length > 0 && (!model || available) && (
         <EffortChip effort={effort} pending={effortPending} onCycle={() => void changeEffort()} />
       )}
+
+      <OptionsChip
+        customized={overrideCount > 0}
+        disabled={locked}
+        ariaLabel={optionsAriaLabel}
+        onClick={() => void openOptions()}
+      />
 
       {supervisor?.enabled && <VerifyChip live={liveVerification} />}
 

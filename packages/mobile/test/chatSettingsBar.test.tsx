@@ -47,17 +47,18 @@ function setup(
     />
   );
   const result = render(ui());
-  // Options is opened from the composer via /options, which sets openRequest.
+  // Same path as the /options slash command, which sets openRequest.
   const openOptions = () => act(() => result.rerender(ui('options')));
   return { listModels, getExtensions, toggleExtension, updateSession, onError, openOptions, ...result };
 }
 
 describe('ChatSettingsBar', () => {
-  it('renders only the Model and Effort chips inline (no Options, Commands or attach buttons)', () => {
+  it('renders the Model, Effort and Options chips inline (no Commands or attach buttons)', () => {
     setup('claude');
 
     expect(screen.getByRole('button', { name: 'Model: Default' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /^options/i })).not.toBeInTheDocument();
+    const effortChip = screen.getByRole('button', { name: 'Effort: Auto' });
+    expect(effortChip.nextElementSibling).toBe(screen.getByRole('button', { name: 'Options' }));
     expect(screen.queryByRole('button', { name: 'Commands' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Attach image' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Model: Default' }).parentElement!.className).toContain('flex-nowrap');
@@ -67,6 +68,25 @@ describe('ChatSettingsBar', () => {
     expect(screen.queryByRole('button', { name: /skills:/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /mcp:/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('switch', { name: 'Chrome' })).not.toBeInTheDocument();
+  });
+
+  it('opens the Options sheet from the inline button', async () => {
+    setup('claude');
+    fireEvent.click(screen.getByRole('button', { name: 'Options' }));
+    expect(await screen.findByRole('dialog', { name: 'Options' })).toBeInTheDocument();
+  });
+
+  it('disables the Options button while a turn runs', () => {
+    setup('claude', true);
+    expect(screen.getByRole('button', { name: 'Options' })).toBeDisabled();
+  });
+
+  it('shows the Options button when the model offers no efforts', async () => {
+    setup('agy', false, { initialModel: 'flat' }, [{ value: 'flat', label: 'Flat', group: 'Gemini', efforts: [] }]);
+    fireEvent.click(screen.getByRole('button', { name: 'Model: flat' }));
+    await screen.findByRole('dialog', { name: 'Choose model' });
+    expect(screen.queryByRole('button', { name: /^effort:/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Options' })).toBeInTheDocument();
   });
 
   it('switches model from the list offered by the account', async () => {

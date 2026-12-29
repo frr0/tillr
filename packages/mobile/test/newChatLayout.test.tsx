@@ -30,13 +30,34 @@ describe('NewChatPage layout', () => {
     }
     const footerRow = screen.getByRole('button', { name: /select project folder/i }).parentElement!;
     expect(footerRow.className).toContain('flex-nowrap');
-    // Options, Commands and the separate attach chip are gone from the footer
-    expect(screen.queryByRole('button', { name: /launch options/i })).not.toBeInTheDocument();
+    expect(card).toContainElement(screen.getByRole('button', { name: 'Options' }));
+    // Commands and the separate attach chip are gone from the footer
     expect(screen.queryByRole('button', { name: /^commands$/i })).not.toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: /^attach image$/i })).toHaveLength(1);
     // The + inside the input row attaches images; it no longer starts a new chat
     expect(textarea.parentElement).toContainElement(screen.getByRole('button', { name: /^attach image$/i }));
     expect(screen.queryByRole('button', { name: /^new chat$/i })).not.toBeInTheDocument();
+  });
+
+  it('opens the Options sheet from the footer button, also without effort levels', async () => {
+    render(
+      <NewChatPage
+        projects={[{ name: 'app1', path: '/home/u/app1' }]}
+        loading={false}
+        onListModels={async () =>
+          ({ agent: 'agy', models: [{ value: 'flat', label: 'Flat', group: 'Gemini', efforts: [] }] }) as never
+        }
+        onOpenDrawer={() => {}}
+        onRefresh={() => {}}
+        onOpenSettings={() => {}}
+        onStartChat={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^model:/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /flat/i }));
+    expect(screen.queryByRole('button', { name: /^effort:/i })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Options' }));
+    expect(await screen.findByRole('dialog', { name: 'Launch options' })).toBeInTheDocument();
   });
 
   it('clicking + opens the image picker and does not call onNewChat', () => {

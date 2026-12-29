@@ -133,7 +133,8 @@ describe('ChatScreen overflow menu', () => {
   it('opens Options from the menu', async () => {
     renderChat();
     openMenu();
-    fireEvent.click(screen.getByRole('button', { name: 'Options' }));
+    const menu = screen.getByRole('dialog', { name: 'Chat options' });
+    fireEvent.click(within(menu).getByRole('button', { name: 'Options' }));
     expect(screen.queryByRole('dialog', { name: 'Chat options' })).not.toBeInTheDocument();
     expect(await screen.findByRole('dialog', { name: 'Options' })).toBeInTheDocument();
   });
@@ -167,8 +168,9 @@ describe('ChatScreen composer footer', () => {
     expect(screen.queryByRole('button', { name: /app/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Agent/ })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^Model:/ })).toBeEnabled();
-    // Only project, agent and model chips remain below the composer.
-    for (const name of ['Options', 'Commands', 'Verification on']) {
+    // Below the composer: project, agent, model, effort and the Options button.
+    expect(screen.getByRole('button', { name: 'Options' })).toBeEnabled();
+    for (const name of ['Commands', 'Verification on']) {
       expect(screen.queryByRole('button', { name: new RegExp(`^${name}$`) })).not.toBeInTheDocument();
     }
     // Controls live inside the composer box, no separate bar above it.
@@ -198,8 +200,10 @@ describe('ChatScreen composer footer', () => {
     );
     expect(screen.getByRole('button', { name: /^Model:/ })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument();
-    openMenu();
     expect(screen.getByRole('button', { name: 'Options' })).toBeDisabled();
+    openMenu();
+    const menu = screen.getByRole('dialog', { name: 'Chat options' });
+    expect(within(menu).getByRole('button', { name: 'Options' })).toBeDisabled();
     fireEvent.keyDown(window, { key: 'Escape' });
     // /model and /options are not offered while a turn runs; /cancel is.
     fireEvent.change(screen.getByPlaceholderText(/queue message/i), { target: { value: '/' } });
