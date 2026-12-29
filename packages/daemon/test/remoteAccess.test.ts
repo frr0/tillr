@@ -674,9 +674,11 @@ describe('cloudflare transport status', () => {
   it('has no pairing data while starting or with remote access off', async () => {
     const starting = served({ remoteTunnel: 'cloudflare' });
     starting.tunnel.current = 'starting';
+    const publishing = served({ remoteTunnel: 'cloudflare' });
+    publishing.tunnel.current = 'publishing';
     const off = served({ remoteTunnel: 'cloudflare', remoteAccess: false });
     off.tunnel.current = 'ready';
-    for (const t of [starting, off]) {
+    for (const t of [starting, publishing, off]) {
       const s = await t.ctl.status();
       expect([s.pairingUri, s.qrPng, s.qrText, s.apkUrl]).toEqual([null, null, null, null]);
     }
@@ -774,6 +776,15 @@ describe('transport selection', () => {
     await expect(t.ctl.setTransport('tailscale')).rejects.toThrow(/Could not stop/);
     expect(t.config).toMatchObject({ remoteTunnel: 'cloudflare', host: '127.0.0.1' });
     expect(restarts(t)).toBe(0);
+  });
+
+  it('disable saves once and restores memory when saving fails', async () => {
+    const save = vi.fn(() => { throw new Error('disk full'); });
+    const t = served({ remoteTunnel: 'cloudflare' }, { saveConfig: save });
+    await expect(t.ctl.disable()).rejects.toThrow('disk full');
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(t.config.remoteAccess).not.toBe(false);
+    expect(t.tunnel.log).toEqual([]);
   });
 
   it('disable stops the tunnel, and does not claim to be off when that fails', async () => {

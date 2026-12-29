@@ -412,6 +412,11 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
       config.remoteAccess = false;
       try {
         persist();
+      } catch (err) {
+        restore();
+        throw err;
+      }
+      try {
         if (activeRemoteTunnel(config) || tunnel().hasState()) await tunnel().stop();
       } catch (err) {
         restore();

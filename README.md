@@ -160,6 +160,8 @@ curl -X POST $API -H "Authorization: Bearer $TOKEN" -H 'Content-Type: applicatio
 curl $API -H "Authorization: Bearer $TOKEN"   # tunnel.state, pairingUri, qrText
 ```
 
+Cloudflare can take several minutes (up to about 20) to publish a new address. Until it answers, `tunnel.state` is `publishing` and there is no pairing URI: repeat the last call until it is `ready`.
+
 `action` also accepts `cancel` and `retry`; `transport` also accepts `tailscale` and `custom` (the saved `remoteAddress`). The config key is `remoteTunnel: "cloudflare"`, which takes precedence over `remoteAddress`.
 
 - The daemon is publicly reachable while the tunnel is up, and listens on loopback only.

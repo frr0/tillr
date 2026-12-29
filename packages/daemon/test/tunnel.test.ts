@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CommandResult } from '../src/platform/types.js';
 import { CLOUDFLARED_ASSETS, TunnelManager, type TunnelManagerOptions } from '../src/tunnel.js';
 
@@ -58,6 +59,7 @@ function manager(options: TunnelManagerOptions = {}): TunnelManager {
     assets: { x64: asset },
     pickPort: async () => 4321,
     now: () => clock,
+    probe: async () => true,
     ...options,
   });
 }
@@ -93,6 +95,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -309,5 +312,112 @@ describe('TunnelManager tunnel', () => {
     expect(results.map((status) => status.state)).toEqual(['ready', 'ready', 'stopped']);
     expect(started()).toHaveLength(1);
     expect(unit).toBe('inactive');
+  });
+});
+
+describe('TunnelManager publication', () => {
+  let pathEnv: string;
+  let probes: { hostname: string; answer: (reachable: boolean) => void }[];
+  let tunnel: TunnelManager;
+  const probe = (hostname: string) => new Promise<boolean>((answer) => probes.push({ hostname, answer }));
+  const answer = async (index: number, reachable: boolean) => {
+    probes[index]!.answer(reachable);
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+
+  beforeEach(() => {
+    pathEnv = path.dirname(fakeBinary(path.join(dir, 'path')));
+    probes = [];
+    tunnel = manager({ pathEnv, probe });
+  });
+
+  it('is publishing without a URL until the public address answers, however long it takes', async () => {
+    expect(await tunnel.start(8787)).toMatchObject({ state: 'publishing', url: null });
+    await answer(0, false);
+    clock += 30 * 60_000;
+    expect(await tunnel.status()).toMatchObject({ state: 'publishing', url: null });
+    await answer(1, true);
+    expect(await tunnel.status()).toMatchObject({ state: 'ready', url: 'https://blue-sky-1.trycloudflare.com' });
+    clock += 60_000;
+    expect((await tunnel.status()).state).toBe('ready');
+    expect(probes.map((p) => p.hostname)).toEqual(Array(2).fill('blue-sky-1.trycloudflare.com'));
+  });
+
+  it('keeps one probe in flight and at most one every 5 seconds', async () => {
+    await tunnel.start(8787);
+    clock += 60_000;
+    await tunnel.status();
+    expect(probes).toHaveLength(1);
+    await answer(0, false);
+    await tunnel.status();
+    expect(probes).toHaveLength(2);
+    await answer(1, false);
+    clock += 4_999;
+    await tunnel.status();
+    expect(probes).toHaveLength(2);
+    clock += 1;
+    await tunnel.status();
+    expect(probes).toHaveLength(3);
+  });
+
+  it('probes again when the hostname changes, ignoring the late answer for the old one', async () => {
+    await tunnel.start(8787);
+    hostname = 'red-sea-2.trycloudflare.com';
+    expect((await tunnel.status()).state).toBe('publishing');
+    await answer(0, true);
+    expect((await tunnel.status()).state).toBe('publishing');
+    expect(probes[1]!.hostname).toBe('red-sea-2.trycloudflare.com');
+    await answer(1, true);
+    expect((await tunnel.status()).state).toBe('ready');
+  });
+
+  it('ignores a probe that finishes after stop', async () => {
+    await tunnel.start(8787);
+    await tunnel.stop();
+    await answer(0, true);
+    expect(await tunnel.start(8787)).toMatchObject({ state: 'publishing', url: null });
+    expect(probes).toHaveLength(2);
+  });
+
+  it.each([
+    [401, 'ready'],
+    [429, 'ready'],
+    [200, 'publishing'],
+    [302, 'publishing'],
+    [530, 'publishing'],
+    ['error', 'publishing'],
+  ])('default probe: %s means %s, without resolving the hostname or sending credentials', async (answered, state) => {
+    const get = vi.spyOn(https, 'get').mockImplementation(((_options: unknown, onResponse: (res: unknown) => void) => ({
+      on: (_event: string, onError: (err: Error) => void) => {
+        if (answered === 'error') onError(new Error('refused'));
+        else onResponse({ statusCode: answered, destroy: () => {} });
+      },
+    })) as unknown as typeof https.get);
+    expect((await manager({ pathEnv, probe: undefined }).start(8787)).state).toBe(state);
+    expect(get.mock.calls[0]![0]).toMatchObject({
+      host: 'trycloudflare.com',
+      servername: 'blue-sky-1.trycloudflare.com',
+      headers: { Host: 'blue-sky-1.trycloudflare.com' },
+      path: '/api/remote-access',
+      rejectUnauthorized: true,
+    });
+    expect(Object.keys((get.mock.calls[0]![0] as { headers: object }).headers)).toEqual(['Host']);
+  });
+});
+
+describe('TunnelManager start without a binary', () => {
+  it('removes the stale state file after stopping the unit', async () => {
+    const bin = fakeBinary(path.join(dir, 'path'));
+    const tunnel = manager({ pathEnv: path.dirname(bin) });
+    await tunnel.start(8787);
+    fs.rmSync(bin);
+    await expect(tunnel.start(9999)).rejects.toMatchObject({ statusCode: 409 });
+    expect(unit).toBe('inactive');
+    expect(tunnel.hasState()).toBe(false);
+  });
+
+  it('gives 409 when systemctl cannot be queried', async () => {
+    const tunnel = manager({ run: async () => ({ code: 1, stdout: '', stderr: 'no bus' }) });
+    await expect(tunnel.start(8787)).rejects.toMatchObject({ statusCode: 409 });
   });
 });
