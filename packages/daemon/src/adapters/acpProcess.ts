@@ -116,6 +116,17 @@ const thoughtLevels = {
   max: 'xhigh',
 } as const;
 
+/** Flattens ACP select options, unwrapping grouped `{ group, options: [...] }` entries. */
+export function flattenAcpSelectOptions(options: readonly unknown[]): unknown[] {
+  const flat: unknown[] = [];
+  for (const item of options) {
+    const grouped = (item as { options?: unknown } | null)?.options;
+    if (Array.isArray(grouped)) flat.push(...grouped);
+    else flat.push(item);
+  }
+  return flat;
+}
+
 function configOptionValues(configOptions: unknown, id: string): Set<string> {
   if (!Array.isArray(configOptions)) return new Set();
   const configOption = configOptions.find(
@@ -123,7 +134,7 @@ function configOptionValues(configOptions: unknown, id: string): Set<string> {
   ) as Record<string, unknown> | undefined;
   if (!Array.isArray(configOption?.options)) return new Set();
   return new Set(
-    configOption.options.flatMap((option) => {
+    flattenAcpSelectOptions(configOption.options).flatMap((option) => {
       if (typeof option === 'string') return [option];
       if (!option || typeof option !== 'object') return [];
       const value = (option as Record<string, unknown>).value;

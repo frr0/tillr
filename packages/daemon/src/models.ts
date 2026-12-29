@@ -3,6 +3,7 @@ import os from 'node:os';
 import { promisify } from 'node:util';
 import type { AgentType, EffortLevel, ModelOption, ModelsResponse, NativeBillingMode } from '@tillr/shared';
 import { claudeDefaultModel } from './modelReset.js';
+import { flattenAcpSelectOptions } from './adapters/acpProcess.js';
 import { NdjsonLineSplitter } from './adapters/ndjsonLineSplitter.js';
 import { resolveCopilotBinary } from './adapters/copilotAdapter.js';
 import { pickGrokAuthMethod, resolveGrokBinary } from './adapters/grokAdapter.js';
@@ -292,20 +293,6 @@ export function fetchKimiModels(
 const GROK_EFFORT_IDS = ['reasoning_effort', 'effort', 'thinking', 'thought_level'] as const;
 const MISTRAL_EFFORT_IDS = ['thinking', 'thought_level', 'reasoning_effort', 'effort'] as const;
 
-export const MISTRAL_FALLBACK_MODELS: ModelOption[] = [
-  { value: 'devstral-2', label: 'Devstral 2', group: 'Mistral', efforts: ['low', 'medium', 'high'] },
-];
-
-function flattenSelectOptions(options: readonly unknown[]): unknown[] {
-  const flat: unknown[] = [];
-  for (const item of options) {
-    const grouped = (item as { options?: unknown } | null)?.options;
-    if (Array.isArray(grouped)) flat.push(...grouped);
-    else flat.push(item);
-  }
-  return flat;
-}
-
 function parseAcpConfigEfforts(
   optionsList: readonly unknown[],
   effortIds: readonly string[],
@@ -314,7 +301,7 @@ function parseAcpConfigEfforts(
     | { options?: unknown }
     | undefined;
   if (!Array.isArray(effortOption?.options)) return undefined;
-  const parsed = flattenSelectOptions(effortOption.options)
+  const parsed = flattenAcpSelectOptions(effortOption.options)
     .map((o) => (typeof o === 'string' ? o : (o as { value?: unknown })?.value))
     .filter((v): v is EffortLevel => typeof v === 'string' && EFFORT_ORDER.includes(v as EffortLevel));
   return parsed.length ? [...new Set(parsed)] : undefined;
@@ -339,7 +326,7 @@ function parseAcpConfigModels(
       ...(efforts ? { efforts } : {}),
     }));
   }
-  return mapModelConfigOptions(flattenSelectOptions(modelOption.options), group, efforts);
+  return mapModelConfigOptions(flattenAcpSelectOptions(modelOption.options), group, efforts);
 }
 
 /** Maps the `model` and effort config options of `session/new` (falling back to `models.availableModels`). */
@@ -563,10 +550,7 @@ export function createDefaultModelFetchers(
     copilot: () => withDefault(fetchCopilotModels(getEnv), 'Copilot picks the model (auto)'),
     kimi: () => withDefault(fetchKimiModels(getEnv), 'Chosen by the Kimi CLI settings'),
     grok: () => withDefault(fetchGrokModels(getEnv), 'Chosen by the Grok CLI settings'),
-    mistral: () =>
-      withDefault(fetchMistralModels(getEnv), 'Chosen by the Mistral Vibe settings').then((res) =>
-        res.models.length > 0 ? res : { ...res, models: MISTRAL_FALLBACK_MODELS },
-      ),
+    mistral: () => withDefault(fetchMistralModels(getEnv), 'Chosen by the Mistral Vibe settings'),
     native: async (opts) => {
       const models = (await nativeModels(opts?.billingMode)).map((id) => ({ value: id, label: id, group: 'Native' }));
       const model = nativeDefaultModel(opts?.billingMode);

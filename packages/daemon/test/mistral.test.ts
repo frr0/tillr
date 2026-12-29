@@ -8,7 +8,6 @@ import { MistralAdapter, resolveMistralBinary } from '../src/adapters/mistralAda
 import { AGENT_TYPES } from '../src/agents.js';
 import { detectMistralLogin } from '../src/cliLogin.js';
 import {
-  MISTRAL_FALLBACK_MODELS,
   createDefaultModelFetchers,
   fetchMistralModels,
   parseMistralModels,
@@ -345,6 +344,117 @@ describe('MistralAdapter', () => {
     expect(resumed.requests.some((r) => r.method === 'session/set_config_option')).toBe(false);
   });
 
+  it('sets plan mode via the mode configOption when availableModes is absent', async () => {
+    const plan = fakeMistral();
+    const proc = new MistralAdapter(() => ({}), (() => plan.child as unknown as ChildProcess) as never).spawn({
+      cwd: '/w',
+      binary: 'vibe-acp',
+      permissionMode: 'plan',
+    } as never);
+    proc.sendUserMessage('inspect');
+    await vi.waitFor(() => expect(plan.requests.some((r) => r.method === 'session/prompt')).toBe(true));
+    expect(plan.requests.some((r) => r.method === 'session/set_mode')).toBe(false);
+    expect(plan.requests.filter((r) => r.method === 'session/set_config_option').map((r) => r.params)).toEqual([
+      { sessionId: 'm1', configId: 'mode', value: 'plan' },
+    ]);
+  });
+
+  it('uses configOptions refreshed by the thinking reply for subsequent mode selection', async () => {
+    const { child, requests } = fakeMistral({
+      sessionConfigOptions: [
+        configOptions[0],
+        configOptions[1],
+        { id: 'mode', category: 'mode', options: [{ value: 'default' }] },
+      ],
+      onSetConfigOption: (params) => {
+        if (params.configId === 'thinking' && params.value === 'high') {
+          return {
+            configOptions: [
+              configOptions[0],
+              configOptions[1],
+              { id: 'mode', category: 'mode', options: [{ value: 'default' }, { value: 'auto-approve' }] },
+            ],
+          };
+        }
+        return {};
+      },
+    });
+    const proc = new MistralAdapter(() => ({}), (() => child as unknown as ChildProcess) as never).spawn({
+      cwd: '/w',
+      binary: 'vibe-acp',
+      effort: 'high',
+    } as never);
+    proc.sendUserMessage('hi');
+    await vi.waitFor(() => expect(requests.some((r) => r.method === 'session/prompt')).toBe(true));
+    expect(requests.filter((r) => r.method === 'session/set_config_option').map((r) => r.params)).toEqual([
+      { sessionId: 'm1', configId: 'thinking', value: 'high' },
+      { sessionId: 'm1', configId: 'mode', value: 'auto-approve' },
+    ]);
+  });
+
+  it('flattens grouped model, thinking, and mode select options at session start and in model parsing', async () => {
+    const groupedConfigOptions = [
+      {
+        id: 'model',
+        category: 'model',
+        options: [
+          {
+            group: 'Coding',
+            options: [{ value: 'devstral-2', name: 'Devstral 2' }],
+          },
+          {
+            group: 'Fast',
+            options: [{ value: 'devstral-small-2', name: 'Devstral Small 2' }],
+          },
+        ],
+      },
+      {
+        id: 'thinking',
+        category: 'thought_level',
+        options: [
+          {
+            group: 'Reasoning',
+            options: [{ value: 'low' }, { value: 'high' }],
+          },
+        ],
+      },
+      {
+        id: 'mode',
+        category: 'mode',
+        options: [
+          {
+            group: 'Safety',
+            options: [{ value: 'default' }, { value: 'plan' }],
+          },
+          {
+            group: 'Autonomous',
+            options: [{ value: 'auto-approve' }],
+          },
+        ],
+      },
+    ];
+    expect(parseMistralModels({ configOptions: groupedConfigOptions })).toEqual([
+      { value: 'devstral-2', label: 'Devstral 2', group: 'Mistral', efforts: ['low', 'high'] },
+      { value: 'devstral-small-2', label: 'Devstral Small 2', group: 'Mistral', efforts: ['low', 'high'] },
+    ]);
+
+    const { child, requests } = fakeMistral({ sessionConfigOptions: groupedConfigOptions });
+    const proc = new MistralAdapter(() => ({}), (() => child as unknown as ChildProcess) as never).spawn({
+      cwd: '/w',
+      binary: 'vibe-acp',
+      model: 'devstral-small-2',
+      effort: 'high',
+      permissionMode: 'plan',
+    } as never);
+    proc.sendUserMessage('hi');
+    await vi.waitFor(() => expect(requests.some((r) => r.method === 'session/prompt')).toBe(true));
+    expect(requests.filter((r) => r.method === 'session/set_config_option').map((r) => r.params)).toEqual([
+      { sessionId: 'm1', configId: 'model', value: 'devstral-small-2' },
+      { sessionId: 'm1', configId: 'thinking', value: 'high' },
+      { sessionId: 'm1', configId: 'mode', value: 'plan' },
+    ]);
+  });
+
   it('sends session/cancel when stopping an active turn', async () => {
     let finishPrompt!: () => void;
     const { child, requests } = fakeMistral({
@@ -387,7 +497,6 @@ describe('Mistral models and login', () => {
       { value: 'codestral-latest', label: 'Codestral', group: 'Mistral' },
     ]);
     expect(parseMistralModels(null)).toEqual([]);
-    expect(MISTRAL_FALLBACK_MODELS.map((m) => m.value)).toContain('devstral-2');
   });
 
   it('fetches models via vibe-acp initialize + session/new and registers a default fetcher', async () => {

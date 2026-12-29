@@ -157,7 +157,7 @@ Every model picker has a **Default** option (no model selected), with a line say
 | copilot | Copilot's own `auto`, the only real automatic routing. |
 | kimi | Not verified (CLI not installed). |
 | grok | Chosen by the Grok CLI settings. |
-| mistral | Chosen by the Mistral Vibe settings (fallback: `devstral-2`). |
+| mistral | Chosen by the Mistral Vibe settings. |
 | native | The model configured in Settings for the billing mode. |
 
 ### Voice dictation

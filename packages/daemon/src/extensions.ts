@@ -683,10 +683,10 @@ async function readExtensions(
   options: ExtensionsOptions = {},
 ): Promise<ExtensionsResponse> {
   if (agent === 'opencode') {
-    return { agent, mcps: listOpencodeMcpsSync(homeDir), plugins: [], skills: mergeSharedSkills(agent, [], homeDir, undefined, options.disabledSkills) };
+    return { agent, mcps: listOpencodeMcpsSync(homeDir), plugins: [], skills: mergeSharedSkills(agent, [], homeDir, undefined, options.disabledSkills, env) };
   }
   if (agent === 'codex' || agent === 'copilot' || agent === 'kimi' || agent === 'grok' || agent === 'mistral' || agent === 'native') {
-    return { agent, mcps: [], plugins: [], skills: mergeSharedSkills(agent, [], homeDir, undefined, options.disabledSkills) };
+    return { agent, mcps: [], plugins: [], skills: mergeSharedSkills(agent, [], homeDir, undefined, options.disabledSkills, env) };
   }
   if (agent === 'agy') {
     const [mcps, plugins, skills] = await Promise.all([
@@ -694,7 +694,7 @@ async function readExtensions(
       listAgyPlugins(env),
       options.includeSkills ? listAgySkills(homeDir, env, options.runGemini) : Promise.resolve(undefined),
     ]);
-    return { agent, mcps, plugins, ...(skills ? { skills: mergeSharedSkills(agent, skills, homeDir, undefined, options.disabledSkills) } : {}) };
+    return { agent, mcps, plugins, ...(skills ? { skills: mergeSharedSkills(agent, skills, homeDir, undefined, options.disabledSkills, env) } : {}) };
   }
   const [mcps, plugins] = await Promise.all([
     Promise.resolve(listClaudeMcpsSync(homeDir)),
@@ -702,7 +702,7 @@ async function readExtensions(
   ]);
   // The catalog (the only caller asking for skills) also creates the missing links.
   const failures = options.includeSkills ? linkClaudeSkills(homeDir, process.platform, options.disabledSkills) : undefined;
-  return { agent, mcps, plugins, skills: mergeSharedSkills(agent, listClaudeSkillsSync(homeDir), homeDir, failures, options.disabledSkills) };
+  return { agent, mcps, plugins, skills: mergeSharedSkills(agent, listClaudeSkillsSync(homeDir), homeDir, failures, options.disabledSkills, env) };
 }
 
 export async function toggleExtension(

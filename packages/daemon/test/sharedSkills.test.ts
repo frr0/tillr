@@ -19,7 +19,7 @@ import { MAX_READ_BYTES } from '../src/native/fsTools.js';
 import { NativeAdapter } from '../src/native/nativeAdapter.js';
 import type { ModelProvider, ToolSpec } from '../src/native/modelProvider.js';
 import { MAX_SKILL_DESCRIPTION_CHARS, skillToolExecutor } from '../src/native/skillTool.js';
-import { discoverSharedSkills, linkClaudeSkills, parseSkillEngines } from '../src/sharedSkills.js';
+import { discoverSharedSkills, linkClaudeSkills, parseSkillEngines, sharedSkillState, skillSnapshot } from '../src/sharedSkills.js';
 
 const ALL: AgentType[] = ['claude', 'agy', 'opencode', 'codex', 'copilot', 'kimi', 'grok', 'mistral', 'native'];
 const posix = process.platform !== 'win32';
@@ -205,6 +205,31 @@ describe('catalog', () => {
       expect(extra.inactiveReason).toContain('conflict');
       expect(items).toHaveLength(agent === 'claude' ? 2 : 1);
     }
+  });
+
+  it('honors VIBE_HOME for mistral skill conflicts and falls back to ~/.vibe when empty', async () => {
+    const home = makeHome();
+    const customVibe = makeHome();
+    skill(shared(home), 'one');
+    skill(path.join(home, '.vibe', 'skills'), 'one', 'one', undefined, 'DEFAULT');
+    const [defaultClash] = (await listExtensions('mistral', home, { VIBE_HOME: '   ' }, { includeSkills: true })).skills!;
+    expect(defaultClash).toMatchObject({ id: 'shared:one', inactive: true });
+    expect(defaultClash.inactiveReason).toContain('~/.vibe/skills');
+
+    const [noClash] = (await listExtensions('mistral', home, { VIBE_HOME: customVibe }, { includeSkills: true })).skills!;
+    expect(noClash).toMatchObject({ id: 'one', enabled: true });
+    expect(noClash.inactive).toBeUndefined();
+
+    skill(path.join(customVibe, 'skills'), 'one', 'one', undefined, 'CUSTOM');
+    const [customClash] = (await listExtensions('mistral', home, { VIBE_HOME: customVibe }, { includeSkills: true })).skills!;
+    expect(customClash).toMatchObject({ id: 'shared:one', inactive: true });
+    expect(customClash.inactiveReason).toContain(path.join(customVibe, 'skills'));
+
+    const snap = skillSnapshot(home, { VIBE_HOME: customVibe });
+    expect(sharedSkillState('mistral', snap.skills()[0], false, snap)).toEqual({
+      active: false,
+      reason: `mistral has a different skill with this name in ${path.join(customVibe, 'skills')}.`,
+    });
   });
 
   it('does not treat a claude link to the same skill as an opencode conflict', async () => {
