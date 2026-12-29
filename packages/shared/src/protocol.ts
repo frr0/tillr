@@ -271,6 +271,8 @@ export interface ConversationSummary {
   agent: AgentType;
   title: string;
   cwd: string;
+  /** Main project folder. Set only when `cwd` is a session worktree. */
+  projectCwd?: string;
   updatedAt: string;
   running: boolean;
   /** Background subagents still working in this conversation. Omitted when there are none. */

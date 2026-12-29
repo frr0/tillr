@@ -183,6 +183,7 @@ export interface SchedulerDeps {
       Pick<
         SessionManager,
         | 'getSessionCwd'
+        | 'getSessionProjectCwd'
         | 'addEventHook'
         | 'addSessionRemovedHook'
         | 'cancelTurn'
@@ -3693,6 +3694,9 @@ export class SchedulerService {
       cwd = this.sessionManager?.getSessionCwd?.(job.action.sessionId) ?? cwd;
     }
 
+    const sessionId = job.action.kind === 'follow_up' ? job.action.sessionId : run.sessionId;
+    const projectCwd = sessionId ? (this.sessionManager?.getSessionProjectCwd?.(sessionId) ?? undefined) : undefined;
+
     const preview =
       kind === 'schedule_started'
         ? `Schedule "${job.name}" started`
@@ -3705,6 +3709,7 @@ export class SchedulerService {
       scheduleId: job.id,
       agent,
       cwd,
+      projectCwd,
       preview,
       kind,
     });

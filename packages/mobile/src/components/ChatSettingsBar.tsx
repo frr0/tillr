@@ -14,6 +14,7 @@ import { Check, ChevronDown, Folder } from 'lucide-react';
 import type { TillrClient } from '../api/client';
 import { agentMeta, agentSubscription } from '../agents';
 import { NATIVE_MODELS_UNAVAILABLE, nativeBillingLabel } from '../nativeBilling';
+import { WorktreeBadge } from './WorktreeBadge';
 import { AgentIcon } from './AgentIcon';
 import { cycleEffort, effortsFor } from '../effort';
 import { BottomSheet } from './BottomSheet';
@@ -49,6 +50,8 @@ interface ChatSettingsBarProps {
   agent: AgentType;
   /** Project name shown as an informational chip. */
   projectName?: string;
+  /** The chat runs in a session worktree of the project. */
+  worktree?: boolean;
   /** Browser grant of the chat; applied through its own endpoint, not `updateSession`. */
   browser?: SessionBrowser;
   initialModel?: string;
@@ -83,6 +86,7 @@ export function ChatSettingsBar({
   sessionId,
   agent,
   projectName,
+  worktree,
   browser,
   initialModel,
   initialChrome,
@@ -509,11 +513,13 @@ export function ChatSettingsBar({
       {projectName && (
         <span
           role="img"
-          aria-label={`Project: ${projectName}`}
-          title={projectName}
+          aria-label={`Project: ${projectName}${worktree ? ' (worktree)' : ''}`}
+          title={worktree ? `${projectName} (worktree)` : projectName}
           className={`${CHIP} shrink-0 text-zinc-300`}
         >
           <Folder className="w-3.5 h-3.5 text-amber-300/80 shrink-0" />
+          {/* Very narrow phones have no room for it; the label above still says it. */}
+          {worktree && <WorktreeBadge className="hidden min-[400px]:inline" />}
         </span>
       )}
       {onChangeSubscription ? (

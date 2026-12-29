@@ -96,6 +96,7 @@ import {
   type SessionEventContext,
 } from './sessions/sessionManager.js';
 import { ProjectPinStore } from './projectPins.js';
+import { WorktreeProjectStore } from './worktreeProjects.js';
 import { VerifyStore } from './verifyStore.js';
 import { Supervisor, SupervisorConflictError } from './supervisor.js';
 import { HandoffConflictError, HandoffManager } from './handoff.js';
@@ -145,6 +146,7 @@ export interface ServerDeps {
   systemMonitor?: SystemMonitor;
   modelService?: ModelService;
   projectPinStore?: ProjectPinStore;
+  worktreeProjects?: WorktreeProjectStore;
   verifyStore?: VerifyStore;
   brainDir?: string;
   claudeProjectsDir?: string;
@@ -245,12 +247,14 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   const notificationStore = deps.notificationStore ?? new NotificationStore();
   const projectPinStore = deps.projectPinStore ?? new ProjectPinStore();
   const verifyStore = deps.verifyStore ?? new VerifyStore();
+  const worktreeProjects = deps.worktreeProjects ?? new WorktreeProjectStore(worktreesRoot);
   const pushCompletion = (ctx: SessionEventContext, preview: string) => {
     notificationStore.push({
       sessionId: ctx.sessionId,
       conversationId: ctx.conversationId,
       agent: ctx.agent,
       cwd: ctx.cwd,
+      projectCwd: ctx.projectCwd,
       preview,
       kind: 'turn_complete',
     });
@@ -324,6 +328,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
         conversationId: ctx.conversationId,
         agent: ctx.agent,
         cwd: ctx.cwd,
+        projectCwd: ctx.projectCwd,
         preview: ev.message,
         kind: 'error',
       });
@@ -1369,6 +1374,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       opencodeDbPath,
       codexSessionsDir,
       activeIds,
+      worktreeProjects,
       // Computed per request, outside the transcript summary caches, so it cannot go stale.
       automation: {
         registered: chats.ids,

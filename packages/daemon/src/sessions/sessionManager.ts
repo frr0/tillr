@@ -41,6 +41,7 @@ import {
 } from '../managedMcp.js';
 import type { TillrMcpHost } from '../tillrMcp/host.js';
 import { validateProjectCwd } from '../projects.js';
+import { WorktreeProjectStore } from '../worktreeProjects.js';
 import type { TurnStore } from '../turnStore.js';
 import type { HarnessEventLog } from '../harnessLog.js';
 import type { DaemonConfig } from '../config.js';
@@ -67,6 +68,7 @@ export interface SessionEventContext {
   sessionId: string;
   agent: AgentType;
   cwd: string;
+  projectCwd?: string;
   conversationId?: string;
   lastAssistantText: string;
   rewinding: boolean;
@@ -203,6 +205,8 @@ export interface SessionManagerOptions {
   harnessLog?: Pick<HarnessEventLog, 'append' | 'read' | 'fork' | 'flush'> & Partial<Pick<HarnessEventLog, 'setHead' | 'resolveHeadInfo'>>;
   checkpoints?: CheckpointStore;
   worktreesRoot?: string;
+  /** Remembers the project folder of each session worktree. */
+  worktreeProjects?: Pick<WorktreeProjectStore, 'record' | 'resolve'>;
   claudeProjectsDir?: string;
   /** Optional: remembers the conversations tillr started or resumed, to tell them from automated ones. */
   tillrChats?: Pick<TillrChatRegistry, 'add' | 'snapshot'>;
@@ -327,6 +331,7 @@ export class SessionManager {
   private readonly checkpoints: CheckpointStore;
   private readonly checkpointTurnsEnabled: boolean;
   private readonly worktreesRoot?: string;
+  private readonly worktreeProjects: Pick<WorktreeProjectStore, 'record' | 'resolve'>;
   private readonly claudeProjectsDir?: string;
   private readonly managedMcpConfig?: () => DaemonConfig['mcpServers'];
   private readonly warnedManagedMcp = new Set<string>();
@@ -364,6 +369,8 @@ export class SessionManager {
     this.checkpoints = options.checkpoints ?? new CheckpointStore();
     this.checkpointTurnsEnabled = options.checkpoints !== undefined;
     this.worktreesRoot = options.worktreesRoot;
+    this.worktreeProjects =
+      options.worktreeProjects ?? new WorktreeProjectStore(options.worktreesRoot ?? defaultWorktreesRoot());
     this.claudeProjectsDir = options.claudeProjectsDir;
     this.tillrMcp = options.tillrMcp;
     this.managedMcpConfig = options.managedMcp;
@@ -555,6 +562,14 @@ export class SessionManager {
     }
   }
 
+  /** `cwd` itself, or the main project folder when it is a session worktree. */
+  private async projectFolderOf(cwd: string): Promise<string> {
+    const project = await this.worktreeProjects.resolve(cwd);
+    if (!project) return cwd;
+    const worktreesRoot = this.worktreesRoot ?? defaultWorktreesRoot();
+    return validateProjectCwd(project, this.projectsRoot, this.generalDir, worktreesRoot).catch(() => cwd);
+  }
+
   private async createSessionUnlocked(req: CreateSessionRequest): Promise<CreateSessionResponse> {
     const validCwd = await validateProjectCwd(req.cwd, this.projectsRoot, this.generalDir, this.worktreesRoot ?? defaultWorktreesRoot());
     await this.storeReady;
@@ -667,6 +682,12 @@ export class SessionManager {
         )
       : null;
     const sessionCwd = worktreePath ?? validCwd;
+    const projectCwd = await this.projectFolderOf(validCwd);
+    if (worktreePath) {
+      await this.worktreeProjects
+        .record(worktreePath, projectCwd)
+        .catch((err) => console.warn('[worktree] could not store project folder:', (err as Error).message));
+    }
 
     const handoffFrom = req.handoffFromSessionId ? this.sessions.get(req.handoffFromSessionId) : undefined;
     // A handoff inherits the restriction, never the grant.
@@ -691,7 +712,7 @@ export class SessionManager {
       sessionId,
       agent: req.agent,
       cwd: sessionCwd,
-      projectCwd: validCwd,
+      projectCwd,
       conversationId: req.conversationId,
       ...(resolvedHeadId ? { harnessConversationId: resolvedHeadId } : {}),
       permissionMode: req.permissionMode,
@@ -1407,6 +1428,10 @@ export class SessionManager {
     return { permissionPolicy, permissionMode };
   }
 
+  getSessionProjectCwd(sessionId: string): string | null {
+    return this.sessions.get(sessionId)?.projectCwd ?? null;
+  }
+
   getSessionCwd(sessionId: string): string | null {
     return this.sessions.get(sessionId)?.cwd ?? null;
   }
@@ -1761,6 +1786,7 @@ export class SessionManager {
         sessionId: session.sessionId,
         agent: session.agent,
         cwd: session.cwd,
+        projectCwd: session.projectCwd,
         conversationId: session.conversationId,
         lastAssistantText: session.lastAssistantText,
         rewinding: session.rewinding,

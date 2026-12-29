@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { projectNameOf } from './projectName';
 import { App as CapacitorApp } from '@capacitor/app';
 import type {
   AgentType,
@@ -361,7 +362,7 @@ export function App() {
             enabledMcps: session.enabledMcps,
             supervisor: session.supervisor,
             worktreeBranch: session.worktreeBranch,
-            projectCwd: session.projectCwd,
+            projectCwd: session.projectCwd ?? matched?.projectCwd,
           });
           c.markNotificationsRead({
             ids: target.notificationId ? [target.notificationId] : undefined,
@@ -759,7 +760,7 @@ export function App() {
         enabledMcps: session.enabledMcps,
         supervisor: session.supervisor,
         worktreeBranch: session.worktreeBranch,
-        projectCwd: session.projectCwd,
+        projectCwd: session.projectCwd ?? conv.projectCwd,
       });
       client
         .markNotificationsRead({ conversationId: conv.id, sessionId: session.sessionId })
@@ -884,7 +885,7 @@ export function App() {
           sessionId={activeChat.sessionId}
           agent={activeChat.agent}
           cwd={activeChat.cwd}
-          projectName={activeChat.cwd.split('/').filter(Boolean).pop() ?? activeChat.cwd}
+          projectName={projectNameOf(activeChat)}
           title={activeChat.title}
           initialMessages={activeChat.initialMessages}
           initialSinceSeq={activeChat.initialSinceSeq}

@@ -1,3 +1,4 @@
+import { folderName } from '../projectName';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type {
@@ -32,7 +33,7 @@ export interface VerifyApi {
 }
 
 export function projectNameFromPath(path: string | undefined): string {
-  return path?.split('/').filter(Boolean).pop() ?? path ?? 'project';
+  return path === undefined ? 'project' : folderName(path);
 }
 
 export function enabledCommands(verify: ProjectVerifySettings | null): string[] {

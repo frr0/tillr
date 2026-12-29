@@ -30,6 +30,8 @@ import { SideAgentManager } from './delegation/sideAgentManager.js';
 import { SystemMonitor } from './systemMonitor.js';
 import { HandoffManager } from './handoff.js';
 import { buildServer } from './server.js';
+import { WorktreeProjectStore } from './worktreeProjects.js';
+import { defaultWorktreesRoot } from './checkpoints.js';
 import { listenExtraWithRetry, selectBindHosts } from './bind.js';
 
 export interface ServeOptions {
@@ -104,7 +106,9 @@ export async function serve(options: ServeOptions): Promise<void> {
       () => harnessLog,
     )),
   };
+  const worktreeProjects = new WorktreeProjectStore(defaultWorktreesRoot());
   sessionManager = new SessionManager(adapters, {
+    worktreeProjects,
     projectsRoot: config.projectsRoot,
     generalDir: config.generalDir,
     chromeStore: new ChromeChatStore(),
@@ -147,7 +151,7 @@ export async function serve(options: ServeOptions): Promise<void> {
 
   let shutdown: () => Promise<void> = async () => {};
   const localOnly = options.localOnly || config.remoteAccess === false;
-  const server = buildServer({ config, configPath, sessionManager, systemMonitor, modelService, harnessLog, tillrMcp, browserBridge: tillrMcp?.browser, quotaService, delegationManager, sideAgentManager, handoffManager, localOnly, onExit: () => void shutdown() });
+  const server = buildServer({ config, worktreeProjects, configPath, sessionManager, systemMonitor, modelService, harnessLog, tillrMcp, browserBridge: tillrMcp?.browser, quotaService, delegationManager, sideAgentManager, handoffManager, localOnly, onExit: () => void shutdown() });
   const bind = selectBindHosts(config.host, localOnly);
   await server.listen({ host: bind.primary, port: config.port });
   const extra = bind.extra ? listenExtraWithRetry(server.server, bind.extra, config.port) : undefined;

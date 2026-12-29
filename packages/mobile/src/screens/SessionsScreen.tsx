@@ -1,3 +1,5 @@
+import { isWorktree, projectNameOf } from '../projectName';
+import { WorktreeBadge } from '../components/WorktreeBadge';
 import { useState } from 'react';
 import type {
   AgentType,
@@ -43,12 +45,6 @@ interface SessionsScreenProps {
   onGetExtensions?: (agent: AgentType) => Promise<ExtensionsResponse>;
   onToggleExtension?: (req: ToggleExtensionRequest) => Promise<ExtensionsResponse>;
   onOpenSettings: () => void;
-}
-
-function projectNameFromCwd(cwd: string): string {
-  if (!cwd) return 'Projects';
-  const parts = cwd.split('/').filter(Boolean);
-  return parts[parts.length - 1] ?? cwd;
 }
 
 function formatRelativeTime(iso: string): string {
@@ -97,7 +93,7 @@ export function SessionsScreen({
   const matched = conversations.filter((c) => {
     if (filter !== 'all' && c.agent !== filter) return false;
     if (!q) return true;
-    return c.title.toLowerCase().includes(q) || c.cwd.toLowerCase().includes(q);
+    return [c.title, c.cwd, c.projectCwd].some((value) => value?.toLowerCase().includes(q));
   });
 
   const RECENT_LIMIT = 15;
@@ -211,10 +207,11 @@ export function SessionsScreen({
                   >
                     <AgentIcon agent={conv.agent} className="w-4 h-4" />
                   </span>
-                  <span className="inline-flex items-center gap-1 text-xs text-zinc-400 truncate">
+                  <span className="inline-flex items-center gap-1 min-w-0 text-xs text-zinc-400 truncate">
                     <Folder className="w-3 h-3 text-zinc-500 shrink-0" />
-                    <span className="truncate">{projectNameFromCwd(conv.cwd)}</span>
+                    <span className="truncate">{projectNameOf(conv) || 'Projects'}</span>
                   </span>
+                  {isWorktree(conv) && <WorktreeBadge />}
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   {unreadConversationIds?.has(conv.id) && (

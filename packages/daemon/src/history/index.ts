@@ -1,5 +1,6 @@
 import type { AgentType, ConversationSummary } from '@tillr/shared';
 import type { AutomationContext } from './automation.js';
+import type { WorktreeProjectStore } from '../worktreeProjects.js';
 import {
   defaultAgyBrainDir,
   isValidConversationId,
@@ -57,6 +58,8 @@ export interface ListAllConversationsOptions {
   opencodeDbPath?: string;
   codexSessionsDir?: string;
   activeIds?: Set<string>;
+  /** When set, chats of session worktrees carry their `projectCwd`. */
+  worktreeProjects?: Pick<WorktreeProjectStore, 'resolve'>;
   /** When set, chats started by automation are flagged `automated`. */
   automation?: AutomationContext;
 }
@@ -89,9 +92,19 @@ export async function listAllConversations(
 
   const results = (await Promise.all(tasks)).flat();
 
-  const filtered = options.project
-    ? results.filter((c) => c.cwd === options.project || c.cwd.endsWith(`/${options.project}`))
+  const store = options.worktreeProjects;
+  const listed = store
+    ? await Promise.all(
+        results.map(async (c) => {
+          const projectCwd = await store.resolve(c.cwd);
+          return projectCwd && projectCwd !== c.cwd ? { ...c, projectCwd } : c;
+        }),
+      )
     : results;
+
+  const matches = (folder: string | undefined) =>
+    folder !== undefined && (folder === options.project || folder.endsWith(`/${options.project}`));
+  const filtered = options.project ? listed.filter((c) => matches(c.cwd) || matches(c.projectCwd)) : listed;
 
   return filtered.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }

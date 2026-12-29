@@ -1470,10 +1470,13 @@ fn draw_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                     "{}\n{} · {}",
                     conv.title,
                     conv.agent.label(),
-                    shorten_home(&conv.cwd)
+                    shorten_home(conv.label_path())
                 );
                 if let Some(t) = relative_time(&conv.updated_at) {
                     tip.push_str(&format!(" · {t}"));
+                }
+                if conv.is_worktree() {
+                    tip.push_str(&format!("\nWorktree: {}", shorten_home(&conv.cwd)));
                 }
                 if conv.running_subagents > 0 {
                     tip.push_str(&format!(
@@ -2726,6 +2729,21 @@ fn header_session_title<'a>(project: &str, title: &'a str) -> &'a str {
     title
 }
 
+const WORKTREE_BADGE: &str = "worktree";
+
+/// Tooltip describing where a worktree chat lives.
+fn worktree_tooltip(project: &str, worktree: &str, branch: Option<&str>) -> String {
+    let mut tip = format!(
+        "Isolated Git worktree\nProject: {}\nWorktree: {}",
+        shorten_home(project),
+        shorten_home(worktree)
+    );
+    if let Some(branch) = branch {
+        tip.push_str(&format!("\nBranch: {branch}"));
+    }
+    tip
+}
+
 const HEADER_MENU_W: f32 = 250.0;
 
 fn header_menu_id() -> egui::Id {
@@ -2942,28 +2960,52 @@ fn draw_session_header(app: &mut TillrApp, ui: &mut Ui) {
                 icons::paint_agent_logo(s.agent, p, r, c);
             });
 
-            let proj = std::path::Path::new(&s.cwd)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(&s.cwd);
-            ui.label(RichText::new(proj).size(12.5).color(theme::TEXT_MUTED));
+            let proj = folder_display_name(s.label_path());
+            let max_proj_w = ui.available_width() * 0.35;
+            ui.scope(|ui| {
+                ui.set_max_width(max_proj_w);
+                ui.add(
+                    egui::Label::new(RichText::new(&proj).size(12.5).color(theme::TEXT_MUTED))
+                        .truncate(),
+                )
+                .on_hover_text(shorten_home(s.label_path()));
+            });
             ui.label(RichText::new("/").size(12.5).color(theme::TEXT_DIM));
-            ui.add(
-                egui::Label::new(
-                    RichText::new(header_session_title(proj, &s.title))
-                        .size(13.5)
-                        .strong()
-                        .color(theme::TEXT_PRIMARY),
-                )
-                .truncate(),
-            );
-            if let Some(branch) = app.rewind.worktree_branch.as_deref() {
-                ui.label(
-                    RichText::new(format!("⎇ {branch}"))
-                        .size(11.5)
-                        .color(theme::TEXT_MUTED),
-                )
-                .on_hover_text("Isolated Git worktree");
+
+            // The title truncates first: keep room for the badge and the menu button.
+            let branch = app.rewind.worktree_branch.as_deref();
+            let badge = s.is_worktree() || branch.is_some();
+            let gap = ui.spacing().item_spacing.x;
+            let badge_w = if badge {
+                let text = ui.fonts(|f| {
+                    f.layout_no_wrap(
+                        WORKTREE_BADGE.to_string(),
+                        egui::FontId::proportional(9.5),
+                        theme::TEXT_MUTED,
+                    )
+                });
+                // Text, inner margin and stroke of `ext_badge`.
+                text.size().x + 10.0 + gap
+            } else {
+                0.0
+            };
+            let title_w = (ui.available_width() - 30.0 - gap - badge_w).max(0.0);
+            ui.scope(|ui| {
+                ui.set_max_width(title_w);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(header_session_title(&proj, &s.title))
+                            .size(13.5)
+                            .strong()
+                            .color(theme::TEXT_PRIMARY),
+                    )
+                    .truncate(),
+                );
+            });
+            if badge {
+                ui.scope(|ui| ext_badge(ui, WORKTREE_BADGE))
+                    .response
+                    .on_hover_text(worktree_tooltip(s.label_path(), &s.cwd, branch));
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -3150,11 +3192,7 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
 
                 if app.messages.is_empty() && !is_running && app.sides.entries.is_empty() {
                     if let Some(ref s) = app.active_session {
-                        let folder = std::path::Path::new(&s.cwd)
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .filter(|n| !n.is_empty())
-                            .unwrap_or(&s.cwd);
+                        let folder = folder_display_name(s.label_path());
                         ui.add_space(((avail_h - 95.0) * 0.5).max(32.0));
                         ui.vertical_centered(|ui| {
                             ui.label(
@@ -3165,7 +3203,7 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                             );
                             ui.add_space(6.0);
                             ui.label(
-                                RichText::new(shorten_home(&s.cwd))
+                                RichText::new(shorten_home(s.label_path()))
                                     .size(12.0)
                                     .color(theme::TEXT_MUTED),
                             );
@@ -6540,7 +6578,21 @@ fn draw_composer_controls(app: &mut TillrApp, ui: &mut Ui, chat: bool) {
         Some(s) => s.cwd.clone(),
         None => app.active_cwd(),
     };
-    let folder = folder_display_name(&cwd);
+    let (folder, folder_tip) = match &session {
+        Some(s) if s.is_worktree() => (
+            format!("⎇ {}", folder_display_name(s.label_path())),
+            worktree_tooltip(
+                s.label_path(),
+                &s.cwd,
+                app.rewind.worktree_branch.as_deref(),
+            ),
+        ),
+        Some(s) => (
+            folder_display_name(s.label_path()),
+            shorten_home(s.label_path()),
+        ),
+        None => (folder_display_name(&cwd), shorten_home(&cwd)),
+    };
     let avail_w = ui.available_width();
     let mut widths = [0.0_f32; CHIP_COUNT];
     for (i, w) in widths.iter_mut().enumerate() {
@@ -6602,7 +6654,7 @@ fn draw_composer_controls(app: &mut TillrApp, ui: &mut Ui, chat: bool) {
                             None,
                             false,
                             kind,
-                            &shorten_home(&cwd),
+                            &folder_tip,
                         )
                         .0
                         .rect
@@ -8682,6 +8734,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                             q.is_empty()
                                 || c.title.to_lowercase().contains(&q)
                                 || c.cwd.to_lowercase().contains(&q)
+                                || c.label_path().to_lowercase().contains(&q)
                         })
                         .take(8)
                         .cloned()
@@ -16204,6 +16257,7 @@ mod tests {
             session_id: "sess-1".into(),
             agent: crate::protocol::AgentType::Claude,
             cwd: "/tmp/proj".into(),
+            project_cwd: None,
             conversation_id: Some("conv-1".into()),
             title: "Test".into(),
             status: crate::protocol::SessionStatus::Idle,
@@ -17603,6 +17657,7 @@ mod tests {
             session_id: "s1".into(),
             agent,
             cwd: "/tmp".into(),
+            project_cwd: None,
             conversation_id: None,
             title: "Test".into(),
             status: SessionStatus::Idle,
@@ -18180,6 +18235,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn header_shows_project_and_badge_for_worktree_chats() {
+        let ctx = egui::Context::default();
+        let mut app = make_alt_test_app();
+        let s = app.active_session.as_mut().unwrap();
+        s.cwd = "/data/worktrees/3f2a".into();
+        s.project_cwd = Some("/home/user/shellgui".into());
+        s.title = "A very long chat title that cannot possibly fit ".repeat(6);
+        app.rewind.worktree_branch = Some("helm/3f2a".into());
+        header_frame(&ctx, &mut app, vec![]);
+        let texts = header_frame(&ctx, &mut app, vec![]);
+        let find = |label: &str| texts.iter().find(|(t, _)| t == label).map(|(_, r)| *r);
+        let project = find("shellgui").expect("project name");
+        let badge = find("worktree").expect("worktree badge");
+        assert!(find("3f2a").is_none());
+        assert!(!texts.iter().any(|(t, _)| t.contains("helm/3f2a")));
+        // Left of the menu button and on the same line as the project name.
+        assert!(badge.right() < HEADER_MENU_TRIGGER.x - 15.0, "{badge:?}");
+        assert!((badge.center().y - project.center().y).abs() < 3.0);
+        let menu = open_header_menu(&ctx, &mut app);
+        assert!(header_menu_labels(&menu).contains(&"Terminal"));
+    }
+
+    #[tokio::test]
     async fn header_menu_item_runs_its_action_and_closes() {
         let ctx = egui::Context::default();
         let mut app = make_alt_test_app();
@@ -18447,6 +18525,7 @@ mod options_panel_tests {
             session_id: "s1".into(),
             agent: AgentType::Claude,
             cwd: "/tmp".into(),
+            project_cwd: None,
             conversation_id: None,
             title: "Test".into(),
             status: crate::protocol::SessionStatus::Idle,
