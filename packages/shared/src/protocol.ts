@@ -232,6 +232,8 @@ export interface ExtensionsResponse {
   plugins: ExtensionItem[];
   /** Skills; absent on older daemons. */
   skills?: ExtensionItem[];
+  /** Per-chat choice the agent supports: single skills, only all or nothing (disableSkills), or none. */
+  skillSelection?: 'each' | 'all' | 'none';
 }
 
 /**
@@ -556,6 +558,8 @@ export interface CreateSessionRequest {
   chrome?: boolean;
   /** Optional allowlist of MCP server names for this session. Undefined = global defaults; [] = none. */
   enabledMcps?: string[];
+  /** Skills turned off for this chat only: `ExtensionItem.id`s of `GET /api/extensions?agent=X`. */
+  disabledSkillIds?: string[];
   /** Create an isolated Git worktree for this session when cwd is in a repository. */
   worktree?: boolean;
   /** Initial supervisor (post-turn verification) settings; unset fields use the project defaults. */
@@ -680,6 +684,7 @@ export interface CreateSessionResponse {
   safeMode?: boolean;
   billingMode?: NativeBillingMode;
   enabledMcps?: string[];
+  disabledSkillIds?: string[];
   worktreePath?: string;
   worktreeBranch?: string;
   /** Main project folder (differs from `cwd` for worktree sessions); keys the verification checks. */
@@ -703,6 +708,8 @@ export interface UpdateSessionRequest {
   safeMode?: boolean;
   /** Pass null to reset to global default MCPs; [] for no MCPs; string[] for a specific subset. */
   enabledMcps?: string[] | null;
+  /** Skills turned off for this chat. null or [] clears it; absent leaves it unchanged. */
+  disabledSkillIds?: string[] | null;
 }
 
 export interface SessionSettingsResponse {
@@ -715,6 +722,7 @@ export interface SessionSettingsResponse {
   disableSkills: boolean;
   safeMode: boolean;
   enabledMcps?: string[];
+  disabledSkillIds?: string[];
 }
 
 export interface ModelOption {

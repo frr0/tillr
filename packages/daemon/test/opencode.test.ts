@@ -755,6 +755,13 @@ describe('OpencodeAdapter session restrictions', () => {
     expect(calls().slice(before).every((c) => c.run)).toBe(true);
   });
 
+  it('denies the skills turned off for this chat by name', async () => {
+    const { turn } = go({ chatDisabledSkillIds: ['my-skill'] });
+    await turn();
+    const post = calls().find((c) => c.method === 'POST');
+    expect(post.body.permissions).toEqual([{ action: 'skill', resource: 'my-skill', effect: 'deny' }]);
+  });
+
   it('replaces prior preset rules on resume while retaining unrelated user rules', async () => {
     const foreign = { action: 'bash', resource: 'rm *', effect: 'deny' };
     put('session.json', {
@@ -1016,7 +1023,7 @@ describe('opencode global MCP config', () => {
   });
 
   it('lists nothing without a config file', async () => {
-    expect(await listExtensions('opencode', home)).toEqual({ agent: 'opencode', mcps: [], plugins: [], skills: [] });
+    expect(await listExtensions('opencode', home)).toEqual({ agent: 'opencode', mcps: [], plugins: [], skills: [], skillSelection: 'each' });
   });
 
   it('lists servers from JSONC and toggles while preserving comments', async () => {

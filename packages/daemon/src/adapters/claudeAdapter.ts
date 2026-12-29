@@ -5,7 +5,7 @@ import {
   writeSessionMcpOverride,
 } from '../extensions.js';
 import { claudeDefaultModel } from '../modelReset.js';
-import { claudeSkillKeysOff, linkClaudeSkills } from '../sharedSkills.js';
+import { claudeChatSkillKeys, claudeSkillKeysOff, linkClaudeSkills } from '../sharedSkills.js';
 import { tillrMcpConfigPath, writeTillrMcpConfig } from '../tillrMcp/config.js';
 import { spawnStreamJsonProcess } from './streamJsonProcess.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';
@@ -35,9 +35,14 @@ export class ClaudeAdapter implements AgentAdapter {
     if (opts.managedMcp && !managed) {
       console.warn('[tillr] tillr-managed MCP servers skipped for claude: no helm MCP session or safe mode is on');
     }
-    const skillsOff = opts.disabledSkills?.length
-      ? claudeSkillKeysOff(this.homeDir, opts.disabledSkills, opts.cwd)
-      : [];
+    const skillsOff = [
+      ...new Set([
+        ...(opts.disabledSkills?.length ? claudeSkillKeysOff(this.homeDir, opts.disabledSkills, opts.cwd) : []),
+        ...(opts.chatDisabledSkillIds?.length
+          ? claudeChatSkillKeys(this.homeDir, opts.chatDisabledSkillIds, opts.cwd)
+          : []),
+      ]),
+    ];
     const args = [
       '--print',
       '--input-format',
