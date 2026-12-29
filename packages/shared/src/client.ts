@@ -1,3 +1,4 @@
+import { checkHost, formatHostForUrl, isAllowedTailscaleHost, type ConnectionScheme } from './hosts.js';
 import {
   BROWSER_CLOSE_IN_USE,
   BROWSER_CLOSE_REPLACED,
@@ -98,6 +99,10 @@ export interface ConnectionConfig {
   host: string;
   port: number;
   token: string;
+  /** Missing means http. */
+  scheme?: ConnectionScheme;
+  /** The user's explicit consent to cleartext HTTP on a private IP. */
+  allowInsecure?: boolean;
 }
 
 export type StreamConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'closed';
@@ -134,28 +139,7 @@ export interface ClientOptions {
   reconnectDelayMs?: number;
 }
 
-const TS_NET_HOSTNAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.ts\.net$/;
-
-export function isAllowedTailscaleHost(host: string): boolean {
-  const h = host.trim().toLowerCase();
-  if (!h) return false;
-  if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]') return true;
-  if (TS_NET_HOSTNAME.test(h)) return true;
-
-  // Tailscale CGNAT range: 100.64.0.0/10 (100.64.0.0 – 100.127.255.255)
-  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
-  if (ipv4) {
-    const [a, b, c, d] = ipv4.slice(1).map(Number);
-    if (a === 100 && b >= 64 && b <= 127 && c <= 255 && d <= 255) return true;
-  }
-  return false;
-}
-
-function formatHostForUrl(host: string): string {
-  const h = host.trim();
-  if (h === '::1') return '[::1]';
-  return h;
-}
+export { isAllowedTailscaleHost };
 
 export class TillrClient {
   private readonly fetchImpl: typeof fetch;
@@ -166,9 +150,21 @@ export class TillrClient {
     public readonly config: ConnectionConfig,
     options: ClientOptions = {},
   ) {
-    if (!isAllowedTailscaleHost(config.host)) {
+    const { scheme } = config;
+    if (scheme !== undefined && scheme !== 'http' && scheme !== 'https') {
+      throw new Error(`Unknown connection scheme "${String(scheme)}"`);
+    }
+    const policy = checkHost(config.host, scheme);
+    if (policy === 'forbidden') {
       throw new Error(
-        `Host "${config.host}" is not a Tailscale IP (100.64.0.0/10), *.ts.net domain, or localhost`,
+        scheme === 'https'
+          ? `Host "${config.host}" is not a valid hostname or IP address`
+          : `Host "${config.host}" is not a Tailscale IP (100.64.0.0/10), *.ts.net domain, localhost or private IP. Use HTTPS (https://host) to reach it`,
+      );
+    }
+    if (policy === 'needs-consent' && config.allowInsecure !== true) {
+      throw new Error(
+        `Host "${config.host}" would be reached over unencrypted HTTP: confirm it in the connection settings, or use HTTPS`,
       );
     }
     this.fetchImpl = options.fetchImpl ?? ((...args) => fetch(...args));
@@ -176,12 +172,18 @@ export class TillrClient {
     this.reconnectDelayMs = options.reconnectDelayMs ?? 1500;
   }
 
+  private get authority(): string {
+    const { host, port, scheme } = this.config;
+    const suffix = scheme === 'https' && port === 443 ? '' : `:${port}`;
+    return `${formatHostForUrl(host)}${suffix}`;
+  }
+
   private get baseUrl(): string {
-    return `http://${formatHostForUrl(this.config.host)}:${this.config.port}`;
+    return `${this.config.scheme === 'https' ? 'https' : 'http'}://${this.authority}`;
   }
 
   private get wsBaseUrl(): string {
-    return `ws://${formatHostForUrl(this.config.host)}:${this.config.port}`;
+    return `${this.config.scheme === 'https' ? 'wss' : 'ws'}://${this.authority}`;
   }
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {

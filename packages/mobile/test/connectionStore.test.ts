@@ -105,3 +105,18 @@ describe('connectionStore', () => {
     });
   });
 });
+
+describe('connectionStore scheme fields', () => {
+  beforeEach(() => store.clear());
+
+  it('keeps scheme and allowInsecure', async () => {
+    const cfg = { host: '192.168.1.2', port: 443, token: 't', scheme: 'https' as const, allowInsecure: true };
+    await saveConnectionConfig(cfg);
+    expect(await loadConnectionConfig()).toEqual(cfg);
+  });
+
+  it('treats an unknown scheme as no config', async () => {
+    await saveConnectionConfig({ host: 'h', port: 1, token: 't', scheme: 'ftp' as never });
+    expect(await loadConnectionConfig()).toBeNull();
+  });
+});

@@ -1,7 +1,7 @@
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
-import type { AgentType, NotificationItem, NotificationKind } from '@tillr/shared';
+import { checkHost, type AgentType, type NotificationItem, type NotificationKind } from '@tillr/shared';
 
 import { AGENT_ORDER } from './agents';
 
@@ -9,6 +9,8 @@ const CHANNEL_ID = 'tillr-agent-updates';
 const TAP_DEDUPE_WINDOW_MS = 1500;
 let channelCreated = false;
 let nativeServiceActive = false;
+// Bumped by every start and stop, so that a slow start cannot undo a later call.
+let serviceGeneration = 0;
 let initPromise: Promise<string> | null = null;
 
 export interface NotificationTapTarget {
@@ -120,14 +122,25 @@ export async function startBackgroundNotificationService(config: {
   host: string;
   port: number;
   token: string;
+  scheme?: 'http' | 'https';
 }): Promise<boolean> {
+  // The native service only speaks cleartext ws://, and only to hosts that need no consent.
+  // Stopping also keeps a running one from staying on the previous daemon.
+  if (config.scheme === 'https' || checkHost(config.host, config.scheme) !== 'ok') {
+    await stopBackgroundNotificationService();
+    return false;
+  }
+  const generation = ++serviceGeneration;
   if (!isNativeNotificationsAvailable()) {
     nativeServiceActive = false;
     return false;
   }
   try {
     await initNotifications();
-    const res = await TillrNotifications.startService(config);
+    if (generation !== serviceGeneration) return false;
+    const { host, port, token } = config;
+    const res = await TillrNotifications.startService({ host, port, token });
+    if (generation !== serviceGeneration) return false;
     nativeServiceActive = Boolean(res?.running);
     return nativeServiceActive;
   } catch {
@@ -137,6 +150,7 @@ export async function startBackgroundNotificationService(config: {
 }
 
 export async function stopBackgroundNotificationService(): Promise<void> {
+  serviceGeneration++;
   nativeServiceActive = false;
   if (!isNativeNotificationsAvailable()) return;
   try {

@@ -3,7 +3,7 @@
  * ones may be held, so that none outlives the chat grant behind it. Both lists are on disk; the
  * daemon's own origin is never removed.
  */
-import { originPattern } from '../pairing';
+import { daemonPatterns } from '../pairing';
 import { sitePatterns } from './urlRules';
 
 export const ALWAYS_KEY = 'tillr.browser.always';
@@ -15,8 +15,8 @@ async function loadList(key: string): Promise<string[]> {
 }
 
 async function remove(origins: string[], daemonHost: string): Promise<void> {
-  const daemon = originPattern(daemonHost);
-  const removable = origins.filter((origin) => origin !== daemon);
+  const daemon = daemonPatterns(daemonHost);
+  const removable = origins.filter((origin) => !daemon.includes(origin));
   if (removable.length) await chrome.permissions.remove({ origins: removable }).catch(() => false);
 }
 

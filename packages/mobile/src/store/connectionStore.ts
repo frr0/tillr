@@ -9,7 +9,16 @@ function parseConfig(value: string | null | undefined): ConnectionConfig | null 
   try {
     const parsed = JSON.parse(value) as Partial<ConnectionConfig> | null;
     if (parsed && parsed.host && parsed.port && parsed.token) {
-      return { host: parsed.host, port: Number(parsed.port), token: parsed.token };
+      const { scheme, allowInsecure } = parsed;
+      // Never downgrade an unknown scheme to http.
+      if (scheme !== undefined && scheme !== 'http' && scheme !== 'https') return null;
+      return {
+        host: parsed.host,
+        port: Number(parsed.port),
+        token: parsed.token,
+        ...(scheme ? { scheme } : {}),
+        ...(allowInsecure === true ? { allowInsecure } : {}),
+      };
     }
   } catch {
     // corrupt JSON: treat as missing

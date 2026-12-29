@@ -141,7 +141,9 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
 
       {settings && (
         <div className="flex items-center justify-between gap-2 border-b border-zinc-200 p-2 text-xs dark:border-zinc-800">
-          <span className="truncate">{client.config.host}:{client.config.port}</span>
+          <span className="truncate">{client.config.scheme === 'https'
+            ? `https://${client.config.host}${client.config.port === 443 ? '' : `:${client.config.port}`}`
+            : `${client.config.host}:${client.config.port}`}</span>
           <button type="button" className="btn" onClick={onDisconnect}>Disconnect</button>
         </div>
       )}

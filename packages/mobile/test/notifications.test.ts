@@ -938,3 +938,28 @@ describe('App notification tap routing', () => {
     });
   });
 });
+
+describe('cleartext-only native service', () => {
+  beforeEach(() => {
+    resetMocks();
+    mocks.isNativePlatform.mockReturnValue(true);
+    mocks.isPluginAvailable.mockReturnValue(true);
+  });
+
+  it.each([
+    { host: 'h.example.com', port: 443, token: 't', scheme: 'https' as const },
+    { host: '100.64.0.1', port: 443, token: 't', scheme: 'https' as const },
+    { host: '192.168.1.2', port: 7890, token: 't', allowInsecure: true },
+  ])('is stopped, never started, for $host', async (config) => {
+    await expect(startBackgroundNotificationService(config)).resolves.toBe(false);
+    expect(mocks.nativeStartService).not.toHaveBeenCalled();
+    expect(mocks.nativeStopService).toHaveBeenCalled();
+  });
+
+  it('does not let a slow start undo a later stop', async () => {
+    const starting = startBackgroundNotificationService({ host: '100.64.0.1', port: 7890, token: 't' });
+    await stopBackgroundNotificationService();
+    await expect(starting).resolves.toBe(false);
+    expect(mocks.nativeStartService).not.toHaveBeenCalled();
+  });
+});

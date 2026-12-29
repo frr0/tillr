@@ -15,7 +15,7 @@ import {
   type BrowserErrorCode,
   type BrowserPage,
 } from '@tillr/shared';
-import { originPattern } from '../pairing';
+import { daemonPatterns } from '../pairing';
 import { isGrantable, isSensitive, isTextField } from './classify';
 import type { Driver } from './driver';
 import type { Descriptor, PageCommand, PageReply, Snapshot } from './page';
@@ -355,8 +355,8 @@ export class BrowserController {
   }
 
   private removeOrigins(origins: string[]): void {
-    const daemon = originPattern(this.options.daemonHost);
-    const removable = origins.filter((origin) => origin !== daemon);
+    const daemon = daemonPatterns(this.options.daemonHost);
+    const removable = origins.filter((origin) => !daemon.includes(origin));
     if (removable.length === 0) return;
     if (this.options.release) return this.options.release(removable);
     void chrome.permissions.remove({ origins: removable }).catch(() => false);
