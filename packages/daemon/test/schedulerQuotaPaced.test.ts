@@ -682,6 +682,162 @@ describe('SchedulerService quota_paced integration', () => {
     svc.stop();
   });
 
+  describe('runs that continue after turn_complete', () => {
+    let pendingWork: Set<string>;
+    let pendingFollowUp: Set<string>;
+    let abortHandoff: ReturnType<typeof vi.fn>;
+
+    async function startRun() {
+      pendingWork = new Set();
+      pendingFollowUp = new Set();
+      abortHandoff = vi.fn();
+      const svc = new SchedulerService({
+        storePath,
+        now: () => currentTimeMs,
+        quotaService: { getQuota },
+        sessionManager: { ...sessionManager, hasPendingWork: (id) => pendingWork.has(id) },
+        hasPendingFollowUp: (id) => pendingFollowUp.has(id),
+        abortHandoff,
+        notificationStore: notifications,
+      });
+      svc.start();
+      const job = await svc.createJob({
+        name: 'Continuing job',
+        trigger: {
+          kind: 'quota_paced',
+          buckets: [{ bucket: 'claude' }],
+          minDurationMs: 10 * 60_000,
+          maxDurationMs: 10 * 60_000,
+          gracePeriodMs: 60_000,
+        },
+        action: { kind: 'new_session', cwd: repoA, agent: 'claude', prompt: 'run' },
+      });
+      await svc.pollQuotaNow();
+      await svc.waitForIdle();
+      return { svc, job };
+    }
+
+    async function advance(ms: number) {
+      currentTimeMs += ms;
+      await vi.advanceTimersByTimeAsync(ms);
+    }
+
+    function completeHandoff(from: string, to: string) {
+      pendingWork.add(to);
+      emitSessionEvent(from, 'claude', {
+        type: 'handoff_completed',
+        newSessionId: to,
+        notePath: '/tmp/handoff.md',
+        agent: 'claude',
+      });
+      pendingFollowUp.delete(from);
+    }
+
+    it('follows a handoff to the new chat instead of launching another run', async () => {
+      const { svc, job } = await startRun();
+      await advance(9 * 60_000);
+      pendingFollowUp.add('sess-1');
+      emitSessionEvent('sess-1', 'claude', { type: 'turn_complete' });
+      expect(svc.getRuns(job.id)[0].status).toBe('running');
+
+      completeHandoff('sess-1', 'handoff-1');
+      expect(svc.getRuns(job.id)[0]).toMatchObject({ status: 'running', sessionId: 'handoff-1' });
+
+      // The new chat gets its own time budget, and nothing else starts meanwhile.
+      await advance(9 * 60_000);
+      await svc.pollQuotaNow();
+      await svc.waitForIdle();
+      expect(sessionManager.queueOrSend).not.toHaveBeenCalled();
+      expect(sessionManager.createSession).toHaveBeenCalledTimes(1);
+
+      await advance(60_000);
+      expect(sessionManager.queueOrSend).toHaveBeenCalledWith('handoff-1', expect.any(String), undefined, 'scheduler');
+
+      pendingWork.delete('handoff-1');
+      emitSessionEvent('handoff-1', 'claude', { type: 'turn_complete' });
+      expect(svc.getRuns(job.id)[0].status).toBe('completed');
+      svc.stop();
+    });
+
+    it('does not extend the grace period when the handoff follows the wrap-up', async () => {
+      const { svc, job } = await startRun();
+      await advance(10 * 60_000);
+      pendingFollowUp.add('sess-1');
+      emitSessionEvent('sess-1', 'claude', { type: 'turn_complete' });
+      completeHandoff('sess-1', 'handoff-1');
+      // The new chat is told to wrap up too.
+      expect(sessionManager.queueOrSend).toHaveBeenLastCalledWith('handoff-1', expect.any(String), undefined, 'scheduler');
+      await advance(60_000);
+      expect(sessionManager.cancelTurn).toHaveBeenCalledWith('handoff-1');
+      expect(svc.getRuns(job.id)[0]).toMatchObject({ status: 'failed', timedOut: true });
+      svc.stop();
+    });
+
+    it('does not wrap up a chat that is handing off, and stops what still runs in it', async () => {
+      const { svc, job } = await startRun();
+      await advance(10 * 60_000 - 100);
+      pendingFollowUp.add('sess-1');
+      emitSessionEvent('sess-1', 'claude', { type: 'turn_complete' });
+      await advance(1_000);
+      expect(sessionManager.queueOrSend).not.toHaveBeenCalled();
+      pendingWork.add('sess-1');
+      completeHandoff('sess-1', 'handoff-1');
+      expect(sessionManager.cancelTurn).toHaveBeenCalledWith('sess-1');
+      expect(svc.getRuns(job.id)[0]).toMatchObject({ status: 'running', sessionId: 'handoff-1' });
+      svc.stop();
+    });
+
+    it('aborts the handoff when the job is paused', async () => {
+      const { svc, job } = await startRun();
+      pendingFollowUp.add('sess-1');
+      emitSessionEvent('sess-1', 'claude', { type: 'turn_complete' });
+      await svc.pauseJob(job.id);
+      expect(abortHandoff).toHaveBeenCalledWith('sess-1');
+      svc.stop();
+    });
+
+    it('reports a wrapped-up run as completed when only background work is left', async () => {
+      const { svc, job } = await startRun();
+      await advance(10 * 60_000);
+      pendingWork.add('sess-1');
+      emitSessionEvent('sess-1', 'claude', { type: 'turn_complete' });
+      await advance(60_000);
+      expect(sessionManager.cancelTurn).toHaveBeenCalledWith('sess-1');
+      expect(svc.getRuns(job.id)[0].status).toBe('completed');
+      expect(svc.getRuns(job.id)[0].timedOut).toBeUndefined();
+      svc.stop();
+    });
+
+    it('completes the run when the handoff fails', async () => {
+      const { svc, job } = await startRun();
+      pendingFollowUp.add('sess-1');
+      emitSessionEvent('sess-1', 'claude', { type: 'turn_complete' });
+      await advance(1_000);
+      expect(svc.getRuns(job.id)[0].status).toBe('running');
+      pendingFollowUp.delete('sess-1');
+      await advance(1_000);
+      expect(svc.getRuns(job.id)[0].status).toBe('completed');
+      svc.stop();
+    });
+
+    it('waits for background agents and the turn they resume', async () => {
+      const { svc, job } = await startRun();
+      pendingWork.add('sess-1');
+      emitSessionEvent('sess-1', 'claude', { type: 'turn_complete' });
+      await advance(5_000);
+      pendingWork.delete('sess-1');
+      await advance(1_000);
+      expect(svc.getRuns(job.id)[0].status).toBe('running');
+
+      emitSessionEvent('sess-1', 'claude', { type: 'status_change', status: 'running' });
+      await advance(30_000);
+      expect(svc.getRuns(job.id)[0].status).toBe('running');
+      emitSessionEvent('sess-1', 'claude', { type: 'turn_complete' });
+      expect(svc.getRuns(job.id)[0].status).toBe('completed');
+      svc.stop();
+    });
+  });
+
   it('respects external running agy session via hasRunningAgent', async () => {
     runningAgents.add('agy');
     quotaState = makeQuota({ agyGeminiFive: 90, agyGeminiWeek: 90, claudeFive: 0, claudeWeek: 0 });

@@ -252,9 +252,10 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       kind: 'turn_complete',
     });
   };
+  const hasPendingFollowUp = (id: string) => supervisor.isBusy(id) || handoffManager.isInProgress(id);
   const completionNotifier = new CompletionNotifier({
     hasPendingWork: (id) => sessionManager.hasPendingWork(id),
-    hasPendingFollowUp: (id) => supervisor.isBusy(id) || handoffManager.isInProgress(id),
+    hasPendingFollowUp,
     notify: pushCompletion,
   });
   const supervisor = new Supervisor({
@@ -280,6 +281,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     storePath: path.join(path.dirname(configPath), 'schedules.json'),
     quotaService,
     sessionManager,
+    hasPendingFollowUp,
+    abortHandoff: (id) => handoffManager.abort(id),
     notificationStore,
     validateCwd,
   });
