@@ -4,11 +4,11 @@ import os from 'node:os';
 import { binDir, pathFor } from './platformDirs.js';
 import type { ServiceManager } from './platform/types.js';
 
-export const LATEST_RELEASE_URL = 'https://api.github.com/repos/frr0/tillr/releases/latest';
+export const LATEST_RELEASE_URL = 'https://api.github.com/repos/tillr-dev/tillr/releases/latest';
 export const INSTALLER_COMMAND =
-  "curl --proto '=https' --tlsv1.2 -LsSf https://github.com/frr0/tillr/releases/latest/download/tillr-installer.sh | sh";
+  "curl --proto '=https' --tlsv1.2 -LsSf https://github.com/tillr-dev/tillr/releases/latest/download/tillr-installer.sh | sh";
 export const WINDOWS_INSTALLER_COMMAND =
-  'powershell -ExecutionPolicy Bypass -c "irm https://github.com/frr0/tillr/releases/latest/download/tillr-installer.ps1 | iex"';
+  'powershell -ExecutionPolicy Bypass -c "irm https://github.com/tillr-dev/tillr/releases/latest/download/tillr-installer.ps1 | iex"';
 export const NPM_COMMAND = 'npm i -g tillr';
 export const UPDATER_NAME = 'tillr-update';
 
