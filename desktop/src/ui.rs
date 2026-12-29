@@ -11088,7 +11088,7 @@ fn draw_vim_mode_row(app: &mut TillrApp, ui: &mut Ui) {
     });
 }
 
-fn draw_toggle_switch(ui: &mut Ui, on: bool, tooltip: &str) -> egui::Response {
+pub(crate) fn draw_toggle_switch(ui: &mut Ui, on: bool, tooltip: &str) -> egui::Response {
     let desired = vec2(32.0, 18.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
     let hovered = resp.hovered();
@@ -12754,7 +12754,17 @@ enum ProviderKeyUiAction {
 
 fn draw_settings_menu_card(ui: &mut Ui, section: SettingsSection) -> bool {
     let (paint_icon, accent) = settings_section_icon(section);
-    let label = section.label();
+    settings_nav_card(ui, paint_icon, accent, section.label(), None).clicked()
+}
+
+/// Card that opens a sub-page: icon, label, optional one-line summary and a chevron.
+pub(crate) fn settings_nav_card(
+    ui: &mut Ui,
+    paint_icon: fn(&egui::Painter, egui::Rect, Color32),
+    accent: Color32,
+    label: &str,
+    summary: Option<&str>,
+) -> egui::Response {
     let card_id = ui.id().with(("settings_menu_card", label));
     let hovered = ui.rect_contains_pointer(
         ui.ctx()
@@ -12783,12 +12793,29 @@ fn draw_settings_menu_card(ui: &mut Ui, section: SettingsSection) -> bool {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 icons::draw_icon(ui, 17.0, accent, paint_icon);
-                ui.label(
-                    RichText::new(label)
-                        .size(13.5)
-                        .strong()
-                        .color(theme::TEXT_PRIMARY),
-                );
+                let title = RichText::new(label)
+                    .size(13.5)
+                    .strong()
+                    .color(theme::TEXT_PRIMARY);
+                match summary {
+                    None => {
+                        ui.label(title);
+                    }
+                    Some(summary) => {
+                        ui.vertical(|ui| {
+                            // Leave room for the chevron.
+                            ui.set_width((ui.available_width() - 24.0).max(0.0));
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.label(title);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(summary).size(11.0).color(theme::TEXT_DIM),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    }
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     icons::draw_icon(
                         ui,
@@ -12807,6 +12834,42 @@ fn draw_settings_menu_card(ui: &mut Ui, section: SettingsSection) -> bool {
         .interact(Sense::click());
 
     ui.ctx().data_mut(|d| d.insert_temp(card_id, resp.rect));
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// "← Title" header of a sub-page; returns true when clicked.
+pub(crate) fn settings_back_button(ui: &mut Ui, id_salt: &str, title: &str, size: f32) -> bool {
+    let back_id = ui.id().with(id_salt);
+    let hovered = ui.rect_contains_pointer(
+        ui.ctx()
+            .data(|d| d.get_temp::<egui::Rect>(back_id))
+            .unwrap_or(egui::Rect::NOTHING),
+    );
+    let resp = egui::Frame::new()
+        .fill(if hovered {
+            theme::BG_ELEVATED
+        } else {
+            Color32::TRANSPARENT
+        })
+        .corner_radius(SETTINGS_RADIUS)
+        .inner_margin(Margin::symmetric(6, 4))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(
+                    RichText::new(title)
+                        .size(size)
+                        .strong()
+                        .color(theme::TEXT_PRIMARY),
+                );
+            });
+        })
+        .response
+        .interact(Sense::click());
+    ui.ctx().data_mut(|d| d.insert_temp(back_id, resp.rect));
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -13464,7 +13527,7 @@ fn draw_subscription_detail(
 }
 
 /// Clickable section header with a chevron; returns true when toggled.
-fn draw_collapsible_header(ui: &mut Ui, title: &str, open: bool) -> bool {
+pub(crate) fn draw_collapsible_header(ui: &mut Ui, title: &str, open: bool) -> bool {
     let resp = ui
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -13478,11 +13541,15 @@ fn draw_collapsible_header(ui: &mut Ui, title: &str, open: bool) -> bool {
                     icons::paint_chevron_right
                 },
             );
-            ui.label(
-                RichText::new(title)
-                    .size(10.5)
-                    .strong()
-                    .color(theme::TEXT_MUTED),
+            ui.add(
+                egui::Label::new(
+                    RichText::new(title)
+                        .size(10.5)
+                        .strong()
+                        .color(theme::TEXT_MUTED),
+                )
+                // The whole row toggles, the title included.
+                .selectable(false),
             );
             ui.allocate_space(egui::vec2(ui.available_width(), 0.0));
         })
@@ -14659,45 +14726,15 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
     ui.add_space(6.0);
     if let Some(section) = app.settings_section {
         let catalog = section == SettingsSection::Extensions && app.ext_settings.browse.open;
-        let back_id = ui.id().with("settings_back_header");
-        let back_hovered = ui.rect_contains_pointer(
-            ui.ctx()
-                .data(|d| d.get_temp::<egui::Rect>(back_id))
-                .unwrap_or(egui::Rect::NOTHING),
-        );
-        let back_resp = egui::Frame::new()
-            .fill(if back_hovered {
-                theme::BG_ELEVATED
-            } else {
-                Color32::TRANSPARENT
-            })
-            .corner_radius(SETTINGS_RADIUS)
-            .inner_margin(Margin::symmetric(6, 4))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.label(
-                        RichText::new(match (section, app.settings_subscription) {
-                            _ if catalog => format!("‹ {}", section.label()),
-                            (SettingsSection::Models, Some(agent)) => {
-                                format!("← {}", provider_display_name(agent))
-                            }
-                            _ => format!("← {}", section.label()),
-                        })
-                        .size(if catalog { 12.5 } else { 16.0 })
-                        .strong()
-                        .color(theme::TEXT_PRIMARY),
-                    );
-                });
-            })
-            .response
-            .interact(Sense::click());
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(back_id, back_resp.rect));
-        if back_resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        if back_resp.clicked() {
+        let title = match (section, app.settings_subscription) {
+            _ if catalog => format!("‹ {}", section.label()),
+            (SettingsSection::Models, Some(agent)) => {
+                format!("← {}", provider_display_name(agent))
+            }
+            _ => format!("← {}", section.label()),
+        };
+        let size = if catalog { 12.5 } else { 16.0 };
+        if settings_back_button(ui, "settings_back_header", &title, size) {
             go_back = true;
         }
         if catalog {
