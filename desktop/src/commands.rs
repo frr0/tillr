@@ -258,6 +258,7 @@ pub fn quick_commands_for_agent(agent: AgentType) -> &'static [QuickCommand] {
         | AgentType::Codex
         | AgentType::Copilot
         | AgentType::Kimi
+        | AgentType::Grok
         | AgentType::Native => &[],
     }
 }

@@ -71,6 +71,9 @@ pub struct LaunchOptions {
     pub kimi_model: Option<String>,
     pub kimi_model_label: Option<String>,
     pub kimi_efforts: Option<Vec<EffortLevel>>,
+    pub grok_model: Option<String>,
+    pub grok_model_label: Option<String>,
+    pub grok_efforts: Option<Vec<EffortLevel>>,
     pub native_model: Option<String>,
     pub native_model_label: Option<String>,
     pub agy_efforts: Option<Vec<EffortLevel>>,
@@ -102,6 +105,9 @@ impl Default for LaunchOptions {
             kimi_model: None,
             kimi_model_label: None,
             kimi_efforts: None,
+            grok_model: None,
+            grok_model_label: None,
+            grok_efforts: None,
             native_model: None,
             native_model_label: None,
             agy_efforts: None,
@@ -120,6 +126,7 @@ impl LaunchOptions {
             AgentType::Codex => self.codex_model.as_deref(),
             AgentType::Copilot => self.copilot_model.as_deref(),
             AgentType::Kimi => self.kimi_model.as_deref(),
+            AgentType::Grok => self.grok_model.as_deref(),
             AgentType::Native => self.native_model.as_deref(),
         }
     }
@@ -150,6 +157,10 @@ impl LaunchOptions {
                 .kimi_model_label
                 .as_deref()
                 .or(self.kimi_model.as_deref()),
+            AgentType::Grok => self
+                .grok_model_label
+                .as_deref()
+                .or(self.grok_model.as_deref()),
             AgentType::Native => self
                 .native_model_label
                 .as_deref()
@@ -165,6 +176,7 @@ impl LaunchOptions {
             AgentType::Opencode | AgentType::Copilot | AgentType::Native => Some(&[][..]),
             AgentType::Codex => self.codex_efforts.as_deref(),
             AgentType::Kimi => self.kimi_efforts.as_deref(),
+            AgentType::Grok => self.grok_efforts.as_deref(),
         }
         .unwrap_or(EffortLevel::DEFAULTS)
     }
@@ -209,6 +221,11 @@ impl LaunchOptions {
                 self.kimi_model = value;
                 self.kimi_model_label = label;
                 self.kimi_efforts = efforts;
+            }
+            AgentType::Grok => {
+                self.grok_model = value;
+                self.grok_model_label = label;
+                self.grok_efforts = efforts;
             }
             AgentType::Native => {
                 self.native_model = value;
@@ -645,6 +662,7 @@ fn settings_agent_slot(agent: AgentType) -> usize {
         AgentType::Copilot => 4,
         AgentType::Native => 5,
         AgentType::Kimi => 6,
+        AgentType::Grok => 7,
     }
 }
 
@@ -1166,6 +1184,7 @@ pub struct TillrApp {
     pub extensions_loading_codex: bool,
     pub extensions_loading_copilot: bool,
     pub extensions_loading_kimi: bool,
+    pub extensions_loading_grok: bool,
     pub extensions_loading_native: bool,
     pub extensions_toggling_id: Option<String>,
     pub extensions_error_agy: Option<String>,
@@ -1174,6 +1193,7 @@ pub struct TillrApp {
     pub extensions_error_codex: Option<String>,
     pub extensions_error_copilot: Option<String>,
     pub extensions_error_kimi: Option<String>,
+    pub extensions_error_grok: Option<String>,
     pub extensions_error_native: Option<String>,
     pub saw_v_press: bool,
     pub pasted_image_on_press: bool,
@@ -1186,6 +1206,7 @@ pub struct TillrApp {
     pub codex_extensions: Option<ExtensionsResponse>,
     pub copilot_extensions: Option<ExtensionsResponse>,
     pub kimi_extensions: Option<ExtensionsResponse>,
+    pub grok_extensions: Option<ExtensionsResponse>,
     pub native_extensions: Option<ExtensionsResponse>,
     pub quota: Option<QuotaResponse>,
     pub system: Option<SystemMetricsResponse>,
@@ -1325,6 +1346,7 @@ impl TillrApp {
             extensions_loading_codex: false,
             extensions_loading_copilot: false,
             extensions_loading_kimi: false,
+            extensions_loading_grok: false,
             extensions_loading_native: false,
             extensions_toggling_id: None,
             ext_settings: Default::default(),
@@ -1334,6 +1356,7 @@ impl TillrApp {
             extensions_error_codex: None,
             extensions_error_copilot: None,
             extensions_error_kimi: None,
+            extensions_error_grok: None,
             extensions_error_native: None,
             saw_v_press: false,
             pasted_image_on_press: false,
@@ -1345,6 +1368,7 @@ impl TillrApp {
             codex_extensions: None,
             copilot_extensions: None,
             kimi_extensions: None,
+            grok_extensions: None,
             native_extensions: None,
             quota: None,
             system: None,
@@ -2808,6 +2832,7 @@ impl TillrApp {
         self.extensions_loading_codex = false;
         self.extensions_loading_copilot = false;
         self.extensions_loading_kimi = false;
+        self.extensions_loading_grok = false;
         self.extensions_loading_native = false;
         self.extensions_toggling_id = None;
         self.extensions_error_agy = None;
@@ -2816,6 +2841,7 @@ impl TillrApp {
         self.extensions_error_codex = None;
         self.extensions_error_copilot = None;
         self.extensions_error_kimi = None;
+        self.extensions_error_grok = None;
         self.extensions_error_native = None;
         self.agy_extensions = None;
         self.claude_extensions = None;
@@ -2823,6 +2849,7 @@ impl TillrApp {
         self.codex_extensions = None;
         self.copilot_extensions = None;
         self.kimi_extensions = None;
+        self.grok_extensions = None;
         self.native_extensions = None;
         self.daemon_online = false;
         self.daemon_version = None;
@@ -2974,6 +3001,7 @@ impl TillrApp {
             AgentType::Codex => self.codex_extensions.as_ref(),
             AgentType::Copilot => self.copilot_extensions.as_ref(),
             AgentType::Kimi => self.kimi_extensions.as_ref(),
+            AgentType::Grok => self.grok_extensions.as_ref(),
             AgentType::Native => self.native_extensions.as_ref(),
         }
     }
@@ -2986,6 +3014,7 @@ impl TillrApp {
             AgentType::Codex => self.extensions_loading_codex,
             AgentType::Copilot => self.extensions_loading_copilot,
             AgentType::Kimi => self.extensions_loading_kimi,
+            AgentType::Grok => self.extensions_loading_grok,
             AgentType::Native => self.extensions_loading_native,
         }
     }
@@ -2998,6 +3027,7 @@ impl TillrApp {
             AgentType::Codex => self.extensions_loading_codex = loading,
             AgentType::Copilot => self.extensions_loading_copilot = loading,
             AgentType::Kimi => self.extensions_loading_kimi = loading,
+            AgentType::Grok => self.extensions_loading_grok = loading,
             AgentType::Native => self.extensions_loading_native = loading,
         }
     }
@@ -3010,6 +3040,7 @@ impl TillrApp {
             AgentType::Codex => self.extensions_error_codex.as_deref(),
             AgentType::Copilot => self.extensions_error_copilot.as_deref(),
             AgentType::Kimi => self.extensions_error_kimi.as_deref(),
+            AgentType::Grok => self.extensions_error_grok.as_deref(),
             AgentType::Native => self.extensions_error_native.as_deref(),
         }
     }
@@ -3022,6 +3053,7 @@ impl TillrApp {
             AgentType::Codex => self.extensions_error_codex = err,
             AgentType::Copilot => self.extensions_error_copilot = err,
             AgentType::Kimi => self.extensions_error_kimi = err,
+            AgentType::Grok => self.extensions_error_grok = err,
             AgentType::Native => self.extensions_error_native = err,
         }
     }
@@ -3043,6 +3075,7 @@ impl TillrApp {
         self.codex_extensions = None;
         self.copilot_extensions = None;
         self.kimi_extensions = None;
+        self.grok_extensions = None;
         self.native_extensions = None;
     }
 
@@ -3053,7 +3086,7 @@ impl TillrApp {
     }
 
     pub fn fetch_ext_catalog(&mut self, agent: AgentType) {
-        if matches!(agent, AgentType::Copilot | AgentType::Kimi) {
+        if matches!(agent, AgentType::Copilot | AgentType::Kimi | AgentType::Grok) {
             self.ext_settings.loading = false;
             return;
         }
@@ -5066,6 +5099,7 @@ impl TillrApp {
                             AgentType::Codex => self.codex_extensions = Some(ext),
                             AgentType::Copilot => self.copilot_extensions = Some(ext),
                             AgentType::Kimi => self.kimi_extensions = Some(ext),
+                            AgentType::Grok => self.grok_extensions = Some(ext),
                             AgentType::Native => self.native_extensions = Some(ext),
                         }
                     }
@@ -5184,6 +5218,7 @@ impl TillrApp {
                             AgentType::Codex => self.codex_extensions = Some(ext),
                             AgentType::Copilot => self.copilot_extensions = Some(ext),
                             AgentType::Kimi => self.kimi_extensions = Some(ext),
+                            AgentType::Grok => self.grok_extensions = Some(ext),
                             AgentType::Native => self.native_extensions = Some(ext),
                         }
                         self.status_text = "Extension updated".to_string();
@@ -10876,6 +10911,10 @@ mod tests {
         app.ext_settings.agent = AgentType::Copilot;
         app.ext_settings.loading = true;
         app.fetch_ext_catalog(AgentType::Copilot);
+        assert!(!app.ext_settings.loading);
+        app.ext_settings.agent = AgentType::Grok;
+        app.ext_settings.loading = true;
+        app.fetch_ext_catalog(AgentType::Grok);
         assert!(!app.ext_settings.loading);
         app.ext_settings.agent = AgentType::Agy;
         app.handle_action(AppAction::ExtToggled {

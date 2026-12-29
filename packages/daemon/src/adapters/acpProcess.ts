@@ -151,12 +151,12 @@ export interface AcpEngine {
   applyEffort: boolean;
   /** No way to honour disableSkills / safe mode: say so in the chat. */
   cannotDisableSkills?: boolean;
-  /** Config option id carrying the thought level (default `thought_level`). */
-  effortConfigId?: string;
+  /** Config option id(s) carrying the thought level (default `thought_level`). First matching option wins. */
+  effortConfigId?: string | readonly string[];
   /** Per-engine effort to option value map (default: agy thought levels). */
   effortValues?: Partial<Record<string, string>>;
-  /** Value of the `mode` config option that auto-approves everything, set when no permission policy is active. */
-  autoModeValue?: string;
+  /** Value(s) of the `mode` config option that auto-approve everything, set when no permission policy is active. */
+  autoModeValue?: string | readonly string[];
   /** Set only when permission titles are the engine's own tool names; see `isBrowserToolRequest`. */
   browserToolTitlePrefix?: string;
 }
@@ -397,19 +397,28 @@ export function spawnAcpProcess(
       await request('session/set_model', { sessionId, modelId: opts.model });
     }
     if (opts.effort && engine.applyEffort) {
-      const configId = engine.effortConfigId ?? 'thought_level';
+      const configIds = typeof engine.effortConfigId === 'string'
+        ? [engine.effortConfigId]
+        : (engine.effortConfigId ?? ['thought_level']);
       const thoughtLevel = (engine.effortValues ?? thoughtLevels)[opts.effort];
-      if (thoughtLevel && configOptionValues(result.configOptions, configId).has(thoughtLevel)) {
-        await request('session/set_config_option', { sessionId, configId, value: thoughtLevel });
+      if (thoughtLevel) {
+        const matchedId = configIds.find((id) => configOptionValues(result.configOptions, id).has(thoughtLevel));
+        if (matchedId) {
+          await request('session/set_config_option', { sessionId, configId: matchedId, value: thoughtLevel });
+        }
       }
     }
-    if (engine.autoModeValue && !opts.permissionPolicy &&
-        configOptionValues(result.configOptions, 'mode').has(engine.autoModeValue)) {
-      await request('session/set_config_option', {
-        sessionId,
-        configId: 'mode',
-        value: engine.autoModeValue,
-      });
+    if (engine.autoModeValue && !opts.permissionPolicy) {
+      const modeCandidates = typeof engine.autoModeValue === 'string' ? [engine.autoModeValue] : engine.autoModeValue;
+      const modeOptions = configOptionValues(result.configOptions, 'mode');
+      const matchedMode = modeCandidates.find((value) => modeOptions.has(value));
+      if (matchedMode) {
+        await request('session/set_config_option', {
+          sessionId,
+          configId: 'mode',
+          value: matchedMode,
+        });
+      }
     }
   })();
 

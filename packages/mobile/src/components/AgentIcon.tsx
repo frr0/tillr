@@ -78,6 +78,25 @@ export function AgentIcon({ agent, className = 'w-3.5 h-3.5' }: AgentIconProps) 
     );
   }
 
+  if (agent === 'grok') {
+    // Stylized slash-circle mark matching the xAI Grok aesthetic.
+    return (
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.1"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+        className={className}
+      >
+        <circle cx="12" cy="12" r="7.5" />
+        <line x1="5" y1="19" x2="19" y2="5" />
+      </svg>
+    );
+  }
+
   if (agent === 'copilot') {
     // Goggles: two lenses joined by a bridge, with a head strap.
     return (

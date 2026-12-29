@@ -230,6 +230,8 @@ export const QUICK_COMMANDS: Record<AgentType, QuickCommand[]> = {
   copilot: [],
   // Kimi runs over ACP: no interactive slash commands are known to work.
   kimi: [],
+  // Grok runs over ACP: no interactive slash commands are known to work.
+  grok: [],
   native: [],
 };
 

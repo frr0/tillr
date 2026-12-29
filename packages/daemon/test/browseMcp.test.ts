@@ -549,7 +549,7 @@ describe('/api/browse/mcp', () => {
     const listed = await app.inject({ method: 'GET', url: '/api/mcp/servers', headers });
     expect(listed.payload).not.toContain(SECRET);
     // Settings tabs and chat Options of the engines whose lists need no external CLI.
-    for (const agent of ['opencode', 'codex', 'copilot', 'kimi', 'native']) {
+    for (const agent of ['opencode', 'codex', 'copilot', 'kimi', 'grok', 'native']) {
       for (const url of ['/api/extensions/catalog', '/api/extensions']) {
         const { mcps } = (await app.inject({ method: 'GET', url: `${url}?agent=${agent}`, headers })).json<ExtensionsCatalog>();
         expect(mcps.filter((m) => m.id === 'npm-mcp'), `${agent} ${url}`).toEqual([expect.objectContaining({ enabled: true })]);

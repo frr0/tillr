@@ -603,4 +603,15 @@ mod tests {
         });
         assert_eq!(session(&mut app).effort, Some(High));
     }
+
+    #[tokio::test]
+    async fn grok_cycles_through_effort_levels() {
+        let mut app = app(AgentType::Grok, SessionStatus::Idle);
+        session(&mut app).model = Some("m1".into());
+        load_models(&mut app, AgentType::Grok, vec![Low, High, Max]);
+        for expected in [Some(Low), Some(High), Some(Max), None] {
+            app.cycle_effort();
+            assert_eq!(session(&mut app).effort, expected);
+        }
+    }
 }

@@ -1047,7 +1047,7 @@ export class SessionManager {
       ...(disabledSkills.length > 0 ? { disabledSkills } : {}),
       billingMode: session.billingMode,
       tillrMcp:
-        ['claude', 'codex', 'opencode', 'agy', 'copilot', 'kimi', 'native'].includes(session.agent) && this.tillrMcp
+        ['claude', 'codex', 'opencode', 'agy', 'copilot', 'kimi', 'grok', 'native'].includes(session.agent) && this.tillrMcp
           ? (() => {
               const registration = this.tillrMcp.registerSession(
                 session.sessionId,

@@ -28,7 +28,7 @@ pub fn agent_supports_effort(agent: AgentType) -> bool {
 }
 
 /// Lossless agent identifier for schedule actions so daemon engines not yet in `AgentType`
-/// (e.g. `"native"`, `"kimi"`) deserialize and round-trip verbatim without breaking the list/stream.
+/// (e.g. `"native"`, `"kimi"`, `"grok"`) deserialize and round-trip verbatim without breaking the list/stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScheduleAgent {
     Known(AgentType),
@@ -60,7 +60,7 @@ impl ScheduleAgent {
     pub fn supports_effort(&self) -> bool {
         match self {
             Self::Known(a) => agent_supports_effort(*a),
-            Self::Other(s) => s.eq_ignore_ascii_case("kimi"),
+            Self::Other(s) => s.eq_ignore_ascii_case("kimi") || s.eq_ignore_ascii_case("grok"),
         }
     }
 
@@ -3811,13 +3811,21 @@ mod tests {
             {"id":"j-kimi","name":"Kimi","trigger":{"kind":"interval","everyMs":60000},
              "action":{"kind":"new_session","cwd":"/r","agent":"kimi","prompt":"hi","effort":"high"},
              "missedPolicy":"skip","status":"scheduled","createdAt":"2026-12-27T08:00:00Z",
+             "updatedAt":"2026-12-27T08:00:00Z","runCount":0},
+            {"id":"j-grok","name":"Grok","trigger":{"kind":"interval","everyMs":60000},
+             "action":{"kind":"new_session","cwd":"/r","agent":"grok","prompt":"hi","effort":"high"},
+             "missedPolicy":"skip","status":"scheduled","createdAt":"2026-12-27T08:00:00Z",
              "updatedAt":"2026-12-27T08:00:00Z","runCount":0}
         ]}"#;
         let list: ScheduleListResponse = serde_json::from_str(json_list).unwrap();
-        assert_eq!(list.jobs.len(), 2);
+        assert_eq!(list.jobs.len(), 3);
         let form = ScheduleForm::from_job(&list.jobs[1]);
         assert_eq!(form.agent, ScheduleAgent::Other("kimi".into()));
         assert_eq!(form.effort, Some(EffortLevel::High));
+        let grok_form = ScheduleForm::from_job(&list.jobs[2]);
+        assert_eq!(grok_form.agent, ScheduleAgent::Other("grok".into()));
+        assert!(grok_form.agent.supports_effort());
+        assert_eq!(grok_form.effort, Some(EffortLevel::High));
         assert_eq!(
             form.build_update_request().unwrap(),
             UpdateScheduleRequest::default()

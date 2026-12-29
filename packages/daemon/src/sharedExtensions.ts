@@ -28,6 +28,39 @@ function jsonServerIds(file: string): string[] {
   }
 }
 
+/** Parses enabled `[mcp_servers.<name>]` table headers from a TOML config file. */
+export function tomlMcpServerIds(file: string): string[] {
+  let text: string;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch {
+    return [];
+  }
+  const servers = new Set<string>();
+  const disabled = new Set<string>();
+  let currentServer: string | null = null;
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const header = /^\[([^\[\]]+)\]\s*(?:#.*)?$/.exec(trimmed);
+    if (header) {
+      const m = /^mcp_servers\s*\.\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))\s*$/.exec(header[1]!.trim());
+      currentServer = m ? (m[1] ?? m[2] ?? m[3]!) : null;
+      if (currentServer) servers.add(currentServer);
+      continue;
+    }
+    if (/^\[\[/.test(trimmed)) {
+      currentServer = null;
+      continue;
+    }
+    if (currentServer) {
+      if (/^enabled\s*=\s*false\s*(?:#.*)?$/i.test(trimmed)) disabled.add(currentServer);
+      else if (/^enabled\s*=\s*true\s*(?:#.*)?$/i.test(trimmed)) disabled.delete(currentServer);
+    }
+  }
+  return [...servers].filter((id) => !disabled.has(id));
+}
+
 /**
  * True when an engine loads its own server with this id and tillr cannot switch it off per session.
  * claude runs in replace mode, opencode gets a deny rule, codex `enabled=false`, native has no own servers.
@@ -36,6 +69,7 @@ export function stillLoadsNativeMcp(agent: AgentType, id: string, homeDir: strin
   if (agent === 'agy') return listAgyMcpsSync(homeDir).some((m) => m.id === id && m.enabled);
   if (agent === 'copilot') return jsonServerIds(path.join(homeDir, '.copilot', 'mcp-config.json')).includes(id);
   if (agent === 'kimi') return jsonServerIds(path.join(homeDir, '.kimi-code', 'mcp.json')).includes(id);
+  if (agent === 'grok') return tomlMcpServerIds(path.join(homeDir, '.grok', 'config.toml')).includes(id);
   return false;
 }
 

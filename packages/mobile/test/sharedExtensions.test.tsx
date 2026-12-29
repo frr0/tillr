@@ -9,7 +9,7 @@ import type {
 import { ExtensionsSettingsCard } from '../src/components/ExtensionsSettingsCard';
 
 const CONFIG = { host: 'localhost', port: 7890, token: 'tok' };
-const ENGINES = ['claude', 'agy', 'opencode', 'codex', 'copilot', 'kimi', 'native'] as const;
+const ENGINES = ['claude', 'agy', 'opencode', 'codex', 'copilot', 'kimi', 'grok', 'native'] as const;
 
 function engines(off: Record<string, string> = {}) {
   return Object.fromEntries(
@@ -84,7 +84,7 @@ describe('All tab', () => {
     stub();
     render(<ExtensionsSettingsCard config={CONFIG} />);
     expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual([
-      'All', 'Claude Code', 'Antigravity', 'OpenCode', 'Codex', 'Copilot', 'Kimi', 'Native',
+      'All', 'Claude Code', 'Antigravity', 'OpenCode', 'Codex', 'Copilot', 'Kimi', 'Grok', 'Native',
     ]);
     expect(screen.getByRole('tab', { name: 'All' })).toHaveAttribute('aria-selected', 'true');
     const mcp = await screen.findByTestId('shared-mcp-context7');

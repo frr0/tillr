@@ -8,13 +8,14 @@ use std::collections::{BTreeMap, HashMap};
 
 /// Engines that accept tillr-managed MCP servers (scope choices besides `common`), in the
 /// order of the Extensions tabs.
-pub const MCP_ENGINES: [AgentType; 7] = [
+pub const MCP_ENGINES: [AgentType; 8] = [
     AgentType::Claude,
     AgentType::Agy,
     AgentType::Opencode,
     AgentType::Codex,
     AgentType::Copilot,
     AgentType::Kimi,
+    AgentType::Grok,
     AgentType::Native,
 ];
 
@@ -192,6 +193,7 @@ pub fn engine_title(agent: AgentType) -> &'static str {
         AgentType::Codex => "Codex",
         AgentType::Copilot => "Copilot",
         AgentType::Kimi => "Kimi",
+        AgentType::Grok => "Grok",
         AgentType::Native => "Native",
     }
 }
@@ -866,6 +868,8 @@ mod tests {
             some.hover.as_deref(),
             Some("codex: no support\nkimi: no support")
         );
+        let grok = availability(&shared_item("mcp", "a", true, &["grok", "codex"]));
+        assert_eq!(grok.text, "not on codex, grok");
         assert_eq!(
             availability(&shared_item("mcp", "a", false, &[])).text,
             "off"
@@ -963,6 +967,7 @@ mod tests {
         cfg.common.insert("m".into(), stdio("c"));
         assert_eq!(managed_entries(&cfg, AgentType::Native).len(), 1);
         assert_eq!(managed_entries(&cfg, AgentType::Kimi).len(), 1);
+        assert_eq!(managed_entries(&cfg, AgentType::Grok).len(), 1);
         let c = cat(AgentType::Native, vec![item("m", "tillr", true)]);
         let out = build_engine_rows(Some(&c), Some(&cfg), None, AgentType::Native);
         assert_eq!((out.shared.len(), out.only.len()), (1, 0));

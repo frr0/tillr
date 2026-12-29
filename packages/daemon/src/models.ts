@@ -5,6 +5,7 @@ import type { AgentType, EffortLevel, ModelOption, ModelsResponse, NativeBilling
 import { claudeDefaultModel } from './modelReset.js';
 import { NdjsonLineSplitter } from './adapters/ndjsonLineSplitter.js';
 import { resolveCopilotBinary } from './adapters/copilotAdapter.js';
+import { resolveGrokBinary } from './adapters/grokAdapter.js';
 import { resolveKimiBinary } from './adapters/kimiAdapter.js';
 import { OPENCODE_FALLBACK_MODEL, resolveOpencodeBinary } from './adapters/opencodeAdapter.js';
 
@@ -154,7 +155,7 @@ export function parseCopilotModels(result: unknown): ModelOption[] {
 
 /** Lists models via an ACP server (initialize + session/new); rejects on any failure. */
 function fetchAcpModels(
-  agent: 'copilot' | 'kimi',
+  agent: 'copilot' | 'kimi' | 'grok',
   binary: string,
   args: string[],
   parse: (result: unknown) => ModelOption[],
@@ -261,6 +262,60 @@ export function fetchKimiModels(
   timeoutMs = 15_000,
 ): Promise<ModelsResponse> {
   return fetchAcpModels('kimi', resolveKimiBinary(), ['acp'], parseKimiModels, getEnv, spawnChild, timeoutMs);
+}
+
+const GROK_EFFORT_IDS = ['reasoning_effort', 'effort', 'thinking', 'thought_level'] as const;
+
+/** Maps the `model` and effort config options of `session/new` (falling back to `models.availableModels`). */
+export function parseGrokModels(result: unknown): ModelOption[] {
+  const configOptions = (result as { configOptions?: unknown } | null)?.configOptions;
+  const optionsList = Array.isArray(configOptions) ? configOptions : [];
+  const effortOption = optionsList.find((o) =>
+    GROK_EFFORT_IDS.includes((o as { id?: string })?.id as (typeof GROK_EFFORT_IDS)[number]),
+  ) as { options?: unknown } | undefined;
+  const parsedEfforts = Array.isArray(effortOption?.options)
+    ? effortOption.options
+        .map((o) => (typeof o === 'string' ? o : (o as { value?: unknown })?.value))
+        .filter((v): v is EffortLevel => typeof v === 'string' && EFFORT_ORDER.includes(v as EffortLevel))
+    : [];
+  const efforts = parsedEfforts.length ? [...new Set(parsedEfforts)] : undefined;
+
+  const modelOption = optionsList.find((o) => (o as { id?: unknown })?.id === 'model') as
+    | { options?: unknown }
+    | undefined;
+  if (!Array.isArray(modelOption?.options)) {
+    return parseCopilotModels(result).map((m) => ({
+      ...m,
+      group: 'Grok',
+      ...(efforts ? { efforts } : {}),
+    }));
+  }
+  const seen = new Set<string>();
+  const models: ModelOption[] = [];
+  for (const o of modelOption.options) {
+    const value = (o as { value?: unknown })?.value;
+    if (typeof value !== 'string' || !value || seen.has(value)) continue;
+    seen.add(value);
+    const name = (o as { name?: unknown }).name;
+    const description = (o as { description?: unknown }).description;
+    models.push({
+      value,
+      label: typeof name === 'string' && name ? name : value,
+      ...(typeof description === 'string' && description ? { description } : {}),
+      group: 'Grok',
+      ...(efforts ? { efforts } : {}),
+    });
+  }
+  return models;
+}
+
+/** Lists models via `grok agent stdio` (initialize + session/new); rejects on any failure. */
+export function fetchGrokModels(
+  getEnv: EnvForAgent = defaultEnvForAgent,
+  spawnChild: typeof spawn = spawn,
+  timeoutMs = 15_000,
+): Promise<ModelsResponse> {
+  return fetchAcpModels('grok', resolveGrokBinary(getEnv('grok')), ['agent', 'stdio'], parseGrokModels, getEnv, spawnChild, timeoutMs);
 }
 
 type EnvForAgent = (agent: AgentType) => Record<string, string | undefined>;
@@ -437,6 +492,7 @@ export function createDefaultModelFetchers(
     codex: fetchCodexModels,
     copilot: () => withDefault(fetchCopilotModels(getEnv), 'Copilot picks the model (auto)'),
     kimi: () => withDefault(fetchKimiModels(getEnv), 'Chosen by the Kimi CLI settings'),
+    grok: () => withDefault(fetchGrokModels(getEnv), 'Chosen by the Grok CLI settings'),
     native: async (opts) => {
       const models = (await nativeModels(opts?.billingMode)).map((id) => ({ value: id, label: id, group: 'Native' }));
       const model = nativeDefaultModel(opts?.billingMode);

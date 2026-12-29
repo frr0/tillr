@@ -268,7 +268,7 @@ describe('routes', () => {
     const res = await shared();
     expect(res.browser).toEqual({ connected: false });
     expect(res.items.map((i) => `${i.kind}:${i.id}`)).toEqual(['mcp:docs', 'skill:one', 'mcp:pw']);
-    expect(Object.keys(res.items[0]!.engines)).toHaveLength(7);
+    expect(Object.keys(res.items[0]!.engines)).toHaveLength(8);
     expect(JSON.stringify(res)).not.toContain('SECRET');
   });
 
@@ -336,7 +336,7 @@ describe('routes', () => {
     const res = (await toggle({ kind: 'skill', id: 'one', enabled: false })).json<SharedExtensionsResponse>();
     const one = res.items.find((i) => i.id === 'one')!;
     for (const agent of ['claude', 'opencode', 'codex', 'native'] as const) expect(one.engines[agent].active).toBe(false);
-    for (const agent of ['agy', 'copilot', 'kimi'] as const) expect(one.engines[agent].reason).toContain('still loads');
+    for (const agent of ['agy', 'copilot', 'kimi', 'grok'] as const) expect(one.engines[agent].reason).toContain('still loads');
     const pw = res.items.find((i) => i.id === 'pw')!;
     expect(pw.engines.kimi).toMatchObject({ active: true, reason: expect.stringContaining('still loads') });
     expect((await catalog('kimi')).skills[0]).toMatchObject({ enabled: false, inactive: true });
@@ -350,5 +350,43 @@ describe('routes', () => {
     const post = () => app.inject({ method: 'POST', url: '/api/skills', headers, payload });
     expect((await post()).json<SharedExtensionsResponse>().items.map((i) => i.id)).toContain('new-one');
     expect((await post()).statusCode).toBe(409);
+  });
+
+  it('detects enabled TOML [mcp_servers.<name>] headers for grok', async () => {
+    fs.mkdirSync(path.join(home, '.grok'), { recursive: true });
+    fs.writeFileSync(
+      path.join(home, '.grok', 'config.toml'),
+      [
+        '# [mcp_servers.commented]',
+        '[mcp_servers.pw]',
+        'command = "npx"',
+        '[mcp_servers.pw.env]',
+        'enabled = false',
+        '[mcp_servers."quoted-one"] # inline comment',
+        'url = "https://example.com/mcp"',
+        "[mcp_servers.'single_one']",
+        'url = "https://example.com/mcp2"',
+        '[mcp_servers.off_one]',
+        'command = "x"',
+        'enabled = false',
+        '[mcp_servers.re_on]',
+        'command = "y"',
+        'enabled = false',
+        'enabled = true # re-enabled',
+        '[other]',
+        'enabled = false',
+      ].join('\n'),
+    );
+    const { stillLoadsNativeMcp, tomlMcpServerIds } = await import('../src/sharedExtensions.js');
+    expect(tomlMcpServerIds(path.join(home, '.grok', 'config.toml'))).toEqual([
+      'pw',
+      'quoted-one',
+      'single_one',
+      're_on',
+    ]);
+    expect(stillLoadsNativeMcp('grok', 'pw', home)).toBe(true);
+    expect(stillLoadsNativeMcp('grok', 'quoted-one', home)).toBe(true);
+    expect(stillLoadsNativeMcp('grok', 'off_one', home)).toBe(false);
+    expect(stillLoadsNativeMcp('grok', 'commented', home)).toBe(false);
   });
 });

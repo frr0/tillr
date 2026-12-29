@@ -18,6 +18,7 @@ import { AgyAdapter } from '../src/adapters/agyAdapter.js';
 import { ClaudeAdapter } from '../src/adapters/claudeAdapter.js';
 import { CodexAdapter } from '../src/adapters/codexAdapter.js';
 import { CopilotAdapter } from '../src/adapters/copilotAdapter.js';
+import { GrokAdapter } from '../src/adapters/grokAdapter.js';
 import { KimiAdapter } from '../src/adapters/kimiAdapter.js';
 import { prepareOpencodeSession } from '../src/adapters/opencodePermissions.js';
 import { evaluate, normalizeClaudeCall, SessionGrants } from '../src/permissions/index.js';
@@ -244,14 +245,15 @@ describe('browser tool registration and permissions', () => {
     return answer;
   }
 
-  it('kimi: allows only the exact tillr tool titles', async () => {
-    const kimi = new KimiAdapter();
-    expect(await permission(kimi, { title: 'mcp__tillr__browser_open' })).toBe('yes');
-    expect(await permission(kimi, { title: 'mcp__other__browser_open' })).toBe('no');
-    expect(await permission(kimi, { title: 'mcp__tillr__browser_open_all' })).toBe('no');
-    expect(await permission(kimi, { title: 'Bash' })).toBe('no');
-    expect(await permission(kimi, { title: 'mcp__tillr__browser_open', kind: 'execute' })).toBe('no');
-    expect(await permission(kimi, { title: 'mcp__tillr__browser_open' }, { tillrMcp: { ...tillrMcp, browserTools: false } })).toBe('no');
+  it('kimi and grok: allow only the exact tillr tool titles', async () => {
+    for (const adapter of [new KimiAdapter(), new GrokAdapter()]) {
+      expect(await permission(adapter, { title: 'mcp__tillr__browser_open' })).toBe('yes');
+      expect(await permission(adapter, { title: 'mcp__other__browser_open' })).toBe('no');
+      expect(await permission(adapter, { title: 'mcp__tillr__browser_open_all' })).toBe('no');
+      expect(await permission(adapter, { title: 'Bash' })).toBe('no');
+      expect(await permission(adapter, { title: 'mcp__tillr__browser_open', kind: 'execute' })).toBe('no');
+      expect(await permission(adapter, { title: 'mcp__tillr__browser_open' }, { tillrMcp: { ...tillrMcp, browserTools: false } })).toBe('no');
+    }
   });
 
   it('agy: stays denied, since its approval shape cannot be matched safely', async () => {

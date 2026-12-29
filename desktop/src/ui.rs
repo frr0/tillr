@@ -2676,6 +2676,7 @@ fn agent_accent(agent: AgentType) -> Color32 {
         AgentType::Codex => theme::CODEX,
         AgentType::Copilot => theme::COPILOT,
         AgentType::Kimi => theme::KIMI,
+        AgentType::Grok => theme::GROK,
         AgentType::Native => theme::NATIVE,
     }
 }
@@ -7028,6 +7029,7 @@ fn home_agent_short_label(ag: AgentType) -> &'static str {
         AgentType::Codex => "Codex",
         AgentType::Copilot => "Copilot",
         AgentType::Kimi => "Kimi",
+        AgentType::Grok => "Grok",
         AgentType::Native => "Native",
     }
 }
@@ -7773,6 +7775,7 @@ fn agent_meta(ag: AgentType) -> (&'static str, &'static str, Color32, Color32) {
             theme::COPILOT_BG,
         ),
         AgentType::Kimi => ("kimi", "Kimi Code", theme::KIMI, theme::KIMI_BG),
+        AgentType::Grok => ("grok", "Grok Build", theme::GROK, theme::GROK_BG),
         AgentType::Native => ("native", "Native", theme::NATIVE, theme::NATIVE_BG),
     }
 }
@@ -8147,6 +8150,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                                                 | AgentType::Codex
                                                                 | AgentType::Copilot
                                                                 | AgentType::Kimi
+                                                                | AgentType::Grok
                                                                 | AgentType::Native => {}
                                                             }
                                                         }
@@ -12888,6 +12892,7 @@ fn provider_display_name(agent: AgentType) -> &'static str {
         AgentType::Codex => "Codex",
         AgentType::Copilot => "Copilot",
         AgentType::Kimi => "Kimi",
+        AgentType::Grok => "Grok",
         AgentType::Native => "Native",
     }
 }
@@ -14243,7 +14248,9 @@ fn draw_ext_content(app: &mut TillrApp, ui: &mut Ui) {
             action = Some(ExtAction::SelectAll);
         }
         for a in crate::extensions::MCP_ENGINES {
-            if matches!(a, AgentType::Copilot | AgentType::Kimi) && app.ext_settings.mcp.is_none() {
+            if matches!(a, AgentType::Copilot | AgentType::Kimi | AgentType::Grok)
+                && app.ext_settings.mcp.is_none()
+            {
                 continue;
             }
             if ext_tab(ui, a.label(), !all && a == agent) {
@@ -17811,7 +17818,7 @@ mod tests {
         assert_eq!(rows[0].len(), 2);
         assert_eq!(rows[1].len(), 2);
         assert_eq!(rows[2], vec![AgentType::Copilot, AgentType::Kimi]);
-        assert_eq!(rows[3], vec![AgentType::Native]);
+        assert_eq!(rows[3], vec![AgentType::Grok, AgentType::Native]);
         let flat: Vec<AgentType> = rows.into_iter().flatten().collect();
         assert_eq!(flat, AGENT_ORDER);
 
@@ -17870,6 +17877,7 @@ mod tests {
         assert_eq!(home_agent_short_label(AgentType::Opencode), "OpenCode");
         assert_eq!(home_agent_short_label(AgentType::Codex), "Codex");
         assert_eq!(home_agent_short_label(AgentType::Copilot), "Copilot");
+        assert_eq!(home_agent_short_label(AgentType::Grok), "Grok");
     }
 
     #[test]
