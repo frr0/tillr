@@ -846,24 +846,35 @@ describe('SchedulerService issueWorker integration', () => {
     svc.stop();
   });
 
-  describe('issues still held by an earlier chat', () => {
-    const cwds = new Map<string, string>();
+  describe('issues still held by an earlier run', () => {
+    const worktree = (n: number) => path.join(tmpDir, `worktree-${n}`);
 
-    async function setup() {
-      cwds.clear();
+    async function setup(useWorktrees = true) {
       const issues = [makeIssue({ number: 10 }), makeIssue({ number: 20 })];
       const runGh = vi.fn<GhRunner>(async (args) =>
         JSON.stringify(args[0] === 'issue' ? issues : []),
       );
-      const hasUnpublishedWork = vi.fn(async (_cwd: string) => false);
-      const svc = new SchedulerService({
-        storePath,
-        now: () => currentTimeMs,
-        quotaService: { getQuota: vi.fn(async () => quotaState) },
-        sessionManager: { ...sessionManager, getSessionCwd: (id: string) => cwds.get(id) ?? null },
-        preflight: createIssueWorkerPreflight({ runGh }),
-        hasUnpublishedWork,
+      sessionManager.createSession.mockImplementation(async () => {
+        sessionCounter += 1;
+        const worktreePath = useWorktrees ? worktree(sessionCounter) : undefined;
+        if (worktreePath) await fs.mkdir(worktreePath);
+        return { sessionId: `sess-${sessionCounter}`, worktreePath } as CreateSessionResponse;
       });
+      const hasUnpublishedWork = vi.fn(async (_cwd: string) => false);
+      const liveSessions = new Set<string>();
+      const create = () =>
+        new SchedulerService({
+          storePath,
+          now: () => currentTimeMs,
+          quotaService: { getQuota: vi.fn(async () => quotaState) },
+          sessionManager: {
+            ...sessionManager,
+            getSessionCwd: (id: string) => (liveSessions.has(id) ? repoDir : null),
+          },
+          preflight: createIssueWorkerPreflight({ runGh }),
+          hasUnpublishedWork,
+        });
+      const svc = create();
       svc.start();
       const job = await svc.createJob({
         name: 'Worker',
@@ -879,27 +890,30 @@ describe('SchedulerService issueWorker integration', () => {
       const first = await svc.runNow(job.id);
       await svc.waitForIdle();
       expect(first.issueNumber).toBe(10);
-      cwds.set('sess-1', path.join(tmpDir, 'worktree-1'));
-      return { svc, job, hasUnpublishedWork };
+      return { svc, job, hasUnpublishedWork, liveSessions, create };
     }
 
-    function stopSession(sessionId: string) {
-      const ev: StreamEventPayload = { type: 'status_change', status: 'idle' };
+    async function finish(svc: SchedulerService, sessionId: string, ev: StreamEventPayload) {
       for (const hook of [...eventHooks]) hook({ sessionId, agent: 'claude', cwd: repoDir }, ev);
-    }
-
-    it('does not pick an issue again while the chat that worked on it exists', async () => {
-      const { svc, job } = await setup();
-      emitTurnComplete('sess-1', 'claude');
       await svc.waitForIdle();
-      expect((await svc.runNow(job.id)).issueNumber).toBe(20);
+    }
+    const completed: StreamEventPayload = { type: 'turn_complete' };
+    const stopped: StreamEventPayload = { type: 'status_change', status: 'idle' };
+
+    it('does not pick the issue of a completed run again, even after a restart', async () => {
+      const { svc, job, create } = await setup();
+      await finish(svc, 'sess-1', completed);
       svc.stop();
+      const restarted = create();
+      restarted.start();
+      expect((await restarted.runNow(job.id)).issueNumber).toBe(20);
+      await restarted.waitForIdle();
+      restarted.stop();
     });
 
     it('applies the same rule to automatic runs', async () => {
       const { svc, job } = await setup();
-      emitTurnComplete('sess-1', 'claude');
-      await svc.waitForIdle();
+      await finish(svc, 'sess-1', completed);
       currentTimeMs += 3 * 60 * 60_000;
       await svc.pollQuotaNow();
       await svc.waitForIdle();
@@ -907,28 +921,39 @@ describe('SchedulerService issueWorker integration', () => {
       svc.stop();
     });
 
-    it('releases the issue once the chat is deleted', async () => {
+    it('releases the issue once the worktree is removed', async () => {
       const { svc, job } = await setup();
-      emitTurnComplete('sess-1', 'claude');
-      await svc.waitForIdle();
-      cwds.delete('sess-1');
+      await finish(svc, 'sess-1', completed);
+      await fs.rm(worktree(1), { recursive: true });
       expect((await svc.runNow(job.id)).issueNumber).toBe(10);
+      await svc.waitForIdle();
       svc.stop();
     });
 
     it('retries a failed run unless its worktree holds unpublished work', async () => {
       const { svc, job, hasUnpublishedWork } = await setup();
-      stopSession('sess-1');
+      await finish(svc, 'sess-1', stopped);
+      expect((await svc.runNow(job.id)).issueNumber).toBe(10);
       await svc.waitForIdle();
-      const retry = await svc.runNow(job.id);
-      await svc.waitForIdle();
-      expect(retry.issueNumber).toBe(10);
-
-      cwds.set('sess-2', path.join(tmpDir, 'worktree-2'));
-      stopSession('sess-2');
-      await svc.waitForIdle();
-      hasUnpublishedWork.mockImplementation(async (cwd) => cwd.endsWith('worktree-2'));
+      await finish(svc, 'sess-2', stopped);
+      hasUnpublishedWork.mockImplementation(async (cwd) => cwd === worktree(2));
       expect((await svc.runNow(job.id)).issueNumber).toBe(20);
+      await svc.waitForIdle();
+      svc.stop();
+    });
+
+    it('without a worktree holds the issue only while the chat is live', async () => {
+      const { svc, job, liveSessions, hasUnpublishedWork } = await setup(false);
+      liveSessions.add('sess-1');
+      await finish(svc, 'sess-1', completed);
+      const second = await svc.runNow(job.id);
+      await svc.waitForIdle();
+      expect(second.issueNumber).toBe(20);
+      await finish(svc, 'sess-2', stopped);
+      liveSessions.clear();
+      expect((await svc.runNow(job.id)).issueNumber).toBe(10);
+      await svc.waitForIdle();
+      expect(hasUnpublishedWork).not.toHaveBeenCalled();
       svc.stop();
     });
   });
@@ -957,7 +982,11 @@ describe('hasUnpublishedWork', () => {
       git(clone, 'add', '.');
       git(clone, 'commit', '-q', '-m', 'work');
       expect(await hasUnpublishedWork(clone)).toBe(true);
+      git(clone, 'push', '-q', 'origin', 'HEAD:refs/heads/work');
+      expect(await hasUnpublishedWork(clone)).toBe(false);
+
       expect(await hasUnpublishedWork(path.join(dir, 'missing'))).toBe(false);
+      expect(await hasUnpublishedWork(dir)).toBe(false);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
