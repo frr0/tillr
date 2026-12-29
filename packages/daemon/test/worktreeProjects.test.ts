@@ -41,9 +41,11 @@ describe('WorktreeProjectStore', () => {
 
   it('retries a mapping whose first write failed', async () => {
     const store = new WorktreeProjectStore(root, file);
-    await fs.writeFile(path.dirname(file), 'not a directory');
+    // Load first, so that only the write can fail.
+    expect(await store.resolve(path.join(root, 'unknown'))).toBeUndefined();
+    await fs.mkdir(`${file}.tmp`, { recursive: true });
     await expect(store.record(worktree, repo)).rejects.toThrow();
-    await fs.rm(path.dirname(file));
+    await fs.rmdir(`${file}.tmp`);
     await store.record(worktree, repo);
     expect(await fs.readFile(file, 'utf8')).toContain(repo);
   });
