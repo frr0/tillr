@@ -29,7 +29,7 @@ import type { ComposerDraft } from './components/Composer';
 import { ChatsDrawer } from './components/ChatsDrawer';
 import { ScheduleFormSheet, type ScheduleFormInitial } from './components/ScheduleFormSheet';
 import { useSchedules } from './hooks/useSchedules';
-import { buildQuickScheduleTrigger, describeActionFailure } from './schedules/scheduleFormat';
+import { buildQuickScheduleTrigger, describeActionFailure, type ActionFeedback } from './schedules/scheduleFormat';
 import { dismissTopLayer } from './components/schedules/layers';
 import {
   dismissSyncedNotifications,
@@ -96,6 +96,7 @@ export function App() {
   const [loading, setLoading] = useState(false);
   const [creatingSession, setCreatingSession] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [scheduleFeedback, setScheduleFeedback] = useState<ActionFeedback | null>(null);
   const [activeChat, setActiveChat] = useState<ActiveChat | null>(null);
   const [showDrawer, setShowDrawer] = useState(false);
   const [showSchedules, setShowSchedules] = useState(false);
@@ -976,6 +977,8 @@ export function App() {
         unreadConversationIds={unreadConversationIds}
         loading={loading}
         error={error}
+        scheduleFeedback={scheduleFeedback}
+        onDismissScheduleFeedback={() => setScheduleFeedback(null)}
         onClose={() => setShowDrawer(false)}
         onNewChat={() => {
           setShowSchedules(false);
@@ -1000,8 +1003,9 @@ export function App() {
           setShowSchedules(true);
         }}
         onRunScheduleNow={(job) => {
+          setScheduleFeedback(null);
           void schedules.runScheduleNow(job.id).catch((err) => {
-            setError(describeActionFailure(err, 'Failed to trigger schedule').message);
+            setScheduleFeedback(describeActionFailure(err, 'Failed to trigger schedule'));
           });
         }}
       />

@@ -11,6 +11,7 @@ import { PRIMARY_BUTTON } from './browseShared';
 import { CARD_RADIUS, CONTROL } from './shapes';
 import { ActionsMenu } from './schedules/ActionsMenu';
 import { Collapsible } from './schedules/fields';
+import { FeedbackBanner } from './schedules/FeedbackBanner';
 import { FullPage } from './schedules/FullPage';
 import {
   canTogglePauseSchedule,
@@ -162,26 +163,7 @@ export function ScheduleDetailSheet({
         </>
       }
     >
-      {feedback && (
-        <div
-          role={feedback.kind === 'error' ? 'alert' : 'status'}
-          className={`flex items-start gap-2 rounded-md border px-3.5 py-2.5 text-sm ${
-            feedback.kind === 'error'
-              ? 'bg-red-500/10 border-red-500/20 text-red-300'
-              : 'bg-amber-500/10 border-amber-500/20 text-amber-200'
-          }`}
-        >
-          <span className="min-w-0 flex-1 break-words">{feedback.message}</span>
-          <button
-            type="button"
-            aria-label="Dismiss notice"
-            onClick={() => setFeedback(null)}
-            className="shrink-0 opacity-70 hover:opacity-100"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
+      {feedback && <FeedbackBanner feedback={feedback} onDismiss={() => setFeedback(null)} />}
 
       {/* Status + meta */}
       <div className={`${CARD_RADIUS} bg-surface-card border border-white/[0.06] p-4 space-y-2.5 text-xs`}>
@@ -273,11 +255,17 @@ export function ScheduleDetailSheet({
           <p className="text-[11px] text-amber-300/90 pt-1">{job.quotaStatus.note}</p>
         )}
         {job.lastError && (
-          <div className="mt-1 rounded-md border border-red-500/20 bg-red-500/10 px-2.5 py-2 space-y-1">
-            <p className="text-[11px] font-medium text-red-300">
+          <div
+            className={`mt-1 rounded-md border px-2.5 py-2 space-y-1 ${
+              job.status === 'failed'
+                ? 'border-red-500/20 bg-red-500/10 text-red-300'
+                : 'border-amber-500/20 bg-amber-500/10 text-amber-200'
+            }`}
+          >
+            <p className="text-[11px] font-medium">
               Last run failed{job.lastRunAt ? ` · ${formatTimestamp(job.lastRunAt)}` : ''}
             </p>
-            <p className="text-[11px] text-red-200/90 break-words">
+            <p className="text-[11px] opacity-90 break-words">
               {humanizeLastError(job.lastError)}
             </p>
             {(() => {
@@ -522,7 +510,7 @@ export function ScheduleDetailSheet({
                   )}
 
                   {run.error && (
-                    <p className="text-[11px] text-red-300 break-words">{run.error}</p>
+                    <p className="text-[11px] text-red-300 break-words">{humanizeLastError(run.error)}</p>
                   )}
 
                   <div className="flex flex-wrap items-center gap-2">

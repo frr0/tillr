@@ -179,7 +179,7 @@ fn draw_summary_card(
 }
 
 /// Transient action feedback; every notice can be dismissed and is styled by severity.
-fn draw_feedback(app: &mut TillrApp, ui: &mut Ui) {
+pub(super) fn draw_feedback(app: &mut TillrApp, ui: &mut Ui) {
     if let Some(err) = app
         .schedules
         .form_error
@@ -554,7 +554,7 @@ fn draw_runs(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if let Some(sid) = &run.session_id
-                        && secondary_button(ui, "Open Session", theme::SKY, true).clicked()
+                        && secondary_button(ui, "Open session", theme::SKY, true).clicked()
                     {
                         open_session = Some(sid.clone());
                     }
@@ -634,7 +634,11 @@ fn draw_runs(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
             }
             if let Some(err) = &run.error {
                 ui.add_space(4.0);
-                ui.label(RichText::new(err).size(11.0).color(theme::RED));
+                ui.label(
+                    RichText::new(humanize_last_error(err))
+                        .size(11.0)
+                        .color(theme::RED),
+                );
             }
             if let Some(out) = run.output.as_deref().filter(|s| !s.is_empty()) {
                 ui.add_space(5.0);

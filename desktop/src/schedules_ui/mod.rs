@@ -289,6 +289,7 @@ fn leave_form(app: &mut TillrApp) {
     app.schedules.form_warning = None;
     app.schedules.form_error = None;
     app.schedules.notice = None;
+    app.schedules.skip_notice = None;
     if let ScheduleModalView::Detail { job_id } = &app.schedules.view
         && app.schedules.nav.editing
         && let Some(job) = app.schedules.job_by_id(job_id)

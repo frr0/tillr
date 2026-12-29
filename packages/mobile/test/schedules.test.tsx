@@ -555,6 +555,38 @@ describe('SchedulesScreen', () => {
     });
   });
 
+  it('shows a run with nothing to do as a dismissible notice in the list, not as an error', async () => {
+    const onRunNow = vi.fn(async () => {
+      throw Object.assign(new Error('No eligible open issues (checked 1, skipped 1)'), {
+        code: 'no_eligible_issues',
+        detail: '1 with an open PR',
+      });
+    });
+    render(
+      <SchedulesScreen
+        jobs={[makeJob({ id: 'j', name: 'Worker', status: 'scheduled' })]}
+        runsByJob={{}}
+        loading={false}
+        projects={projects}
+        onOpenDrawer={() => {}}
+        onRefresh={() => {}}
+        onCreate={vi.fn()}
+        onUpdate={vi.fn()}
+        onDelete={vi.fn()}
+        onPause={vi.fn()}
+        onResume={vi.fn()}
+        onRunNow={onRunNow}
+        onLoadRuns={vi.fn(async () => [])}
+        onOpenSession={vi.fn()}
+      />,
+    );
+    menuAction('Worker', 'Run now');
+    expect(await screen.findByRole('status')).toHaveTextContent('Skipped: 1 with an open PR.');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss notice' }));
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
   it('closes a preselected initialSelectedJobId detail sheet once without reopening', async () => {
     const job = makeJob({ id: 'j-pre', name: 'Preselected Job', status: 'scheduled' });
     let initialId: string | null = 'j-pre';
