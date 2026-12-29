@@ -1,12 +1,10 @@
 import { execFile } from 'node:child_process';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { Readable, Transform } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import type { TranscriptionConfig, TranscriptionInfo, TranscriptionModel } from '@tillr/shared';
+import { downloadAsset, DownloadError, type AssetSpec } from './download.js';
 import { tillrDataDir } from './legacy.js';
 
 export const MAX_DURATION_SEC = 300;
@@ -15,11 +13,7 @@ const BYTES_PER_SEC = SAMPLE_RATE * 2;
 /** Room for the RIFF header and any extra chunks on top of the longest accepted clip. */
 export const MAX_WAV_BYTES = MAX_DURATION_SEC * BYTES_PER_SEC + 64 * 1024;
 
-export interface AssetSpec {
-  url: string;
-  size: number;
-  sha256: string;
-}
+export type { AssetSpec };
 
 export interface TranscriptionAssets {
   engineVersion: string;
@@ -386,42 +380,18 @@ export class TranscriptionManager {
   }
 
   private async fetchAsset(asset: AssetSpec, dest: string, job: InstallJob): Promise<void> {
-    const stall = new AbortController();
-    const signal = AbortSignal.any([job.abort.signal, stall.signal]);
-    const timer = setTimeout(() => stall.abort(), this.stallTimeoutMs);
     try {
-      const res = await this.fetchImpl(asset.url, { signal });
-      timer.refresh();
-      if (!res.ok || !res.body) {
-        await res.body?.cancel();
-        throw new TranscriptionError(500, `Download failed (HTTP ${res.status}).`);
-      }
-      const hash = crypto.createHash('sha256');
-      let size = 0;
-      const verify = new Transform({
-        transform(chunk: Buffer, _encoding, callback) {
-          timer.refresh();
-          size += chunk.length;
-          if (size > asset.size) return callback(new TranscriptionError(500, 'Downloaded file is larger than expected.'));
-          hash.update(chunk);
-          job.received += chunk.length;
-          callback(null, chunk);
+      await downloadAsset(asset, dest, {
+        fetch: this.fetchImpl,
+        signal: job.abort.signal,
+        stallTimeoutMs: this.stallTimeoutMs,
+        onBytes: (bytes) => {
+          job.received += bytes;
         },
       });
-      await pipeline(
-        Readable.fromWeb(res.body as Parameters<typeof Readable.fromWeb>[0]),
-        verify,
-        fs.createWriteStream(dest, { mode: 0o600 }),
-        { signal },
-      );
-      if (size !== asset.size || hash.digest('hex') !== asset.sha256) {
-        throw new TranscriptionError(500, 'Downloaded file failed verification.');
-      }
     } catch (err) {
-      if (stall.signal.aborted) throw new TranscriptionError(500, 'Download stalled. Check the connection and try again.');
+      if (err instanceof DownloadError) throw new TranscriptionError(500, err.message);
       throw err;
-    } finally {
-      clearTimeout(timer);
     }
   }
 
