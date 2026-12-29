@@ -1051,6 +1051,7 @@ pub enum SchedulesTab {
     Active,
     Paused,
     History,
+    All,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1069,19 +1070,11 @@ pub enum TriggerKind {
 }
 
 impl TriggerKind {
-    pub const ALL: [Self; 5] = [
-        Self::QuotaReady,
-        Self::QuotaPaced,
-        Self::At,
-        Self::Interval,
-        Self::Cron,
-    ];
-
     pub fn label(self) -> &'static str {
         match self {
             Self::QuotaReady => "Quota reset",
             Self::QuotaPaced => "Quota paced",
-            Self::At => "At time",
+            Self::At => "One-shot",
             Self::Interval => "Interval",
             Self::Cron => "Cron",
         }
@@ -1112,7 +1105,7 @@ impl ActionKind {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::NewSession => "New chat",
+            Self::NewSession => "New session",
             Self::FollowUp => "Follow-up",
             Self::Shell => "Shell",
             Self::Orch => "Orch",
@@ -1140,6 +1133,33 @@ pub enum ScheduleModalView {
     Manager,
     Create,
     Detail { job_id: String },
+}
+
+/// Page of the create/edit form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FormPage {
+    #[default]
+    Root,
+    Trigger,
+    Action,
+    Options,
+}
+
+/// Modal navigation state, reset whenever a form or a detail is opened.
+#[derive(Debug, Clone, Default)]
+pub struct ScheduleNav {
+    pub page: FormPage,
+    /// In the detail view, shows the edit form instead of the job summary.
+    pub editing: bool,
+    pub limits_open: bool,
+    pub filters_open: bool,
+    pub why_open: bool,
+    /// Row id of the time window being edited.
+    pub open_window: Option<u64>,
+    /// Job whose actions menu was opened last.
+    pub menu: Option<String>,
+    /// Form error that already moved the form to its field.
+    pub routed_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2424,6 +2444,7 @@ pub struct SchedulesState {
     pub tab: SchedulesTab,
     pub detail_tab: DetailTab,
     pub form: ScheduleForm,
+    pub nav: ScheduleNav,
     pub form_warning: Option<String>,
     pub form_error: Option<String>,
     pub submit_req_id: u64,
@@ -2445,6 +2466,7 @@ impl Default for SchedulesState {
             tab: SchedulesTab::Active,
             detail_tab: DetailTab::Config,
             form: ScheduleForm::new_default(String::new(), AgentType::Agy),
+            nav: ScheduleNav::default(),
             form_warning: None,
             form_error: None,
             submit_req_id: 0,
@@ -2531,6 +2553,7 @@ impl SchedulesState {
                 SchedulesTab::Active => j.status.is_active(),
                 SchedulesTab::Paused => j.status == ScheduleJobStatus::Paused,
                 SchedulesTab::History => j.status.is_history(),
+                SchedulesTab::All => true,
             })
             .collect()
     }
@@ -2588,6 +2611,7 @@ impl TillrApp {
 
     pub fn open_schedules_manager(&mut self) {
         self.schedules.invalidate_submit();
+        self.schedules.nav = ScheduleNav::default();
         self.schedules.view = ScheduleModalView::Manager;
         self.schedules.form_warning = None;
         self.schedules.form_error = None;
@@ -2605,6 +2629,7 @@ impl TillrApp {
             .as_ref()
             .map_or(self.home_agent, |s| s.agent);
         self.schedules.invalidate_submit();
+        self.schedules.nav = ScheduleNav::default();
         self.schedules.form = ScheduleForm::new_default(cwd, agent);
         self.schedules.form_warning = None;
         self.schedules.form_error = None;
@@ -2662,6 +2687,7 @@ impl TillrApp {
             form.at_input = add_minutes_local_input(30, Local::now());
         }
         self.schedules.invalidate_submit();
+        self.schedules.nav = ScheduleNav::default();
         self.schedules.form = form;
         self.schedules.form_warning =
             (!self.pending_images.is_empty()).then(|| PENDING_IMAGES_SCHEDULE_WARNING.to_string());
@@ -2678,6 +2704,7 @@ impl TillrApp {
             return;
         };
         self.schedules.invalidate_submit();
+        self.schedules.nav = ScheduleNav::default();
         self.schedules.form = ScheduleForm::from_job(&job);
         self.schedules.form_warning = None;
         self.schedules.form_error = None;
