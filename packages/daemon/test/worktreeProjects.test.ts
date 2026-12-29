@@ -39,6 +39,15 @@ describe('WorktreeProjectStore', () => {
     expect(await store.resolve(path.join(gone, 'src'))).toBe(repo);
   });
 
+  it('retries a mapping whose first write failed', async () => {
+    const store = new WorktreeProjectStore(root, file);
+    await fs.writeFile(path.dirname(file), 'not a directory');
+    await expect(store.record(worktree, repo)).rejects.toThrow();
+    await fs.rm(path.dirname(file));
+    await store.record(worktree, repo);
+    expect(await fs.readFile(file, 'utf8')).toContain(repo);
+  });
+
   it('derives the project from .git and remembers it', async () => {
     expect(await new WorktreeProjectStore(root, file).resolve(worktree)).toBe(repo);
     await fs.rm(worktree, { recursive: true });

@@ -26,13 +26,15 @@ export class WorktreeProjectStore {
       const projects = await this.load();
       const key = path.resolve(worktreePath);
       if (projects.get(key) === projectCwd) return;
-      projects.set(key, projectCwd);
+      const next = new Map(projects).set(key, projectCwd);
       await fs.mkdir(path.dirname(this.filePath), { recursive: true, mode: 0o700 });
       const tmpPath = `${this.filePath}.tmp`;
-      await fs.writeFile(tmpPath, JSON.stringify({ projects: Object.fromEntries(projects) }, null, 2) + '\n', {
+      await fs.writeFile(tmpPath, JSON.stringify({ projects: Object.fromEntries(next) }, null, 2) + '\n', {
         mode: 0o600,
       });
       await fs.rename(tmpPath, this.filePath);
+      // Only after the write, so that a failed one is retried.
+      projects.set(key, projectCwd);
     });
     this.queue = run.catch(() => {});
     return run;

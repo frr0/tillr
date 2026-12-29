@@ -1651,11 +1651,10 @@ impl App {
         let Some(old) = self.active_session.as_ref() else {
             return;
         };
-        let (cwd, perm) = (old.cwd.clone(), old.permission_mode);
+        // The daemon starts the handoff session in the project, not in the old worktree.
+        let (cwd, perm) = (old.label_path().to_string(), old.permission_mode);
         let session_id = target.session_id;
-        let project_cwd = old.project_cwd.clone();
         let mut s = ActiveSession::new_draft(target.agent, cwd, perm);
-        s.set_project_cwd(project_cwd);
         s.model = target.model;
         s.draft = false;
         s.session_id = session_id.clone();
@@ -5628,7 +5627,7 @@ impl App {
     }
 
     pub fn open_new_chat_modal(&mut self) {
-        let target_cwd = self.active_cwd();
+        let target_cwd = self.active_label_path();
         let default_idx = self
             .projects
             .iter()
@@ -15640,6 +15639,9 @@ mod tests {
     async fn handoff_completed_switches_to_the_new_session() {
         let mut app = app_with_started_chat().await;
         let sid = app.active_session.as_ref().unwrap().session_id.clone();
+        let old = app.active_session.as_mut().unwrap();
+        old.cwd = "/wt/3f2a".into();
+        old.project_cwd = Some("/p/app".into());
         app.handoff_busy = true;
         app.handle_stream_signal(handoff_event(
             &sid,
@@ -15653,6 +15655,8 @@ mod tests {
         ));
         let s = app.active_session.as_ref().unwrap();
         assert_eq!(s.session_id, "new-1");
+        assert_eq!(s.cwd, "/p/app");
+        assert!(!s.is_worktree());
         assert!(!s.draft);
         // Claude -> Codex handoff opens a Codex session with the daemon's model.
         assert_eq!(s.agent, AgentType::Codex);

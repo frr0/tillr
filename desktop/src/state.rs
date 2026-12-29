@@ -4713,8 +4713,9 @@ impl TillrApp {
         self.active_session = Some(ActiveSession {
             session_id: new_session_id.clone(),
             agent,
-            cwd: old.cwd,
-            project_cwd: old.project_cwd,
+            // The daemon starts the handoff session in the project, not in the old worktree.
+            cwd: old.label_path().to_string(),
+            project_cwd: None,
             conversation_id: None,
             title: "Handoff".to_string(),
             status: SessionStatus::Idle,
@@ -7453,6 +7454,9 @@ mod tests {
     #[tokio::test]
     async fn handoff_completed_event_switches_to_new_session() {
         let mut app = handoff_app(AgentType::Claude).await;
+        let old = app.active_session.as_mut().unwrap();
+        old.cwd = "/wt/3f2a".into();
+        old.project_cwd = Some("/p/app".into());
         app.handoff_busy = Some("s1".into());
         app.handoff_target = Some(AgentType::Codex);
         handoff_event(
@@ -7467,6 +7471,8 @@ mod tests {
         );
         let s = app.active_session.as_ref().expect("session");
         assert_eq!(s.session_id, "s2");
+        assert_eq!(s.cwd, "/p/app");
+        assert!(!s.is_worktree());
         assert_eq!(s.agent, AgentType::Opencode);
         assert_eq!(s.model.as_deref(), Some("m1"));
         assert!(app.messages.is_empty());
