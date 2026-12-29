@@ -22,23 +22,6 @@ pub enum Focus {
     Composer,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LaunchPreset {
-    Full,
-    Lite,
-    Custom,
-}
-
-impl LaunchPreset {
-    pub fn label(&self) -> &'static str {
-        match self {
-            LaunchPreset::Full => "Full",
-            LaunchPreset::Lite => "Lite",
-            LaunchPreset::Custom => "Custom",
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum McpSelectionMode {
     Default,
@@ -48,7 +31,6 @@ pub enum McpSelectionMode {
 
 #[derive(Debug, Clone)]
 pub struct LaunchOptions {
-    pub preset: LaunchPreset,
     pub effort: Option<EffortLevel>,
     pub disable_skills: bool,
     pub safe_mode: bool,
@@ -81,7 +63,6 @@ pub struct LaunchOptions {
 impl Default for LaunchOptions {
     fn default() -> Self {
         Self {
-            preset: LaunchPreset::Full,
             effort: None,
             disable_skills: false,
             safe_mode: false,
@@ -216,25 +197,6 @@ impl LaunchOptions {
             }
         }
     }
-    pub fn apply_preset(&mut self, preset: LaunchPreset) {
-        self.preset = preset;
-        match preset {
-            LaunchPreset::Full => {
-                self.effort = None;
-                self.disable_skills = false;
-                self.safe_mode = false;
-                self.mcp_mode = McpSelectionMode::Default;
-            }
-            LaunchPreset::Lite => {
-                self.effort = Some(EffortLevel::Low);
-                self.disable_skills = true;
-                self.safe_mode = false;
-                self.mcp_mode = McpSelectionMode::None;
-            }
-            LaunchPreset::Custom => {}
-        }
-    }
-
     pub fn effective_permission_mode(&self) -> ClaudePermissionMode {
         self.permission_mode.unwrap_or(ClaudePermissionMode::Auto)
     }
@@ -267,55 +229,6 @@ impl LaunchOptions {
         } else {
             McpSelectionMode::Custom(next.into_iter().collect())
         };
-        self.preset = LaunchPreset::Custom;
-    }
-
-    pub fn sync_preset(&mut self, agent: AgentType) {
-        let enabled_mcps = self.to_enabled_mcps();
-        self.preset = detect_launch_preset_for(
-            agent,
-            self.effort_for(agent),
-            self.disable_skills,
-            self.safe_mode,
-            enabled_mcps.as_deref(),
-        );
-    }
-}
-
-/// Like [`detect_launch_preset`], but ignores the options the agent does not support:
-/// OpenCode has no effort or safe mode, so Lite there means skills off and no MCPs.
-pub fn detect_launch_preset_for(
-    agent: AgentType,
-    effort: Option<EffortLevel>,
-    disable_skills: bool,
-    safe_mode: bool,
-    enabled_mcps: Option<&[String]>,
-) -> LaunchPreset {
-    if agent == AgentType::Opencode {
-        let effort = disable_skills.then_some(EffortLevel::Low);
-        detect_launch_preset(effort, disable_skills, false, enabled_mcps)
-    } else {
-        detect_launch_preset(effort, disable_skills, safe_mode, enabled_mcps)
-    }
-}
-
-/// Infers whether a session's current settings match `Full`, `Lite`, or `Custom`.
-pub fn detect_launch_preset(
-    effort: Option<EffortLevel>,
-    disable_skills: bool,
-    safe_mode: bool,
-    enabled_mcps: Option<&[String]>,
-) -> LaunchPreset {
-    if effort.is_none() && !disable_skills && !safe_mode && enabled_mcps.is_none() {
-        LaunchPreset::Full
-    } else if effort == Some(EffortLevel::Low)
-        && disable_skills
-        && !safe_mode
-        && matches!(enabled_mcps, Some([]))
-    {
-        LaunchPreset::Lite
-    } else {
-        LaunchPreset::Custom
     }
 }
 
@@ -10210,53 +10123,6 @@ mod tests {
     }
 
     #[test]
-    fn detect_launch_preset_for_opencode_ignores_effort_and_safe_mode() {
-        let empty: Vec<String> = vec![];
-        assert_eq!(
-            detect_launch_preset_for(AgentType::Opencode, None, true, false, Some(&empty)),
-            LaunchPreset::Lite
-        );
-        assert_eq!(
-            detect_launch_preset_for(AgentType::Opencode, None, false, true, None),
-            LaunchPreset::Full
-        );
-        assert_eq!(
-            detect_launch_preset_for(AgentType::Claude, None, true, false, Some(&empty)),
-            LaunchPreset::Custom
-        );
-        let mut opts = LaunchOptions::default();
-        opts.apply_preset(LaunchPreset::Lite);
-        opts.sync_preset(AgentType::Opencode);
-        assert_eq!(opts.preset, LaunchPreset::Lite);
-    }
-
-    #[test]
-    fn detect_launch_preset_matches_full_lite_and_custom() {
-        assert_eq!(
-            detect_launch_preset(None, false, false, None),
-            LaunchPreset::Full
-        );
-        let empty: [String; 0] = [];
-        assert_eq!(
-            detect_launch_preset(Some(EffortLevel::Low), true, false, Some(&empty)),
-            LaunchPreset::Lite
-        );
-        assert_eq!(
-            detect_launch_preset(Some(EffortLevel::Medium), false, false, None),
-            LaunchPreset::Custom
-        );
-        assert_eq!(
-            detect_launch_preset(None, false, true, None),
-            LaunchPreset::Custom
-        );
-        let one = vec!["context7".to_string()];
-        assert_eq!(
-            detect_launch_preset(None, false, false, Some(&one)),
-            LaunchPreset::Custom
-        );
-    }
-
-    #[test]
     fn toggle_mcp_id_transitions_from_default_none_and_custom() {
         let items = vec![
             ExtensionItem {
@@ -10311,7 +10177,7 @@ mod tests {
     }
 
     #[test]
-    fn launch_options_toggle_mcp_server_updates_mode_and_preset() {
+    fn launch_options_toggle_mcp_server_updates_mode() {
         let items = vec![
             ExtensionItem {
                 id: "context7".into(),
@@ -10330,7 +10196,6 @@ mod tests {
         ];
         let mut opts = LaunchOptions::default();
         opts.toggle_mcp_server(&items, "playwright");
-        assert_eq!(opts.preset, LaunchPreset::Custom);
         assert_eq!(
             opts.to_enabled_mcps(),
             Some(vec!["context7".to_string(), "playwright".to_string()])
@@ -10341,19 +10206,6 @@ mod tests {
         opts.toggle_mcp_server(&items, "playwright");
         assert_eq!(opts.mcp_mode, McpSelectionMode::None);
         assert_eq!(opts.to_enabled_mcps(), Some(vec![]));
-
-        // Syncing preset restores Lite when settings match Lite, and Full when matching Full.
-        opts.effort = Some(EffortLevel::Low);
-        opts.disable_skills = true;
-        opts.safe_mode = false;
-        opts.sync_preset(AgentType::Agy);
-        assert_eq!(opts.preset, LaunchPreset::Lite);
-
-        opts.effort = None;
-        opts.disable_skills = false;
-        opts.mcp_mode = McpSelectionMode::Default;
-        opts.sync_preset(AgentType::Agy);
-        assert_eq!(opts.preset, LaunchPreset::Full);
     }
 
     #[tokio::test]
@@ -10696,7 +10548,7 @@ mod tests {
     }
 
     #[test]
-    fn launch_options_permission_mode_normalizes_and_survives_presets() {
+    fn launch_options_permission_mode_normalizes() {
         let mut opts = LaunchOptions::default();
         assert_eq!(opts.permission_mode, None);
         assert_eq!(opts.effective_permission_mode(), ClaudePermissionMode::Auto);
@@ -10704,11 +10556,6 @@ mod tests {
         opts.set_permission_mode(ClaudePermissionMode::Plan);
         assert_eq!(opts.permission_mode, Some(ClaudePermissionMode::Plan));
         assert_eq!(opts.effective_permission_mode(), ClaudePermissionMode::Plan);
-
-        opts.apply_preset(LaunchPreset::Lite);
-        assert_eq!(opts.permission_mode, Some(ClaudePermissionMode::Plan));
-        opts.apply_preset(LaunchPreset::Full);
-        assert_eq!(opts.permission_mode, Some(ClaudePermissionMode::Plan));
 
         opts.set_permission_mode(ClaudePermissionMode::Auto);
         assert_eq!(opts.permission_mode, None);

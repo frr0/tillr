@@ -15,9 +15,8 @@ use crate::protocol::{
 };
 use crate::side_agent::{SideEntry, side_elapsed_ms};
 use crate::state::{
-    ActiveSession, Focus, HandoffStep, LaunchOptions, LaunchPreset, McpSelectionMode, Modal,
-    NATIVE_NO_KEY_WARNING, SettingsSection, TillrApp, detect_launch_preset_for,
-    parse_handoff_context, toggle_mcp_id,
+    ActiveSession, Focus, HandoffStep, LaunchOptions, McpSelectionMode, Modal,
+    NATIVE_NO_KEY_WARNING, SettingsSection, TillrApp, parse_handoff_context, toggle_mcp_id,
 };
 use crate::theme;
 use egui::text::{LayoutJob, TextFormat};
@@ -5760,18 +5759,7 @@ pub(crate) fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                         ui.set_max_width(card_w);
                         egui::Frame::new()
                             .fill(theme::BG_SURFACE)
-                            .stroke(Stroke::new(
-                                1.0_f32,
-                                // Typing and vim NORMAL (only with vim mode on)
-                                // each have their own color.
-                                if has_focus && app.composer_vim.is_normal() {
-                                    theme::GRAY_MODE
-                                } else if has_focus {
-                                    theme::AMBER_MUTED
-                                } else {
-                                    theme::BORDER_STRONG
-                                },
-                            ))
+                            .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
                             .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
                             .inner_margin(Margin::symmetric(12, 8))
                             .show(ui, |ui| {
@@ -11242,7 +11230,6 @@ impl McpState<'_> {
 }
 
 struct SessionOptionsView<'a> {
-    preset: LaunchPreset,
     effort: Option<EffortLevel>,
     disable_skills: bool,
     safe_mode: bool,
@@ -11264,7 +11251,6 @@ struct BrowserOptionsView<'a> {
 enum SessionOptionsAction {
     /// Carries the wanted state.
     SetBrowser(bool),
-    ApplyPreset(LaunchPreset),
     CycleEffort,
     ToggleSkills,
     ToggleSafeMode,
@@ -11292,13 +11278,6 @@ fn active_session_options_view(s: &ActiveSession) -> SessionOptionsView<'_> {
         Some(list) => McpState::CustomList(list),
     };
     SessionOptionsView {
-        preset: detect_launch_preset_for(
-            s.agent,
-            s.effort,
-            s.disable_skills,
-            s.safe_mode,
-            s.enabled_mcps.as_deref(),
-        ),
         effort: s.effort,
         disable_skills: s.disable_skills,
         safe_mode: s.safe_mode,
@@ -11344,27 +11323,6 @@ fn apply_session_options_action(
     action: SessionOptionsAction,
 ) {
     match action {
-        SessionOptionsAction::ApplyPreset(LaunchPreset::Full) => {
-            let generic = session.agent != AgentType::Opencode;
-            app.update_session_settings(UpdateSessionRequest {
-                effort: generic.then_some(None),
-                disable_skills: Some(false),
-                safe_mode: generic.then_some(false),
-                enabled_mcps: Some(None),
-                ..Default::default()
-            });
-        }
-        SessionOptionsAction::ApplyPreset(LaunchPreset::Lite) => {
-            let generic = session.agent != AgentType::Opencode;
-            app.update_session_settings(UpdateSessionRequest {
-                effort: generic.then_some(Some(EffortLevel::Low)),
-                disable_skills: Some(true),
-                safe_mode: generic.then_some(false),
-                enabled_mcps: Some(Some(Vec::new())),
-                ..Default::default()
-            });
-        }
-        SessionOptionsAction::ApplyPreset(LaunchPreset::Custom) => {}
         SessionOptionsAction::CycleEffort => {
             app.cycle_session_effort();
         }
@@ -11996,7 +11954,6 @@ fn launch_options_view(opts: &LaunchOptions, agent: AgentType) -> SessionOptions
         McpSelectionMode::Custom(set) => McpState::CustomSet(set),
     };
     SessionOptionsView {
-        preset: opts.preset,
         effort: opts.effort_for(agent),
         disable_skills: opts.disable_skills,
         safe_mode: opts.safe_mode,
@@ -12201,104 +12158,7 @@ fn draw_unified_options_body(
 
     // Per-session controls (locked while an active turn is running; Global defaults stay enabled).
     ui.add_enabled_ui(session_controls_enabled, |ui| {
-        // a. Preset row: label + Full | Lite segmented control + optional Custom badge
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            ui.add(
-                egui::Label::new(RichText::new("Preset").size(11.0).color(theme::TEXT_MUTED))
-                    .wrap_mode(egui::TextWrapMode::Extend)
-                    .selectable(false),
-            );
-
-            egui::Frame::new()
-                .fill(theme::BG_BASE)
-                .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-                .inner_margin(Margin::same(2))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        for preset in [LaunchPreset::Full, LaunchPreset::Lite] {
-                            let active = view.preset == preset;
-                            let seg_id = base_id.with(("seg", preset.label()));
-                            let hovered = ui.rect_contains_pointer(
-                                ui.ctx()
-                                    .data(|d| d.get_temp::<egui::Rect>(seg_id))
-                                    .unwrap_or(egui::Rect::NOTHING),
-                            );
-                            let fill = if active {
-                                theme::VIOLET.gamma_multiply(0.20)
-                            } else {
-                                Color32::TRANSPARENT
-                            };
-                            let stroke = if active {
-                                Stroke::new(1.0_f32, theme::VIOLET.gamma_multiply(0.55))
-                            } else {
-                                Stroke::NONE
-                            };
-                            let text_col = if active {
-                                theme::VIOLET_SOFT
-                            } else if hovered {
-                                theme::TEXT_BODY
-                            } else {
-                                theme::TEXT_MUTED
-                            };
-                            let resp = egui::Frame::new()
-                                .fill(fill)
-                                .stroke(stroke)
-                                .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-                                .inner_margin(Margin::symmetric(12, 3))
-                                .show(ui, |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(preset.label())
-                                                .size(11.5)
-                                                .strong()
-                                                .color(text_col),
-                                        )
-                                        .wrap_mode(egui::TextWrapMode::Extend)
-                                        .selectable(false),
-                                    );
-                                })
-                                .response
-                                .interact(Sense::click());
-                            ui.ctx().data_mut(|d| d.insert_temp(seg_id, resp.rect));
-                            if resp.hovered() {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            }
-                            if resp.clicked() {
-                                out.action = Some(SessionOptionsAction::ApplyPreset(preset));
-                            }
-                        }
-                    });
-                });
-
-            if view.preset == LaunchPreset::Custom {
-                egui::Frame::new()
-                    .fill(theme::VIOLET.gamma_multiply(0.20))
-                    .stroke(Stroke::new(1.0_f32, theme::VIOLET.gamma_multiply(0.55)))
-                    .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-                    .inner_margin(Margin::symmetric(8, 2))
-                    .show(ui, |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new("Custom")
-                                    .size(10.5)
-                                    .strong()
-                                    .color(theme::VIOLET_SOFT),
-                            )
-                            .wrap_mode(egui::TextWrapMode::Extend)
-                            .selectable(false),
-                        );
-                    });
-            }
-        });
-
-        ui.add_space(10.0);
-        draw_hairline(ui);
-        ui.add_space(10.0);
-
-        // b. Core options 2x2 grid (26px row height)
+        // a. Core options 2x2 grid (26px row height)
         let col_gap = 22.0_f32;
         let col_w = ((ui.available_width() - col_gap) * 0.5).max(110.0);
         let row_h = 26.0_f32;
@@ -12638,7 +12498,7 @@ fn draw_unified_options_body(
                 ui.add_space(10.0);
             }
 
-            // c. Single MCPs section (Default | Off + server toggle rows; locked while turn runs)
+            // b. Single MCPs section (Default | Off + server toggle rows; locked while turn runs)
             ui.add_enabled_ui(session_controls_enabled, |ui| {
                 draw_session_mcps_section(
                     ui,
@@ -12652,7 +12512,7 @@ fn draw_unified_options_body(
         }
     }
 
-    // d. Single collapsible Global defaults disclosure (collapsed by default)
+    // c. Single collapsible Global defaults disclosure (collapsed by default)
     ui.add_space(10.0);
     draw_hairline(ui);
     ui.add_space(8.0);
@@ -12790,13 +12650,8 @@ fn apply_launch_options_action(
     match action {
         // Existing chats only.
         SessionOptionsAction::SetBrowser(_) => {}
-        SessionOptionsAction::ApplyPreset(preset) => {
-            opts.apply_preset(preset);
-            return;
-        }
         SessionOptionsAction::SetPermissionMode(mode) => {
             opts.set_permission_mode(mode);
-            return;
         }
         SessionOptionsAction::CycleEffort => {
             if !opts.efforts_for(agent).is_empty() {
@@ -12829,7 +12684,6 @@ fn apply_launch_options_action(
             opts.toggle_mcp_server(mcps, &id);
         }
     }
-    opts.sync_preset(agent);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -17650,7 +17504,6 @@ mod tests {
         s.disable_skills = true;
         s.enabled_mcps = Some(Vec::new());
         assert_eq!(active_session_override_count(&s), 2);
-        assert_eq!(active_session_options_view(&s).preset, LaunchPreset::Lite);
         let opts = LaunchOptions {
             safe_mode: true,
             ..Default::default()
@@ -17702,8 +17555,8 @@ mod tests {
     }
 
     #[test]
-    fn launch_chrome_is_claude_only_counted_and_leaves_preset_alone() {
-        let mut opts = LaunchOptions {
+    fn launch_chrome_is_claude_only_and_counted() {
+        let opts = LaunchOptions {
             chrome: true,
             ..Default::default()
         };
@@ -17714,8 +17567,6 @@ mod tests {
         );
         assert_eq!(launch_opts_override_count(&opts, AgentType::Agy), 0);
         assert_eq!(launch_opts_override_count(&opts, AgentType::Claude), 1);
-        opts.apply_preset(LaunchPreset::Full);
-        assert!(opts.chrome);
     }
 
     #[test]
