@@ -1,5 +1,5 @@
 /**
- * Skills shared by every engine, kept in `~/.agents/skills`. codex, copilot, kimi, grok, opencode and agy
+ * Skills shared by every engine, kept in `~/.agents/skills`. codex, copilot, kimi, grok, mistral, opencode and agy
  * read that folder themselves; claude only reads `~/.claude/skills`, so it gets links; native gets
  * the `skill` tool (native/skillTool.ts).
  */
@@ -9,7 +9,7 @@ import path from 'node:path';
 import type { AgentType, ExtensionItem } from '@tillr/shared';
 
 export const SHARED_SKILLS_ORIGIN = '~/.agents/skills';
-const ENGINES: readonly AgentType[] = ['claude', 'agy', 'opencode', 'codex', 'copilot', 'kimi', 'grok', 'native'];
+const ENGINES: readonly AgentType[] = ['claude', 'agy', 'opencode', 'codex', 'copilot', 'kimi', 'grok', 'mistral', 'native'];
 /** Engines where tillr controls what gets loaded, so `tillr-engines` is really enforced. */
 const ENFORCED: readonly AgentType[] = ['claude', 'native'];
 /** Folders an engine reads besides the shared one, relative to the home directory. */
@@ -18,6 +18,7 @@ const ENGINE_SKILL_DIRS: Partial<Record<AgentType, string[]>> = {
   copilot: ['.copilot/skills'],
   kimi: ['.kimi-code/skills'],
   grok: ['.grok/skills'],
+  mistral: ['.vibe/skills'],
   opencode: ['.config/opencode/skills', '.claude/skills'],
 };
 const SUMMARY_MAX = 100;
@@ -237,6 +238,21 @@ export function disabledSharedSkillEntries(homeDir: string = os.homedir(), disab
   return discoverSharedSkills(homeDir).filter((s) => disabled.includes(s.name));
 }
 
+function engineSkillDirs(
+  homeDir: string,
+  agent: AgentType,
+  env: Record<string, string | undefined> = process.env,
+): Array<{ label: string; root: string }> {
+  if (agent === 'mistral') {
+    const vibeHome = env.VIBE_HOME?.trim();
+    if (vibeHome) {
+      const root = path.join(vibeHome, 'skills');
+      return [{ label: root, root }];
+    }
+  }
+  return (ENGINE_SKILL_DIRS[agent] ?? []).map((d) => ({ label: `~/${d}`, root: path.join(homeDir, d) }));
+}
+
 /** A different skill with the same name in a folder the engine also reads. */
 function engineDirClash(
   homeDir: string,
@@ -244,9 +260,9 @@ function engineDirClash(
   skill: SkillEntry,
   extraDirs: string[] = [],
   read = readSkillDir,
+  env: Record<string, string | undefined> = process.env,
 ): string | undefined {
-  const dirs = [...(ENGINE_SKILL_DIRS[agent] ?? []).map((d) => ({ label: `~/${d}`, root: path.join(homeDir, d) })),
-    ...extraDirs.map((root) => ({ label: root, root }))];
+  const dirs = [...engineSkillDirs(homeDir, agent, env), ...extraDirs.map((root) => ({ label: root, root }))];
   return dirs.find(({ root }) =>
     read(root).some((e) => (e.name === skill.name || e.dirName === skill.dirName) && e.realPath !== skill.realPath),
   )?.label;
@@ -258,10 +274,11 @@ export function deniableSkillNames(
   disabled: readonly string[],
   homeDir: string = os.homedir(),
   cwd?: string,
+  env: Record<string, string | undefined> = process.env,
 ): string[] {
   const project = cwd ? [path.join(cwd, '.claude', 'skills'), path.join(cwd, '.opencode', 'skills')] : [];
   return disabledSharedSkillEntries(homeDir, disabled)
-    .filter((skill) => !engineDirClash(homeDir, agent, skill, project))
+    .filter((skill) => !engineDirClash(homeDir, agent, skill, project, undefined, env))
     .map((skill) => skill.name);
 }
 
@@ -304,13 +321,13 @@ export function claudeChatSkillKeys(homeDir: string = os.homedir(), ids: readonl
 }
 
 /** Engines that read the shared folder themselves and offer tillr no per-skill switch. */
-const NO_SKILL_SWITCH: readonly AgentType[] = ['agy', 'copilot', 'kimi', 'grok'];
+const NO_SKILL_SWITCH: readonly AgentType[] = ['agy', 'copilot', 'kimi', 'grok', 'mistral'];
 const DISABLED_REASON = 'Turned off for all engines.';
 const stillLoadsReason = (agent: AgentType) =>
   `Turned off, but ${agent} still loads it by itself from ${SHARED_SKILLS_ORIGIN}: tillr has no switch for it.`;
 
 /** Reads each skill folder once, for the length of one request. */
-export function skillSnapshot(homeDir: string = os.homedir()) {
+export function skillSnapshot(homeDir: string = os.homedir(), env: Record<string, string | undefined> = process.env) {
   const dirs = new Map<string, SkillEntry[]>();
   const read = (root: string): SkillEntry[] => {
     let entries = dirs.get(root);
@@ -320,6 +337,7 @@ export function skillSnapshot(homeDir: string = os.homedir()) {
   let plan: ClaudeLinkPlan[] | undefined;
   return {
     homeDir,
+    env,
     read,
     skills: () => read(path.join(homeDir, '.agents', 'skills')),
     claudePlan: () => (plan ??= planClaudeLinks(homeDir, read)),
@@ -341,7 +359,7 @@ export function sharedSkillState(
     }
     linked = state === 'linked';
   } else {
-    const clash = engineDirClash(snapshot.homeDir, agent, skill, [], snapshot.read);
+    const clash = engineDirClash(snapshot.homeDir, agent, skill, [], snapshot.read, snapshot.env);
     if (clash) return { active: false, reason: `${agent} has a different skill with this name in ${clash}.` };
   }
   if (disabled) {
@@ -383,6 +401,7 @@ export function mergeSharedSkills(
   homeDir: string = os.homedir(),
   linkFailures: Map<string, string> = new Map(),
   disabled: readonly string[] = [],
+  env: Record<string, string | undefined> = process.env,
 ): ExtensionItem[] {
   const items = [...engineItems];
   const incompatible = (skill: SkillEntry): Partial<ExtensionItem> =>
@@ -416,7 +435,10 @@ export function mergeSharedSkills(
       }
     }
   } else {
-    const engineDirs = (ENGINE_SKILL_DIRS[agent] ?? []).map((dir) => ({ dir, entries: readSkillDir(path.join(homeDir, dir)) }));
+    const engineDirs = engineSkillDirs(homeDir, agent, env).map(({ label, root }) => ({
+      label,
+      entries: readSkillDir(root),
+    }));
     for (const skill of discoverSharedSkills(homeDir)) {
       const own = items.find((i) => i.name === skill.name);
       if (own) {
@@ -432,7 +454,7 @@ export function mergeSharedSkills(
       const clash = engineDirs.find(({ entries }) =>
         entries.some((e) => (e.name === skill.name || e.dirName === skill.dirName) && e.realPath !== skill.realPath),
       );
-      if (clash) items.push(conflictItem(agent, skill, `~/${clash.dir}`));
+      if (clash) items.push(conflictItem(agent, skill, clash.label));
       else if (skill.engines.includes(agent)) items.push(sharedItem(skill));
       else items.push(inactiveItem(skill, incompatibleReason(agent), { enabled: !ENFORCED.includes(agent) }));
     }

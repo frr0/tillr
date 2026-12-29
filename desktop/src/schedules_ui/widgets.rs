@@ -32,6 +32,7 @@ pub(super) fn bucket_brand_color(bucket: &str) -> Color32 {
         "copilot" => theme::COPILOT,
         "kimi" => theme::KIMI,
         "grok" => theme::GROK,
+        "mistral" => theme::MISTRAL,
         b if b.starts_with("agy:") => theme::AGY,
         _ => theme::TEXT_MUTED,
     }

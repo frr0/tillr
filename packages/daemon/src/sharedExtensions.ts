@@ -116,15 +116,145 @@ export function tomlMcpServerIds(file: string): string[] {
   return [...servers].filter((id) => !disabled.has(id));
 }
 
+/** Parses a TOML string literal value (double- or single-quoted), ignoring trailing `#` comments. */
+function parseTomlStringValue(rhs: string): string | undefined {
+  const dq = /^"((?:\\.|[^"\\])*)"\s*(?:#.*)?$/.exec(rhs);
+  if (dq) return dq[1]!.replace(/\\(["\\])/g, '$1');
+  const sq = /^'([^']*)'\s*(?:#.*)?$/.exec(rhs);
+  if (sq) return sq[1];
+  return undefined;
+}
+
+/** Parses a single-line TOML string array like `["-y", "pkg"]`, ignoring trailing `#` comments. */
+function parseTomlStringArray(rhs: string): string[] | undefined {
+  const m = /^\[(.*)\]\s*(?:#.*)?$/.exec(rhs);
+  if (!m) return undefined;
+  const body = m[1]!.trim();
+  if (!body) return [];
+  const out: string[] = [];
+  const re = /"((?:\\.|[^"\\])*)"|'([^']*)'/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(body)) !== null) {
+    out.push(match[1] !== undefined ? match[1].replace(/\\(["\\])/g, '$1') : match[2]!);
+  }
+  return out;
+}
+
+export interface VibeMcpServerEntry {
+  name: string;
+  command?: string;
+  args?: string[];
+  url?: string;
+  enabled: boolean;
+}
+
+/** Parses `[[mcp_servers]]` array-of-tables entries from a Mistral Vibe `config.toml` file. */
+export function parseTomlMcpServerArray(file: string): VibeMcpServerEntry[] {
+  let text: string;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch {
+    return [];
+  }
+  const entries: VibeMcpServerEntry[] = [];
+  let current: { name?: string; command?: string; args?: string[]; url?: string; enabled: boolean } | null = null;
+  let inNested = false;
+  const flush = () => {
+    if (current?.name) {
+      entries.push({
+        name: current.name,
+        ...(current.command !== undefined ? { command: current.command } : {}),
+        ...(current.args !== undefined ? { args: current.args } : {}),
+        ...(current.url !== undefined ? { url: current.url } : {}),
+        enabled: current.enabled,
+      });
+    }
+    current = null;
+    inNested = false;
+  };
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const arrayHeader = /^\[\[([^\[\]]+)\]\]\s*(?:#.*)?$/.exec(trimmed);
+    if (arrayHeader) {
+      const body = arrayHeader[1]!.trim();
+      if (body === 'mcp_servers') {
+        flush();
+        current = { enabled: true };
+        inNested = false;
+      } else if (current && /^mcp_servers\s*\./.test(body)) {
+        // Nested array-of-tables belonging to the current [[mcp_servers]] entry.
+        inNested = true;
+      } else {
+        flush();
+      }
+      continue;
+    }
+    const tableHeader = /^\[([^\[\]]+)\]\s*(?:#.*)?$/.exec(trimmed);
+    if (tableHeader) {
+      const body = tableHeader[1]!.trim();
+      if (current && /^mcp_servers\s*\./.test(body)) {
+        // Nested table like [mcp_servers.env] or [mcp_servers.auth].
+        inNested = true;
+      } else {
+        flush();
+      }
+      continue;
+    }
+    if (!current || inNested) continue;
+    const kv = /^([A-Za-z0-9_-]+)\s*=\s*(.+)$/.exec(trimmed);
+    if (!kv) continue;
+    const key = kv[1]!;
+    const rhs = kv[2]!.trim();
+    if (key === 'name') {
+      const val = parseTomlStringValue(rhs);
+      if (val) current.name = val;
+    } else if (key === 'command') {
+      const val = parseTomlStringValue(rhs);
+      if (val) current.command = val;
+    } else if (key === 'args') {
+      const val = parseTomlStringArray(rhs);
+      if (val) current.args = val;
+    } else if (key === 'url') {
+      const val = parseTomlStringValue(rhs);
+      if (val) current.url = val;
+    } else if (key === 'enabled') {
+      if (/^false\s*(?:#.*)?$/i.test(rhs)) current.enabled = false;
+      else if (/^true\s*(?:#.*)?$/i.test(rhs)) current.enabled = true;
+    }
+  }
+  flush();
+  return entries;
+}
+
+/** Returns enabled server names from TOML `[[mcp_servers]]` array-of-tables entries. */
+export function tomlMcpServerArrayIds(file: string): string[] {
+  const ids = new Set<string>();
+  for (const entry of parseTomlMcpServerArray(file)) {
+    if (entry.enabled) ids.add(entry.name);
+    else ids.delete(entry.name);
+  }
+  return [...ids];
+}
+
 /**
  * True when an engine loads its own server with this id and tillr cannot switch it off per session.
  * claude runs in replace mode, opencode gets a deny rule, codex `enabled=false`, native has no own servers.
  */
-export function stillLoadsNativeMcp(agent: AgentType, id: string, homeDir: string = os.homedir()): boolean {
+export function stillLoadsNativeMcp(
+  agent: AgentType,
+  id: string,
+  homeDir: string = os.homedir(),
+  env: Record<string, string | undefined> = process.env,
+): boolean {
   if (agent === 'agy') return listAgyMcpsSync(homeDir).some((m) => m.id === id && m.enabled);
   if (agent === 'copilot') return jsonServerIds(path.join(homeDir, '.copilot', 'mcp-config.json')).includes(id);
   if (agent === 'kimi') return jsonServerIds(path.join(homeDir, '.kimi-code', 'mcp.json')).includes(id);
   if (agent === 'grok') return tomlMcpServerIds(path.join(homeDir, '.grok', 'config.toml')).includes(id);
+  if (agent === 'mistral') {
+    const vibeHome = env.VIBE_HOME?.trim() || path.join(homeDir, '.vibe');
+    return tomlMcpServerArrayIds(path.join(vibeHome, 'config.toml')).includes(id);
+  }
   return false;
 }
 

@@ -614,4 +614,27 @@ mod tests {
             assert_eq!(session(&mut app).effort, expected);
         }
     }
+
+    #[tokio::test]
+    async fn mistral_cycles_through_effort_levels() {
+        let mut app = app(AgentType::Mistral, SessionStatus::Idle);
+        session(&mut app).model = Some("devstral-2".into());
+        app.fetch_settings_models_for(AgentType::Mistral, true);
+        let req_id = app.settings_models_req_id(AgentType::Mistral);
+        let mistral_models: ModelsResponse = serde_json::from_value(serde_json::json!({
+            "agent": "mistral",
+            "models": [{"value": "devstral-2", "label": "Devstral 2", "efforts": [Low, Medium, High, Max]}]
+        }))
+        .unwrap();
+        app.handle_action(AppAction::SettingsModelsLoaded {
+            agent: AgentType::Mistral,
+            req_id,
+            billing_mode: None,
+            result: Ok(mistral_models),
+        });
+        for expected in [Some(Low), Some(Medium), Some(High), Some(Max), None] {
+            app.cycle_effort();
+            assert_eq!(session(&mut app).effort, expected);
+        }
+    }
 }

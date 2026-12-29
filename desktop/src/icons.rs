@@ -812,6 +812,30 @@ pub fn paint_grok_logo(p: &egui::Painter, r: Rect, color: Color32) {
     p.line_segment([pos2(c.x - d, c.y + d), pos2(c.x + d, c.y - d)], stroke);
 }
 
+/// Crisp geometric pixel-"M" mark inspired by Mistral.
+pub fn paint_mistral_logo(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    let size = r.width().min(r.height());
+    let cell = size * 0.16;
+    let x0 = c.x - cell * 2.5;
+    let y0 = c.y - cell * 2.5;
+    let block = |col: f32, row: f32, w: f32, h: f32| {
+        p.rect_filled(
+            Rect::from_min_size(
+                pos2(x0 + col * cell, y0 + row * cell),
+                egui::vec2(w * cell, h * cell),
+            ),
+            0.0,
+            color,
+        );
+    };
+    block(0.0, 0.0, 1.0, 5.0);
+    block(4.0, 0.0, 1.0, 5.0);
+    block(1.0, 1.0, 1.0, 1.0);
+    block(3.0, 1.0, 1.0, 1.0);
+    block(2.0, 2.0, 1.0, 1.0);
+}
+
 /// Simple diamond with a center dot for the native (API key / local model) agent.
 pub fn paint_native_logo(p: &egui::Painter, r: Rect, color: Color32) {
     let c = r.center();
@@ -845,6 +869,7 @@ pub fn paint_agent_logo(
         crate::protocol::AgentType::Copilot => paint_copilot_logo(p, r, color),
         crate::protocol::AgentType::Kimi => paint_kimi_logo(p, r, color),
         crate::protocol::AgentType::Grok => paint_grok_logo(p, r, color),
+        crate::protocol::AgentType::Mistral => paint_mistral_logo(p, r, color),
         crate::protocol::AgentType::Native => paint_native_logo(p, r, color),
     }
 }

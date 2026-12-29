@@ -14,11 +14,12 @@ pub enum AgentType {
     Copilot,
     Kimi,
     Grok,
+    Mistral,
     Native,
 }
 
 /// All harnesses in the order shown in pickers.
-pub const AGENT_ORDER: [AgentType; 8] = [
+pub const AGENT_ORDER: [AgentType; 9] = [
     AgentType::Agy,
     AgentType::Claude,
     AgentType::Opencode,
@@ -26,6 +27,7 @@ pub const AGENT_ORDER: [AgentType; 8] = [
     AgentType::Copilot,
     AgentType::Kimi,
     AgentType::Grok,
+    AgentType::Mistral,
     AgentType::Native,
 ];
 
@@ -51,6 +53,7 @@ impl AgentType {
             AgentType::Copilot => "copilot",
             AgentType::Kimi => "kimi",
             AgentType::Grok => "grok",
+            AgentType::Mistral => "mistral",
             AgentType::Native => "native",
         }
     }
@@ -64,6 +67,7 @@ impl AgentType {
             AgentType::Copilot => "copilot",
             AgentType::Kimi => "kimi",
             AgentType::Grok => "grok",
+            AgentType::Mistral => "mistral",
             AgentType::Native => "native",
         }
     }
@@ -86,6 +90,7 @@ impl AgentType {
             AgentType::Copilot => "GitHub Copilot",
             AgentType::Kimi => "Kimi Code subscription",
             AgentType::Grok => "Grok Build subscription",
+            AgentType::Mistral => "Mistral Vibe subscription",
             AgentType::Native => "API key or local model",
         }
     }
@@ -2167,6 +2172,7 @@ mod tests {
                 AgentType::Copilot,
                 AgentType::Kimi,
                 AgentType::Grok,
+                AgentType::Mistral,
                 AgentType::Native
             ]
         );
@@ -2177,7 +2183,8 @@ mod tests {
         assert_eq!(AgentType::Codex.next(), AgentType::Copilot);
         assert_eq!(AgentType::Copilot.next(), AgentType::Kimi);
         assert_eq!(AgentType::Kimi.next(), AgentType::Grok);
-        assert_eq!(AgentType::Grok.next(), AgentType::Native);
+        assert_eq!(AgentType::Grok.next(), AgentType::Mistral);
+        assert_eq!(AgentType::Mistral.next(), AgentType::Native);
         assert_eq!(AgentType::Native.next(), AgentType::Agy);
         assert_eq!(AgentType::Agy.prev(), AgentType::Native);
         assert_eq!(AgentType::Copilot.prev(), AgentType::Codex);
@@ -2214,6 +2221,16 @@ mod tests {
     }
 
     #[test]
+    fn mistral_parses_and_round_trips() {
+        let a: AgentType = serde_json::from_str("\"mistral\"").unwrap();
+        assert_eq!(a, AgentType::Mistral);
+        assert_eq!(a.as_str(), "mistral");
+        assert_eq!(a.label(), "mistral");
+        assert_eq!(a.subscription_subtitle(), "Mistral Vibe subscription");
+        assert_eq!(serde_json::to_string(&a).unwrap(), "\"mistral\"");
+    }
+
+    #[test]
     fn handoff_targets_are_ordered_and_exclude_source() {
         assert_eq!(
             AgentType::handoff_targets(AgentType::Agy),
@@ -2224,6 +2241,7 @@ mod tests {
                 AgentType::Copilot,
                 AgentType::Kimi,
                 AgentType::Grok,
+                AgentType::Mistral,
                 AgentType::Native
             ]
         );
@@ -2236,6 +2254,7 @@ mod tests {
                 AgentType::Copilot,
                 AgentType::Kimi,
                 AgentType::Grok,
+                AgentType::Mistral,
                 AgentType::Native
             ]
         );
@@ -2248,6 +2267,7 @@ mod tests {
                 AgentType::Copilot,
                 AgentType::Kimi,
                 AgentType::Grok,
+                AgentType::Mistral,
                 AgentType::Native
             ]
         );
@@ -2260,6 +2280,7 @@ mod tests {
                 AgentType::Copilot,
                 AgentType::Kimi,
                 AgentType::Grok,
+                AgentType::Mistral,
                 AgentType::Native
             ]
         );
@@ -2272,7 +2293,8 @@ mod tests {
                 AgentType::Codex,
                 AgentType::Copilot,
                 AgentType::Kimi,
-                AgentType::Grok
+                AgentType::Grok,
+                AgentType::Mistral
             ]
         );
         assert_eq!(
@@ -2284,6 +2306,7 @@ mod tests {
                 AgentType::Codex,
                 AgentType::Kimi,
                 AgentType::Grok,
+                AgentType::Mistral,
                 AgentType::Native
             ]
         );

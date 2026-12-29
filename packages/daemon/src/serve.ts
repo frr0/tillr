@@ -10,6 +10,7 @@ import { NativeAdapter } from './native/nativeAdapter.js';
 import { CopilotAdapter } from './adapters/copilotAdapter.js';
 import { GrokAdapter } from './adapters/grokAdapter.js';
 import { KimiAdapter } from './adapters/kimiAdapter.js';
+import { MistralAdapter } from './adapters/mistralAdapter.js';
 import { OpencodeAdapter } from './adapters/opencodeAdapter.js';
 import { createDefaultModelFetchers, ModelService } from './models.js';
 import { buildProviderEnv } from './providerKeys.js';
@@ -95,6 +96,7 @@ export async function serve(options: ServeOptions): Promise<void> {
     copilot: new CopilotAdapter(() => buildProviderEnv('copilot', config)),
     kimi: new KimiAdapter(() => buildProviderEnv('kimi', config)),
     grok: new GrokAdapter(() => buildProviderEnv('grok', config)),
+    mistral: new MistralAdapter(() => buildProviderEnv('mistral', config)),
     native: (nativeAdapter = new NativeAdapter(
       () => config,
       () => tillrMcp,

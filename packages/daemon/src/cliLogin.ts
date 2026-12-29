@@ -209,6 +209,20 @@ export async function detectGrokLogin(
   }
 }
 
+/**
+ * Mistral Vibe has no `login status` command: logged in when `MISTRAL_API_KEY` is set or
+ * `${VIBE_HOME || ~/.vibe}/.env` exists. File contents are never read.
+ */
+export function detectMistralLogin(
+  env: Record<string, string | undefined> = process.env,
+  homeDir: string = os.homedir(),
+  exists: (file: string) => boolean = fs.existsSync,
+): CliLoginStatus {
+  if (env.MISTRAL_API_KEY?.trim()) return 'logged-in';
+  const vibeHome = env.VIBE_HOME?.trim() || path.join(homeDir, '.vibe');
+  return exists(path.join(vibeHome, '.env')) ? 'logged-in' : 'logged-out';
+}
+
 export async function detectCliLogin(
   agent: Exclude<AgentType, 'native'>,
   runner: CliRunner = defaultCliRunner,
@@ -230,6 +244,8 @@ export async function detectCliLogin(
         return detectKimiLogin();
       case 'grok':
         return detectGrokLogin(process.env, runner);
+      case 'mistral':
+        return detectMistralLogin();
       case 'agy':
         return parseAgyLoginStatus(await runner('agy', ['login', '--status']));
     }
@@ -238,7 +254,7 @@ export async function detectCliLogin(
   }
 }
 
-const CLI_AGENTS: readonly Exclude<AgentType, 'native'>[] = ['agy', 'claude', 'opencode', 'codex', 'copilot', 'kimi', 'grok'];
+const CLI_AGENTS: readonly Exclude<AgentType, 'native'>[] = ['agy', 'claude', 'opencode', 'codex', 'copilot', 'kimi', 'grok', 'mistral'];
 
 export class CliLoginService {
   private cache: { value: Partial<Record<AgentType, CliLoginStatus>>; expiresAt: number } | null =

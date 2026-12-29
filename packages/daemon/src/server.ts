@@ -1386,7 +1386,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       : params.agent === 'claude' ? () => readClaudeConversation(params.id, claudeProjectsDir)
       : params.agent === 'opencode' ? () => readOpencodeConversation(params.id, opencodeDbPath)
       : params.agent === 'codex' ? () => readCodexConversation(params.id, codexSessionsDir)
-      : params.agent === 'copilot' || params.agent === 'kimi' || params.agent === 'grok' ? async () => []
+      : params.agent === 'copilot' || params.agent === 'kimi' || params.agent === 'grok' || params.agent === 'mistral' ? async () => []
       : null;
     if (!read) return reply.code(400).send({ error: 'Invalid agent' });
     // Engine transcripts hold the side agent reports tillr prepended; the user never wrote them.

@@ -55,7 +55,7 @@ tillr-daemon service uninstall
 
 ## Shared skills
 
-Put a skill in `~/.agents/skills/<name>/SKILL.md` and every engine can use it. codex, copilot, kimi, grok, opencode and agy read that folder themselves. claude only reads `~/.claude/skills`, so tillr links each shared skill there (before a claude chat starts and when the claude catalog is opened); it never overwrites or removes anything, and a name clash is reported instead. The native agent gets a `skill` tool.
+Put a skill in `~/.agents/skills/<name>/SKILL.md` and every engine can use it. codex, copilot, kimi, grok, mistral, opencode and agy read that folder themselves. claude only reads `~/.claude/skills`, so tillr links each shared skill there (before a claude chat starts and when the claude catalog is opened); it never overwrites or removes anything, and a name clash is reported instead. The native agent gets a `skill` tool.
 
 To limit a skill to some engines, add this to its frontmatter:
 
@@ -68,7 +68,7 @@ metadata:
 ---
 ```
 
-This is enforced for claude and native only; the other engines still load the skill by themselves, and the catalog says so. Turning skills off (or safe mode) has no effect on agy over ACP, kimi and grok, which offer no switch for it; the chat shows a notice.
+This is enforced for claude and native only; the other engines still load the skill by themselves, and the catalog says so. Turning skills off (or safe mode) has no effect on agy over ACP, kimi, grok and mistral, which offer no switch for it; the chat shows a notice.
 
 ### Shared items: MCP servers and skills
 
@@ -78,8 +78,8 @@ Skills can also be browsed from the public [Awesome Claude Skills](https://githu
 
 MCP servers can be browsed the same way (`/api/browse/mcp`): the list is [Awesome MCP Servers](https://github.com/punkpeye/awesome-mcp-servers), and an entry is installable when the [official MCP Registry](https://registry.modelcontextprotocol.io) has an active server for that same GitHub repository that tillr supports (npm, PyPI or OCI package over stdio, or a streamable HTTP address). Anyone can publish a registry entry pointing at someone else's repository, so entries outside the owner's verified `io.github.<owner>/` namespace carry a warning. The preview shows the exact command or URL, the variables to fill in and the warnings. Installing only adds the server to tillr's common MCP servers, without auto-approval, and runs nothing; the package is downloaded and run when an agent first uses it, with your permissions. Package versions are pinned, extra runner options, environment variables that change how programs load and secrets on the command line are refused. For these lookups tillr also contacts `registry.modelcontextprotocol.io`, anonymously.
 
-- A disabled server is never injected or auto-allowed. When all servers of an engine are off, the engine's own ones do not come back (claude stays in strict mode). opencode gets a deny rule and codex `enabled=false` for its own server with the same id; agy, copilot, kimi and grok have no such switch and the UI says so.
-- A disabled skill is turned off per session for claude (`skillOverrides`), native, opencode and codex. agy, copilot, kimi and grok still load it by themselves.
+- A disabled server is never injected or auto-allowed. When all servers of an engine are off, the engine's own ones do not come back (claude stays in strict mode). opencode gets a deny rule and codex `enabled=false` for its own server with the same id; agy, copilot, kimi, grok and mistral have no such switch and the UI says so.
+- A disabled skill is turned off per session for claude (`skillOverrides`), native, opencode and codex. agy, copilot, kimi, grok and mistral still load it by themselves.
 
 ## 2. Build & Install the Android APK
 
@@ -133,6 +133,10 @@ GitHub Copilot chats need the `copilot` CLI installed (on `PATH`, `~/.local/bin/
 
 Grok Build chats need the `grok` CLI installed (on `PATH`, `~/.grok/bin/grok`, or set `GROK_BIN`) and signed in via browser sign-in (`grok`) or `XAI_API_KEY`. tillr drives it over the Agent Client Protocol (`grok agent stdio`). Chat history listing and extension toggles are not supported yet.
 
+### Mistral
+
+Mistral Vibe chats need the `vibe-acp` binary installed (on `PATH`, `~/.local/bin/vibe-acp`, or set `TILLR_VIBE_ACP_BIN` / `VIBE_ACP_BIN`) and signed in via `vibe --setup` or `MISTRAL_API_KEY`. tillr drives it over the Agent Client Protocol (`vibe-acp`). Chat history listing and extension toggles are not supported yet.
+
 ### Claude token usage
 
 Claude chats start without the claude.ai account connectors (Notion, Calendar, ...) and without the skills and plugins synced from claude.ai: they add about 24k tokens to a two-request turn. Local MCP servers and `~/.claude/skills` still load.
@@ -153,6 +157,7 @@ Every model picker has a **Default** option (no model selected), with a line say
 | copilot | Copilot's own `auto`, the only real automatic routing. |
 | kimi | Not verified (CLI not installed). |
 | grok | Chosen by the Grok CLI settings. |
+| mistral | Chosen by the Mistral Vibe settings. |
 | native | The model configured in Settings for the billing mode. |
 
 ### Voice dictation
@@ -169,7 +174,7 @@ A side panel client for your daemon (Chrome 116 or later).
 2. Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked** and select `packages/extension/dist`.
 3. Click the tillr toolbar icon and pair with the pairing URI, or with host, port and token. Chrome asks for access to that host only. The host must be `localhost`, a Tailscale IP or a `*.ts.net` name, and the daemon must be up to date.
 
-The extension never runs an agent without approvals. Only `claude` and `native` can ask for approval; `agy`, `codex`, `opencode`, `copilot`, `kimi` and `grok` are **read-only** (plan mode) there: they cannot change files or run commands, and have no browser tools (for ACP engines such as `kimi` and `grok`, read-only is enforced via permission requests unless the CLI itself is configured to auto-approve).
+The extension never runs an agent without approvals. Only `claude` and `native` can ask for approval; `agy`, `codex`, `opencode`, `copilot`, `kimi`, `grok` and `mistral` are **read-only** (plan mode) there: they cannot change files or run commands, and have no browser tools (for ACP engines such as `kimi`, `grok` and `mistral`, read-only is enforced via permission requests unless the CLI itself is configured to auto-approve).
 
 ### Attaching from the page
 
@@ -189,18 +194,19 @@ A `claude` or `native` chat can open, read and operate one web page in the paire
 
 ## 4. Authentication, Billing & Provider Terms
 
-tillr is mainly a control plane. Except for `native`, each chat runs the **official CLI** (`claude`, `codex`, `agy`, `opencode`, `copilot`, `kimi`, `grok`) as a local subprocess, and that CLI signs in and talks to its provider; tillr does not call the model APIs for it.
+tillr is mainly a control plane. Except for `native`, each chat runs the **official CLI** (`claude`, `codex`, `agy`, `opencode`, `copilot`, `kimi`, `grok`, `vibe-acp`) as a local subprocess, and that CLI signs in and talks to its provider; tillr does not call the model APIs for it.
 
 The built-in **`native`** agent is the exception: the tillr daemon itself calls an OpenAI-compatible API (`/chat/completions`), either with your own API key (`https://api.openai.com/v1` unless you set another base URL) or against a local model server, without a key. It never uses a CLI's login or subscription.
 
-- **No credential handling.** tillr does not read, copy, proxy or redistribute OAuth tokens or session cookies from any CLI. Sign in to each CLI yourself, on your own machine (`claude`, `codex login`, `agy`, `opencode auth login`, `copilot login`, `grok`). The settings screen only asks each CLI for its own login status (`claude auth status`, `codex login status`, `agy login --status`, `opencode auth list`); it never reads credential files. Copilot has no status command, so tillr only checks for a token environment variable or a logged-in user entry in `~/.copilot/config.json`. Grok has no status command either, so tillr checks `XAI_API_KEY` or runs `grok models`.
-- **Optional API keys (BYOK).** You can save a provider API key per agent (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENCODE_API_KEY`, `COPILOT_GITHUB_TOKEN`, `XAI_API_KEY`). The key is stored in `~/.config/tillr/config.json` (written with mode `0600`, and an existing file is re-tightened to `0600` on load) and only passed to that agent's CLI as an environment variable. The `native` key is stored the same way, but the daemon sends it directly to the configured API base URL; without a saved key, `native` uses `TILLR_NATIVE_API_KEY` or `OPENAI_API_KEY` from the daemon's environment. With a key set, usage is billed per token to your provider account. With no key, the CLI keeps using its own login / subscription.
+- **No credential handling.** tillr does not read, copy, proxy or redistribute OAuth tokens or session cookies from any CLI. Sign in to each CLI yourself, on your own machine (`claude`, `codex login`, `agy`, `opencode auth login`, `copilot login`, `grok`, `vibe --setup`). The settings screen only asks each CLI for its own login status (`claude auth status`, `codex login status`, `agy login --status`, `opencode auth list`); it never reads credential files. Copilot has no status command, so tillr only checks for a token environment variable or a logged-in user entry in `~/.copilot/config.json`. Grok has no status command either, so tillr checks `XAI_API_KEY` or runs `grok models`. Mistral Vibe has no status command either, so tillr checks `MISTRAL_API_KEY` or whether `${VIBE_HOME:-~/.vibe}/.env` exists (without reading it).
+- **Optional API keys (BYOK).** You can save a provider API key per agent (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENCODE_API_KEY`, `COPILOT_GITHUB_TOKEN`, `XAI_API_KEY`, `MISTRAL_API_KEY`). The key is stored in `~/.config/tillr/config.json` (written with mode `0600`, and an existing file is re-tightened to `0600` on load) and only passed to that agent's CLI as an environment variable. The `native` key is stored the same way, but the daemon sends it directly to the configured API base URL; without a saved key, `native` uses `TILLR_NATIVE_API_KEY` or `OPENAI_API_KEY` from the daemon's environment. With a key set, usage is billed per token to your provider account. With no key, the CLI keeps using its own login / subscription.
 - **Subscriptions.** Whether a consumer plan (Claude Pro/Max, ChatGPT Plus/Pro, Google AI Pro/Ultra) covers a session is decided by the provider for its own CLI, not by tillr. These rules change often. Check them before you rely on a plan, especially for headless or automated use (`claude -p`, scheduled automations):
   - Anthropic: [Consumer Terms](https://www.anthropic.com/legal/consumer-terms) and [using the Agent SDK / `claude -p` with your Claude plan](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)
   - Google: [Google AI Ultra in eligible coding agents](https://blog.google/innovation-and-ai/technology/developers-tools/google-ai-ultra-eligible-coding-agents/) and the [Antigravity Terms](https://antigravity.google/terms). These terms allow running the unmodified Antigravity harness through its supported interfaces (a third-party UI via the Agent Client Protocol, headless mode, MCP servers, hooks, plugins). They forbid using Antigravity OAuth tokens outside the official runtime and repurposing the harness as a raw model proxy. tillr drives agy through `agy acp` (when the `tillr` MCP server is injected) or `agy --print`, and agy keeps its own sign-in.
   - GitHub: [GitHub Copilot terms](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#github-copilot) and the Copilot CLI documentation. tillr drives the official `copilot` CLI over ACP; Copilot keeps its own sign-in.
   - OpenAI: [Codex](https://developers.openai.com/codex) and ChatGPT plan documentation
   - xAI: [xAI Terms of Service](https://x.ai/legal/terms-of-service) and the Grok Build CLI documentation. tillr drives the official `grok` CLI over ACP (`grok agent stdio`); Grok keeps its own sign-in (or uses `XAI_API_KEY`).
+  - Mistral: [Mistral Terms of Service](https://legal.mistral.ai/terms) and the Mistral Vibe CLI documentation. tillr drives the official `vibe-acp` binary over ACP; Mistral keeps its own sign-in via `vibe --setup` (or uses `MISTRAL_API_KEY`).
 - **Permission modes are your responsibility.** Modes such as `bypassPermissions`, `--dangerously-skip-permissions` and OpenCode's auto-approved tools let agents edit files and run commands without asking. Use them only in projects you trust.
 - **Rate limits stay in force.** The quota views (`/quota`) only read what the CLIs report. tillr does not bypass, pool or share provider limits across accounts.
 

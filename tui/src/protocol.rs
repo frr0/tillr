@@ -1349,7 +1349,7 @@ pub enum NotificationKind {
     ScheduleFailed,
 }
 
-/// Agent identifier carried on notifications; preserves unknown daemon engines such as `"native"`, `"kimi"`, or `"grok"`.
+/// Agent identifier carried on notifications; preserves unknown daemon engines such as `"native"`, `"kimi"`, `"grok"`, or `"mistral"`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotificationAgent {
     Known(AgentType),

@@ -663,6 +663,7 @@ const SKILL_SELECTION: Record<AgentType, NonNullable<ExtensionsResponse['skillSe
   copilot: 'all',
   kimi: 'none',
   grok: 'none',
+  mistral: 'none',
 };
 
 export async function listExtensions(
@@ -682,10 +683,10 @@ async function readExtensions(
   options: ExtensionsOptions = {},
 ): Promise<ExtensionsResponse> {
   if (agent === 'opencode') {
-    return { agent, mcps: listOpencodeMcpsSync(homeDir), plugins: [], skills: mergeSharedSkills(agent, [], homeDir, undefined, options.disabledSkills) };
+    return { agent, mcps: listOpencodeMcpsSync(homeDir), plugins: [], skills: mergeSharedSkills(agent, [], homeDir, undefined, options.disabledSkills, env) };
   }
-  if (agent === 'codex' || agent === 'copilot' || agent === 'kimi' || agent === 'grok' || agent === 'native') {
-    return { agent, mcps: [], plugins: [], skills: mergeSharedSkills(agent, [], homeDir, undefined, options.disabledSkills) };
+  if (agent === 'codex' || agent === 'copilot' || agent === 'kimi' || agent === 'grok' || agent === 'mistral' || agent === 'native') {
+    return { agent, mcps: [], plugins: [], skills: mergeSharedSkills(agent, [], homeDir, undefined, options.disabledSkills, env) };
   }
   if (agent === 'agy') {
     const [mcps, plugins, skills] = await Promise.all([
@@ -693,7 +694,7 @@ async function readExtensions(
       listAgyPlugins(env),
       options.includeSkills ? listAgySkills(homeDir, env, options.runGemini) : Promise.resolve(undefined),
     ]);
-    return { agent, mcps, plugins, ...(skills ? { skills: mergeSharedSkills(agent, skills, homeDir, undefined, options.disabledSkills) } : {}) };
+    return { agent, mcps, plugins, ...(skills ? { skills: mergeSharedSkills(agent, skills, homeDir, undefined, options.disabledSkills, env) } : {}) };
   }
   const [mcps, plugins] = await Promise.all([
     Promise.resolve(listClaudeMcpsSync(homeDir)),
@@ -701,7 +702,7 @@ async function readExtensions(
   ]);
   // The catalog (the only caller asking for skills) also creates the missing links.
   const failures = options.includeSkills ? linkClaudeSkills(homeDir, process.platform, options.disabledSkills) : undefined;
-  return { agent, mcps, plugins, skills: mergeSharedSkills(agent, listClaudeSkillsSync(homeDir), homeDir, failures, options.disabledSkills) };
+  return { agent, mcps, plugins, skills: mergeSharedSkills(agent, listClaudeSkillsSync(homeDir), homeDir, failures, options.disabledSkills, env) };
 }
 
 export async function toggleExtension(
@@ -718,7 +719,7 @@ export async function toggleExtension(
     await toggleOpencodeMcp(req.id, req.enabled, homeDir);
     return listExtensions('opencode', homeDir, env, { disabledSkills: options.disabledSkills });
   }
-  if (req.agent === 'codex' || req.agent === 'copilot' || req.agent === 'kimi' || req.agent === 'grok' || req.agent === 'native') {
+  if (req.agent === 'codex' || req.agent === 'copilot' || req.agent === 'kimi' || req.agent === 'grok' || req.agent === 'mistral' || req.agent === 'native') {
     throw new Error(
       req.agent === 'native'
         ? 'Extensions are not supported for native'
@@ -803,7 +804,7 @@ export function writeSessionMcpOverride(
   enabledMcps: string[],
   homeDir: string = os.homedir(),
 ): string | null {
-  if (agent === 'codex' || agent === 'copilot' || agent === 'kimi' || agent === 'grok' || agent === 'opencode' || agent === 'native') return null;
+  if (agent === 'codex' || agent === 'copilot' || agent === 'kimi' || agent === 'grok' || agent === 'mistral' || agent === 'opencode' || agent === 'native') return null;
   const enabledSet = new Set(enabledMcps);
   const outServers: Record<string, Record<string, unknown>> = {};
 
