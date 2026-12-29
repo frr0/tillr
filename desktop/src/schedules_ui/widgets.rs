@@ -374,6 +374,24 @@ pub(super) fn notice_banner(ui: &mut Ui, text: &str, color: Color32) {
     });
 }
 
+/// Transient feedback banner with a dismiss button; returns true once it was dismissed.
+pub(super) fn dismissible_banner(ui: &mut Ui, text: &str, color: Color32) -> bool {
+    let mut dismissed = false;
+    paint_accent_card(ui, color, 0.07, 0.30, Margin::symmetric(10, 3), |ui| {
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if header_icon_button(ui, "Dismiss", crate::icons::paint_close).clicked() {
+                    dismissed = true;
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(text).size(11.5).color(color)).wrap());
+                });
+            });
+        });
+    });
+    dismissed
+}
+
 /// Muted eyebrow heading of a field group, separated from the previous one.
 pub(super) fn group(ui: &mut Ui, title: &str, first: bool) {
     if !first {

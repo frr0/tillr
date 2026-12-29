@@ -13,19 +13,23 @@ import { TillrWordmark } from '../components/TillrLogo';
 import { ScheduleDetailSheet } from '../components/ScheduleDetailSheet';
 import { ScheduleFormSheet } from '../components/ScheduleFormSheet';
 import { ActionsMenu } from '../components/schedules/ActionsMenu';
+import { FeedbackBanner } from '../components/schedules/FeedbackBanner';
 import { dismissTopLayer } from '../components/schedules/layers';
 import { PRIMARY_BUTTON } from '../components/browseShared';
 import { CARD_RADIUS, CONTROL, tabClass } from '../components/shapes';
 import {
   canTogglePauseSchedule,
+  describeActionFailure,
   formatActionSummary,
   formatCardTrigger,
+  humanizeLastError,
   isActiveScheduleStatus,
   isHistoryScheduleStatus,
   isIssueWorkerActionEnabled,
   scheduleStatusBadgeClass,
   scheduleStatusDotClass,
   scheduleStatusLabel,
+  type ActionFeedback,
 } from '../schedules/scheduleFormat';
 
 type FilterTab = 'active' | 'paused' | 'history' | 'all';
@@ -83,7 +87,7 @@ export function SchedulesScreen({
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [editingJob, setEditingJob] = useState<ScheduleJob | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<ActionFeedback | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [loadingRunsId, setLoadingRunsId] = useState<string | null>(null);
 
@@ -153,11 +157,11 @@ export function SchedulesScreen({
 
   const quickAction = async (jobId: string, fn: () => Promise<unknown>, fallback: string) => {
     setBusyId(jobId);
-    setActionError(null);
+    setFeedback(null);
     try {
       await fn();
     } catch (err) {
-      setActionError((err as Error).message || fallback);
+      setFeedback(describeActionFailure(err, fallback));
     } finally {
       setBusyId(null);
     }
@@ -229,12 +233,15 @@ export function SchedulesScreen({
       </div>
 
       <main className="flex-1 overflow-y-auto px-3.5 py-3 safe-bottom">
-        {(error || actionError) && (
+        {feedback && (
+          <FeedbackBanner feedback={feedback} onDismiss={() => setFeedback(null)} className="mb-3" />
+        )}
+        {error && !feedback && (
           <div
             role="alert"
             className="mb-3 rounded-xl bg-red-500/15 border border-red-500/30 px-3 py-2 text-xs text-red-200"
           >
-            {actionError ?? error}
+            {error}
           </div>
         )}
 
@@ -300,7 +307,7 @@ export function SchedulesScreen({
                     </div>
 
                     {job.lastError && (
-                      <p className="text-[11px] text-red-300 truncate">Error: {job.lastError}</p>
+                      <p className="text-[11px] text-red-300 truncate">Error: {humanizeLastError(job.lastError)}</p>
                     )}
                   </button>
 

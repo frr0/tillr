@@ -2125,7 +2125,11 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       return reply.code(404).send({ error: err.message });
     }
     if (err instanceof ScheduleBusyError) {
-      return reply.code(409).send({ error: err.message });
+      return reply.code(409).send({
+        error: err.message,
+        ...(err.code ? { code: err.code } : {}),
+        ...(err.detail ? { detail: err.detail } : {}),
+      });
     }
     throw err;
   };

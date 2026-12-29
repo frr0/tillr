@@ -2,15 +2,16 @@
 
 use super::list::{JobAction, actions_menu, run_action};
 use super::widgets::{
-    card_frame, header_icon_button, info_pill, notice_banner, paint_accent_card, pointer_on_hover,
-    primary_button, row, scroll_body, secondary_button, status_badge,
+    card_frame, dismissible_banner, header_icon_button, info_pill, notice_banner,
+    paint_accent_card, pointer_on_hover, primary_button, scroll_body, secondary_button,
+    status_badge,
 };
 use super::{job_status_color, run_status_color};
 use crate::schedules::{
-    DetailTab, OrchRunItem, OrchTone, ScheduleJob, ScheduleJobStatus, ScheduleModalView,
-    ScheduleRun, format_action_summary, format_candidate_weekly, format_clock_time,
+    OrchRunItem, OrchTone, ScheduleJob, ScheduleJobStatus, ScheduleModalView, ScheduleRun,
+    ScheduleRunStatus, format_action_summary, format_candidate_weekly, format_clock_time,
     format_duration_ms, format_pct_compact, format_relative_time_from_now, format_timestamp,
-    format_trigger_summary, format_wakeup_reason, orch_outcome_style, web_url,
+    format_trigger_summary, format_wakeup_reason, humanize_last_error, orch_outcome_style, web_url,
 };
 use crate::state::TillrApp;
 use crate::ui::{SETTINGS_RADIUS, draw_collapsible_header, ext_separator, settings_back_button};
@@ -52,106 +53,38 @@ pub(super) fn draw_detail_view(app: &mut TillrApp, ui: &mut Ui, job_id: &str, cl
     ui.add_space(4.0);
     ext_separator(ui);
 
-    if let Some(err) = app
-        .schedules
-        .form_error
-        .clone()
-        .or_else(|| app.schedules.error.clone())
-    {
-        ui.add_space(8.0);
-        notice_banner(ui, &err, theme::RED);
-    } else if let Some(note) = app.schedules.notice.clone() {
-        ui.add_space(8.0);
-        notice_banner(ui, &note, theme::EMERALD_SOFT);
-    }
-
     scroll_body(
         ui,
         ScrollArea::vertical().id_salt(("schedule_detail_scroll", &job.id)),
         |ui| {
             ui.add_space(8.0);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(&job.name)
-                        .size(16.0)
-                        .strong()
-                        .color(theme::TEXT_PRIMARY),
-                )
-                .wrap(),
-            );
-            ui.add_space(6.0);
-            row(ui, "Status", |ui| {
-                status_badge(ui, job.status.label(), job_status_color(job.status));
-            });
-            let now = Utc::now();
-            let when = |at: Option<&str>| match at {
-                Some(iso) => {
-                    let rel = format_relative_time_from_now(iso, now);
-                    let time = format_timestamp(Some(iso));
-                    if rel.is_empty() {
-                        time
-                    } else {
-                        format!("{time} · {rel}")
-                    }
-                }
-                None => format_timestamp(None),
-            };
-            for (label, value) in [
-                ("Next run", when(job.next_run_at.as_deref())),
-                ("Last run", when(job.last_run_at.as_deref())),
-            ] {
-                row(ui, label, |ui| {
-                    ui.label(RichText::new(value).size(11.5).color(theme::TEXT_BODY));
-                });
-            }
-            for summary in [
-                format_trigger_summary(&job.trigger),
-                format_action_summary(&job.action),
-            ] {
-                ui.add(
-                    egui::Label::new(RichText::new(summary).size(11.0).color(theme::TEXT_MUTED))
-                        .wrap(),
-                );
-            }
+            draw_summary_card(app, ui, &job, busy, &mut picked);
+
             if let Some(err) = &job.last_error {
-                ui.add_space(6.0);
-                notice_banner(ui, err, theme::RED);
-            }
-            ui.add_space(8.0);
-            if primary_button(ui, "Run now", !busy).clicked() {
-                picked = Some(JobAction::Run);
+                ui.add_space(8.0);
+                draw_last_error(app, ui, &job, err);
             }
 
             if has_decision_data(&job) {
-                ui.add_space(10.0);
-                ext_separator(ui);
-                ui.add_space(8.0);
-                if draw_collapsible_header(ui, "Why waiting", app.schedules.nav.why_open) {
-                    app.schedules.nav.why_open = !app.schedules.nav.why_open;
-                }
-                if app.schedules.nav.why_open {
+                ui.add_space(12.0);
+                if job.status == ScheduleJobStatus::WaitingQuota {
+                    // The primary wait reason is the point of this view: never hide it.
+                    section_label(ui, "Why waiting");
                     ui.add_space(4.0);
                     draw_decision_banner(ui, &job);
+                } else {
+                    if draw_collapsible_header(ui, "Why waiting", app.schedules.nav.why_open) {
+                        app.schedules.nav.why_open = !app.schedules.nav.why_open;
+                    }
+                    if app.schedules.nav.why_open {
+                        ui.add_space(4.0);
+                        draw_decision_banner(ui, &job);
+                    }
                 }
             }
 
-            ui.add_space(10.0);
-            ext_separator(ui);
-            ui.add_space(8.0);
-            let loaded = app.schedules.runs_by_job.get(&job.id).map_or(0, Vec::len);
-            let count = (job.run_count as usize).max(loaded);
-            let open = app.schedules.detail_tab == DetailTab::Runs;
-            if draw_collapsible_header(ui, &format!("Run history ({count})"), open) {
-                if open {
-                    app.schedules.detail_tab = DetailTab::Config;
-                } else {
-                    app.schedules.detail_tab = DetailTab::Runs;
-                    app.fetch_schedule_runs(job.id.clone());
-                }
-            }
-            if app.schedules.detail_tab == DetailTab::Runs {
-                draw_runs(app, ui, &job);
-            }
+            ui.add_space(12.0);
+            draw_runs(app, ui, &job);
         },
     );
 
@@ -159,6 +92,163 @@ pub(super) fn draw_detail_view(app: &mut TillrApp, ui: &mut Ui, job_id: &str, cl
         super::leave_form(app);
     } else if let Some(action) = picked {
         run_action(app, job.id, action);
+    }
+}
+
+fn section_label(ui: &mut Ui, text: &str) {
+    ui.label(
+        RichText::new(text)
+            .size(11.5)
+            .strong()
+            .color(theme::TEXT_BODY),
+    );
+}
+
+fn when_text(at: Option<&str>, now: chrono::DateTime<Utc>) -> String {
+    match at {
+        Some(iso) => {
+            let rel = format_relative_time_from_now(iso, now);
+            let time = format_timestamp(Some(iso));
+            if rel.is_empty() {
+                time
+            } else {
+                format!("{time} · {rel}")
+            }
+        }
+        None => format_timestamp(None),
+    }
+}
+
+/// Name, status, trigger/target chips, next/last run, the primary action and the
+/// feedback it produced, kept together so the result appears next to the button.
+fn draw_summary_card(
+    app: &mut TillrApp,
+    ui: &mut Ui,
+    job: &ScheduleJob,
+    busy: bool,
+    picked: &mut Option<JobAction>,
+) {
+    card_frame(Margin::symmetric(14, 12)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                status_badge(ui, job.status.label(), job_status_color(job.status));
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&job.name)
+                                .size(16.0)
+                                .strong()
+                                .color(theme::TEXT_PRIMARY),
+                        )
+                        .wrap(),
+                    );
+                });
+            });
+        });
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            info_pill(ui, &format_trigger_summary(&job.trigger), theme::SKY);
+            info_pill(ui, &format_action_summary(&job.action), theme::TEXT_MUTED);
+        });
+        ui.add_space(10.0);
+        let now = Utc::now();
+        ui.columns(2, |cols| {
+            for (col, (label, at)) in cols.iter_mut().zip([
+                ("Next run", job.next_run_at.as_deref()),
+                ("Last run", job.last_run_at.as_deref()),
+            ]) {
+                col.label(RichText::new(label).size(10.5).color(theme::TEXT_DIM));
+                col.add(
+                    egui::Label::new(
+                        RichText::new(when_text(at, now))
+                            .size(11.5)
+                            .color(theme::TEXT_BODY),
+                    )
+                    .wrap(),
+                );
+            }
+        });
+        ui.add_space(10.0);
+        if primary_button(ui, "Run now", !busy).clicked() {
+            *picked = Some(JobAction::Run);
+        }
+        draw_feedback(app, ui);
+    });
+}
+
+/// Transient action feedback; every notice can be dismissed and is styled by severity.
+pub(super) fn draw_feedback(app: &mut TillrApp, ui: &mut Ui) {
+    if let Some(err) = app
+        .schedules
+        .form_error
+        .clone()
+        .or_else(|| app.schedules.error.clone())
+    {
+        ui.add_space(8.0);
+        if dismissible_banner(ui, &err, theme::RED) {
+            app.schedules.form_error = None;
+            app.schedules.error = None;
+        }
+    }
+    if let Some(note) = app.schedules.skip_notice.clone() {
+        ui.add_space(8.0);
+        if dismissible_banner(ui, &note, theme::AMBER) {
+            app.schedules.skip_notice = None;
+        }
+    }
+    if let Some(note) = app.schedules.notice.clone() {
+        ui.add_space(8.0);
+        if dismissible_banner(ui, &note, theme::EMERALD_SOFT) {
+            app.schedules.notice = None;
+        }
+    }
+}
+
+/// The persisted error of the most recent failed run, attributed to that run so it is
+/// not mistaken for a live failure of a schedule that is otherwise healthy.
+fn draw_last_error(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob, err: &str) {
+    let accent = if job.status == ScheduleJobStatus::Failed {
+        theme::RED
+    } else {
+        theme::AMBER_SOFT
+    };
+    let failed_session = app.schedules.runs_by_job.get(&job.id).and_then(|runs| {
+        runs.iter()
+            .find(|r| r.status == ScheduleRunStatus::Failed && r.session_id.is_some())
+            .and_then(|r| r.session_id.clone())
+    });
+    let when = job
+        .last_run_at
+        .as_deref()
+        .map(|at| format_relative_time_from_now(at, Utc::now()))
+        .filter(|rel| !rel.is_empty());
+    let title = match when {
+        Some(rel) => format!("Last run failed · {rel}"),
+        None => "Last run failed".to_string(),
+    };
+    let mut open = false;
+    paint_accent_card(ui, accent, 0.05, 0.24, Margin::symmetric(12, 8), |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(title).size(11.5).strong().color(accent));
+            if failed_session.is_some() {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    open = secondary_button(ui, "Open session", theme::SKY, true).clicked();
+                });
+            }
+        });
+        ui.add(
+            egui::Label::new(
+                RichText::new(humanize_last_error(err))
+                    .size(11.5)
+                    .color(theme::TEXT_BODY),
+            )
+            .wrap(),
+        );
+    });
+    if open && let Some(sid) = failed_session {
+        app.open_schedule_run_session(sid, Some(job));
     }
 }
 
@@ -407,8 +497,11 @@ fn draw_runs(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
 
     let runs_loading = app.schedules.runs_loading.contains(&job.id);
     let runs_error = app.schedules.runs_error.get(&job.id).cloned();
+    let loaded = app.schedules.runs_by_job.get(&job.id).map_or(0, Vec::len);
+    let count = (job.run_count as usize).max(loaded);
 
     ui.horizontal(|ui| {
+        section_label(ui, &format!("Run history ({count})"));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if secondary_button(ui, "Refresh", theme::TEXT_BODY, !runs_loading).clicked() {
                 refresh = true;
@@ -461,7 +554,7 @@ fn draw_runs(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if let Some(sid) = &run.session_id
-                        && secondary_button(ui, "Open Session", theme::SKY, true).clicked()
+                        && secondary_button(ui, "Open session", theme::SKY, true).clicked()
                     {
                         open_session = Some(sid.clone());
                     }
@@ -541,7 +634,11 @@ fn draw_runs(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
             }
             if let Some(err) = &run.error {
                 ui.add_space(4.0);
-                ui.label(RichText::new(err).size(11.0).color(theme::RED));
+                ui.label(
+                    RichText::new(humanize_last_error(err))
+                        .size(11.0)
+                        .color(theme::RED),
+                );
             }
             if let Some(out) = run.output.as_deref().filter(|s| !s.is_empty()) {
                 ui.add_space(5.0);

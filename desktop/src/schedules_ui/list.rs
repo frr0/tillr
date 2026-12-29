@@ -1,14 +1,15 @@
 //! Schedule list: tabs, job cards and the "⋯" actions menu.
 
+use super::detail::draw_feedback;
 use super::widgets::{
-    header_icon_button, notice_banner, primary_button, scroll_body, secondary_button, status_badge,
+    header_icon_button, primary_button, scroll_body, secondary_button, status_badge,
     underline_tab_button,
 };
 use super::{job_status_color, paint_clock};
 use crate::schedules::{
     DetailTab, ScheduleJob, ScheduleJobStatus, ScheduleTrigger, SchedulesTab,
     format_action_summary, format_clock_time, format_relative_time_from_now,
-    format_schedule_subtitle, format_trigger_summary,
+    format_schedule_subtitle, format_trigger_summary, humanize_last_error,
 };
 use crate::state::TillrApp;
 use crate::ui::{SETTINGS_CARD_RADIUS, ext_separator};
@@ -253,7 +254,11 @@ fn draw_job_card(
             line(ui, card_trigger_line(job, now), theme::TEXT_BODY);
             line(ui, format_action_summary(&job.action), theme::TEXT_MUTED);
             if let Some(err) = &job.last_error {
-                line(ui, format!("Error: {err}"), theme::RED);
+                line(
+                    ui,
+                    format!("Error: {}", humanize_last_error(err)),
+                    theme::RED,
+                );
             }
         });
     ui.ctx()
@@ -308,13 +313,7 @@ pub(super) fn draw_manager_view(app: &mut TillrApp, ui: &mut Ui, close: &mut boo
     });
     ext_separator(ui);
 
-    if let Some(err) = app.schedules.error.clone() {
-        ui.add_space(8.0);
-        notice_banner(ui, &err, theme::RED);
-    } else if let Some(note) = app.schedules.notice.clone() {
-        ui.add_space(8.0);
-        notice_banner(ui, &note, theme::EMERALD_SOFT);
-    }
+    draw_feedback(app, ui);
     ui.add_space(8.0);
 
     let jobs: Vec<ScheduleJob> = app

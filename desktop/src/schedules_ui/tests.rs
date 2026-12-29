@@ -94,6 +94,21 @@ impl Harness {
         self.click_at(pos);
     }
 
+    /// Clicks the dismiss button at the right end of the notice containing `text`.
+    fn dismiss_notice(&mut self, text: &str) {
+        let (y, left) = self
+            .texts()
+            .iter()
+            .find(|(t, ..)| t.contains(text))
+            .map(|(_, rect, _)| (rect.center().y, rect.right()))
+            .unwrap_or_else(|| panic!("notice not on screen: {text}"));
+        let mut x = left;
+        while x < self.screen.x && self.shows(text) {
+            self.click_at(egui::pos2(x, y));
+            x += 12.0;
+        }
+    }
+
     fn click_at(&mut self, pos: egui::Pos2) {
         self.run(vec![egui::Event::PointerMoved(pos)]);
         for pressed in [true, false] {
@@ -782,13 +797,46 @@ fn card_and_detail_do_not_repeat_labels() {
         let _guard = h._rt.enter();
         h.app.open_schedule_detail("j1", DetailTab::Config);
     }
-    for text in ["Status", "Next run", "Last run", "Run now", "Why waiting"] {
+    for text in ["Next run", "Last run", "Run now", "Why waiting"] {
         assert!(h.shows(text), "{text}");
     }
+    assert!(h.shows("Waiting quota"));
     assert!(h.shows("Run history (0)"));
+    // The wait reason is visible without expanding anything.
+    assert!(h.shows("Waiting: all eligible buckets are busy"));
+    // The stored error is attributed to the failed run instead of being an anonymous banner.
+    assert!(h.shows("Last run failed"));
     assert!(h.shows("Spawn failed"));
-    h.click("Why waiting");
-    assert!(h.app.schedules.nav.why_open);
+}
+
+#[test]
+fn detail_notices_are_dismissible_and_skips_are_not_errors() {
+    let mut h = Harness::new();
+    h.screen = vec2(900.0, 900.0);
+    h.add_job(waiting_job());
+    {
+        let _guard = h._rt.enter();
+        h.app.open_schedule_detail("j1", DetailTab::Config);
+    }
+    h.app.schedules.skip_notice =
+        Some("No eligible open issues (checked 6, skipped 6). Skipped: 6 with an open PR.".into());
+    assert!(h.shows("No eligible open issues"));
+    assert!(!h.shows("HTTP"));
+    h.dismiss_notice("No eligible open issues");
+    assert!(h.app.schedules.skip_notice.is_none());
+    assert!(!h.shows("No eligible open issues"));
+}
+
+#[test]
+fn list_shows_dismissible_skip_notices() {
+    let mut h = Harness::new();
+    h.screen = vec2(900.0, 900.0);
+    h.add_job(waiting_job());
+    h.app.modal = Some(Modal::Schedules);
+    h.app.schedules.skip_notice = Some("No eligible open issues.".into());
+    assert!(h.shows("No eligible open issues"));
+    h.dismiss_notice("No eligible open issues");
+    assert!(h.app.schedules.skip_notice.is_none());
 }
 
 #[test]

@@ -931,10 +931,26 @@ impl DaemonClient {
         Self::parse_response(resp).await
     }
 
-    pub async fn run_schedule(&self, id: &str) -> Result<ScheduleRun> {
-        let url = self.api_url(&["api", "schedules", id, "run"])?;
-        let resp = self.http.post(url).send().await?;
-        Self::parse_response(resp).await
+    /// Triggers a schedule. A benign preflight outcome (nothing eligible to run) is
+    /// reported as [`RunNowFailure::NothingToRun`] rather than as an error.
+    pub async fn run_schedule(&self, id: &str) -> std::result::Result<ScheduleRun, RunNowFailure> {
+        let url = self
+            .api_url(&["api", "schedules", id, "run"])
+            .map_err(|e| RunNowFailure::Error(e.to_string()))?;
+        let resp = self
+            .http
+            .post(url)
+            .send()
+            .await
+            .map_err(|e| RunNowFailure::Error(e.to_string()))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(classify_run_failure(status.as_u16(), &body));
+        }
+        resp.json::<ScheduleRun>()
+            .await
+            .map_err(|e| RunNowFailure::Error(e.to_string()))
     }
 
     pub async fn list_schedule_runs(&self, id: &str) -> Result<Vec<ScheduleRun>> {
@@ -1146,9 +1162,91 @@ pub fn build_schedules_ws_url(base_url: &str) -> Result<String> {
     Ok(url.to_string())
 }
 
+/// Daemon error code for "the issue-worker preflight found nothing to work on".
+const NO_ELIGIBLE_ISSUES_CODE: &str = "no_eligible_issues";
+
+/// Why a manual "Run now" did not start a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunNowFailure {
+    /// Expected outcome (e.g. no eligible issues); shown as an informational notice.
+    NothingToRun(String),
+    /// Real failure; shown as an error.
+    Error(String),
+}
+
+/// Maps a non-2xx `POST /api/schedules/:id/run` response to a user-facing failure,
+/// never exposing the raw `HTTP <code>:` prefix.
+pub fn classify_run_failure(status: u16, body: &str) -> RunNowFailure {
+    let parsed: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    let field = |name: &str| {
+        parsed
+            .get(name)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let message = field("error");
+    if field("code").as_deref() == Some(NO_ELIGIBLE_ISSUES_CODE) {
+        let base = message.unwrap_or_else(|| "No eligible open issues".to_string());
+        return RunNowFailure::NothingToRun(match field("detail") {
+            Some(detail) => format!("{base}. Skipped: {detail}."),
+            None => format!("{base}."),
+        });
+    }
+    RunNowFailure::Error(message.unwrap_or_else(|| {
+        let text = body.trim();
+        if text.is_empty() || text.starts_with('<') {
+            format!("The daemon could not start the run (status {status}).")
+        } else {
+            text.to_string()
+        }
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_failure_without_eligible_issues_is_informational() {
+        let body = r#"{"error":"No eligible open issues (checked 6, skipped 6)","code":"no_eligible_issues","detail":"4 with an open PR, 2 not matching labels"}"#;
+        assert_eq!(
+            classify_run_failure(409, body),
+            RunNowFailure::NothingToRun(
+                "No eligible open issues (checked 6, skipped 6). Skipped: 4 with an open PR, 2 not matching labels."
+                    .to_string()
+            )
+        );
+        let no_detail = r#"{"error":"No eligible open issues (checked 0, skipped 0)","code":"no_eligible_issues"}"#;
+        assert_eq!(
+            classify_run_failure(409, no_detail),
+            RunNowFailure::NothingToRun("No eligible open issues (checked 0, skipped 0).".into())
+        );
+    }
+
+    #[test]
+    fn run_failure_messages_never_expose_http_prefix() {
+        let busy = r#"{"error":"Schedule \"a\" is already running"}"#;
+        assert_eq!(
+            classify_run_failure(409, busy),
+            RunNowFailure::Error("Schedule \"a\" is already running".into())
+        );
+        for failure in [
+            classify_run_failure(502, ""),
+            classify_run_failure(500, "<html>boom</html>"),
+        ] {
+            let RunNowFailure::Error(msg) = failure else {
+                panic!("expected an error");
+            };
+            assert!(!msg.starts_with("HTTP"), "{msg}");
+        }
+        assert_eq!(
+            classify_run_failure(500, "plain failure"),
+            RunNowFailure::Error("plain failure".into())
+        );
+    }
+
     use futures_util::SinkExt;
     use tokio::net::TcpListener;
     use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};

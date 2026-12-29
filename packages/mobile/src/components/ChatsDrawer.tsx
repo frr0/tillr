@@ -1,3 +1,5 @@
+import type { ActionFeedback } from '../schedules/scheduleFormat';
+import { FeedbackBanner } from './schedules/FeedbackBanner';
 import { useState } from 'react';
 import type { ConversationSummary, ScheduleJob } from '@tillr/shared';
 import {
@@ -28,6 +30,8 @@ export interface ChatsDrawerProps {
   unreadConversationIds?: Set<string>;
   loading: boolean;
   error?: string | null;
+  scheduleFeedback?: ActionFeedback | null;
+  onDismissScheduleFeedback?: () => void;
   onClose: () => void;
   onNewChat: () => void;
   onOpenConversation: (conv: ConversationSummary) => void;
@@ -65,6 +69,8 @@ export function ChatsDrawer({
   unreadConversationIds,
   loading,
   error,
+  scheduleFeedback,
+  onDismissScheduleFeedback,
   onClose,
   onNewChat,
   onOpenConversation,
@@ -277,6 +283,12 @@ export function ChatsDrawer({
         {error && (
           <div className="mx-3 mb-2 rounded-xl bg-red-500/12 border border-red-500/25 px-3 py-2 text-[11px] text-red-300">
             {error}
+          </div>
+        )}
+
+        {scheduleFeedback && (
+          <div className="mx-3 mb-2">
+            <FeedbackBanner feedback={scheduleFeedback} onDismiss={() => onDismissScheduleFeedback?.()} />
           </div>
         )}
 

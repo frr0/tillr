@@ -760,6 +760,38 @@ pub fn is_issue_worker_enabled(action: &ScheduleAction) -> bool {
     )
 }
 
+/// Rewrites daemon-internal failure strings (including ones persisted by older daemons)
+/// into plain language. Unknown messages pass through unchanged.
+pub fn humanize_last_error(raw: &str) -> String {
+    match raw.trim() {
+        "Session stopped before completing turn" | "The session ended before the run finished" => {
+            "The session ended before the run finished.".to_string()
+        }
+        "Session turn interrupted" => {
+            "The session was interrupted before the run finished.".to_string()
+        }
+        "Session removed while running" => {
+            "The session was removed while the run was in progress.".to_string()
+        }
+        other => other.to_string(),
+    }
+}
+
+/// Drops the `HTTP <code>: ` prefix the client puts before the daemon's own message.
+fn friendly_api_error(raw: &str) -> String {
+    let Some((code, message)) = raw
+        .strip_prefix("HTTP ")
+        .and_then(|rest| rest.split_once(':'))
+        .filter(|(code, _)| code.parse::<u16>().is_ok())
+    else {
+        return raw.to_string();
+    };
+    match message.trim() {
+        "" => format!("The daemon rejected the request (status {code})."),
+        message => message.to_string(),
+    }
+}
+
 pub fn format_wakeup_reason(reason: &str) -> &str {
     match reason {
         "quota_reset" => "quota reset",
@@ -2430,7 +2462,7 @@ pub enum ScheduleAppAction {
     Toggled(Result<ScheduleJob, String>),
     RanNow {
         id: String,
-        result: Result<ScheduleRun, String>,
+        result: Result<ScheduleRun, crate::client::RunNowFailure>,
     },
     RepoPicked {
         req_id: u64,
@@ -2456,6 +2488,8 @@ pub struct SchedulesState {
     pub busy: bool,
     pub confirm_delete_id: Option<String>,
     pub notice: Option<String>,
+    /// Informational (non-error) outcome of an action, e.g. "nothing eligible to run".
+    pub skip_notice: Option<String>,
     pub error: Option<String>,
 }
 
@@ -2478,6 +2512,7 @@ impl Default for SchedulesState {
             busy: false,
             confirm_delete_id: None,
             notice: None,
+            skip_notice: None,
             error: None,
         }
     }
@@ -2495,6 +2530,7 @@ impl SchedulesState {
         self.busy = false;
         self.confirm_delete_id = None;
         self.notice = None;
+        self.skip_notice = None;
         self.error = None;
     }
 
@@ -2587,7 +2623,10 @@ impl TillrApp {
         let tx = self.action_tx.clone();
         let repaint = self.repaint_ctx.clone();
         self.rt.spawn(async move {
-            let result = client.list_schedules().await.map_err(|e| e.to_string());
+            let result = client
+                .list_schedules()
+                .await
+                .map_err(|e| friendly_api_error(&e.to_string()));
             Self::send_action(
                 &tx,
                 &repaint,
@@ -2606,7 +2645,7 @@ impl TillrApp {
             let result = client
                 .list_schedule_runs(&job_id)
                 .await
-                .map_err(|e| e.to_string());
+                .map_err(|e| friendly_api_error(&e.to_string()));
             Self::send_action(
                 &tx,
                 &repaint,
@@ -2715,6 +2754,7 @@ impl TillrApp {
         self.schedules.form_warning = None;
         self.schedules.form_error = None;
         self.schedules.error = None;
+        self.schedules.skip_notice = None;
         self.schedules.notice = None;
         self.schedules.confirm_delete_id = None;
         self.schedules.detail_tab = tab;
@@ -2750,7 +2790,7 @@ impl TillrApp {
                     let result = client
                         .create_schedule(&req)
                         .await
-                        .map_err(|e| e.to_string());
+                        .map_err(|e| friendly_api_error(&e.to_string()));
                     Self::send_action(
                         &tx,
                         &repaint,
@@ -2780,7 +2820,7 @@ impl TillrApp {
                     let result = client
                         .update_schedule(&job_id, &req)
                         .await
-                        .map_err(|e| e.to_string());
+                        .map_err(|e| friendly_api_error(&e.to_string()));
                     Self::send_action(
                         &tx,
                         &repaint,
@@ -2806,6 +2846,7 @@ impl TillrApp {
         }
         self.schedules.busy = true;
         self.schedules.error = None;
+        self.schedules.skip_notice = None;
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         let repaint = self.repaint_ctx.clone();
@@ -2843,28 +2884,37 @@ impl TillrApp {
 
     pub fn pause_schedule(&mut self, id: String) {
         self.spawn_schedule_op(move |client| async move {
-            let result = client.pause_schedule(&id).await.map_err(|e| e.to_string());
+            let result = client
+                .pause_schedule(&id)
+                .await
+                .map_err(|e| friendly_api_error(&e.to_string()));
             ScheduleAppAction::Toggled(result)
         });
     }
 
     pub fn resume_schedule(&mut self, id: String) {
         self.spawn_schedule_op(move |client| async move {
-            let result = client.resume_schedule(&id).await.map_err(|e| e.to_string());
+            let result = client
+                .resume_schedule(&id)
+                .await
+                .map_err(|e| friendly_api_error(&e.to_string()));
             ScheduleAppAction::Toggled(result)
         });
     }
 
     pub fn run_schedule_now(&mut self, id: String) {
         self.spawn_schedule_op(move |client| async move {
-            let result = client.run_schedule(&id).await.map_err(|e| e.to_string());
+            let result = client.run_schedule(&id).await;
             ScheduleAppAction::RanNow { id, result }
         });
     }
 
     pub fn delete_schedule(&mut self, id: String) {
         self.spawn_schedule_op(move |client| async move {
-            let result = client.delete_schedule(&id).await.map_err(|e| e.to_string());
+            let result = client
+                .delete_schedule(&id)
+                .await
+                .map_err(|e| friendly_api_error(&e.to_string()));
             ScheduleAppAction::Deleted { id, result }
         });
     }
@@ -3102,7 +3152,12 @@ impl TillrApp {
                         }
                         self.fetch_schedules();
                     }
-                    Err(e) => {
+                    Err(crate::client::RunNowFailure::NothingToRun(msg)) => {
+                        self.schedules.notice = None;
+                        self.schedules.skip_notice = Some(msg);
+                    }
+                    Err(crate::client::RunNowFailure::Error(e)) => {
+                        self.schedules.notice = None;
                         self.schedules.error = Some(e);
                     }
                 }
@@ -3114,6 +3169,38 @@ impl TillrApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn friendly_api_error_drops_the_status_prefix() {
+        assert_eq!(
+            friendly_api_error("HTTP 409: Already running"),
+            "Already running"
+        );
+        assert_eq!(
+            friendly_api_error("HTTP 502: "),
+            "The daemon rejected the request (status 502)."
+        );
+        assert_eq!(
+            friendly_api_error("connection refused"),
+            "connection refused"
+        );
+    }
+
+    #[test]
+    fn humanize_last_error_rewrites_daemon_jargon() {
+        assert_eq!(
+            humanize_last_error("Session stopped before completing turn"),
+            "The session ended before the run finished."
+        );
+        assert_eq!(
+            humanize_last_error("The session ended before the run finished"),
+            "The session ended before the run finished."
+        );
+        assert_eq!(
+            humanize_last_error("spawn failed: ENOENT"),
+            "spawn failed: ENOENT"
+        );
+    }
     use crate::protocol::{NotificationItem, NotificationKind, QuotaBreakdown};
 
     fn sample_quota(agy_5h: Option<f64>, claude_5h: Option<f64>) -> QuotaResponse {
