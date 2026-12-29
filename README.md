@@ -147,6 +147,27 @@ Cloudflare Access is not supported: the apps cannot do its login.
 - Keep the generated token, or use one of at least 32 characters: with shorter ones, failed logins from the proxy's shared IP lock out valid clients too.
 - Turning remote access off does not stop a proxy or tunnel on the same PC from reaching the daemon: stop it too.
 
+### Cloudflare Quick Tunnel
+
+Linux only (x64, arm64). tillr runs `cloudflared` as the user unit `tillr-tunnel`, which gives the daemon a random `https://<name>.trycloudflare.com` address: no Cloudflare account, domain or open port. An existing `cloudflared` on `PATH` is used, else tillr downloads a pinned, checksum-verified one. The auth token must be at least 32 characters.
+
+Download, select and pair (with remote access on):
+
+```bash
+API=http://127.0.0.1:7890/api/remote-access
+curl -X POST $API/tunnel -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"action":"install"}'
+curl -X POST $API -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"transport":"cloudflare"}'
+curl $API -H "Authorization: Bearer $TOKEN"   # tunnel.state, pairingUri, qrText
+```
+
+`action` also accepts `cancel` and `retry`; `transport` also accepts `tailscale` and `custom` (the saved `remoteAddress`). The config key is `remoteTunnel: "cloudflare"`, which takes precedence over `remoteAddress`.
+
+- The daemon is publicly reachable while the tunnel is up, and listens on loopback only.
+- Cloudflare terminates TLS and can see the traffic.
+- Cloudflare offers quick tunnels for testing and development, with no uptime guarantee and at most 200 in-flight requests.
+- The address survives daemon restarts, but changes after a reboot or a tunnel restart: then pair again.
+- For a stable address, run a named tunnel and set it as a custom `https://` address (above).
+
 ### Desktop and terminal clients
 
 `tillr` (desktop) and `lazytillr` (TUI) auto-start a local `tillr-daemon serve --local-only` when nothing is listening on the configured local port (default 7890). The daemon keeps running after the client exits, and concurrent clients share one daemon through `~/.config/tillr/daemon.lock`.

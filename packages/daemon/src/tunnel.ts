@@ -195,9 +195,14 @@ export class TunnelManager {
       if (!this.asset()) throw new TunnelError(409, 'Quick tunnels are not supported on this platform.');
       if (!isPort(daemonPort)) throw new TunnelError(400, 'Invalid daemon port.');
       const unit = await this.unitState();
-      if (unit === 'active' && (await this.readState())?.daemonPort === daemonPort) return this.status();
+      const saved = await this.readState();
+      if (unit === 'active' && saved?.daemonPort === daemonPort) return this.status();
       const binary = this.findBinary();
-      if (!binary) throw new TunnelError(409, 'cloudflared is not installed.');
+      if (!binary) {
+        // A tunnel left pointing at another port must not stay up.
+        if (unit !== 'inactive' && saved?.daemonPort !== daemonPort) await this.stopUnit();
+        throw new TunnelError(409, 'cloudflared is not installed.');
+      }
       this.startError = undefined;
       // Outside the try: a tunnel that cannot be stopped keeps its state file.
       if (unit !== 'inactive') await this.stopUnit();
@@ -221,6 +226,16 @@ export class TunnelManager {
       this.startError = undefined;
       return this.status();
     });
+  }
+
+  /** Stops the tunnel only if it points at `daemonPort`. */
+  async stopIfServing(daemonPort: number): Promise<void> {
+    if ((await this.readState())?.daemonPort === daemonPort) await this.stop();
+  }
+
+  /** True when a tunnel was started by tillr and not stopped since. */
+  hasState(): boolean {
+    return fs.existsSync(this.stateFile());
   }
 
   /** Aborts a running download. The tunnel keeps running, so its URL survives daemon restarts. */
@@ -257,6 +272,9 @@ export class TunnelManager {
       binary,
       'tunnel',
       '--no-autoupdate',
+      // The default 30 s would stall a stop requested through the tunnel itself.
+      '--grace-period',
+      '2s',
       '--config',
       config,
       '--metrics',

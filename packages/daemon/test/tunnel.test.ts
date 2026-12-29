@@ -179,7 +179,7 @@ describe('TunnelManager tunnel', () => {
       [
         'systemd-run', '--user', '--unit=tillr-tunnel', '--collect', '--quiet',
         '--property=Restart=on-failure', '--property=RestartSec=5', '--',
-        bin, 'tunnel', '--no-autoupdate', '--config', config,
+        bin, 'tunnel', '--no-autoupdate', '--grace-period', '2s', '--config', config,
         '--metrics', '127.0.0.1:4321', '--url', 'http://127.0.0.1:8787',
       ],
     ]);
@@ -189,6 +189,21 @@ describe('TunnelManager tunnel', () => {
     expect(fs.statSync(state).mode & 0o777).toBe(0o600);
     const reset = calls.findIndex((call) => call.includes('reset-failed'));
     expect(reset).toBeLessThan(calls.findIndex(([cmd]) => cmd === 'systemd-run'));
+  });
+
+  it('knows whether it left a tunnel behind', async () => {
+    expect(tunnel.hasState()).toBe(false);
+    await tunnel.start(8787);
+    expect(tunnel.hasState()).toBe(true);
+    await tunnel.stop();
+    expect(tunnel.hasState()).toBe(false);
+  });
+
+  it('stops a tunnel on another port even when the binary is gone', async () => {
+    await tunnel.start(8787);
+    fs.rmSync(bin);
+    await expect(tunnel.start(9999)).rejects.toThrow(/not installed/);
+    expect(unit).toBe('inactive');
   });
 
   it('is rediscovered by a new instance and follows hostname changes', async () => {
@@ -272,6 +287,14 @@ describe('TunnelManager tunnel', () => {
   it('rejects invalid ports and a missing binary', async () => {
     await expect(tunnel.start(0)).rejects.toMatchObject({ statusCode: 400 });
     await expect(manager({ baseDir: path.join(dir, 'empty') }).start(8787)).rejects.toMatchObject({ statusCode: 409 });
+  });
+
+  it('stops only a tunnel that serves the given port', async () => {
+    await tunnel.start(8787);
+    await tunnel.stopIfServing(9000);
+    expect(unit).toBe('active');
+    await tunnel.stopIfServing(8787);
+    expect(unit).toBe('inactive');
   });
 
   it('stops idempotently and removes the state file', async () => {

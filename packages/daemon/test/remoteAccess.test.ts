@@ -3,7 +3,13 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { DaemonConfig } from '../src/config.js';
-import { createRemoteAccessController, RemoteAccessError, type RemoteAccessDeps } from '../src/remoteAccess.js';
+import {
+  createRemoteAccessController,
+  RemoteAccessError,
+  syncTunnel,
+  type RemoteAccessDeps,
+} from '../src/remoteAccess.js';
+import { TunnelError, type TunnelStatus } from '../src/tunnel.js';
 import { resolveTailscaleBin, MAC_TAILSCALE_APP_CLI } from '../src/config.js';
 import { renderPlist } from '../src/platform/darwin.js';
 import { isTillrManagedUnit, renderUnit, UNIT_MARKER } from '../src/platform/linux.js';
@@ -13,6 +19,40 @@ import { SessionManager } from '../src/sessions/sessionManager.js';
 
 const HELM_UNIT = renderUnit({ execStart: ['/usr/bin/helm-daemon', 'serve'], pathEnv: '/usr/bin' });
 const EXTERNAL_UNIT = '[Unit]\nDescription=My own daemon\n[Service]\nExecStart=/opt/x\n';
+
+function fakeTunnel(initial: TunnelStatus['state'] = 'stopped', hasState = false) {
+  const t = {
+    current: initial,
+    stateFile: hasState,
+    url: 'https://blue-sky-1.trycloudflare.com',
+    log: [] as string[],
+  };
+  const report = async (): Promise<TunnelStatus> => ({
+    state: t.current,
+    url: t.current === 'ready' ? t.url : null,
+    downloadBytes: 0,
+    downloadedBytes: 0,
+  });
+  const api = {
+    status: vi.fn(report),
+    install: vi.fn(async () => ((t.current = 'downloading'), report())),
+    cancelInstall: vi.fn(async () => ((t.current = 'not_installed'), report())),
+    start: vi.fn(async (port: number) => {
+      t.log.push(`start ${port}`);
+      t.current = 'starting';
+      t.stateFile = true;
+      return report();
+    }),
+    stop: vi.fn(async () => {
+      t.log.push('stop');
+      t.current = 'stopped';
+      t.stateFile = false;
+      return report();
+    }),
+    hasState: () => t.stateFile,
+  };
+  return Object.assign(t, { api });
+}
 
 function setup(over: Partial<RemoteAccessDeps> & { unit?: string | null; mainPid?: string; active?: string; enabledOut?: string } = {}) {
   const config: DaemonConfig = { host: '127.0.0.1', port: 7890, authToken: 'tok', projectsRoot: '/tmp' };
@@ -27,7 +67,9 @@ function setup(over: Partial<RemoteAccessDeps> & { unit?: string | null; mainPid
     if (args.includes('is-enabled')) return { code: 0, stdout: over.enabledOut ?? 'disabled', stderr: '' };
     return { code: 0, stdout: '', stderr: '' };
   });
+  const tunnel = fakeTunnel();
   const ctl = createRemoteAccessController({
+    tunnel: tunnel.api,
     config,
     configPath: '/cfg.json',
     localOnly: false,
@@ -44,7 +86,7 @@ function setup(over: Partial<RemoteAccessDeps> & { unit?: string | null; mainPid
     scheduleExit: exit,
     ...over,
   });
-  return { ctl, config, calls, exit, save, install, run };
+  return { ctl, config, calls, exit, save, install, run, tunnel };
 }
 
 describe('unit marker', () => {
@@ -601,5 +643,238 @@ describe('tailscale CLI resolution', () => {
       resolveTailscaleBin('linux', { PATH: '/usr/bin' }, only('C:\\Program Files\\Tailscale\\tailscale.exe')),
     ).toBe('tailscale');
     expect(resolveTailscaleBin('win32', { PATH: 'C:\\bin' }, () => false)).toBe('tailscale');
+  });
+});
+
+const STRONG = 'x'.repeat(32);
+
+/** A tillr-managed, enabled service that is (or is not) this process. */
+function served(config: Partial<DaemonConfig> = {}, over: Parameters<typeof setup>[0] = {}) {
+  const t = setup({ unit: HELM_UNIT, enabledOut: 'enabled', port: () => 7999, ...over });
+  Object.assign(t.config, { authToken: STRONG, remoteAccess: true }, config);
+  return t;
+}
+const restarts = (t: ReturnType<typeof setup>) => t.calls.filter((c) => c[0] === 'systemd-run').length;
+
+describe('cloudflare transport status', () => {
+  it('builds pairing data from the live tunnel URL', async () => {
+    const t = served({ remoteTunnel: 'cloudflare', remoteAddress: 'https://pc.example.com' });
+    t.tunnel.current = 'ready';
+    const s = await t.ctl.status();
+    expect(s).toMatchObject({
+      transport: 'cloudflare',
+      address: 'https://pc.example.com',
+      tunnel: { state: 'ready' },
+      apkUrl: 'https://blue-sky-1.trycloudflare.com/api/apk',
+      qrText: 'QRTXT',
+    });
+    expect(s.pairingUri).toBe(`tillrs://blue-sky-1.trycloudflare.com?token=${STRONG}`);
+  });
+
+  it('has no pairing data while starting or with remote access off', async () => {
+    const starting = served({ remoteTunnel: 'cloudflare' });
+    starting.tunnel.current = 'starting';
+    const off = served({ remoteTunnel: 'cloudflare', remoteAccess: false });
+    off.tunnel.current = 'ready';
+    for (const t of [starting, off]) {
+      const s = await t.ctl.status();
+      expect([s.pairingUri, s.qrPng, s.qrText, s.apkUrl]).toEqual([null, null, null, null]);
+    }
+  });
+
+  it('reports the other transports and always the tunnel', async () => {
+    expect(await served().ctl.status()).toMatchObject({ transport: 'tailscale', tunnel: { state: 'stopped' } });
+    expect(await served({ remoteAddress: 'https://pc.example.com' }).ctl.status()).toMatchObject({ transport: 'custom' });
+  });
+});
+
+describe('transport selection', () => {
+  it('moves from Tailscale to the tunnel through a restart, keeping the saved address', async () => {
+    const t = served({ host: '100.64.0.5' });
+    expect(await t.ctl.setTransport('cloudflare')).toEqual({ accepted: true, enabled: true, restarting: true });
+    expect(t.config).toMatchObject({ host: '127.0.0.1', remoteTunnel: 'cloudflare' });
+    expect(restarts(t)).toBe(1);
+    expect(t.tunnel.log).toEqual([]);
+  });
+
+  it('starts and stops the tunnel without a restart when the host is unchanged', async () => {
+    const t = served({ remoteAddress: 'https://pc.example.com' });
+    expect(await t.ctl.setTransport('cloudflare')).toMatchObject({ restarting: false });
+    expect(t.config).toMatchObject({ remoteTunnel: 'cloudflare', remoteAddress: 'https://pc.example.com' });
+    expect(await t.ctl.setTransport('custom')).toMatchObject({ restarting: false });
+    expect('remoteTunnel' in t.config).toBe(false);
+    expect(t.tunnel.log).toEqual(['start 7999', 'stop']);
+    expect(restarts(t)).toBe(0);
+  });
+
+  it('tailscale clears both settings and stops the tunnel', async () => {
+    const t = served({ remoteTunnel: 'cloudflare', remoteAddress: 'https://pc.example.com' });
+    expect(await t.ctl.setTransport('tailscale')).toMatchObject({ restarting: true });
+    expect('remoteTunnel' in t.config || 'remoteAddress' in t.config).toBe(false);
+    expect(t.config.host).toBe('100.64.0.5');
+    expect(t.tunnel.log).toEqual(['stop']);
+  });
+
+  it('setting an address also leaves the tunnel', async () => {
+    const t = served({ remoteTunnel: 'cloudflare' });
+    expect(await t.ctl.setAddress('https://pc.example.com')).toMatchObject({ restarting: false });
+    expect('remoteTunnel' in t.config).toBe(false);
+    expect(t.tunnel.log).toEqual(['stop']);
+  });
+
+  it('refuses custom without a valid saved address', async () => {
+    const t = served({ remoteAddress: 'http://nope' });
+    await expect(t.ctl.setTransport('custom')).rejects.toMatchObject({ status: 400, code: 'invalid-address' });
+    expect(t.save).not.toHaveBeenCalled();
+  });
+
+  it('only saves when remote access is off, even without cloudflared', async () => {
+    const t = served({ remoteAccess: false });
+    t.tunnel.current = 'not_installed';
+    expect(await t.ctl.setTransport('cloudflare')).toEqual({ accepted: true, enabled: false, restarting: false });
+    expect(t.config.remoteTunnel).toBe('cloudflare');
+    expect(t.save).toHaveBeenCalled();
+    expect(t.tunnel.log).toEqual([]);
+    expect(restarts(t)).toBe(0);
+  });
+
+  it.each([
+    ['not_installed', STRONG, 'tunnel-not-installed'],
+    ['downloading', STRONG, 'tunnel-not-installed'],
+    ['unsupported', STRONG, 'unsupported-platform'],
+    ['stopped', 'short', 'weak-token'],
+  ] as const)('rejects selecting and enabling when %s with a %s token', async (state, authToken, code) => {
+    const select = served({ authToken });
+    const enable = served({ authToken, remoteTunnel: 'cloudflare' });
+    for (const t of [select, enable]) t.tunnel.current = state;
+    await expect(select.ctl.setTransport('cloudflare')).rejects.toMatchObject({ status: 409, code });
+    await expect(enable.ctl.enable()).rejects.toMatchObject({ status: 409, code });
+    expect(select.save).not.toHaveBeenCalled();
+    expect(enable.save).not.toHaveBeenCalled();
+  });
+
+  it('enable persists a loopback host without needing Tailscale', async () => {
+    const t = setup({ unit: null, detectTailscaleIp: () => null });
+    Object.assign(t.config, { authToken: STRONG, remoteTunnel: 'cloudflare', host: '100.64.0.5' });
+    await t.ctl.enable();
+    expect(t.config).toMatchObject({ host: '127.0.0.1', remoteAccess: true });
+  });
+
+  it('rolls memory back when persisting fails', async () => {
+    const t = served({ host: '100.64.0.5' }, { saveConfig: () => { throw new Error('disk full'); } });
+    await expect(t.ctl.setTransport('cloudflare')).rejects.toThrow('disk full');
+    expect(t.config.host).toBe('100.64.0.5');
+    expect('remoteTunnel' in t.config).toBe(false);
+    expect(restarts(t)).toBe(0);
+  });
+
+  it('keeps the tunnel selected when it cannot be stopped', async () => {
+    const t = served({ remoteTunnel: 'cloudflare' });
+    t.tunnel.api.stop.mockRejectedValue(new TunnelError(500, 'Could not stop the tunnel service.'));
+    await expect(t.ctl.setTransport('tailscale')).rejects.toThrow(/Could not stop/);
+    expect(t.config).toMatchObject({ remoteTunnel: 'cloudflare', host: '127.0.0.1' });
+    expect(restarts(t)).toBe(0);
+  });
+
+  it('disable stops the tunnel, and does not claim to be off when that fails', async () => {
+    const ok = served({ remoteTunnel: 'cloudflare' });
+    await ok.ctl.disable();
+    expect(ok.tunnel.log).toEqual(['stop']);
+    expect(ok.config.remoteAccess).toBe(false);
+
+    const failing = served({ remoteTunnel: 'cloudflare' });
+    failing.tunnel.api.stop.mockRejectedValue(new TunnelError(500, 'Could not stop the tunnel service.'));
+    await expect(failing.ctl.disable()).rejects.toThrow(/Could not stop/);
+    expect(failing.config.remoteAccess).toBe(true);
+    expect(restarts(failing)).toBe(0);
+    expect(failing.exit).not.toHaveBeenCalled();
+  });
+});
+
+describe('tunnel actions', () => {
+  it('installs and cancels regardless of the transport', async () => {
+    const t = served();
+    expect((await t.ctl.tunnelAction('install')).state).toBe('downloading');
+    expect((await t.ctl.tunnelAction('cancel')).state).toBe('not_installed');
+  });
+
+  it('retry stops before starting, so a failed tunnel is relaunched', async () => {
+    const t = served({ remoteTunnel: 'cloudflare' });
+    t.tunnel.current = 'failed';
+    expect((await t.ctl.tunnelAction('retry')).state).toBe('starting');
+    expect(t.tunnel.log).toEqual(['stop', 'start 7999']);
+  });
+
+  it('retry needs the tunnel selected, remote access on and a strong token', async () => {
+    for (const config of [{}, { remoteTunnel: 'cloudflare' as const, remoteAccess: false }]) {
+      await expect(served(config).ctl.tunnelAction('retry')).rejects.toMatchObject({ code: 'tunnel-not-selected' });
+    }
+    const weak = served({ remoteTunnel: 'cloudflare', authToken: 'short' });
+    await expect(weak.ctl.tunnelAction('retry')).rejects.toMatchObject({ code: 'weak-token' });
+    expect(weak.tunnel.log).toEqual([]);
+  });
+});
+
+describe('syncTunnel', () => {
+  const config = (over: Partial<DaemonConfig> = {}): DaemonConfig => ({
+    host: '127.0.0.1', port: 7890, authToken: STRONG, projectsRoot: '/tmp', remoteTunnel: 'cloudflare', ...over,
+  });
+
+  it('starts on the listening port', async () => {
+    const t = fakeTunnel();
+    await syncTunnel(config(), t.api, 7999);
+    expect(t.log).toEqual(['start 7999']);
+  });
+
+  it('only warns when starting fails', async () => {
+    const t = fakeTunnel();
+    t.api.start.mockRejectedValue(new TunnelError(409, 'cloudflared is not installed.'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await syncTunnel(config(), t.api, 7999);
+    expect(warn).toHaveBeenCalledWith('[tunnel] cloudflared is not installed.');
+    warn.mockRestore();
+  });
+
+  it.each([
+    ['not selected', { remoteTunnel: undefined }],
+    ['remote access is off', { remoteAccess: false }],
+    ['the token is weak', { authToken: 'short' }],
+  ])('stops only our own leftover tunnel when %s', async (_name, over) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const foreign = fakeTunnel('ready', false);
+    await syncTunnel(config(over), foreign.api, 7999);
+    expect(foreign.log).toEqual([]);
+    const ours = fakeTunnel('ready', true);
+    await syncTunnel(config(over), ours.api, 7999);
+    expect(ours.log).toEqual(['stop']);
+    warn.mockRestore();
+  });
+});
+
+describe('/api/remote-access tunnel routes', () => {
+  const headers = { authorization: `Bearer ${STRONG}` };
+  const build = (t: ReturnType<typeof served>) =>
+    buildServer({
+      config: t.config,
+      sessionManager: new SessionManager({}),
+      remoteAccess: t.ctl,
+    });
+
+  it('selects a transport and runs tunnel actions', async () => {
+    const t = served();
+    const app = build(t);
+    const post = (url: string, payload: object) => app.inject({ method: 'POST', url, headers, payload });
+    for (const payload of [{ transport: 'ngrok' }, { transport: 'tailscale', enabled: true }]) {
+      expect((await post('/api/remote-access', payload)).statusCode).toBe(400);
+    }
+    expect((await post('/api/remote-access/tunnel', { action: 'stop' })).statusCode).toBe(400);
+    const retry = await post('/api/remote-access/tunnel', { action: 'retry' });
+    expect([retry.statusCode, retry.json().code]).toEqual([409, 'tunnel-not-selected']);
+    expect((await post('/api/remote-access', { transport: 'cloudflare' })).statusCode).toBe(202);
+    expect((await post('/api/remote-access/tunnel', { action: 'install' })).json()).toMatchObject({ state: 'downloading' });
+    t.tunnel.api.install.mockRejectedValue(new TunnelError(409, 'Quick tunnels are not supported on this platform.'));
+    expect((await post('/api/remote-access/tunnel', { action: 'install' })).statusCode).toBe(409);
+    expect((await app.inject({ method: 'POST', url: '/api/remote-access/tunnel', payload: {} })).statusCode).toBe(401);
+    await app.close();
   });
 });

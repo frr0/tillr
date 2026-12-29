@@ -1,6 +1,9 @@
 import crypto from 'node:crypto';
 import { CHROME_EXTENSION_ID, type AuthTicketPurpose } from '@tillr/shared';
 
+/** Shorter tokens are hand-written and could be guessed. */
+export const MIN_UNGUESSABLE_TOKEN_LENGTH = 32;
+
 export function verifyBearerToken(expected: string, headerOrToken: unknown): boolean {
   if (!expected || typeof headerOrToken !== 'string' || !headerOrToken) return false;
   const raw = headerOrToken.startsWith('Bearer ')

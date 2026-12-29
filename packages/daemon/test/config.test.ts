@@ -52,6 +52,22 @@ describe('loadOrCreateConfig', () => {
     expect('remoteAccess' in (await load({ remoteAccess: 'no' }))).toBe(false);
   });
 
+  it('keeps an unknown remoteTunnel but ignores it, and binds loopback for cloudflare', async () => {
+    const base = { host: '100.64.0.5', port: 7890, authToken: 'tok', projectsRoot: tmpDir };
+    const load = async (remoteTunnel: string) => {
+      const configPath = path.join(tmpDir, `t-${remoteTunnel}.json`);
+      await fs.writeFile(configPath, JSON.stringify({ ...base, remoteTunnel }));
+      return loadOrCreateConfig({ configPath, detectTailscaleIp: () => null });
+    };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const unknown = await load('ngrok');
+    expect(unknown).toMatchObject({ remoteTunnel: 'ngrok' });
+    expect(bindHostFor(unknown)).toBe('100.64.0.5');
+    expect(warn).toHaveBeenCalledWith('[config] Ignoring unknown remoteTunnel.');
+    warn.mockRestore();
+    expect(bindHostFor(await load('cloudflare'))).toBe('127.0.0.1');
+  });
+
   it('creates config with 64-char hex token and uses detected Tailscale IP', async () => {
     const configPath = path.join(tmpDir, 'config.json');
     const cfg = await loadOrCreateConfig({

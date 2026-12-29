@@ -6,6 +6,7 @@ import { formatPairingUri } from '@tillr/shared';
 import { resolveExecStart } from './cli.js';
 import {
   activeRemoteAddress,
+  activeRemoteTunnel,
   bindHostFor,
   defaultDetectTailscaleIpAsync,
   endpointUrl,
@@ -14,7 +15,9 @@ import {
   saveConfigAtomic,
   type DaemonConfig,
 } from './config.js';
+import { MIN_UNGUESSABLE_TOKEN_LENGTH } from './auth.js';
 import { LOOPBACK_HOST } from './bind.js';
+import { TunnelManager, type TunnelStatus } from './tunnel.js';
 import { getServiceManager } from './platform/index.js';
 import { defaultRunner, defaultSpawnDetached } from './platform/runner.js';
 import type { CommandRunner, DetachedSpawner, ServiceManager } from './platform/types.js';
@@ -23,6 +26,9 @@ import type { LinuxServiceOptions } from './platform/linux.js';
 import { decodeText, type Win32ServiceOptions } from './platform/win32.js';
 
 export type RemoteServiceState = 'not-installed' | 'active' | 'inactive' | 'external';
+export type RemoteTransport = 'tailscale' | 'custom' | 'cloudflare';
+export type TunnelAction = 'install' | 'cancel' | 'retry';
+export type TunnelControl = Pick<TunnelManager, 'status' | 'install' | 'cancelInstall' | 'start' | 'stop' | 'hasState'>;
 
 export interface RemoteAccessStatus {
   /** False on platforms without service management (anything but Linux, macOS, and Windows). */
@@ -34,9 +40,12 @@ export interface RemoteAccessStatus {
   tailscaleIp: string | null;
   host: string;
   port: number;
-  /** The configured remote address; null means Tailscale. */
+  /** The saved remote address, or null. */
   address: string | null;
-  /** Only set when a remote address is configured or a Tailscale IP is available. */
+  /** The configured choice. */
+  transport: RemoteTransport;
+  tunnel: TunnelStatus;
+  /** With `cloudflare`, only set while the tunnel is ready and remote access is on. Otherwise needs a remote address or a Tailscale IP. */
   pairingUri: string | null;
   /** QR code of `pairingUri` as a base64 PNG, WITHOUT the `data:image/png;base64,` prefix. */
   qrPng: string | null;
@@ -54,7 +63,7 @@ export interface RemoteAccessStatus {
 export interface RemoteAccessResult {
   accepted: true;
   enabled: boolean;
-  /** Set by `setAddress`: the daemon is restarting to change what it binds. */
+  /** Set by `setAddress` and `setTransport`: the daemon is restarting to change what it binds. */
   restarting?: boolean;
 }
 
@@ -64,7 +73,10 @@ export type RemoteAccessErrorCode =
   | 'managed-externally'
   | 'busy'
   | 'invalid-address'
-  | 'address-not-local';
+  | 'address-not-local'
+  | 'tunnel-not-installed'
+  | 'tunnel-not-selected'
+  | 'weak-token';
 
 export class RemoteAccessError extends Error {
   readonly status: number;
@@ -80,6 +92,8 @@ export interface RemoteAccessController {
   enable(): Promise<RemoteAccessResult>;
   disable(): Promise<RemoteAccessResult>;
   setAddress(address: string | null): Promise<RemoteAccessResult>;
+  setTransport(transport: RemoteTransport): Promise<RemoteAccessResult>;
+  tunnelAction(action: TunnelAction): Promise<TunnelStatus>;
 }
 
 export interface RemoteAccessDeps {
@@ -110,6 +124,29 @@ export interface RemoteAccessDeps {
   onExit?: () => void;
   /** Seconds before the detached restart job fires. Must exceed the exit delay. */
   detachedDelaySec?: number;
+  tunnel?: TunnelControl;
+  /** The port this process listens on. */
+  port?: () => number;
+}
+
+const hasStrongToken = (config: DaemonConfig): boolean => config.authToken.length >= MIN_UNGUESSABLE_TOKEN_LENGTH;
+
+/** Aligns the tunnel with the config once the server listens on `port`. Never throws. */
+export async function syncTunnel(config: DaemonConfig, tunnel: TunnelControl, port: number): Promise<void> {
+  try {
+    if (config.remoteAccess !== false && activeRemoteTunnel(config) && hasStrongToken(config)) {
+      const { state, error } = await tunnel.start(port);
+      if (state === 'failed') console.warn(`[tunnel] ${error}`);
+      return;
+    }
+    if (config.remoteAccess !== false && activeRemoteTunnel(config)) {
+      console.warn('[tunnel] Not started: the auth token is too short.');
+    }
+    // Without our state file the unit may belong to another instance.
+    if (tunnel.hasState()) await tunnel.stop();
+  } catch (err) {
+    console.warn(`[tunnel] ${(err as Error).message}`);
+  }
 }
 
 const DEFAULT_APK = path.resolve(
@@ -190,6 +227,38 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
   const persist = (): void => {
     if (deps.configPath) save(deps.configPath, config);
   };
+  /** Returns a function that puts the remote access settings back. */
+  const snapshot = (): (() => void) => {
+    const { host, remoteAccess, remoteAddress, remoteTunnel } = config;
+    return () => {
+      Object.assign(config, { host, remoteAccess, remoteAddress, remoteTunnel });
+      if (remoteAccess === undefined) delete config.remoteAccess;
+      if (remoteAddress === undefined) delete config.remoteAddress;
+      if (remoteTunnel === undefined) delete config.remoteTunnel;
+    };
+  };
+
+  let defaultTunnel: TunnelControl | undefined;
+  const tunnel = (): TunnelControl => deps.tunnel ?? (defaultTunnel ??= new TunnelManager({ run, platform }));
+  const port = deps.port ?? (() => config.port);
+  const remoteOn = (): boolean => config.remoteAccess !== false && !deps.localOnly;
+  const assertStrongToken = (): void => {
+    if (hasStrongToken(config)) return;
+    throw new RemoteAccessError(
+      'weak-token',
+      `The tunnel makes this PC reachable from the internet: use an auth token of at least ${MIN_UNGUESSABLE_TOKEN_LENGTH} characters.`,
+    );
+  };
+  const assertTunnelUsable = async (): Promise<void> => {
+    const { state } = await tunnel().status();
+    if (state === 'unsupported') {
+      throw new RemoteAccessError('unsupported-platform', 'Quick tunnels are not supported on this platform.');
+    }
+    if (state === 'not_installed' || state === 'downloading') {
+      throw new RemoteAccessError('tunnel-not-installed', 'Install cloudflared first.');
+    }
+    assertStrongToken();
+  };
   const unitState = (svc: ServiceManager, unitPath: string): { state: RemoteServiceState; content: string | null } => {
     if (!supported) return { state: 'not-installed', content: null };
     const content = readUnit(unitPath);
@@ -220,6 +289,53 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
     handoffScheduled = true;
   };
 
+  /** Switches to the Cloudflare tunnel, or to `address` (null: Tailscale). */
+  const change = async (next: { tunnel: 'cloudflare' } | { address: string | null }): Promise<RemoteAccessResult> => {
+    if (!supported) throw new RemoteAccessError('unsupported-platform', 'Remote access setup is only supported on Linux, macOS, and Windows.');
+    const address = 'address' in next ? next.address : null;
+    const toTunnel = 'tunnel' in next;
+    const { svc, SERVICE_NAME, unitPath } = resolveUnit();
+    const { state } = unitState(svc, unitPath);
+    const enabled = state === 'inactive' && config.remoteAccess !== false && (await svc.queryState()).enabled;
+    if (state === 'external' && address && !address.startsWith('https://') && ![address, '0.0.0.0', '::'].includes(config.host)) {
+      throw new RemoteAccessError('managed-externally', `${SERVICE_NAME} was not written by tillr; set its host to ${address} first.`);
+    }
+    if (toTunnel && enabled) await assertTunnelUsable();
+    const wasTunnel = activeRemoteTunnel(config) !== null;
+    const leaving = !toTunnel && (wasTunnel || tunnel().hasState());
+    // Clearing an unset or ignored (invalid) address changes nothing, so a hand-written host is left alone.
+    const rebind = enabled && (toTunnel || wasTunnel || address !== null || activeRemoteAddress(config) !== null);
+    const host = !rebind ? config.host : toTunnel ? LOOPBACK_HOST : await hostFor(address);
+    const restarting = rebind && host !== bindHostFor(config);
+    const isService = restarting && (await svc.isCurrentProcessService());
+    const restore = snapshot();
+    config.host = host;
+    if (toTunnel) config.remoteTunnel = 'cloudflare';
+    else {
+      delete config.remoteTunnel;
+      if (address) config.remoteAddress = address;
+      else delete config.remoteAddress;
+    }
+    try {
+      persist();
+    } catch (err) {
+      restore();
+      throw err;
+    }
+    if (leaving) {
+      try {
+        await tunnel().stop();
+      } catch (err) {
+        restore();
+        persist();
+        throw err;
+      }
+    }
+    if (restarting) await handoff(svc, isService);
+    else if (toTunnel && enabled && !deps.localOnly) await tunnel().start(port());
+    return { accepted: true as const, enabled, restarting };
+  };
+
   return {
     async status() {
       const tailscaleIp = await detect();
@@ -234,7 +350,14 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
           enabled = q.enabled;
         }
       }
-      const endpoint = resolveEndpoint(config, tailscaleIp);
+      const tunnelStatus = await tunnel().status();
+      const tunneled = activeRemoteTunnel(config);
+      const tunnelUrl = remoteOn() ? tunnelStatus.url : null;
+      const endpoint = !tunneled
+        ? resolveEndpoint(config, tailscaleIp)
+        : tunnelUrl
+          ? { scheme: 'https' as const, host: new URL(tunnelUrl).hostname, port: 443 }
+          : null;
       const pairingUri = endpoint ? formatPairingUri({ ...endpoint, token: config.authToken }) : null;
       const qr = pairingUri ? await makeQr(pairingUri) : null;
       return {
@@ -245,6 +368,8 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
         host: config.host,
         port: config.port,
         address: activeRemoteAddress(config),
+        transport: tunneled ?? (activeRemoteAddress(config) ? ('custom' as const) : ('tailscale' as const)),
+        tunnel: tunnelStatus,
         pairingUri,
         qrPng: qr?.png ?? null,
         qrText: qr?.text ?? null,
@@ -257,7 +382,9 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
     enable: () => exclusive(async () => {
       if (!supported) throw new RemoteAccessError('unsupported-platform', 'Remote access setup is only supported on Linux, macOS, and Windows.');
       const { svc, SERVICE_NAME, unitPath } = resolveUnit();
-      const host = await hostFor(activeRemoteAddress(config));
+      const tunneled = activeRemoteTunnel(config);
+      if (tunneled) await assertTunnelUsable();
+      const host = tunneled ? LOOPBACK_HOST : await hostFor(activeRemoteAddress(config));
       if (unitState(svc, unitPath).state === 'external') {
         throw new RemoteAccessError('managed-externally', `${SERVICE_NAME} exists but was not written by tillr; it is left untouched.`);
       }
@@ -281,8 +408,16 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
         throw new RemoteAccessError('managed-externally', `${SERVICE_NAME} exists but was not written by tillr; it is left untouched.`);
       }
       const isService = state === 'inactive' && (await svc.isCurrentProcessService());
+      const restore = snapshot();
       config.remoteAccess = false;
-      persist();
+      try {
+        persist();
+        if (activeRemoteTunnel(config) || tunnel().hasState()) await tunnel().stop();
+      } catch (err) {
+        restore();
+        persist();
+        throw err;
+      }
       if (state === 'inactive') {
         await svc.scheduleUninstall(delay);
       }
@@ -306,32 +441,29 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
       } catch (err) {
         throw new RemoteAccessError('invalid-address', (err as Error).message);
       }
-      if (!supported) throw new RemoteAccessError('unsupported-platform', 'Remote access setup is only supported on Linux, macOS, and Windows.');
-      const { svc, SERVICE_NAME, unitPath } = resolveUnit();
-      const { state } = unitState(svc, unitPath);
-      const enabled = state === 'inactive' && config.remoteAccess !== false && (await svc.queryState()).enabled;
-      if (state === 'external' && address && !address.startsWith('https://') && ![address, '0.0.0.0', '::'].includes(config.host)) {
-        throw new RemoteAccessError('managed-externally', `${SERVICE_NAME} was not written by tillr; set its host to ${address} first.`);
-      }
-      // Clearing an unset or ignored (invalid) address changes nothing, so a hand-written host is left alone.
-      const rebind = enabled && (address !== null || activeRemoteAddress(config) !== null);
-      const host = rebind ? await hostFor(address) : config.host;
-      const restarting = rebind && host !== bindHostFor(config);
-      const isService = restarting && (await svc.isCurrentProcessService());
-      const previous = { host: config.host, remoteAddress: config.remoteAddress };
-      config.host = host;
-      if (address) config.remoteAddress = address;
-      else delete config.remoteAddress;
-      try {
-        persist();
-      } catch (err) {
-        config.host = previous.host;
-        if (previous.remoteAddress === undefined) delete config.remoteAddress;
-        else config.remoteAddress = previous.remoteAddress;
-        throw err;
-      }
-      if (restarting) await handoff(svc, isService);
-      return { accepted: true as const, enabled, restarting };
+      return change({ address });
     }),
+
+    setTransport: (transport) => exclusive(async () => {
+      if (transport === 'cloudflare') return change({ tunnel: 'cloudflare' });
+      if (transport === 'tailscale') return change({ address: null });
+      const address = activeRemoteAddress(config);
+      if (!address) throw new RemoteAccessError('invalid-address', 'No valid custom address is saved.');
+      return change({ address });
+    }),
+
+    async tunnelAction(action) {
+      if (action === 'install') return tunnel().install();
+      if (action === 'cancel') return tunnel().cancelInstall();
+      return exclusive(async () => {
+        if (!activeRemoteTunnel(config) || !remoteOn()) {
+          throw new RemoteAccessError('tunnel-not-selected', 'Turn on remote access with the Cloudflare tunnel first.');
+        }
+        assertStrongToken();
+        // Starting an active tunnel on the same port does nothing.
+        await tunnel().stop();
+        return tunnel().start(port());
+      });
+    },
   };
 }

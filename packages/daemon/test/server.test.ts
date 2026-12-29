@@ -1,6 +1,7 @@
 import { CHROME_EXTENSION_ID } from '@tillr/shared';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
@@ -47,6 +48,33 @@ class EchoAdapter implements AgentAdapter {
     };
   }
 }
+
+describe('ticket paths', () => {
+  it('does not let a ticket open a route that only normalizes to its path', async () => {
+    const token = 'ticket-path-token';
+    const app = buildServer({
+      config: { host: '127.0.0.1', port: 0, authToken: token, projectsRoot: os.tmpdir() },
+      sessionManager: new SessionManager({}),
+    });
+    await app.listen({ host: '127.0.0.1', port: 0 });
+    const { port } = app.server.address() as { port: number };
+    const issued = await app.inject({
+      method: 'POST', url: '/api/auth/ticket', headers: { authorization: `Bearer ${token}` }, payload: { purpose: 'apk' },
+    });
+    // Raw request: clients would resolve the dot segment before sending it.
+    const status = await new Promise<number | undefined>((resolve, reject) => {
+      http
+        .request({ port, method: 'DELETE', path: `/api/sessions/..\\apk?ticket=${issued.json().ticket}` }, (res) => {
+          res.resume();
+          resolve(res.statusCode);
+        })
+        .on('error', reject)
+        .end();
+    });
+    expect(status).toBe(401);
+    await app.close();
+  });
+});
 
 describe('daemon HTTP/WS server', () => {
   let tmpDir: string;
