@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- Android XML does not support CIDR masks (100.64.0.0/10 for Tailscale).
-         Client-side host validation in TillrClient restricts all connections to
-         Tailscale IPv4 (100.64.0.0/10), *.ts.net MagicDNS, or localhost. -->
+    <!-- Android XML does not support CIDR masks (100.64.0.0/10 for Tailscale, private ranges),
+         so cleartext stays enabled here and host validation in TillrClient enforces the rules:
+         cleartext only to localhost, Tailscale IPv4 (100.64.0.0/10) and *.ts.net MagicDNS, or to
+         private IP literals with the user's explicit consent. Any other host requires HTTPS. -->
     <base-config cleartextTrafficPermitted="true" />
 </network-security-config>

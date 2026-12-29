@@ -163,21 +163,32 @@ pub struct Target {
     pub token: Option<String>,
 }
 
-/// Parses `tillr://host[:port]?token=...` (or legacy `helm://`/`shellgui://`, default port 7890) or a plain http(s) URL.
+/// Parses `tillr://host[:port]?token=...` (or legacy `helm://`/`shellgui://`, default port 7890),
+/// `tillrs://host[:port]?token=...` (TLS, default port 443) or a plain http(s) URL.
 pub fn parse_target(input: &str) -> Result<Target> {
     let s = input.trim();
     let (scheme, rest) = s
         .split_once("://")
         .map(|(sc, r)| (sc.to_ascii_lowercase(), r))
         .unwrap_or_default();
-    if matches!(scheme.as_str(), "tillr" | "helm" | "shellgui") {
-        let u = url::Url::parse(&format!("http://{rest}"))
+    if matches!(scheme.as_str(), "tillr" | "tillrs" | "helm" | "shellgui") {
+        let tls = scheme == "tillrs";
+        let base = if tls { "https" } else { "http" };
+        let u = url::Url::parse(&format!("{base}://{rest}"))
             .map_err(|_| anyhow!("Invalid pairing URI"))?;
+        if tls && (!u.username().is_empty() || u.password().is_some() || u.path() != "/") {
+            bail!("Invalid pairing URI: expected tillrs://host[:port]?token=...");
+        }
         let host = u
             .host_str()
             .filter(|h| !h.is_empty())
             .context("Missing host in pairing URI")?;
-        let port = u.port().unwrap_or(DEFAULT_PORT);
+        // `port()` is `None` for the default of the scheme, so 443 stays implicit over TLS.
+        let url = match u.port() {
+            Some(port) => format!("{base}://{host}:{port}"),
+            None if tls => format!("{base}://{host}"),
+            None => format!("{base}://{host}:{DEFAULT_PORT}"),
+        };
         let token = u
             .query_pairs()
             .find(|(k, _)| k == "token")
@@ -185,7 +196,7 @@ pub fn parse_target(input: &str) -> Result<Target> {
             .filter(|t| !t.is_empty())
             .context("Missing token in pairing URI")?;
         return Ok(Target {
-            url: format!("http://{host}:{port}"),
+            url,
             token: Some(token),
         });
     }
@@ -198,7 +209,7 @@ pub fn parse_target(input: &str) -> Result<Target> {
                 token: None,
             })
         }
-        _ => bail!("Expected a tillr:// pairing URI or an http(s) URL"),
+        _ => bail!("Expected a tillr:// or tillrs:// pairing URI, or an http(s) URL"),
     }
 }
 
@@ -422,7 +433,7 @@ pub fn draw_controls(ui: &mut Ui, app: &mut TillrApp) {
             ui.horizontal(|ui| {
                 ui.add(
                     settings_field(egui::TextEdit::singleline(&mut c.pairing))
-                        .hint_text("tillr://host:7890?token=..."),
+                        .hint_text("tillr://host:7890?token=... or tillrs://host?token=..."),
                 );
                 fill = ui.add(settings_button("Fill")).clicked();
             });
@@ -607,6 +618,25 @@ mod tests {
         assert_eq!(t.url, "http://h:7890");
         let t = parse_target("http://host:7890?a=b#frag").unwrap();
         assert_eq!(t.url, "http://host:7890");
+    }
+
+    #[test]
+    fn tls_pairing_uris() {
+        let t = parse_target("tillrs://host.example.com?token=a%2Bb").unwrap();
+        assert_eq!(t.url, "https://host.example.com");
+        assert_eq!(t.token.as_deref(), Some("a+b"));
+        let t = parse_target("TILLRS://h:443?token=x").unwrap();
+        assert_eq!(t.url, "https://h");
+        let t = parse_target("tillrs://[fd00::1]:8443?token=x").unwrap();
+        assert_eq!(t.url, "https://[fd00::1]:8443");
+        for bad in [
+            "tillrs://h",
+            "tillrs://?token=x",
+            "tillrs://a@evil.com?token=x",
+            "tillrs://h/base?token=x",
+        ] {
+            assert!(parse_target(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

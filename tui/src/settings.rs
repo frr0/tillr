@@ -403,7 +403,7 @@ impl InputModal {
             ),
             InputKind::Pairing => (
                 "Pairing URI",
-                "tillr://host:7890?token=... or a URL".to_string(),
+                "tillr://host:7890?token=..., tillrs://host?token=... or a URL".to_string(),
                 true,
             ),
             InputKind::McpServer { scope, edit } => (

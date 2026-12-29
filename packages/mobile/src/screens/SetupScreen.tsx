@@ -1,5 +1,13 @@
 import { useEffect, useState } from 'react';
-import { parsePairingUri, type AgentType } from '@tillr/shared';
+import {
+  checkHost,
+  defaultPort,
+  formatHostForUrl,
+  isHttpsInput,
+  parseHostInput,
+  parsePairingUri,
+  type AgentType,
+} from '@tillr/shared';
 import {
   Activity,
   AlertCircle,
@@ -67,8 +75,16 @@ export function SetupScreen({
   );
   const [modelsAgent, setModelsAgent] = useState<AgentType | null>(null);
   const [pairingUri, setPairingUri] = useState('');
-  const [host, setHost] = useState(initialConfig?.host ?? '');
-  const [port, setPort] = useState(String(initialConfig?.port ?? 7890));
+  const [host, setHost] = useState(() =>
+    initialConfig?.scheme === 'https' ? `https://${formatHostForUrl(initialConfig.host)}` : (initialConfig?.host ?? ''),
+  );
+  // null means the default of the scheme; `typed` marks a port the user entered in the Port field.
+  const [port, setPort] = useState<{ value: string; typed: boolean } | null>(() =>
+    initialConfig && initialConfig.port !== defaultPort(initialConfig.scheme)
+      ? { value: String(initialConfig.port), typed: false }
+      : null,
+  );
+  const [consent, setConsent] = useState(initialConfig?.allowInsecure === true);
   const [token, setToken] = useState(initialConfig?.token ?? '');
   const [testing, setTesting] = useState(false);
   const [downloadingApk, setDownloadingApk] = useState(false);
@@ -80,6 +96,39 @@ export function SetupScreen({
   const [mcpCount, setMcpCount] = useState<number | null>(null);
   // The catalog sub-view brings its own back control and title.
   const [catalogOpen, setCatalogOpen] = useState(false);
+
+  const https = isHttpsInput(host);
+  let urlPort: number | undefined;
+  try {
+    urlPort = parseHostInput(host).port;
+  } catch {
+    // Reported on Connect.
+  }
+  const shownPort = urlPort !== undefined ? String(urlPort) : (port?.value ?? String(defaultPort(https ? 'https' : 'http')));
+  const needsConsent = !https && checkHost(host.trim()) === 'needs-consent';
+
+  const handleHostChange = (value: string) => {
+    if (isHttpsInput(value) !== https) setPort((p) => (p?.typed ? p : null));
+    setHost(value);
+    setConsent(false);
+  };
+
+  const handlePortChange = (value: string) => {
+    // The Port field wins over a port written in the URL.
+    if (urlPort !== undefined) setHost((h) => h.trim().replace(/:\d+\/?$/, ''));
+    setPort({ value, typed: true });
+  };
+
+  const buildConfig = (): ConnectionConfig => {
+    const target = parseHostInput(host);
+    return {
+      host: target.host,
+      port: target.port ?? (Number(shownPort) || defaultPort(target.scheme)),
+      token: token.trim(),
+      ...(target.scheme ? { scheme: target.scheme } : {}),
+      ...(needsConsent && consent ? { allowInsecure: true } : {}),
+    };
+  };
 
   useEffect(() => {
     getNotificationPermission().then(setNotifPerm);
@@ -124,11 +173,12 @@ export function SetupScreen({
 
   const handlePairingPaste = (value: string) => {
     setPairingUri(value);
-    if (/^(tillr|helm|shellgui):\/\//.test(value.trim())) {
+    setConsent(false);
+    if (/^(tillrs|tillr|helm|shellgui):\/\//.test(value.trim())) {
       try {
         const parsed = parsePairingUri(value);
-        setHost(parsed.host);
-        setPort(String(parsed.port));
+        setHost(parsed.scheme === 'https' ? `https://${parsed.host}` : parsed.host);
+        setPort({ value: String(parsed.port), typed: false });
         setToken(parsed.token);
         setStatus({ ok: true, message: 'Pairing URI parsed. Tap Connect to verify.' });
       } catch (err) {
@@ -142,11 +192,7 @@ export function SetupScreen({
     setTesting(true);
     setStatus(null);
     try {
-      const cfg: ConnectionConfig = {
-        host: host.trim(),
-        port: Number(port) || 7890,
-        token: token.trim(),
-      };
+      const cfg = buildConfig();
       const client = new TillrClient(cfg);
       const res = await client.health();
       setDaemonVersion(res.version);
@@ -163,11 +209,7 @@ export function SetupScreen({
     setDownloadingApk(true);
     setApkError(null);
     try {
-      const client = new TillrClient({
-        host: host.trim(),
-        port: Number(port) || 7890,
-        token: token.trim(),
-      });
+      const client = new TillrClient(buildConfig());
       const url = await client.getApkDownloadUrl();
       window.open(url, '_blank', 'noopener,noreferrer');
     } catch (err) {
@@ -334,8 +376,8 @@ export function SetupScreen({
                     type="text"
                     required
                     value={host}
-                    onChange={(e) => setHost(e.target.value)}
-                    placeholder="100.x.y.z or pc.tail.ts.net"
+                    onChange={(e) => handleHostChange(e.target.value)}
+                    placeholder="100.x.y.z or https://host"
                     className={`w-full ${FIELD}`}
                   />
                 </div>
@@ -344,8 +386,8 @@ export function SetupScreen({
                   <input
                     type="number"
                     required
-                    value={port}
-                    onChange={(e) => setPort(e.target.value)}
+                    value={shownPort}
+                    onChange={(e) => handlePortChange(e.target.value)}
                     className={`w-full ${FIELD}`}
                   />
                 </div>
@@ -362,6 +404,21 @@ export function SetupScreen({
                   className={`w-full ${FIELD}`}
                 />
               </div>
+
+              {needsConsent && (
+                <div
+                  className={`space-y-2 ${CONTROL_RADIUS} px-3.5 py-2.5 text-sm bg-amber-500/10 text-amber-200 border border-amber-500/20`}
+                >
+                  <p>
+                    Unencrypted connection: anyone on this network could read your token and chats. Use it
+                    only on a network you trust, or connect over HTTPS.
+                  </p>
+                  <label className="flex items-center gap-2">
+                    <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
+                    <span>Connect anyway</span>
+                  </label>
+                </div>
+              )}
 
               {status && (
                 <div
@@ -382,7 +439,7 @@ export function SetupScreen({
 
               <button
                 type="submit"
-                disabled={testing}
+                disabled={testing || (needsConsent && !consent)}
                 className={`w-full ${CONTROL} bg-zinc-100 hover:bg-white active:scale-[0.99] disabled:opacity-50 py-3 text-sm font-semibold text-surface-base transition-all`}
               >
                 {testing ? 'Connecting...' : 'Test & Connect'}

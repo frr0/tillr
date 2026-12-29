@@ -760,3 +760,75 @@ describe('SetupScreen initialSection', () => {
     expect(screen.getByRole('button', { name: 'Back to settings' })).toHaveTextContent('Extensions');
   });
 });
+
+describe('SetupScreen HTTPS and private IPs', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const setup = () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: true, version: '1' }))));
+    const onConnected = vi.fn();
+    render(<SetupScreen initialConfig={null} onConnected={onConnected} />);
+    const field = (label: RegExp) =>
+      screen.getByText(label, { selector: 'label' }).parentElement!.querySelector('input')!;
+    const host = field(/Host \/ IP/);
+    const port = field(/^Port$/);
+    const uri = field(/Quick Pair/);
+    const token = field(/Auth Token/);
+    const connect = screen.getByRole('button', { name: 'Test & Connect' }) as HTMLButtonElement;
+    const type = (input: HTMLInputElement, value: string) => fireEvent.change(input, { target: { value } });
+    return { onConnected, host, port, uri, token, connect, type };
+  };
+
+  it('fills an https config from a pasted tillrs URI', async () => {
+    const t = setup();
+    t.type(t.uri, 'tillrs://pc.example.com?token=secret');
+    expect(t.host.value).toBe('https://pc.example.com');
+    expect(t.port.value).toBe('443');
+    fireEvent.click(t.connect);
+    await waitFor(() =>
+      expect(t.onConnected).toHaveBeenCalledWith({
+        scheme: 'https',
+        host: 'pc.example.com',
+        port: 443,
+        token: 'secret',
+      }),
+    );
+  });
+
+  it('follows the scheme with the default port and keeps a typed one', () => {
+    const t = setup();
+    t.type(t.host, 'https://pc.example.com');
+    expect(t.port.value).toBe('443');
+    t.type(t.host, 'https://pc.example.com:8443');
+    expect(t.port.value).toBe('8443');
+    t.type(t.host, '100.64.0.1');
+    expect(t.port.value).toBe('7890');
+    t.type(t.port, '9000');
+    t.type(t.host, 'https://pc.example.com');
+    expect(t.port.value).toBe('9000');
+  });
+
+  it('blocks Connect to a private IP until consent, reset when the host changes', async () => {
+    const t = setup();
+    t.type(t.host, '192.168.1.2');
+    t.type(t.token, 'secret');
+    expect(t.connect.disabled).toBe(true);
+    fireEvent.click(screen.getByRole('checkbox'));
+    expect(t.connect.disabled).toBe(false);
+    t.type(t.host, '192.168.1.3');
+    expect(t.connect.disabled).toBe(true);
+    fireEvent.click(screen.getByRole('checkbox'));
+    t.type(t.uri, 'tillr://10.0.0.1?token=secret');
+    expect(t.connect.disabled).toBe(true);
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(t.connect);
+    await waitFor(() =>
+      expect(t.onConnected).toHaveBeenCalledWith({
+        host: '10.0.0.1',
+        port: 7890,
+        token: 'secret',
+        allowInsecure: true,
+      }),
+    );
+  });
+});

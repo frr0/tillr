@@ -35,7 +35,8 @@ interface Paired {
 
 type StoredChat = ChatGrants & { daemon: string };
 
-const daemonOf = (config: ConnectionConfig) => `${config.host}:${config.port}`;
+const daemonOf = (config: ConnectionConfig) =>
+  `${config.scheme === 'https' ? 'https://' : ''}${config.host}:${config.port}`;
 const sameConnection = (a: ConnectionConfig, b: ConnectionConfig) => daemonOf(a) === daemonOf(b) && a.token === b.token;
 /** The other Chrome keeps the browser until the user says otherwise. */
 const yielded = (status: LinkStatus) => status === 'in_use' || status === 'replaced';
