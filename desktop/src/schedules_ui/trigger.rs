@@ -290,7 +290,9 @@ pub(super) fn draw_bucket(ui: &mut Ui, bucket: &mut QuotaPacedBucketRow, invalid
     ui.push_id(bucket.bucket.clone(), |ui| {
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if draw_toggle_switch(ui, bucket.enabled, "Use this bucket").clicked() {
+                if draw_toggle_switch(ui, bucket.enabled, &format!("Use {}", bucket.bucket))
+                    .clicked()
+                {
                     bucket.enabled = !bucket.enabled;
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {

@@ -2505,6 +2505,7 @@ impl SchedulesState {
             if self.confirm_delete_id.as_deref() == Some(job_id.as_str()) {
                 self.confirm_delete_id = None;
             }
+            self.nav = ScheduleNav::default();
             self.view = ScheduleModalView::Manager;
             self.form_warning = None;
             self.form_error = None;
@@ -2724,6 +2725,7 @@ impl TillrApp {
             return;
         }
         self.schedules.form_error = None;
+        self.schedules.notice = None;
         match self.schedules.view.clone() {
             ScheduleModalView::Create => {
                 let req = match self.schedules.form.build_create_request() {
@@ -2997,6 +2999,7 @@ impl TillrApp {
                             self.schedules.form_warning = None;
                             self.schedules.form_error = None;
                             self.schedules.tab = SchedulesTab::Active;
+                            self.schedules.nav = ScheduleNav::default();
                             self.schedules.view = ScheduleModalView::Manager;
                             self.status_text = format!("Scheduled \"{name}\"");
                             self.fetch_schedule_runs(id);
@@ -3776,8 +3779,12 @@ mod tests {
         // ListLoaded dropping open Detail job also returns view to Manager.
         app.schedules.upsert_job(job_b.clone());
         app.open_schedule_detail("b", DetailTab::Config);
+        app.schedules.nav.editing = true;
+        app.schedules.nav.page = FormPage::Trigger;
         app.handle_schedule_action(ScheduleAppAction::ListLoaded(Ok(vec![])));
         assert_eq!(app.schedules.view, ScheduleModalView::Manager);
+        assert!(!app.schedules.nav.editing);
+        assert_eq!(app.schedules.nav.page, FormPage::Root);
     }
 
     #[tokio::test]

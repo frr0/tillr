@@ -121,7 +121,7 @@ pub(super) fn paint_accent_card(
     );
 }
 
-/// Exact-width cell so table headers and rows share identical pixel column positions.
+/// Shows the pointing-hand cursor while an enabled response is hovered.
 pub(super) fn pointer_on_hover(ui: &Ui, resp: egui::Response) -> egui::Response {
     if resp.enabled() && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
