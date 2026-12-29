@@ -849,6 +849,16 @@ pub enum AppAction {
     RemoteAccessToggled(Result<crate::remote_access::RemoteAccessStatus, String>),
     /// Daemon answer to an address change: whether it is restarting, or its error text.
     RemoteAddressPosted(Result<bool, String>),
+    /// Daemon answer to a transport change: target transport and whether it is restarting.
+    RemoteTransportPosted {
+        transport: String,
+        result: Result<bool, String>,
+    },
+    /// Daemon answer to a tunnel action (`"install"`, `"cancel"`, or `"retry"`).
+    RemoteTunnelActionDone {
+        action: String,
+        result: Result<crate::remote_access::TunnelStatus, String>,
+    },
     ConnectionTested(u64, Result<String, String>),
     ConnectionApplied(
         u64,
@@ -4742,14 +4752,20 @@ impl TillrApp {
         self.fetch_remote_access_impl(false);
     }
 
-    /// `keep_error` preserves an existing error (set by a failed toggle) when the refresh succeeds.
+    /// Background poll tick: keeps any displayed error so transient refreshes do not wipe it.
+    pub fn poll_remote_access(&mut self) {
+        self.fetch_remote_access_impl(true);
+    }
+
+    /// `keep_error` preserves an existing error (set by a failed mutation) when the refresh succeeds.
     fn fetch_remote_access_impl(&mut self, keep_error: bool) {
-        if self.remote.toggling {
+        if self.remote.toggling || self.remote.saving || self.remote.tunnel_busy {
             return;
         }
         let req_id = self.remote.req_id.wrapping_add(1);
         self.remote.req_id = req_id;
         self.remote.loading = true;
+        self.remote.last_fetch = Some(std::time::Instant::now());
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         let repaint = self.repaint_ctx.clone();
@@ -4775,13 +4791,17 @@ impl TillrApp {
             return;
         };
         self.remote.saving = true;
+        self.remote.loading = false;
+        self.remote.req_id = self.remote.req_id.wrapping_add(1);
         self.remote.error = None;
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         let repaint = self.repaint_ctx.clone();
         self.rt.spawn(async move {
-            let res = client.set_remote_address(address.as_deref()).await;
-            let res = res.map_err(|f| f.message);
+            let res = client
+                .set_remote_address(address.as_deref())
+                .await
+                .map_err(|f| crate::remote_access::error_message(f.code.as_deref(), &f.message));
             Self::send_action(&tx, &repaint, AppAction::RemoteAddressPosted(res));
         });
     }
@@ -4801,6 +4821,8 @@ impl TillrApp {
         };
         // Saved: the next status may replace the text with the daemon's normalized form.
         self.remote.address_synced = self.remote.address_input.clone();
+        self.remote.selected_transport = None;
+        self.remote.pending_cloudflare_activation = false;
         if !restarting {
             self.fetch_remote_access();
             return;
@@ -4819,6 +4841,149 @@ impl TillrApp {
             .await;
             Self::send_action(&tx, &repaint, AppAction::RemoteAccessToggled(res));
         });
+    }
+
+    pub fn select_remote_transport(&mut self, transport: &str) {
+        if self.remote.toggling || self.remote.saving || self.remote.tunnel_busy {
+            return;
+        }
+        let Some(st) = self.remote.status.as_ref() else {
+            return;
+        };
+        match crate::remote_access::select_transport_action(transport, st) {
+            crate::remote_access::TransportAction::SelectLocal => {
+                self.remote.selected_transport = Some(transport.to_string());
+                self.remote.error = None;
+                let downloading = transport == "cloudflare"
+                    && st.tunnel.as_ref().is_some_and(|t| t.state == "downloading");
+                self.remote.pending_cloudflare_activation = downloading;
+            }
+            crate::remote_access::TransportAction::SendTransport(target) => {
+                self.remote.pending_cloudflare_activation = false;
+                self.set_remote_transport(target);
+            }
+        }
+    }
+
+    fn set_remote_transport(&mut self, transport: &str) {
+        if self.remote.toggling || self.remote.saving {
+            return;
+        }
+        self.remote.saving = true;
+        self.remote.loading = false;
+        self.remote.req_id = self.remote.req_id.wrapping_add(1);
+        self.remote.error = None;
+        let transport_owned = transport.to_string();
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client
+                .set_remote_transport(&transport_owned)
+                .await
+                .map_err(|f| crate::remote_access::error_message(f.code.as_deref(), &f.message));
+            Self::send_action(
+                &tx,
+                &repaint,
+                AppAction::RemoteTransportPosted {
+                    transport: transport_owned,
+                    result: res,
+                },
+            );
+        });
+    }
+
+    fn remote_transport_posted(&mut self, transport: String, result: Result<bool, String>) {
+        if !self.remote.saving {
+            return;
+        }
+        self.remote.saving = false;
+        let restarting = match result {
+            Ok(restarting) => restarting,
+            Err(err) => {
+                self.remote.selected_transport = None;
+                self.remote.pending_cloudflare_activation = false;
+                self.remote.error = Some(err);
+                return;
+            }
+        };
+        self.remote.selected_transport = None;
+        self.remote.pending_cloudflare_activation = false;
+        if !restarting {
+            self.fetch_remote_access();
+            return;
+        }
+        self.remote.toggling = true;
+        self.remote.loading = false;
+        self.remote.req_id = self.remote.req_id.wrapping_add(1);
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let res = crate::remote_access::wait_for_restart(client, None, move |st| {
+                st.active_transport() == Some(transport.as_str())
+            })
+            .await;
+            Self::send_action(&tx, &repaint, AppAction::RemoteAccessToggled(res));
+        });
+    }
+
+    pub fn post_tunnel_action(&mut self, action: &str) {
+        if self.remote.toggling || self.remote.saving || self.remote.tunnel_busy {
+            return;
+        }
+        self.remote.tunnel_busy = true;
+        self.remote.loading = false;
+        self.remote.req_id = self.remote.req_id.wrapping_add(1);
+        self.remote.error = None;
+        if action == "install" {
+            self.remote.selected_transport = Some("cloudflare".to_string());
+            self.remote.pending_cloudflare_activation = true;
+        } else if action == "cancel" {
+            self.remote.pending_cloudflare_activation = false;
+        }
+        let action_owned = action.to_string();
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client
+                .post_tunnel_action(&action_owned)
+                .await
+                .map_err(|f| crate::remote_access::error_message(f.code.as_deref(), &f.message));
+            Self::send_action(
+                &tx,
+                &repaint,
+                AppAction::RemoteTunnelActionDone {
+                    action: action_owned,
+                    result: res,
+                },
+            );
+        });
+    }
+
+    fn remote_tunnel_action_done(
+        &mut self,
+        action: String,
+        result: Result<crate::remote_access::TunnelStatus, String>,
+    ) {
+        self.remote.tunnel_busy = false;
+        match result {
+            Ok(tunnel) => {
+                if self.remote.apply_tunnel_status(&action, tunnel) {
+                    self.set_remote_transport("cloudflare");
+                } else {
+                    self.fetch_remote_access();
+                }
+            }
+            Err(err) => {
+                if action == "install" {
+                    self.remote.pending_cloudflare_activation = false;
+                }
+                self.remote.error = Some(err);
+                self.fetch_remote_access_impl(true);
+            }
+        }
     }
 
     pub fn toggle_remote_access(&mut self, enabled: bool) {
@@ -5390,15 +5555,22 @@ impl TillrApp {
                 keep_error,
                 result,
             } => {
-                if req_id != self.remote.req_id || self.remote.toggling {
+                if req_id != self.remote.req_id
+                    || self.remote.toggling
+                    || self.remote.saving
+                    || self.remote.tunnel_busy
+                {
                     return;
                 }
                 self.remote.loading = false;
                 match result {
                     Ok(st) => {
-                        self.remote.set_status(st);
+                        let activate = self.remote.set_status(st);
                         if !keep_error {
                             self.remote.error = None;
+                        }
+                        if activate {
+                            self.set_remote_transport("cloudflare");
                         }
                     }
                     Err(err) => {
@@ -5423,6 +5595,12 @@ impl TillrApp {
                 }
             }
             AppAction::RemoteAddressPosted(result) => self.remote_address_posted(result),
+            AppAction::RemoteTransportPosted { transport, result } => {
+                self.remote_transport_posted(transport, result);
+            }
+            AppAction::RemoteTunnelActionDone { action, result } => {
+                self.remote_tunnel_action_done(action, result);
+            }
             AppAction::HandoffConfigLoaded(req_id, result) => {
                 if req_id == self.handoff_config_req_id {
                     self.handoff_config_loading = false;
@@ -11768,6 +11946,74 @@ mod tests {
             RemoteAccessStatus::default(),
         )));
         assert!(app.remote.error.is_none());
+    }
+
+    #[tokio::test]
+    async fn remote_transport_mutation_invalidates_stale_polls_and_clears_selection_on_error() {
+        use crate::remote_access::RemoteAccessStatus;
+        let mut app = quick_reply_app();
+        app.remote.req_id = 10;
+        let stale_id = app.remote.req_id;
+        app.remote.selected_transport = Some("cloudflare".into());
+        app.remote.pending_cloudflare_activation = true;
+
+        app.set_remote_transport("cloudflare");
+        assert!(app.remote.saving);
+        assert!(app.remote.req_id > stale_id);
+        assert!(!app.remote.loading);
+
+        // Stale GET arriving during mutation is ignored.
+        app.handle_action(AppAction::RemoteAccessLoaded {
+            req_id: stale_id,
+            keep_error: false,
+            result: Ok(RemoteAccessStatus::default()),
+        });
+        assert!(app.remote.status.is_none());
+
+        // Background poll does not start while saving.
+        let saving_req_id = app.remote.req_id;
+        app.poll_remote_access();
+        assert_eq!(app.remote.req_id, saving_req_id);
+        assert!(!app.remote.loading);
+
+        // Failed transport change clears local selection & pending activation and displays error.
+        app.handle_action(AppAction::RemoteTransportPosted {
+            transport: "cloudflare".into(),
+            result: Err("Use an auth token of at least 32 characters.".into()),
+        });
+        assert!(!app.remote.saving);
+        assert_eq!(app.remote.selected_transport, None);
+        assert!(!app.remote.pending_cloudflare_activation);
+        assert_eq!(
+            app.remote.error.as_deref(),
+            Some("Use an auth token of at least 32 characters.")
+        );
+
+        // Stale GET arriving after failure must not wipe status or error.
+        app.handle_action(AppAction::RemoteAccessLoaded {
+            req_id: stale_id,
+            keep_error: false,
+            result: Ok(RemoteAccessStatus::default()),
+        });
+        assert!(app.remote.status.is_none());
+        assert_eq!(
+            app.remote.error.as_deref(),
+            Some("Use an auth token of at least 32 characters.")
+        );
+
+        // Background poll preserves error when it succeeds.
+        app.poll_remote_access();
+        let poll_id = app.remote.req_id;
+        app.handle_action(AppAction::RemoteAccessLoaded {
+            req_id: poll_id,
+            keep_error: true,
+            result: Ok(RemoteAccessStatus::default()),
+        });
+        assert!(app.remote.status.is_some());
+        assert_eq!(
+            app.remote.error.as_deref(),
+            Some("Use an auth token of at least 32 characters.")
+        );
     }
 
     #[tokio::test]

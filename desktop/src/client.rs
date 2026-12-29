@@ -490,6 +490,56 @@ impl DaemonClient {
         Ok(v.get("restarting").and_then(|r| r.as_bool()) == Some(true))
     }
 
+    /// Selects the remote access transport (`"tailscale"`, `"custom"`, or `"cloudflare"`).
+    /// Returns whether the daemon is restarting.
+    pub async fn set_remote_transport(
+        &self,
+        transport: &str,
+    ) -> std::result::Result<bool, crate::remote_access::RemoteAccessFailure> {
+        let v = self
+            .post_remote_access(serde_json::json!({ "transport": transport }))
+            .await?;
+        Ok(v.get("restarting").and_then(|r| r.as_bool()) == Some(true))
+    }
+
+    /// Runs a tunnel action (`"install"`, `"cancel"`, or `"retry"`).
+    pub async fn post_tunnel_action(
+        &self,
+        action: &str,
+    ) -> std::result::Result<
+        crate::remote_access::TunnelStatus,
+        crate::remote_access::RemoteAccessFailure,
+    > {
+        use crate::remote_access::RemoteAccessFailure;
+        let resp = self
+            .http
+            .post(self.url("/api/remote-access/tunnel"))
+            .json(&serde_json::json!({ "action": action }))
+            .send()
+            .await
+            .map_err(|e| RemoteAccessFailure {
+                code: None,
+                message: e.to_string(),
+            })?;
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        if status.is_success() {
+            return serde_json::from_str(&body).map_err(|e| RemoteAccessFailure {
+                code: None,
+                message: e.to_string(),
+            });
+        }
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+        Err(RemoteAccessFailure {
+            code: v.get("code").and_then(|c| c.as_str()).map(str::to_string),
+            message: v
+                .get("error")
+                .and_then(|e| e.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("HTTP {}: {body}", status.as_u16())),
+        })
+    }
+
     async fn post_remote_access(
         &self,
         request: serde_json::Value,

@@ -547,7 +547,7 @@ pub enum Modal {
     Handoff(crate::handoff::HandoffModal),
     Input(InputModal),
     Rewind(RewindModal),
-    Remote(crate::remote::RemoteModal),
+    Remote(Box<crate::remote::RemoteModal>),
     SideDiff(crate::side_agent::SideDiffModal),
     SideDiscard(crate::side_agent::SideDiscardConfirm),
     Browse(Box<BrowseState>),
@@ -600,6 +600,18 @@ pub enum AppAction {
     RemoteToggled(Result<bool, String>),
     /// Result of a remote address change.
     RemoteAddressSaved(Result<SetRemoteAddressResponse, String>),
+    /// Result of a remote transport change.
+    RemoteTransportSaved {
+        transport: String,
+        result: Result<SetRemoteAddressResponse, String>,
+    },
+    /// Result of `POST /api/remote-access/tunnel`.
+    RemoteTunnelAction {
+        action: String,
+        result: Result<crate::protocol::TunnelStatus, String>,
+    },
+    /// Timer tick for polling remote access while a tunnel is in a transient state.
+    RemotePollTick(u64),
     /// Result of `POST /api/sessions/:id/handoff` (the outcome itself is a stream event).
     HandoffStarted(Result<(), String>),
     /// Result of a settings mutation (energy edit/reset, provider key set/clear).
@@ -947,6 +959,9 @@ pub struct App {
     pub remote_phase: crate::remote::Phase,
     remote_gen: u64,
     remote_recovery: u64,
+    remote_poll_gen: u64,
+    remote_polling: bool,
+    remote_poll_fetch_gen: Option<u64>,
     settings_req_counter: u64,
     pub spinner_tick: usize,
     pub unread_notifications: Vec<NotificationItem>,
@@ -1089,6 +1104,9 @@ impl App {
             remote_phase: crate::remote::Phase::Idle,
             remote_gen: 0,
             remote_recovery: 0,
+            remote_poll_gen: 0,
+            remote_polling: false,
+            remote_poll_fetch_gen: None,
             settings_req_counter: 0,
             spinner_tick: 0,
             unread_notifications: Vec::new(),
@@ -4823,8 +4841,13 @@ impl App {
     }
 
     fn fetch_remote_access(&mut self) {
+        self.fetch_remote_access_inner(false);
+    }
+
+    fn fetch_remote_access_inner(&mut self, preserve_error: bool) {
         self.remote_gen += 1;
         let gen_id = self.remote_gen;
+        self.remote_poll_fetch_gen = preserve_error.then_some(gen_id);
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         tokio::spawn(async move {
@@ -4838,18 +4861,49 @@ impl App {
     }
 
     fn set_remote_phase(&mut self, phase: crate::remote::Phase) {
+        if !phase.is_idle() {
+            // Invalidate any earlier in-flight GET so it cannot overwrite mutation state/errors.
+            self.remote_gen = self.remote_gen.wrapping_add(1);
+            self.remote_poll_fetch_gen = None;
+        }
         if let Some(Modal::Remote(m)) = &mut self.modal {
             m.phase = phase.clone();
         }
         self.remote_phase = phase;
+        self.sync_remote_polling();
+    }
+
+    fn sync_remote_polling(&mut self) {
+        let modal_open = matches!(self.modal, Some(Modal::Remote(_)));
+        let want = self.remote_phase.is_idle()
+            && crate::remote::should_poll(modal_open, self.remote_access.as_ref());
+        if !want {
+            if self.remote_polling {
+                self.remote_poll_gen = self.remote_poll_gen.wrapping_add(1);
+                self.remote_polling = false;
+            }
+            return;
+        }
+        if self.remote_polling {
+            return;
+        }
+        self.remote_polling = true;
+        self.remote_poll_gen = self.remote_poll_gen.wrapping_add(1);
+        let poll_gen = self.remote_poll_gen;
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            let _ = tx.send(AppAction::RemotePollTick(poll_gen));
+        });
     }
 
     fn open_remote_modal(&mut self, back: (Vec<usize>, usize)) {
         let mut m = crate::remote::RemoteModal::new(back);
         m.status = self.remote_access.clone();
         m.phase = self.remote_phase.clone();
-        self.modal = Some(Modal::Remote(m));
+        self.modal = Some(Modal::Remote(Box::new(m)));
         self.fetch_remote_access_if_idle();
+        self.sync_remote_polling();
     }
 
     /// Plain refreshes are skipped while a toggle is in flight: the recovery watcher owns it.
@@ -4859,8 +4913,41 @@ impl App {
         }
     }
 
-    fn handle_remote_key(&mut self, mut m: crate::remote::RemoteModal, key: KeyEvent) {
-        use crate::remote::{Phase, toggle_state};
+    fn send_remote_transport(&mut self, transport: &str) {
+        use crate::remote::Phase;
+        self.set_remote_phase(Phase::Sending);
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let target = transport.to_string();
+        tokio::spawn(async move {
+            let result = client.set_remote_transport(&target).await;
+            let _ = tx.send(AppAction::RemoteTransportSaved {
+                transport: target,
+                result,
+            });
+        });
+    }
+
+    fn send_tunnel_action(&mut self, action: &str) {
+        use crate::remote::Phase;
+        self.set_remote_phase(Phase::Sending);
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let act = action.to_string();
+        tokio::spawn(async move {
+            let result = client.post_tunnel_action(&act).await;
+            let _ = tx.send(AppAction::RemoteTunnelAction {
+                action: act,
+                result,
+            });
+        });
+    }
+
+    fn handle_remote_key(&mut self, mut m: Box<crate::remote::RemoteModal>, key: KeyEvent) {
+        use crate::remote::{
+            Phase, TransportDecision, next_transport, select_transport_decision,
+            supports_transports, toggle_state_for,
+        };
         let idle = self.remote_phase.is_idle();
         if m.edit.is_some() {
             return self.handle_remote_edit_key(m, key);
@@ -4868,30 +4955,159 @@ impl App {
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => {
                 self.show_settings_at(m.back);
+                self.sync_remote_polling();
                 return;
             }
             KeyCode::Char('r' | 'R') if idle => {
                 m.error = None;
+                m.notice = None;
                 self.modal = Some(Modal::Remote(m));
                 self.fetch_remote_access();
                 return;
             }
+            KeyCode::Left | KeyCode::BackTab | KeyCode::Right | KeyCode::Tab if idle => {
+                if let Some(s) = m.status.clone()
+                    && supports_transports(&s)
+                {
+                    let forward = matches!(key.code, KeyCode::Right | KeyCode::Tab);
+                    let cur = m.selected_transport().to_string();
+                    let next = next_transport(&s, &cur, forward);
+                    if next != cur {
+                        m.error = None;
+                        m.notice = None;
+                        match select_transport_decision(&s, next) {
+                            TransportDecision::Send(target) => {
+                                m.pending_cloudflare_activation = false;
+                                m.selected_transport = Some(target.to_string());
+                                if s.transport.as_deref() == Some(target) {
+                                    m.selected_transport = None;
+                                } else {
+                                    self.modal = Some(Modal::Remote(m));
+                                    self.send_remote_transport(target);
+                                    return;
+                                }
+                            }
+                            TransportDecision::LocalCustomPrompt => {
+                                m.pending_cloudflare_activation = false;
+                                m.selected_transport = Some("custom".to_string());
+                                m.edit =
+                                    Some(InputModal::new(InputKind::RemoteUrl, "", m.back.clone()));
+                            }
+                            TransportDecision::LocalCloudflarePending { arm_activation } => {
+                                m.selected_transport = Some("cloudflare".to_string());
+                                m.pending_cloudflare_activation = arm_activation;
+                            }
+                            TransportDecision::Ignore => {}
+                        }
+                        self.modal = Some(Modal::Remote(m));
+                        self.sync_remote_polling();
+                        return;
+                    }
+                }
+            }
+            KeyCode::Char('d' | 'D') if idle => {
+                if let Some(s) = &m.status
+                    && supports_transports(s)
+                    && m.selected_transport() == "cloudflare"
+                    && s.tunnel
+                        .as_ref()
+                        .is_some_and(|t| t.state == "not_installed")
+                {
+                    m.error = None;
+                    m.notice = None;
+                    m.pending_cloudflare_activation = true;
+                    self.modal = Some(Modal::Remote(m));
+                    self.send_tunnel_action("install");
+                    return;
+                }
+            }
+            KeyCode::Char('c' | 'C') if idle => {
+                if let Some(s) = &m.status
+                    && supports_transports(s)
+                    && m.selected_transport() == "cloudflare"
+                    && s.tunnel.as_ref().is_some_and(|t| t.state == "downloading")
+                {
+                    m.error = None;
+                    m.notice = None;
+                    m.pending_cloudflare_activation = false;
+                    self.modal = Some(Modal::Remote(m));
+                    self.send_tunnel_action("cancel");
+                    return;
+                }
+            }
+            KeyCode::Char('t' | 'T') if idle => {
+                if let Some(s) = &m.status
+                    && supports_transports(s)
+                    && m.selected_transport() == "cloudflare"
+                    && s.enabled
+                    && s.transport.as_deref() == Some("cloudflare")
+                    && s.tunnel
+                        .as_ref()
+                        .is_some_and(|t| matches!(t.state.as_str(), "failed" | "stopped"))
+                {
+                    m.error = None;
+                    m.notice = None;
+                    self.modal = Some(Modal::Remote(m));
+                    self.send_tunnel_action("retry");
+                    return;
+                }
+            }
+            KeyCode::Char('p' | 'P') if idle => {
+                if m.status.as_ref().is_some_and(supports_transports)
+                    && let Some(uri) = m.copyable_pairing_uri().map(str::to_string)
+                {
+                    match (self.clipboard_writer)(&uri) {
+                        Ok(()) => {
+                            m.error = None;
+                            m.notice = Some("Pairing link copied.".to_string());
+                        }
+                        Err(e) => {
+                            m.notice = None;
+                            m.error = Some(format!("Copy failed: {e}"));
+                        }
+                    }
+                }
+            }
+            KeyCode::Char('a' | 'A') if idle => {
+                if m.status.as_ref().is_some_and(supports_transports)
+                    && let Some(url) = m.copyable_apk_url().map(str::to_string)
+                {
+                    match (self.clipboard_writer)(&url) {
+                        Ok(()) => {
+                            m.error = None;
+                            m.notice = Some("APK link copied.".to_string());
+                        }
+                        Err(e) => {
+                            m.notice = None;
+                            m.error = Some(format!("Copy failed: {e}"));
+                        }
+                    }
+                }
+            }
             KeyCode::Char('e' | 'E') if idle => {
-                if let Some(address) = m.status.as_ref().and_then(|s| s.address.as_ref()) {
+                if m.can_edit_address() {
+                    let existing = m
+                        .status
+                        .as_ref()
+                        .and_then(|s| s.address.as_ref())
+                        .and_then(|a| a.as_deref())
+                        .unwrap_or("");
                     m.edit = Some(InputModal::new(
                         InputKind::RemoteUrl,
-                        address.as_deref().unwrap_or(""),
+                        existing,
                         m.back.clone(),
                     ));
                     m.error = None;
+                    m.notice = None;
                 }
             }
             KeyCode::Enter if idle => {
                 if let Some(s) = &m.status
-                    && toggle_state(s).can_toggle()
+                    && toggle_state_for(s, m.selected_transport()).can_toggle()
                 {
                     let enable = !s.enabled;
                     m.error = None;
+                    m.notice = None;
                     self.modal = Some(Modal::Remote(m));
                     self.set_remote_phase(Phase::Sending);
                     let client = self.client.clone();
@@ -4908,7 +5124,7 @@ impl App {
         self.modal = Some(Modal::Remote(m));
     }
 
-    fn handle_remote_edit_key(&mut self, mut m: crate::remote::RemoteModal, key: KeyEvent) {
+    fn handle_remote_edit_key(&mut self, mut m: Box<crate::remote::RemoteModal>, key: KeyEvent) {
         let idle = self.remote_phase.is_idle();
         let Some(edit) = &mut m.edit else { return };
         // While a request is in flight only Esc works, so no typed text gets lost.
@@ -4952,6 +5168,7 @@ impl App {
             && let Some(Modal::Remote(m)) = &mut self.modal
         {
             m.edit = None;
+            m.selected_transport = None;
         }
         match res {
             Ok(r) if r.restarting => self.finish_remote_toggle(Ok(r.enabled)),
@@ -4960,6 +5177,115 @@ impl App {
                 self.fetch_remote_access();
             }
             Err(e) => self.finish_remote_toggle(Err(e)),
+        }
+    }
+
+    fn finish_remote_transport(
+        &mut self,
+        _transport: String,
+        res: Result<SetRemoteAddressResponse, String>,
+    ) {
+        use crate::remote::Phase;
+        match res {
+            Ok(r) if r.restarting => {
+                if let Some(Modal::Remote(m)) = &mut self.modal {
+                    m.selected_transport = None;
+                    m.pending_cloudflare_activation = false;
+                }
+                self.finish_remote_toggle(Ok(r.enabled));
+            }
+            Ok(_) => {
+                if let Some(Modal::Remote(m)) = &mut self.modal {
+                    m.selected_transport = None;
+                    m.pending_cloudflare_activation = false;
+                }
+                self.set_remote_phase(Phase::Idle);
+                self.fetch_remote_access();
+            }
+            Err(e) => {
+                self.set_remote_phase(Phase::Idle);
+                if let Some(Modal::Remote(m)) = &mut self.modal {
+                    m.selected_transport = None;
+                    m.pending_cloudflare_activation = false;
+                    m.error = Some(e);
+                }
+                self.sync_remote_polling();
+            }
+        }
+    }
+
+    fn finish_tunnel_action(
+        &mut self,
+        action: String,
+        res: Result<crate::protocol::TunnelStatus, String>,
+    ) {
+        use crate::remote::{DownloadTransition, Phase, download_transition, effective_transport};
+        self.set_remote_phase(Phase::Idle);
+        let mut activate = false;
+        match res {
+            Ok(tunnel) => {
+                let prev_state = self
+                    .remote_access
+                    .as_ref()
+                    .and_then(|r| r.tunnel.as_ref())
+                    .map(|t| t.state.clone());
+                if let Some(s) = &mut self.remote_access {
+                    s.tunnel = Some(tunnel.clone());
+                }
+                if let Some(Modal::Remote(m)) = &mut self.modal {
+                    if let Some(s) = &mut m.status {
+                        s.tunnel = Some(tunnel);
+                        if action == "cancel" {
+                            m.pending_cloudflare_activation = false;
+                        } else {
+                            let selected =
+                                effective_transport(s, m.selected_transport.as_deref()).to_string();
+                            match download_transition(
+                                prev_state.as_deref(),
+                                s,
+                                &selected,
+                                m.pending_cloudflare_activation,
+                            ) {
+                                DownloadTransition::ActivateCloudflare => {
+                                    m.pending_cloudflare_activation = false;
+                                    activate = true;
+                                }
+                                DownloadTransition::Disarm => {
+                                    m.pending_cloudflare_activation = false;
+                                }
+                                DownloadTransition::None => {}
+                            }
+                        }
+                    }
+                    m.error = None;
+                }
+            }
+            Err(err) => {
+                if let Some(Modal::Remote(m)) = &mut self.modal {
+                    if action == "install" {
+                        m.pending_cloudflare_activation = false;
+                    }
+                    m.error = Some(err);
+                }
+            }
+        }
+        if activate {
+            self.send_remote_transport("cloudflare");
+        } else {
+            self.sync_remote_polling();
+        }
+    }
+
+    fn handle_remote_poll_tick(&mut self, poll_gen: u64) {
+        if poll_gen != self.remote_poll_gen {
+            return;
+        }
+        self.remote_polling = false;
+        let modal_open = matches!(self.modal, Some(Modal::Remote(_)));
+        if self.remote_phase.is_idle()
+            && crate::remote::should_poll(modal_open, self.remote_access.as_ref())
+        {
+            self.fetch_remote_access_inner(true);
         }
     }
 
@@ -5001,22 +5327,68 @@ impl App {
         if !accepted {
             return;
         }
+        let preserve_error = !recovery && self.remote_poll_fetch_gen == Some(gen_id);
+        if preserve_error {
+            self.remote_poll_fetch_gen = None;
+        }
         if recovery {
             self.set_remote_phase(crate::remote::Phase::Idle);
             // Plain fetches issued while restarting may still be in flight: make them stale.
             self.remote_gen += 1;
+            self.remote_poll_fetch_gen = None;
         }
         match result {
             Ok(s) => {
+                use crate::remote::{DownloadTransition, download_transition, effective_transport};
+                let prev_state = self
+                    .remote_access
+                    .as_ref()
+                    .and_then(|r| r.tunnel.as_ref())
+                    .map(|t| t.state.clone());
                 self.remote_access = Some(s.clone());
+                let mut activate = false;
                 if let Some(Modal::Remote(m)) = &mut self.modal {
+                    let selected =
+                        effective_transport(&s, m.selected_transport.as_deref()).to_string();
+                    match download_transition(
+                        prev_state.as_deref(),
+                        &s,
+                        &selected,
+                        m.pending_cloudflare_activation,
+                    ) {
+                        DownloadTransition::ActivateCloudflare => {
+                            m.pending_cloudflare_activation = false;
+                            activate = true;
+                        }
+                        DownloadTransition::Disarm => {
+                            m.pending_cloudflare_activation = false;
+                        }
+                        DownloadTransition::None => {}
+                    }
+                    let keep_custom = m.selected_transport.as_deref() == Some("custom")
+                        && !matches!(s.address, Some(Some(_)))
+                        && s.transport.as_deref() != Some("custom");
+                    let keep_cf = m.selected_transport.as_deref() == Some("cloudflare")
+                        && s.transport.as_deref() != Some("cloudflare")
+                        && (activate
+                            || s.tunnel.as_ref().is_some_and(|t| {
+                                matches!(t.state.as_str(), "not_installed" | "downloading")
+                            }));
+                    if !keep_custom && !keep_cf {
+                        m.selected_transport = None;
+                    }
                     m.status = Some(s);
-                    // A failed save stays visible next to the text being corrected.
-                    if m.edit.is_none() {
+                    // Keep save errors next to the text being corrected, and keep errors across
+                    // background poll ticks.
+                    if m.edit.is_none() && !preserve_error {
                         m.error = None;
                     }
                 }
                 self.refresh_settings_popup();
+                if activate {
+                    self.send_remote_transport("cloudflare");
+                    return;
+                }
             }
             Err(err) => {
                 if let Some(Modal::Remote(m)) = &mut self.modal {
@@ -5024,6 +5396,7 @@ impl App {
                 }
             }
         }
+        self.sync_remote_polling();
     }
 
     /// After the daemon accepted a toggle it restarts within seconds: wait for it, re-run the
@@ -5485,6 +5858,9 @@ impl App {
         self.remote_phase = crate::remote::Phase::Idle;
         self.remote_gen = self.remote_gen.wrapping_add(1);
         self.remote_recovery = self.remote_recovery.wrapping_add(1);
+        self.remote_poll_gen = self.remote_poll_gen.wrapping_add(1);
+        self.remote_polling = false;
+        self.remote_poll_fetch_gen = None;
         self.settings_pending = None;
         self.options_in_flight = false;
         self.effort_sync.clear();
@@ -5928,6 +6304,13 @@ impl App {
                 result,
             } => self.finish_remote_load(gen_id, recovery, result),
             AppAction::RemoteAddressSaved(res) => self.finish_remote_address(res),
+            AppAction::RemoteTransportSaved { transport, result } => {
+                self.finish_remote_transport(transport, result);
+            }
+            AppAction::RemoteTunnelAction { action, result } => {
+                self.finish_tunnel_action(action, result);
+            }
+            AppAction::RemotePollTick(poll_gen) => self.handle_remote_poll_tick(poll_gen),
             AppAction::RemoteToggled(res) => self.finish_remote_toggle(res),
             AppAction::ObsidianOpened(Ok(resp)) => {
                 if resp.imported {
@@ -7048,13 +7431,18 @@ impl App {
                     self.scroll_modal(dir);
                 }
             } else if mouse.kind == MouseEventKind::Down(MouseButton::Left) && !inside {
+                let mut closed_remote = false;
                 match self.modal.take() {
                     Some(Modal::Handoff(m)) => self.save_handoff_request(&m),
                     Some(Modal::Approval(m)) => self.hide_approval(&m.request_id),
                     Some(Modal::Question(_)) => self.question_hidden = true,
+                    Some(Modal::Remote(_)) => closed_remote = true,
                     _ => {}
                 }
                 self.modal = None;
+                if closed_remote {
+                    self.sync_remote_polling();
+                }
             }
             return;
         }
@@ -10492,6 +10880,8 @@ mod tests {
             apk_available: false,
             local_only: !enabled,
             address: None,
+            transport: None,
+            tunnel: None,
         }
     }
 
@@ -10726,6 +11116,171 @@ mod tests {
         assert!(app.remote_phase.is_idle() && buf(&app).is_none());
         app.handle_action(saved(true));
         assert_eq!(app.remote_phase, Phase::Restarting(true));
+    }
+
+    #[tokio::test]
+    async fn remote_transport_pending_custom_cloudflare_and_polling() {
+        use crate::protocol::{SetRemoteAddressResponse as Saved, TunnelStatus};
+        use crate::remote::Phase;
+
+        let make = |transport: &str, state: &str, addr: Option<Option<String>>| {
+            let mut s = remote_status(false);
+            s.tailscale_ip = None;
+            s.address = addr;
+            s.transport = Some(transport.into());
+            s.tunnel = Some(TunnelStatus {
+                state: state.into(),
+                url: None,
+                error: None,
+                download_bytes: 40_000_000,
+                downloaded_bytes: 0,
+            });
+            s
+        };
+
+        let mut app = remote_app();
+        // Custom without saved address: local selection + editor open, nothing sent.
+        app.remote_access = Some(make("tailscale", "not_installed", Some(None)));
+        app.open_remote_modal((vec![], 0));
+        app.handle_key(key(KeyCode::Left));
+        assert_eq!(remote_modal(&app).selected_transport(), "custom");
+        assert!(remote_modal(&app).edit.is_some());
+        assert!(app.remote_phase.is_idle());
+        app.handle_key(key(KeyCode::Esc)); // close editor
+        assert!(remote_modal(&app).edit.is_none());
+        assert_eq!(remote_modal(&app).selected_transport(), "custom");
+
+        // Cloudflare while not_installed: local pending selection, nothing sent yet.
+        app.handle_key(key(KeyCode::Left));
+        assert_eq!(remote_modal(&app).selected_transport(), "cloudflare");
+        assert!(app.remote_phase.is_idle());
+        assert!(!app.remote_polling);
+
+        // Press d to install -> arms activation, enters Sending.
+        app.handle_key(key(KeyCode::Char('d')));
+        assert_eq!(app.remote_phase, Phase::Sending);
+        assert!(remote_modal(&app).pending_cloudflare_activation);
+
+        // Install returns downloading -> starts polling.
+        app.handle_action(AppAction::RemoteTunnelAction {
+            action: "install".into(),
+            result: Ok(TunnelStatus {
+                state: "downloading".into(),
+                url: None,
+                error: None,
+                download_bytes: 40_000_000,
+                downloaded_bytes: 5_000_000,
+            }),
+        });
+        assert!(app.remote_phase.is_idle());
+        assert!(app.remote_polling);
+
+        // Download finishes -> sends transport switch once and disarms.
+        let g = app.remote_gen;
+        app.handle_action(AppAction::RemoteLoaded {
+            gen_id: g,
+            recovery: false,
+            result: Ok(make("tailscale", "stopped", Some(None))),
+        });
+        assert_eq!(app.remote_phase, Phase::Sending);
+        assert!(!remote_modal(&app).pending_cloudflare_activation);
+        assert!(!app.remote_polling);
+
+        // Transport switch returning restarting: true enters recovery flow.
+        app.handle_action(AppAction::RemoteTransportSaved {
+            transport: "cloudflare".into(),
+            result: Ok(Saved {
+                enabled: true,
+                restarting: true,
+            }),
+        });
+        assert_eq!(app.remote_phase, Phase::Restarting(true));
+
+        // Closing modal stops polling immediately.
+        app.set_remote_phase(Phase::Idle);
+        let g = app.remote_gen;
+        app.handle_action(AppAction::RemoteLoaded {
+            gen_id: g,
+            recovery: false,
+            result: Ok(make("cloudflare", "publishing", Some(None))),
+        });
+        assert!(app.remote_polling);
+        app.handle_key(key(KeyCode::Esc));
+        assert!(!app.remote_polling);
+    }
+
+    #[tokio::test]
+    async fn remote_review_fixes_stale_poll_error_reset_and_mouse_close() {
+        use crate::protocol::TunnelStatus;
+        use crate::remote::Phase;
+
+        let make = |transport: &str, state: &str| {
+            let mut s = remote_status(false);
+            s.tailscale_ip = None;
+            s.transport = Some(transport.into());
+            s.tunnel = Some(TunnelStatus {
+                state: state.into(),
+                url: None,
+                error: None,
+                download_bytes: 40_000_000,
+                downloaded_bytes: 0,
+            });
+            s
+        };
+
+        let mut app = remote_app();
+        app.remote_access = Some(make("tailscale", "stopped"));
+        app.open_remote_modal((vec![], 0));
+
+        // Failed set_remote_transport clears selected_transport and pending activation.
+        if let Some(Modal::Remote(m)) = &mut app.modal {
+            m.selected_transport = Some("cloudflare".into());
+            m.pending_cloudflare_activation = true;
+        }
+        let stale_gen = app.remote_gen;
+        app.set_remote_phase(Phase::Sending);
+        // Earlier in-flight GET must be discarded.
+        assert!(app.remote_gen != stale_gen);
+        app.handle_action(AppAction::RemoteLoaded {
+            gen_id: stale_gen,
+            recovery: false,
+            result: Ok(make("cloudflare", "ready")),
+        });
+        assert_eq!(
+            app.remote_access.as_ref().unwrap().transport.as_deref(),
+            Some("tailscale")
+        );
+
+        app.handle_action(AppAction::RemoteTransportSaved {
+            transport: "cloudflare".into(),
+            result: Err("weak token".into()),
+        });
+        assert!(remote_modal(&app).selected_transport.is_none());
+        assert!(!remote_modal(&app).pending_cloudflare_activation);
+        assert_eq!(remote_modal(&app).selected_transport(), "tailscale");
+        assert_eq!(remote_modal(&app).error.as_deref(), Some("weak token"));
+
+        // Background poll load preserves m.error.
+        app.fetch_remote_access_inner(true);
+        let poll_gen = app.remote_gen;
+        app.handle_action(AppAction::RemoteLoaded {
+            gen_id: poll_gen,
+            recovery: false,
+            result: Ok(make("cloudflare", "publishing")),
+        });
+        assert_eq!(remote_modal(&app).error.as_deref(), Some("weak token"));
+        assert!(app.remote_polling);
+
+        // Mouse click outside modal closes Modal::Remote and stops polling immediately.
+        app.layout.modal = Some(ratatui::layout::Rect::new(10, 10, 20, 10));
+        app.apply_mouse(crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: 0,
+            row: 0,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        });
+        assert!(app.modal.is_none());
+        assert!(!app.remote_polling);
     }
 
     fn type_text(app: &mut App, text: &str) {
