@@ -30,6 +30,7 @@ import {
 import type { SettingsSection } from './SetupScreen';
 import { cycleEffort, effortsFor } from '../effort';
 import { EffortChip } from '../components/EffortChip';
+import { OptionsChip } from '../components/OptionsChip';
 import { BottomSheet } from '../components/BottomSheet';
 import { SlashHelpSheet } from '../components/SlashHelpSheet';
 import { filterSlashCommands, type TillrAction, type SlashEntry } from '../slashCommands';
@@ -638,6 +639,12 @@ export function NewChatPage({
                     onCycle={() => setEffort(cycleEffort(activeEffort, efforts))}
                   />
                 )}
+
+                <OptionsChip
+                  customized={hasOptionsOverride}
+                  ariaLabel={hasOptionsOverride ? 'Options, customized' : 'Options'}
+                  onClick={() => setActiveSheet('options')}
+                />
               </div>
               {nativeBlocked && (
                 <p role="alert" className="px-1 text-[11px] text-amber-300">

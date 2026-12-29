@@ -352,6 +352,18 @@ pub fn paint_gauge(p: &egui::Painter, r: Rect, color: Color32) {
     p.line_segment([c, at(std::f32::consts::FRAC_PI_3, radius * 0.75)], stroke);
 }
 
+/// Sliders (three horizontal lines with knobs), used for the chat options
+pub fn paint_sliders(p: &egui::Painter, r: Rect, color: Color32) {
+    let s = r.width().min(r.height());
+    let c = r.center();
+    let stroke = Stroke::new(1.4_f32, color);
+    for (dy, knob) in [(-0.28, 0.14), (0.0, -0.16), (0.28, 0.04)] {
+        let y = c.y + s * dy;
+        p.line_segment([pos2(c.x - s * 0.4, y), pos2(c.x + s * 0.4, y)], stroke);
+        p.circle_filled(pos2(c.x + s * knob, y), s * 0.11, color);
+    }
+}
+
 /// Copy (two overlapping rectangles) icon
 pub fn paint_copy(p: &egui::Painter, r: Rect, color: Color32) {
     let s = r.width().min(r.height()) * 0.58;
