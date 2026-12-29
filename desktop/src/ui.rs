@@ -11015,8 +11015,9 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
     let mut toggle_to: Option<bool> = None;
     let mut copy: Option<(String, &'static str)> = None;
     let mut retry = false;
+    let mut save = false;
     let status = app.remote.status.clone();
-    let busy = app.remote.toggling;
+    let busy = app.remote.toggling || app.remote.saving;
     let remote_managed = !crate::connection::is_loopback_url(app.client.base_url());
     let qr_tex = status
         .as_ref()
@@ -11119,7 +11120,7 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
                 egui::Label::new(RichText::new(line).size(11.5).color(theme::TEXT_MUTED)).wrap(),
             );
         }
-        if busy {
+        if app.remote.toggling {
             ui.add(
                 egui::Label::new(
                     RichText::new("Applying — waiting for the daemon to restart...")
@@ -11130,6 +11131,13 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
             );
         }
         error(ui);
+        // Older daemons do not report an address: hide the field.
+        if st.address.is_some() {
+            ui.add_space(6.0);
+            let changed = app.remote.address_change().is_some();
+            let input = &mut app.remote.address_input;
+            save = draw_remote_address_row(ui, input, !remote_managed && !busy, changed);
+        }
         let divider = |ui: &mut Ui| {
             ui.add_space(8.0);
             ui.separator();
@@ -11161,6 +11169,39 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
     if retry {
         app.fetch_remote_access();
     }
+    if save {
+        app.save_remote_address();
+    }
+}
+
+/// "Address" field with its Save button and hint. Returns true when Save was clicked.
+fn draw_remote_address_row(ui: &mut Ui, text: &mut String, editable: bool, changed: bool) -> bool {
+    let mut save = false;
+    ui.add_enabled_ui(editable, |ui| {
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = SETTINGS_CONTROL_HEIGHT;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Address").size(12.0).color(theme::TEXT_BODY));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    save = ui
+                        .add_enabled_ui(changed, |ui| remote_button(ui, "Save"))
+                        .inner
+                        .clicked();
+                    ui.add(
+                        settings_field(TextEdit::singleline(text))
+                            .hint_text("https://host or private IP")
+                            .desired_width(f32::INFINITY),
+                    );
+                });
+            });
+        });
+    });
+    ui.label(
+        RichText::new("Leave empty to use Tailscale.")
+            .size(10.5)
+            .color(theme::TEXT_MUTED),
+    );
+    save
 }
 
 fn draw_vim_mode_row(app: &mut TillrApp, ui: &mut Ui) {

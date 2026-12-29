@@ -30,6 +30,22 @@ pub struct RemoteAccessStatus {
     pub apk_url: Option<String>,
     pub apk_available: bool,
     pub local_only: bool,
+    /// Configured remote address: `None` if the daemon is too old to report it,
+    /// `Some(None)` if unset (Tailscale).
+    #[serde(deserialize_with = "present")]
+    pub address: Option<Option<String>>,
+}
+
+/// Keeps an explicit `null` apart from a missing field.
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    Deserialize::deserialize(d).map(Some)
+}
+
+impl RemoteAccessStatus {
+    /// The configured remote address, if any.
+    pub fn remote_address(&self) -> Option<&str> {
+        self.address.as_ref()?.as_deref().filter(|a| !a.is_empty())
+    }
 }
 
 /// Failure of `POST /api/remote-access`: optional machine code plus a message.
@@ -69,6 +85,33 @@ pub struct RemoteAccessUi {
     /// A toggle is in flight (request sent, waiting for the daemon to come back).
     pub toggling: bool,
     pub error: Option<String>,
+    /// Text of the address field.
+    pub address_input: String,
+    /// Field text that counts as unedited, so a newer status may replace it.
+    pub address_synced: String,
+    /// An address change was sent and the daemon has not answered yet.
+    pub saving: bool,
+}
+
+impl RemoteAccessUi {
+    /// Stores a fresh status without overwriting an address being edited.
+    pub fn set_status(&mut self, st: RemoteAccessStatus) {
+        let stored = st.remote_address().unwrap_or_default().to_string();
+        if self.address_input == self.address_synced {
+            self.address_input = stored.clone();
+        }
+        self.address_synced = stored;
+        self.status = Some(st);
+    }
+
+    /// Payload of a Save: `None` if there is nothing to save, `Some(None)` to clear the address.
+    pub fn address_change(&self) -> Option<Option<String>> {
+        let st = self.status.as_ref()?;
+        st.address.as_ref()?;
+        let text = self.address_input.trim();
+        (text != st.remote_address().unwrap_or_default())
+            .then(|| (!text.is_empty()).then(|| text.to_string()))
+    }
 }
 
 /// Why the toggle cannot be used, if so.
@@ -77,18 +120,33 @@ pub fn disabled_reason(s: &RemoteAccessStatus) -> Option<&'static str> {
         Some("Unsupported on this OS")
     } else if s.service == ServiceState::External {
         Some("Managed externally")
-    } else if !s.enabled && s.tailscale_ip.as_deref().is_none_or(str::is_empty) {
+    } else if !s.enabled
+        && s.remote_address().is_none()
+        && s.tailscale_ip.as_deref().is_none_or(str::is_empty)
+    {
         Some("Tailscale not detected")
     } else {
         None
     }
 }
 
-/// Address line shown under the title while the daemon is reachable through Tailscale.
+/// Address line shown under the title while the daemon is reachable beyond this computer.
 pub fn address_text(s: &RemoteAccessStatus) -> Option<String> {
+    if !is_on(s) {
+        return None;
+    }
+    if let Some(a) = s.remote_address() {
+        return Some(if a.starts_with("https://") {
+            format!("Reachable at {a}")
+        } else if a.contains(':') {
+            format!("Reachable at http://[{a}]:{}", s.port)
+        } else {
+            format!("Reachable at http://{a}:{}", s.port)
+        });
+    }
     s.tailscale_ip
         .as_deref()
-        .filter(|ip| !ip.is_empty() && is_on(s))
+        .filter(|ip| !ip.is_empty())
         .map(|ip| format!("Reachable via Tailscale \u{b7} {ip}:{}", s.port))
 }
 
@@ -119,14 +177,24 @@ pub fn summary_text(s: &RemoteAccessStatus) -> String {
 
 /// Lines shown under the title, top to bottom.
 pub fn header_lines(s: &RemoteAccessStatus, remote_managed: bool) -> Vec<String> {
-    let note = if remote_managed {
-        "Managed on the remote machine".to_string()
+    let mut lines: Vec<String> = if remote_managed {
+        let note = "Managed on the remote machine".to_string();
+        address_text(s).into_iter().chain([note]).collect()
     } else if s.service == ServiceState::External {
-        summary_text(s)
+        address_text(s)
+            .into_iter()
+            .chain([summary_text(s)])
+            .collect()
     } else {
-        return vec![summary_text(s)];
+        vec![summary_text(s)]
     };
-    address_text(s).into_iter().chain([note]).collect()
+    if !is_on(s)
+        && s.remote_address()
+            .is_some_and(|a| a.starts_with("https://"))
+    {
+        lines.push("A proxy or tunnel on this computer can still reach the daemon.".to_string());
+    }
+    lines
 }
 
 /// Pairing details are shown whenever the daemon serves a pairing URI beyond loopback,
@@ -246,7 +314,17 @@ pub async fn toggle_flow(
         .set_remote_access(enabled)
         .await
         .map_err(|f| error_message(f.code.as_deref(), &f.message))?;
+    let relaunch = if enabled { None } else { autostart };
+    wait_for_restart(client, relaunch, move |st| st.enabled == enabled).await
+}
 
+/// Waits for the daemon to go away and come back. `applied` recognizes the new state in
+/// case the restart was too quick to be noticed.
+pub async fn wait_for_restart(
+    client: DaemonClient,
+    relaunch: Option<AutostartParams>,
+    applied: impl Fn(&RemoteAccessStatus) -> bool,
+) -> Result<RemoteAccessStatus, String> {
     let mut saw_gone = false;
     let gone_deadline = Instant::now() + Duration::from_secs(8);
     while Instant::now() < gone_deadline {
@@ -257,7 +335,7 @@ pub async fn toggle_flow(
         }
     }
 
-    if !enabled && let Some(p) = autostart {
+    if let Some(p) = relaunch {
         let res = tokio::task::spawn_blocking(move || {
             crate::daemon_launcher::ensure_local_daemon(
                 p.url_given,
@@ -276,7 +354,7 @@ pub async fn toggle_flow(
     let mut last_err = "Daemon did not come back".to_string();
     while Instant::now() < deadline {
         match client.get_remote_access().await {
-            Ok(st) if saw_gone || st.enabled == enabled => return Ok(st),
+            Ok(st) if saw_gone || applied(&st) => return Ok(st),
             Ok(_) => {}
             Err(e) => last_err = e.to_string(),
         }
@@ -432,6 +510,54 @@ mod tests {
         s.local_only = true;
         assert!(!pairing_visible(&s));
         assert_eq!(apk_line(&s), None);
+    }
+
+    #[test]
+    fn address_parsing_and_texts() {
+        assert_eq!(status(r#"{}"#).address, None);
+        assert_eq!(status(r#"{"address":null}"#).address, Some(None));
+        let mut s = status(
+            r#"{"supported":true,"service":"inactive","enabled":true,"port":7777,
+            "address":"https://tillr.example.com"}"#,
+        );
+        assert_eq!(s.remote_address(), Some("https://tillr.example.com"));
+        assert_eq!(
+            header_lines(&s, false),
+            ["Reachable at https://tillr.example.com"]
+        );
+        s.address = Some(Some("192.168.1.5".into()));
+        assert_eq!(summary_text(&s), "Reachable at http://192.168.1.5:7777");
+        s.address = Some(Some("fd00::1".into()));
+        assert_eq!(summary_text(&s), "Reachable at http://[fd00::1]:7777");
+        // Off: no Tailscale needed, and the proxy note only applies to https.
+        s.enabled = false;
+        assert_eq!(disabled_reason(&s), None);
+        assert_eq!(header_lines(&s, false).len(), 1);
+        s.address = Some(Some("https://t.example".into()));
+        assert!(header_lines(&s, false)[1].starts_with("A proxy or tunnel"));
+        assert!(header_lines(&s, true)[1].starts_with("A proxy or tunnel"));
+        s.address = Some(None);
+        assert_eq!(disabled_reason(&s), Some("Tailscale not detected"));
+    }
+
+    #[test]
+    fn address_editing_and_save_payload() {
+        let mut ui = RemoteAccessUi::default();
+        ui.set_status(status(r#"{}"#));
+        ui.address_input = "x".into();
+        assert_eq!(ui.address_change(), None, "old daemon");
+        ui.address_input.clear();
+        ui.set_status(status(r#"{"address":"https://a.example"}"#));
+        assert_eq!(ui.address_input, "https://a.example");
+        assert_eq!(ui.address_change(), None);
+        ui.address_input = " https://a.example ".into();
+        assert_eq!(ui.address_change(), None);
+        ui.address_input = "  ".into();
+        assert_eq!(ui.address_change(), Some(None));
+        ui.address_input = " https://b.example ".into();
+        assert_eq!(ui.address_change(), Some(Some("https://b.example".into())));
+        ui.set_status(status(r#"{"address":"https://c.example"}"#));
+        assert_eq!(ui.address_input, " https://b.example ", "edit is kept");
     }
 
     #[test]

@@ -171,6 +171,34 @@ pub fn is_loopback_url(base_url: &str) -> bool {
     }
 }
 
+/// True for a plain-http URL leaving this machine outside Tailscale: the token travels readable.
+pub fn is_cleartext_remote(base_url: &str) -> bool {
+    use url::Host;
+    let base_url = base_url.trim();
+    let Ok(url) = url::Url::parse(base_url) else {
+        return false;
+    };
+    if url.scheme() != "http" || is_loopback_url(base_url) {
+        return false;
+    }
+    match url.host() {
+        Some(Host::Domain(d)) => !d.trim_end_matches('.').ends_with(".ts.net"),
+        Some(Host::Ipv4(ip)) => {
+            let [a, b, ..] = ip.octets();
+            // The parser reads leading zeros as octal: only trust an address written plainly.
+            let authority = base_url
+                .split_once("//")
+                .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
+                .unwrap_or_default();
+            let host_port = authority.rsplit('@').next().unwrap_or_default();
+            let written = host_port.split(':').next().unwrap_or_default();
+            !(a == 100 && (64..128).contains(&b) && written == ip.to_string())
+        }
+        Some(Host::Ipv6(_)) => true,
+        None => false,
+    }
+}
+
 /// `Ok(version)` or the user-facing failure text.
 pub async fn test_connection(url: &str, token: &str) -> Result<String, String> {
     let cfg = TuiConfig {
@@ -454,6 +482,38 @@ mod tests {
             ..remote()
         };
         assert_eq!(resolve_source(None, false, &incomplete), Source::Local);
+    }
+
+    #[test]
+    fn cleartext_remote_hosts() {
+        for url in [
+            "http://192.168.1.5:7890",
+            "http://10.0.0.2",
+            "HTTP://Example.COM:7890",
+            "http://100.63.0.1",
+            "http://100.128.0.1",
+            "http://100.064.0.1",
+            "http://0144.64.0.1",
+            "http://100.64.0.1@evil.example:80",
+            "http://x.ts.net.evil.example",
+            "http://[fd00::1]:7890",
+        ] {
+            assert!(is_cleartext_remote(url), "{url}");
+        }
+        for url in [
+            "",
+            "http://",
+            "example.com",
+            "https://example.com",
+            "http://localhost:7890",
+            "http://127.0.0.1",
+            "http://[::1]:7890",
+            "http://Box.Tail.TS.NET:7890",
+            "http://100.64.0.1:7890",
+            "http://u:p@100.127.255.254/x",
+        ] {
+            assert!(!is_cleartext_remote(url), "{url}");
+        }
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! "Remote access / Android app" settings detail: pure view logic plus the modal state.
 
 use crate::protocol::RemoteAccessStatus;
+use crate::settings::InputModal;
 use std::path::PathBuf;
 
 /// How a toggle request / refresh should behave for a given status.
@@ -25,7 +26,7 @@ pub fn toggle_state(s: &RemoteAccessStatus) -> ToggleState {
     if s.service == "external" {
         return ToggleState::Blocked("Managed externally (read-only)");
     }
-    if !s.enabled && s.tailscale_ip.is_none() {
+    if !s.enabled && s.tailscale_ip.is_none() && !matches!(s.address, Some(Some(_))) {
         return ToggleState::Blocked("Tailscale not detected");
     }
     if s.enabled {
@@ -94,6 +95,26 @@ fn shows_pairing(s: &RemoteAccessStatus) -> bool {
     s.enabled || (s.pairing_uri.is_some() && !s.local_only)
 }
 
+const ADDRESS_LABEL: &str = "Address: ";
+
+/// Single row with the stored address, cut at the end when it does not fit.
+fn address_row(value: &str, width: usize) -> String {
+    let room = width.saturating_sub(ADDRESS_LABEL.len() + 1);
+    if value.chars().count() <= room {
+        return format!("{ADDRESS_LABEL}{value}");
+    }
+    let head: String = value.chars().take(room.saturating_sub(1)).collect();
+    format!("{ADDRESS_LABEL}{head}…")
+}
+
+/// Same row while editing: keeps the tail so the cursor stays visible.
+fn edit_row(buf: &str, width: usize) -> String {
+    let room = width.saturating_sub(ADDRESS_LABEL.len() + 2);
+    let len = buf.chars().count();
+    let tail: String = buf.chars().skip(len.saturating_sub(room)).collect();
+    format!("{ADDRESS_LABEL}{tail}▌")
+}
+
 /// Body of the detail popup (everything below the toggle line). `height` is the total rows
 /// available to the whole modal; the QR is dropped when it would push the footer out.
 pub fn body_lines(s: &RemoteAccessStatus, width: usize, height: usize) -> Vec<(Tone, String)> {
@@ -103,6 +124,10 @@ pub fn body_lines(s: &RemoteAccessStatus, width: usize, height: usize) -> Vec<(T
     if let ToggleState::Blocked(why) = blocked {
         out.push((Tone::Warn, why.to_string()));
     }
+    if let Some(address) = &s.address {
+        let value = address.as_deref().unwrap_or("Tailscale");
+        out.push((Tone::Normal, address_row(value, width)));
+    }
     if !shows_pairing(s) {
         if !is_blocked {
             out.push((
@@ -110,8 +135,17 @@ pub fn body_lines(s: &RemoteAccessStatus, width: usize, height: usize) -> Vec<(T
                 "Local only (127.0.0.1). Enable to use the Android app.".to_string(),
             ));
         }
+        let https = matches!(&s.address, Some(Some(a)) if a.starts_with("https://"));
+        if !s.enabled && https {
+            out.push((
+                Tone::Dim,
+                "A proxy or tunnel on this computer can still reach the daemon.".to_string(),
+            ));
+        }
         return out;
     }
+    // The QR goes after the warning and address rows, before the URI.
+    let at = out.len();
     match s.pairing_uri.as_deref() {
         Some(u) => out.push((Tone::Normal, format!("Pair URI: {u}"))),
         None => out.push((Tone::Dim, "Pair URI: not available".to_string())),
@@ -129,8 +163,6 @@ pub fn body_lines(s: &RemoteAccessStatus, width: usize, height: usize) -> Vec<(T
                 .iter()
                 .map(|(_, t)| wrapped_rows(t, width))
                 .sum::<usize>();
-        // The QR goes right after the optional warning, before the URI.
-        let at = usize::from(is_blocked);
         if qr_fits(qr, width, height.saturating_sub(used)) {
             let rows: Vec<_> = qr.lines().map(|l| (Tone::Qr, l.to_string())).collect();
             out.splice(at..at, rows);
@@ -168,6 +200,8 @@ pub struct RemoteModal {
     pub status: Option<RemoteAccessStatus>,
     pub error: Option<String>,
     pub phase: Phase,
+    /// Inline address editor, open while `Some`.
+    pub edit: Option<InputModal>,
     /// Settings popup position to return to.
     pub back: (Vec<usize>, usize),
 }
@@ -178,8 +212,39 @@ impl RemoteModal {
             status: None,
             error: None,
             phase: Phase::Idle,
+            edit: None,
             back,
         }
+    }
+
+    /// Body rows, with the address row replaced by the editor when open.
+    pub fn body(&self, width: usize, height: usize) -> Vec<(Tone, String)> {
+        let Some(s) = &self.status else {
+            return Vec::new();
+        };
+        let mut rows = body_lines(s, width, height);
+        if let Some(edit) = &self.edit
+            && let Some(row) = rows.iter_mut().find(|r| r.1.starts_with(ADDRESS_LABEL))
+        {
+            row.1 = edit_row(&edit.buf, width);
+        }
+        rows
+    }
+
+    pub fn footer(&self) -> String {
+        if self.edit.is_some() {
+            return " Enter save · Esc cancel · empty uses Tailscale".to_string();
+        }
+        let s = self.status.as_ref();
+        let mut keys = Vec::new();
+        if s.is_some_and(|s| toggle_state(s).can_toggle()) {
+            keys.push("Enter toggle");
+        }
+        if s.is_some_and(|s| s.address.is_some()) {
+            keys.push("e edit address");
+        }
+        keys.extend(["r refresh", "Esc back"]);
+        format!(" {}", keys.join(" · "))
     }
 
     /// Header line: label plus ON/OFF badge.
@@ -229,6 +294,7 @@ mod tests {
             apk_url: Some("http://100.64.1.2:7777/api/apk".into()),
             apk_available: true,
             local_only: false,
+            address: None,
         }
     }
 
@@ -344,5 +410,66 @@ mod tests {
         let b = body_lines(&s, 40, 30);
         assert_eq!(b.len(), 1);
         assert!(b[0].1.starts_with("Local only (127.0.0.1)"));
+    }
+
+    #[test]
+    fn address_row_per_state() {
+        let row = |s: &RemoteAccessStatus| {
+            body_lines(s, 40, 30)
+                .into_iter()
+                .find(|(_, l)| l.starts_with("Address:"))
+                .map(|(_, l)| l)
+        };
+        let mut s = status();
+        assert_eq!(row(&s), None);
+        s.address = Some(None);
+        assert_eq!(row(&s).as_deref(), Some("Address: Tailscale"));
+        s.address = Some(Some(format!("https://{}", "a".repeat(60))));
+        let long = row(&s).unwrap();
+        assert!(long.ends_with('…') && long.chars().count() == 39, "{long}");
+        let b = body_lines(&s, 40, 30);
+        assert!(b[0].1.starts_with("Address:"));
+        assert_eq!(b[1].0, Tone::Qr);
+    }
+
+    #[test]
+    fn off_with_address_toggles_without_tailscale_and_warns_about_proxies() {
+        let mut s = status();
+        s.enabled = false;
+        s.local_only = true;
+        s.tailscale_ip = None;
+        s.address = Some(Some("https://t.example".into()));
+        assert_eq!(toggle_state(&s), ToggleState::Off);
+        let b = body_lines(&s, 70, 30);
+        assert_eq!(b.len(), 3);
+        assert!(b[1].1.starts_with("Local only (127.0.0.1)"));
+        assert!(b[2].1.contains("proxy or tunnel"));
+        s.address = Some(Some("192.168.1.2".into()));
+        assert_eq!(body_lines(&s, 70, 30).len(), 2);
+        s.address = Some(None);
+        assert!(!toggle_state(&s).can_toggle());
+    }
+
+    #[test]
+    fn footer_and_editor_row() {
+        let mut m = RemoteModal::new((vec![], 0));
+        let mut s = status();
+        m.status = Some(s.clone());
+        assert_eq!(m.footer(), " Enter toggle · r refresh · Esc back");
+        s.address = Some(None);
+        m.status = Some(s);
+        assert_eq!(
+            m.footer(),
+            " Enter toggle · e edit address · r refresh · Esc back"
+        );
+        let text = format!("https://{}end", "a".repeat(60));
+        m.edit = Some(InputModal::new(
+            crate::settings::InputKind::RemoteUrl,
+            &text,
+            (vec![], 0),
+        ));
+        assert!(m.footer().contains("empty uses Tailscale"));
+        let row = m.body(40, 30).remove(0).1;
+        assert!(row.ends_with("end▌") && row.chars().count() == 39, "{row}");
     }
 }

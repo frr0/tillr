@@ -2951,8 +2951,30 @@ fn draw_input_modal(frame: &mut Frame, m: &crate::settings::InputModal) -> Rect 
 }
 
 /// "Remote access / Android app" detail: toggle state, pairing QR, pair URI and APK link.
+/// Rows taken by `text` when wrapped at word boundaries to `width` columns.
+fn word_rows(text: &str, width: usize) -> usize {
+    use unicode_width::UnicodeWidthStr;
+    let width = width.max(1);
+    let (mut rows, mut used) = (1, 0);
+    for word in text.split_inclusive(' ') {
+        let len = word.trim_end().width();
+        if used > 0 && used + len > width {
+            rows += 1;
+            used = 0;
+        }
+        rows += len.saturating_sub(1) / width;
+        used = if len > width {
+            (len - 1) % width + 1
+        } else {
+            used + len
+        };
+        used += word.width() - len;
+    }
+    rows
+}
+
 fn draw_remote_modal(frame: &mut Frame, m: &crate::remote::RemoteModal) -> Rect {
-    use crate::remote::{Phase, Tone, body_lines};
+    use crate::remote::{Phase, Tone};
     let screen = frame.area();
     let width = 72
         .min(screen.width.saturating_sub(2))
@@ -2970,51 +2992,57 @@ fn draw_remote_modal(frame: &mut Frame, m: &crate::remote::RemoteModal) -> Rect 
             Style::default().fg(theme::BORDER_STRONG),
         )),
     ];
-    if let Some(s) = &m.status {
-        for (tone, text) in body_lines(s, inner_w.saturating_sub(1), max_h as usize) {
-            let style = match tone {
-                Tone::Normal => Style::default().fg(theme::TEXT_BODY),
-                Tone::Dim => Style::default().fg(theme::TEXT_DIM),
-                Tone::Warn => Style::default().fg(theme::AMBER_SOFT),
-                Tone::Qr => Style::default().fg(theme::TEXT_PRIMARY),
-            };
-            lines.push(Line::from(Span::styled(format!(" {text}"), style)));
-        }
-    }
-    lines.push(Line::from(""));
-    match (&m.phase, &m.error) {
-        (Phase::Sending, _) => lines.push(Line::from(Span::styled(
-            " Sending...",
+    let footer = m.footer();
+    let (notice, notice_style) = match (&m.phase, &m.error) {
+        (Phase::Sending, _) => (
+            " Sending...".to_string(),
             Style::default().fg(theme::TEXT_DIM),
-        ))),
-        (Phase::Restarting(on), _) => lines.push(Line::from(Span::styled(
+        ),
+        (Phase::Restarting(on), _) => (
             format!(
                 " Daemon restarting ({})...",
                 if *on { "enabling" } else { "disabling" }
             ),
             Style::default().fg(theme::AMBER_SOFT),
-        ))),
-        (_, Some(e)) => lines.push(Line::from(Span::styled(
-            format!(" ⚠ {e}"),
-            Style::default().fg(theme::RED),
-        ))),
-        _ => lines.push(Line::from("")),
-    }
-    let can_toggle = m
-        .status
-        .as_ref()
-        .is_some_and(|s| crate::remote::toggle_state(s).can_toggle());
-    lines.push(Line::from(Span::styled(
-        if can_toggle {
-            " Enter toggle · r refresh · Esc back"
+        ),
+        (_, Some(e)) => (format!(" ⚠ {e}"), Style::default().fg(theme::RED)),
+        _ => (String::new(), Style::default()),
+    };
+    // A wrapped notice or footer takes rows away from the QR.
+    let extra = word_rows(&notice, inner_w) + word_rows(&footer, inner_w) - 2;
+    for (tone, text) in m.body(
+        inner_w.saturating_sub(1),
+        (max_h as usize).saturating_sub(extra),
+    ) {
+        let style = match tone {
+            Tone::Normal => Style::default().fg(theme::TEXT_BODY),
+            Tone::Dim => Style::default().fg(theme::TEXT_DIM),
+            Tone::Warn => Style::default().fg(theme::AMBER_SOFT),
+            Tone::Qr => Style::default().fg(theme::TEXT_PRIMARY),
+        };
+        if text.contains("://") {
+            // Cut links by hand: word wrapping would take more rows than the QR budget expects.
+            let chars: Vec<char> = text.chars().collect();
+            for part in chars.chunks(inner_w.saturating_sub(1).max(1)) {
+                let part: String = part.iter().collect();
+                lines.push(Line::from(Span::styled(format!(" {part}"), style)));
+            }
         } else {
-            " r refresh · Esc back"
-        },
+            // Without trailing spaces: the wrapping turns a row of only spaces, like the QR margin,
+            // into two.
+            let row = format!(" {text}");
+            lines.push(Line::from(Span::styled(row.trim_end().to_string(), style)));
+        }
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(notice, notice_style)));
+    lines.push(Line::from(Span::styled(
+        footer,
         Style::default().fg(theme::TEXT_DIM),
     )));
     let rows: usize = lines
         .iter()
-        .map(|l| l.width().div_ceil(inner_w.max(1)).max(1))
+        .map(|l| word_rows(&l.to_string(), inner_w))
         .sum();
     let height = (rows as u16)
         .saturating_add(2)
@@ -3702,6 +3730,51 @@ fn wrap_line(line: &str, max_chars: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_modal_always_shows_the_error_and_the_keys() {
+        let token = "a".repeat(64);
+        let mut m = crate::remote::RemoteModal::new((vec![], 0));
+        m.status = Some(
+            serde_json::from_value(json!({
+                "supported": true, "service": "active", "enabled": true,
+                "tailscaleIp": "100.120.184.62", "host": "100.120.184.62", "port": 17891,
+                "pairingUri": format!("tillr://100.120.184.62:17891?token={token}"),
+                "apkUrl": format!("http://100.120.184.62:17891/api/apk?ticket={token}"),
+                "apkAvailable": true, "localOnly": false, "address": null
+            }))
+            .unwrap(),
+        );
+        let error = "Invalid remote address: use https://host[:port] or a private or Tailscale \
+                     IP address (no http:// URL, port, path or public address).";
+        // Real QR codes have a blank margin.
+        let blank = " ".repeat(45);
+        let mut qr = vec![blank.clone(), blank.clone()];
+        qr.extend(vec!["█".repeat(45); 25]);
+        qr.extend([blank.clone(), blank]);
+        m.status.as_mut().unwrap().qr_text = Some(qr.join("\n"));
+        let mut qr_shown = false;
+        for error in [None, Some(error.to_string())] {
+            m.error = error;
+            for (width, height) in [(80, 24), (80, 40), (80, 45), (80, 50), (80, 60), (50, 30)] {
+                let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
+                term.draw(|f| {
+                    draw_remote_modal(f, &m);
+                })
+                .unwrap();
+                let text = term.backend().to_string();
+                assert!(text.contains("Esc back"), "{width}x{height}\n{text}");
+                if m.error.is_some() {
+                    assert!(
+                        text.contains("public address)."),
+                        "{width}x{height}\n{text}"
+                    );
+                }
+                qr_shown |= text.contains("███");
+            }
+        }
+        assert!(qr_shown);
+    }
 
     #[test]
     fn wraps_long_user_lines_within_width() {

@@ -223,6 +223,14 @@ pub fn settings_popup(d: &SettingsData) -> Popup {
         PopupItem::action("Android app / pairing", "remote:open")
             .with_value(crate::remote::row_value(d.remote))
     });
+    // Last row, so it never moves the other rows under the cursor.
+    let c = d.conn;
+    if !c.overridden() && c.remote && crate::connection::is_cleartext_remote(&c.url) {
+        conn_items.push(info(
+            "⚠ Not encrypted: your token can be read on the network.",
+            "",
+        ));
+    }
     let connection = submenu("Remote access", Some(status), conn_items);
     let app = submenu(
         "App",
@@ -683,6 +691,15 @@ mod tests {
         assert!(!labels.contains(&"Apply & reconnect".to_string()));
         let mut c = crate::connection::ConnectionUi::new(Default::default(), Source::Local);
         c.remote = true;
+        let warned = |url: &str, c: &mut crate::connection::ConnectionUi| {
+            c.url = url.into();
+            let (labels, _) = rows("http://127.0.0.1:1", c);
+            labels.last().unwrap().contains("Not encrypted")
+        };
+        assert!(warned("http://192.168.1.5:7890", &mut c));
+        assert!(!warned("http://100.64.0.1:7890", &mut c));
+        assert!(!warned("", &mut c));
+        c.url.clear();
         let (labels, remote) = rows("http://100.1.2.3:7890", &c);
         for l in [
             "Remote URL",
