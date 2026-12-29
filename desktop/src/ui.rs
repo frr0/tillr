@@ -9181,7 +9181,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
             let mut open_extensions = false;
 
             let modal_w = (ctx.screen_rect().width() - 32.0).clamp(320.0, 520.0);
-            let max_body_h = (ctx.screen_rect().height() - 180.0).clamp(200.0, 560.0);
+            let max_body_h = options_modal_body_height(ctx.screen_rect().height());
 
             egui::Window::new("options_modal")
                 .title_bar(false)
@@ -9269,12 +9269,14 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                     ScrollArea::vertical()
                         .id_salt("options_modal_scroll")
                         .max_height(max_body_h)
+                        // A window starts short; let long content use the full height.
+                        .min_scrolled_height(max_body_h)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             egui::Frame::new()
                                 .inner_margin(Margin {
                                     left: 0,
-                                    right: 6,
+                                    right: 12,
                                     top: 0,
                                     bottom: 0,
                                 })
@@ -11379,6 +11381,12 @@ fn apply_session_options_action(
     }
 }
 
+/// Scrollable height of the Options modal: the whole modal stays near 80% of the window.
+fn options_modal_body_height(screen_h: f32) -> f32 {
+    // Title, margins and frame around the scroll area.
+    (screen_h * 0.8 - 90.0).max(200.0)
+}
+
 /// Settings > Extensions on the tab of the chat's agent.
 fn manage_chat_extensions(app: &mut TillrApp, agent: AgentType) {
     app.open_extensions_settings(agent);
@@ -11798,6 +11806,9 @@ fn draw_segmented(ui: &mut Ui, base_id: egui::Id, segments: &[(&str, bool)]) -> 
     clicked
 }
 
+/// Height of rows that hold a segmented control next to a label.
+const SECTION_ROW_H: f32 = 24.0;
+
 /// Collapsible section title with a detail next to it and optional controls on
 /// the right; returns whether the section is open.
 fn draw_section_header(
@@ -11812,7 +11823,9 @@ fn draw_section_header(
         .ctx()
         .data(|d| d.get_temp::<bool>(id))
         .unwrap_or(default_open);
-    ui.horizontal(|ui| {
+    let size = vec2(ui.available_width(), SECTION_ROW_H);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        ui.set_min_height(SECTION_ROW_H);
         let resp = ui
             .horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 7.0;
@@ -11870,11 +11883,18 @@ fn draw_extension_row(
     active: bool,
     switch: impl FnOnce(&mut Ui),
 ) {
-    let text_w = (ui.available_width() - 44.0).max(80.0);
-    ui.horizontal(|ui| {
+    let summary = summary.filter(|s| !s.trim().is_empty());
+    // Sized up front: a row that grows while being laid out pushes the text below the switch.
+    let line_h = |size| ui.fonts(|f| f.row_height(&FontId::proportional(size)));
+    let text_h = line_h(11.5) + summary.map_or(0.0, |_| 1.0 + line_h(10.5));
+    let row_h = text_h.max(18.0);
+    let size = vec2(ui.available_width(), row_h);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        ui.set_min_height(row_h);
         ui.spacing_mut().item_spacing.x = 0.0;
-        ui.allocate_ui_with_layout(vec2(text_w, 0.0), Layout::top_down(Align::LEFT), |ui| {
-            ui.set_max_width(text_w);
+        let text_w = (ui.available_width() - 44.0).max(80.0);
+        ui.allocate_ui_with_layout(vec2(text_w, text_h), Layout::top_down(Align::LEFT), |ui| {
+            ui.set_width(text_w);
             ui.spacing_mut().item_spacing.y = 1.0;
             ui.add(
                 egui::Label::new(RichText::new(name).size(11.5).strong().color(if active {
@@ -11885,9 +11905,7 @@ fn draw_extension_row(
                 .wrap_mode(egui::TextWrapMode::Truncate)
                 .selectable(false),
             );
-            if let Some(sum) = summary
-                && !sum.trim().is_empty()
-            {
+            if let Some(sum) = summary {
                 ui.add(
                     egui::Label::new(RichText::new(sum).size(10.5).color(theme::TEXT_DIM))
                         .wrap_mode(egui::TextWrapMode::Truncate)
@@ -11904,8 +11922,45 @@ fn skills_search_id() -> egui::Id {
     egui::Id::new("options_skills_search")
 }
 
-/// Skills listed before a search box is worth showing.
-const SKILLS_SEARCH_THRESHOLD: usize = 8;
+/// Skill rows shown before "Show all"; longer lists also get a search box.
+const SKILLS_PREVIEW: usize = 8;
+
+fn draw_skills_search(ui: &mut Ui, query: &mut String) {
+    let focused = ui.memory(|m| m.has_focus(skills_search_id()));
+    egui::Frame::new()
+        .fill(theme::BG_BASE)
+        .stroke(Stroke::new(
+            1.0_f32,
+            if focused {
+                theme::ACCENT
+            } else {
+                theme::BORDER
+            },
+        ))
+        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+        .inner_margin(Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            let row_h = 18.0;
+            let size = vec2(ui.available_width(), row_h);
+            ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 7.0;
+                icons::draw_icon(ui, 12.0, theme::TEXT_DIM, icons::paint_search);
+                ui.add_sized(
+                    vec2(ui.available_width(), row_h),
+                    TextEdit::singleline(query)
+                        .id(skills_search_id())
+                        .frame(false)
+                        .font(FontId::proportional(12.0))
+                        .vertical_align(Align::Center)
+                        .hint_text(
+                            RichText::new("Search skills...")
+                                .size(12.0)
+                                .color(theme::TEXT_DIM),
+                        ),
+                );
+            });
+        });
+}
 
 #[allow(clippy::too_many_arguments)]
 fn draw_session_skills_section(
@@ -11979,62 +12034,83 @@ fn draw_session_skills_section(
         return;
     }
 
+    let long = skills.len() > SKILLS_PREVIEW;
     let mut query = String::new();
-    if skills.len() > SKILLS_SEARCH_THRESHOLD {
+    if long {
         let query_id = base_id.with(("skills_query", agent.as_str()));
         query = ui
             .ctx()
             .data(|d| d.get_temp::<String>(query_id))
             .unwrap_or_default();
-        ui.add(
-            TextEdit::singleline(&mut query)
-                .id(skills_search_id())
-                .desired_width(f32::INFINITY)
-                .hint_text("Search skills..."),
-        );
+        draw_skills_search(ui, &mut query);
         ui.data_mut(|d| d.insert_temp(query_id, query.clone()));
         ui.add_space(6.0);
     }
     let needle = query.trim().to_lowercase();
 
-    let max_h = (ui.ctx().screen_rect().height() * 0.25).clamp(80.0, 180.0);
-    ScrollArea::vertical()
-        .id_salt(base_id.with("skills_scroll"))
-        .max_height(max_h)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            let mut shown = 0;
-            for skill in skills
-                .iter()
-                .filter(|s| s.name.to_lowercase().contains(&needle))
-            {
-                if shown > 0 {
-                    ui.add_space(6.0);
+    let all_id = base_id.with(("skills_show_all", agent.as_str()));
+    let show_all = ui.ctx().data(|d| d.get_temp::<bool>(all_id)) == Some(true);
+    let matching: Vec<&ExtensionItem> = skills
+        .iter()
+        .copied()
+        .filter(|s| s.name.to_lowercase().contains(&needle))
+        .collect();
+    // A search always covers, and shows, every match.
+    let limit = if needle.is_empty() && !show_all {
+        SKILLS_PREVIEW
+    } else {
+        usize::MAX
+    };
+    for (idx, skill) in matching.iter().take(limit).enumerate() {
+        if idx > 0 {
+            ui.add_space(6.0);
+        }
+        let on = is_on(skill);
+        // Without per-skill switches every row follows All/Off.
+        let lit = selection != SkillSelection::Each || on;
+        draw_extension_row(ui, &skill.name, None, lit, |ui| {
+            if selection != SkillSelection::Each {
+                return;
+            }
+            ui.add_enabled_ui(unlocked, |ui| {
+                let tip = if on {
+                    "Enabled for this chat (click to disable)"
+                } else {
+                    "Disabled for this chat (click to enable)"
+                };
+                if draw_toggle_switch(ui, on, tip).clicked() {
+                    *action = Some(SessionOptionsAction::ToggleSkill(skill.id.clone()));
                 }
-                shown += 1;
-                let on = is_on(skill);
-                // Without per-skill switches every row follows All/Off.
-                let lit = selection != SkillSelection::Each || on;
-                draw_extension_row(ui, &skill.name, None, lit, |ui| {
-                    if selection != SkillSelection::Each {
-                        return;
-                    }
-                    ui.add_enabled_ui(unlocked, |ui| {
-                        let tip = if on {
-                            "Enabled for this chat (click to disable)"
-                        } else {
-                            "Disabled for this chat (click to enable)"
-                        };
-                        if draw_toggle_switch(ui, on, tip).clicked() {
-                            *action = Some(SessionOptionsAction::ToggleSkill(skill.id.clone()));
-                        }
-                    });
-                });
-            }
-            if shown == 0 {
-                draw_section_note(ui, "No matching skills");
-            }
+            });
         });
+    }
+    if matching.is_empty() {
+        draw_section_note(ui, "No matching skills");
+    }
+    if long && needle.is_empty() {
+        ui.add_space(6.0);
+        let label = if show_all {
+            "Show fewer".to_string()
+        } else {
+            format!("Show all {}", skills.len())
+        };
+        if draw_text_link(ui, &label).clicked() {
+            ui.data_mut(|d| d.insert_temp(all_id, !show_all));
+        }
+    }
+}
+
+/// Muted clickable text.
+fn draw_text_link(ui: &mut Ui, text: &str) -> egui::Response {
+    let link = ui.add(
+        egui::Label::new(RichText::new(text).size(11.5).color(theme::TEXT_MUTED))
+            .selectable(false)
+            .sense(Sense::click()),
+    );
+    if link.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    link
 }
 
 fn draw_session_mcps_section(
@@ -12483,7 +12559,9 @@ fn draw_unified_options_body(
         // Optional Row 3 (Claude new chat only): Permission mode selector
         if let Some(current_perm) = view.permission_mode {
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            let size = vec2(ui.available_width(), SECTION_ROW_H);
+            ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+                ui.set_min_height(SECTION_ROW_H);
                 ui.spacing_mut().item_spacing.x = 8.0;
                 ui.add(
                     egui::Label::new(
@@ -12624,19 +12702,7 @@ fn draw_unified_options_body(
     ui.add_space(10.0);
     draw_hairline(ui);
     ui.add_space(8.0);
-    let link = ui.add(
-        egui::Label::new(
-            RichText::new("Manage in Extensions →")
-                .size(11.5)
-                .color(theme::TEXT_MUTED),
-        )
-        .selectable(false)
-        .sense(Sense::click()),
-    );
-    if link.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    out.open_extensions = link.clicked();
+    out.open_extensions = draw_text_link(ui, "Manage in Extensions →").clicked();
 
     out
 }
@@ -18014,6 +18080,8 @@ mod options_panel_tests {
         data: ExtensionsResponse,
         opts: LaunchOptions,
         enabled: bool,
+        /// Switch tracks painted in the last frame.
+        switches: Vec<egui::Rect>,
     }
 
     impl Panel {
@@ -18023,6 +18091,7 @@ mod options_panel_tests {
                 data: catalog(selection, skills),
                 opts: LaunchOptions::default(),
                 enabled: true,
+                switches: Vec::new(),
             }
         }
 
@@ -18064,8 +18133,14 @@ mod options_panel_tests {
                 });
             });
             let mut texts = Vec::new();
+            self.switches.clear();
             for clipped in &full.shapes {
                 collect(&clipped.shape, &mut texts);
+                if let egui::Shape::Rect(r) = &clipped.shape
+                    && r.rect.size() == egui::vec2(32.0, 18.0)
+                {
+                    self.switches.push(r.rect);
+                }
             }
             (texts, out)
         }
@@ -18148,6 +18223,7 @@ mod options_panel_tests {
     #[test]
     fn panel_segments_report_actions_and_lock_with_a_running_turn() {
         let mut panel = Panel::new(Some("each"), 9);
+        assert!(has(&panel.texts(), "Show all 9"));
         assert!(has(&panel.texts(), "Search skills..."));
         assert!(matches!(
             panel.click("All").action,
@@ -18155,6 +18231,55 @@ mod options_panel_tests {
         ));
         panel.enabled = false;
         assert!(panel.click("All").action.is_none());
+    }
+
+    #[test]
+    fn long_skill_lists_are_capped_until_show_all_and_search_covers_hidden_rows() {
+        let mut panel = Panel::new(Some("each"), 12);
+        let texts = panel.texts();
+        assert!(has(&texts, "skill-7"));
+        assert!(!has(&texts, "skill-8"));
+        assert!(has(&texts, "MCP servers"));
+
+        panel.click("Show all 12");
+        assert!(has(&panel.texts(), "skill-11"));
+        panel.click("Show fewer");
+        assert!(!has(&panel.texts(), "skill-11"));
+
+        panel.click("Search skills...");
+        panel.frame(vec![egui::Event::Text("skill-11".into())]);
+        let texts = panel.texts();
+        // The query and the matching row.
+        assert_eq!(texts.iter().filter(|t| *t == "skill-11").count(), 2);
+        assert!(!has(&texts, "skill-0"));
+        assert!(!has(&texts, "Show all 12"));
+    }
+
+    #[test]
+    fn labels_are_vertically_centered_with_their_controls() {
+        let mut panel = Panel::new(Some("each"), 2);
+        panel.texts();
+        let (texts, _) = panel.frame(vec![]);
+        let y = |label: &str| texts.iter().find(|(t, _)| t == label).unwrap().1.center().y;
+        for (label, control) in [("Skills", "All"), ("MCP servers", "Default")] {
+            assert!((y(label) - y(control)).abs() <= 1.5, "{label}");
+        }
+        assert!((y("Permission mode") - y("plan")).abs() <= 1.5);
+        let switches: Vec<f32> = panel.switches.iter().map(|r| r.center().y).collect();
+        for label in ["skill-0", "skill-1", "context7"] {
+            assert!(
+                switches.iter().any(|c| (y(label) - c).abs() <= 1.5),
+                "{label}: {} vs {switches:?}",
+                y(label)
+            );
+        }
+    }
+
+    #[test]
+    fn options_modal_body_follows_the_window_height() {
+        assert_eq!(super::options_modal_body_height(820.0), 566.0);
+        assert_eq!(super::options_modal_body_height(1200.0), 870.0);
+        assert_eq!(super::options_modal_body_height(300.0), 200.0);
     }
 
     #[test]
