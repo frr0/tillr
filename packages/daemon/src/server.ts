@@ -73,7 +73,7 @@ import {
   type NativeConfig,
 } from './config.js';
 import { MAX_WAV_BYTES, MAX_DURATION_SEC, TranscriptionError, TranscriptionManager } from './transcription.js';
-import { isAllowedOrigin, TicketStore, verifyBearerToken } from './auth.js';
+import { isAllowedOrigin, MIN_UNGUESSABLE_TOKEN_LENGTH, TicketStore, verifyBearerToken } from './auth.js';
 import { isValidExtensionId, isValidSkillId, listExtensions, toggleExtension } from './extensions.js';
 import { InvalidCwdError, createProject, listProjects, validateProjectCwd } from './projects.js';
 import {
@@ -102,6 +102,7 @@ import { Supervisor, SupervisorConflictError } from './supervisor.js';
 import { HandoffConflictError, HandoffManager } from './handoff.js';
 import { isAgentType } from './agents.js';
 import { createRemoteAccessController, RemoteAccessError, type RemoteAccessController } from './remoteAccess.js';
+import { TunnelError, type TunnelManager } from './tunnel.js';
 import { NativeConfigError, resolveNativeConfig } from './native/nativeAdapter.js';
 import { createDefaultModelFetchers, ModelService, ModelsUnavailableError, NATIVE_MODEL_ID_RE } from './models.js';
 import { CompletionNotifier } from './completionNotifier.js';
@@ -174,6 +175,8 @@ export interface ServerDeps {
   onExit?: () => void;
   /** Overrides the remote-access controller (tests). */
   remoteAccess?: RemoteAccessController;
+  /** Shared with `serve`, which starts it on startup and closes it on shutdown. */
+  tunnel?: TunnelManager;
   quotaService?: QuotaService;
   cliLoginService?: Pick<CliLoginService, 'getStatuses' | 'invalidate'>;
   delegationManager?: Pick<DelegationManager, 'cancel' | 'log' | 'diff' | 'discard'>;
@@ -202,9 +205,6 @@ export function buildInteractiveShellScript(shellPath: string): string {
         : '';
   return `${rc}${cwdTrap}\neval "$TILLR_CMD"`;
 }
-
-/** Shorter tokens are treated as guessable: rate-limited IPs are blocked before the credential check. */
-const MIN_UNGUESSABLE_TOKEN_LENGTH = 32;
 
 export function buildServer(deps: ServerDeps): FastifyInstance {
   const app = Fastify({ logger: false, bodyLimit: 20 * 1024 * 1024 });
@@ -385,7 +385,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       return rejectRateLimited(reply);
     }
 
-    const pathname = new URL(request.url, 'http://localhost').pathname;
+    // The raw path, as routed: URL normalization would let a ticket open another route.
+    const pathname = request.url.split('?')[0];
     const query = request.query as Record<string, unknown>;
     // Only a ticket opens the link, so it is consumed even next to a bearer token.
     if (pathname === '/api/browser/stream' && ticketStore.consume(query?.ticket, 'browser')) {
@@ -1109,7 +1110,24 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   const remoteAccess =
     deps.remoteAccess ??
-    createRemoteAccessController({ config, configPath, localOnly: deps.localOnly ?? false, onExit: deps.onExit });
+    createRemoteAccessController({
+      config,
+      configPath,
+      localOnly: deps.localOnly ?? false,
+      onExit: deps.onExit,
+      tunnel: deps.tunnel,
+      port: () => {
+        const address = app.server.address();
+        return address && typeof address === 'object' ? address.port : config.port;
+      },
+    });
+  const sendRemoteAccessError = (reply: FastifyReply, err: unknown): FastifyReply => {
+    if (err instanceof RemoteAccessError) {
+      return reply.code(err.status).send({ error: err.message, code: err.code });
+    }
+    const status = err instanceof TunnelError ? err.statusCode : 500;
+    return reply.code(status).send({ error: err instanceof Error ? err.message : String(err) });
+  };
 
   const APK_LINK_TTL_MS = 10 * 60_000;
   const APK_LINK_MIN_REMAINING_MS = 2 * 60_000;
@@ -1131,24 +1149,41 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   });
 
   app.post('/api/remote-access', async (request, reply) => {
-    const body = (request.body ?? {}) as { enabled?: unknown; address?: unknown };
-    const { enabled, address } = body;
-    if ((enabled === undefined) === (address === undefined) || (enabled !== undefined && typeof enabled !== 'boolean')) {
-      return reply.code(400).send({ error: 'Either enabled (boolean) or address (string or null) is required' });
+    const body = (request.body ?? {}) as { enabled?: unknown; address?: unknown; transport?: unknown };
+    const { enabled, address, transport } = body;
+    if (
+      [enabled, address, transport].filter((v) => v !== undefined).length !== 1 ||
+      (enabled !== undefined && typeof enabled !== 'boolean')
+    ) {
+      return reply.code(400).send({ error: 'Exactly one of enabled (boolean), address (string or null) or transport is required' });
     }
     if (address !== undefined && address !== null && typeof address !== 'string') {
       return reply.code(400).send({ error: 'address must be a string or null', code: 'invalid-address' });
     }
+    if (transport !== undefined && transport !== 'tailscale' && transport !== 'custom' && transport !== 'cloudflare') {
+      return reply.code(400).send({ error: 'transport must be tailscale, custom or cloudflare' });
+    }
     try {
-      const result = address !== undefined
-        ? await remoteAccess.setAddress(address)
-        : enabled ? await remoteAccess.enable() : await remoteAccess.disable();
+      const result = transport !== undefined
+        ? await remoteAccess.setTransport(transport)
+        : address !== undefined
+          ? await remoteAccess.setAddress(address)
+          : enabled ? await remoteAccess.enable() : await remoteAccess.disable();
       return reply.code(202).send(result);
     } catch (err) {
-      if (err instanceof RemoteAccessError) {
-        return reply.code(err.status).send({ error: err.message, code: err.code });
-      }
-      return reply.code(500).send({ error: err instanceof Error ? err.message : String(err) });
+      return sendRemoteAccessError(reply, err);
+    }
+  });
+
+  app.post('/api/remote-access/tunnel', async (request, reply) => {
+    const { action } = (request.body ?? {}) as { action?: unknown };
+    if (action !== 'install' && action !== 'cancel' && action !== 'retry') {
+      return reply.code(400).send({ error: 'action must be install, cancel or retry' });
+    }
+    try {
+      return await remoteAccess.tunnelAction(action);
+    } catch (err) {
+      return sendRemoteAccessError(reply, err);
     }
   });
 

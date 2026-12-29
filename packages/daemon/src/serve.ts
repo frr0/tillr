@@ -1,5 +1,6 @@
 import { formatPairingUri } from '@tillr/shared';
 import {
+  activeRemoteTunnel,
   bindHostFor,
   defaultGeneralDir,
   loadOrCreateConfigWithStatus,
@@ -35,6 +36,8 @@ import { SideAgentManager } from './delegation/sideAgentManager.js';
 import { SystemMonitor } from './systemMonitor.js';
 import { HandoffManager } from './handoff.js';
 import { buildServer } from './server.js';
+import { syncTunnel } from './remoteAccess.js';
+import { TunnelManager } from './tunnel.js';
 import { WorktreeProjectStore } from './worktreeProjects.js';
 import { defaultWorktreesRoot } from './checkpoints.js';
 import { listenExtraWithRetry, selectBindHosts } from './bind.js';
@@ -156,7 +159,8 @@ export async function serve(options: ServeOptions): Promise<void> {
 
   let shutdown: () => Promise<void> = async () => {};
   const localOnly = options.localOnly || config.remoteAccess === false;
-  const server = buildServer({ config, worktreeProjects, configPath, sessionManager, systemMonitor, modelService, harnessLog, tillrMcp, browserBridge: tillrMcp?.browser, quotaService, delegationManager, sideAgentManager, handoffManager, localOnly, onExit: () => void shutdown() });
+  const tunnel = new TunnelManager();
+  const server = buildServer({ tunnel, config, worktreeProjects, configPath, sessionManager, systemMonitor, modelService, harnessLog, tillrMcp, browserBridge: tillrMcp?.browser, quotaService, delegationManager, sideAgentManager, handoffManager, localOnly, onExit: () => void shutdown() });
   const bind = selectBindHosts(bindHostFor(config), localOnly);
   await server.listen({ host: bind.primary, port: config.port });
   const extra = bind.extra ? listenExtraWithRetry(server.server, bind.extra, config.port) : undefined;
@@ -164,7 +168,14 @@ export async function serve(options: ServeOptions): Promise<void> {
   console.log(`tillr daemon listening on http://${bind.primary}:${config.port}`);
   if (bind.extra) console.log(`Also serving http://${bind.extra}:${config.port} (retrying in the background if unavailable)`);
   console.log(`Projects root: ${config.projectsRoot}`);
-  if (created || options.showPairing) {
+  const address = server.server.address();
+  const port = address && typeof address === 'object' ? address.port : config.port;
+  // A --local-only daemon must not be exposed by a leftover tunnel, but leaves one to another port alone.
+  if (options.localOnly) void tunnel.stopIfServing(port).catch((err: Error) => console.warn(`[tunnel] ${err.message}`));
+  else void syncTunnel(config, tunnel, port);
+  if (activeRemoteTunnel(config) && options.showPairing) {
+    console.log('Cloudflare tunnel selected: get the pairing URI from GET /api/remote-access.');
+  } else if (created || options.showPairing) {
     const pairingUri = formatPairingUri({
       ...resolveEndpoint(config, config.host)!,
       token: config.authToken,
@@ -179,6 +190,7 @@ export async function serve(options: ServeOptions): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     delegationManager?.cancelAll();
+    await tunnel.close();
     await server.close();
     await extra?.close();
     await tillrMcp?.close();

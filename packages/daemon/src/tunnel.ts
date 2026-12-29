@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import https from 'node:https';
 import net from 'node:net';
 import path from 'node:path';
 import { downloadAsset, DownloadError, type AssetSpec } from './download.js';
@@ -28,8 +29,8 @@ export const CLOUDFLARED_ASSETS: Partial<Record<string, AssetSpec>> = {
 };
 
 export interface TunnelStatus {
-  state: 'unsupported' | 'not_installed' | 'downloading' | 'stopped' | 'starting' | 'ready' | 'failed';
-  /** Null unless `ready`. */
+  state: 'unsupported' | 'not_installed' | 'downloading' | 'stopped' | 'starting' | 'publishing' | 'ready' | 'failed';
+  /** Null unless `ready`, i.e. the public address answers. */
   url: string | null;
   /** With `not_installed`, the download failed; with `failed`, the tunnel did. */
   error?: string;
@@ -61,6 +62,8 @@ export interface TunnelManagerOptions {
   now?: () => number;
   stallTimeoutMs?: number;
   httpTimeoutMs?: number;
+  /** Whether the public address of `hostname` reaches the daemon. */
+  probe?: (hostname: string) => Promise<boolean>;
   /** How long a started tunnel may stay without a URL before it counts as failed. */
   startTimeoutMs?: number;
 }
@@ -90,6 +93,30 @@ const freePort = (): Promise<number> =>
 
 const isPort = (value: unknown): boolean => Number.isInteger(value) && (value as number) > 0 && (value as number) < 65_536;
 
+/**
+ * Cloudflare publishes a quick tunnel hostname minutes after cloudflared reports it. Connects through the apex so
+ * the hostname is never resolved early, which would leave NXDOMAIN in resolver caches.
+ */
+const probeHostname = (hostname: string): Promise<boolean> =>
+  new Promise((resolve) => {
+    const options = {
+      host: 'trycloudflare.com',
+      servername: hostname,
+      headers: { Host: hostname },
+      path: '/api/remote-access',
+      agent: false,
+      rejectUnauthorized: true,
+      signal: AbortSignal.timeout(5_000),
+    };
+    https
+      .get(options, (res) => {
+        // Only our daemon rejecting an unauthenticated request counts.
+        resolve(res.statusCode === 401 || res.statusCode === 429);
+        res.destroy();
+      })
+      .on('error', () => resolve(false));
+  });
+
 export class TunnelManager {
   private readonly baseDir: string;
   private readonly tmpDir: string;
@@ -104,6 +131,9 @@ export class TunnelManager {
   private readonly stallTimeoutMs: number;
   private readonly httpTimeoutMs: number;
   private readonly startTimeoutMs: number;
+  private readonly probe: (hostname: string) => Promise<boolean>;
+  private publication: { hostname?: string; verified: boolean; probedAt: number } = { verified: false, probedAt: -Infinity };
+  private probing = false;
   private job?: InstallJob;
   private queue: Promise<unknown> = Promise.resolve();
   private downloadError?: string;
@@ -124,6 +154,7 @@ export class TunnelManager {
     this.stallTimeoutMs = options.stallTimeoutMs ?? 60_000;
     this.httpTimeoutMs = options.httpTimeoutMs ?? 2_000;
     this.startTimeoutMs = options.startTimeoutMs ?? 60_000;
+    this.probe = options.probe ?? probeHostname;
     try {
       fs.rmSync(this.tmpDir, { recursive: true, force: true });
     } catch {
@@ -145,7 +176,11 @@ export class TunnelManager {
       if (!saved) return { ...base, state: 'failed', error: 'The tunnel state was lost. Restart the tunnel.' };
       if (unit !== 'activating') {
         const url = await this.publicUrl(saved.metricsPort);
-        if (url) return { ...base, state: 'ready', url };
+        if (url) {
+          return (await this.isPublished(new URL(url).hostname))
+            ? { ...base, state: 'ready', url }
+            : { ...base, state: 'publishing' };
+        }
       }
       return this.now() - saved.startedAt > this.startTimeoutMs
         ? { ...base, state: 'failed', error: 'The tunnel is not connected. Check the network connection.' }
@@ -195,10 +230,19 @@ export class TunnelManager {
       if (!this.asset()) throw new TunnelError(409, 'Quick tunnels are not supported on this platform.');
       if (!isPort(daemonPort)) throw new TunnelError(400, 'Invalid daemon port.');
       const unit = await this.unitState();
-      if (unit === 'active' && (await this.readState())?.daemonPort === daemonPort) return this.status();
+      const saved = await this.readState();
+      if (unit === 'active' && saved?.daemonPort === daemonPort) return this.status();
       const binary = this.findBinary();
-      if (!binary) throw new TunnelError(409, 'cloudflared is not installed.');
+      if (!binary) {
+        // A tunnel left pointing at another port must not stay up.
+        if (unit !== null && unit !== 'inactive' && saved?.daemonPort !== daemonPort) {
+          await this.stopUnit();
+          await fsp.rm(this.stateFile(), { force: true });
+        }
+        throw new TunnelError(409, 'cloudflared is not installed.');
+      }
       this.startError = undefined;
+      this.resetPublication();
       // Outside the try: a tunnel that cannot be stopped keeps its state file.
       if (unit !== 'inactive') await this.stopUnit();
       try {
@@ -215,12 +259,23 @@ export class TunnelManager {
   stop(): Promise<TunnelStatus> {
     return this.serialize(async () => {
       if (!this.asset()) return this.status();
+      this.resetPublication();
       await this.stopUnit();
       await this.run('systemctl', ['--user', 'reset-failed', SERVICE]);
       await fsp.rm(this.stateFile(), { force: true });
       this.startError = undefined;
       return this.status();
     });
+  }
+
+  /** Stops the tunnel only if it points at `daemonPort`. */
+  async stopIfServing(daemonPort: number): Promise<void> {
+    if ((await this.readState())?.daemonPort === daemonPort) await this.stop();
+  }
+
+  /** True when a tunnel was started by tillr and not stopped since. */
+  hasState(): boolean {
+    return fs.existsSync(this.stateFile());
   }
 
   /** Aborts a running download. The tunnel keeps running, so its URL survives daemon restarts. */
@@ -257,6 +312,9 @@ export class TunnelManager {
       binary,
       'tunnel',
       '--no-autoupdate',
+      // The default 30 s would stall a stop requested through the tunnel itself.
+      '--grace-period',
+      '2s',
       '--config',
       config,
       '--metrics',
@@ -298,6 +356,31 @@ export class TunnelManager {
     } catch {
       return null;
     }
+  }
+
+  private resetPublication(hostname?: string): void {
+    this.publication = { hostname, verified: false, probedAt: -Infinity };
+  }
+
+  private async isPublished(hostname: string): Promise<boolean> {
+    if (this.publication.hostname !== hostname) this.resetPublication(hostname);
+    // A reset replaces the object, so a late probe cannot mark the new one.
+    const current = this.publication;
+    if (!current.verified && !this.probing && this.now() - current.probedAt >= 5_000) {
+      this.probing = true;
+      current.probedAt = this.now();
+      const done = this.probe(hostname)
+        .then((reachable) => {
+          current.verified = reachable;
+        })
+        .catch(() => {})
+        .finally(() => {
+          this.probing = false;
+        });
+      // Never waits for the network: only an immediate answer makes it into this status.
+      await Promise.race([done, new Promise((resolve) => setImmediate(resolve))]);
+    }
+    return current.verified;
   }
 
   private async readState(): Promise<TunnelState | null> {

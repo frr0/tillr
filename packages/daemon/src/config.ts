@@ -57,6 +57,8 @@ export interface DaemonConfig {
    * See {@link parseRemoteAddress}; an invalid stored value is kept on disk but ignored.
    */
   remoteAddress?: string;
+  /** Takes precedence over `remoteAddress`. An unknown stored value is kept on disk but ignored. */
+  remoteTunnel?: 'cloudflare';
 }
 
 export interface RemoteEndpoint {
@@ -95,6 +97,10 @@ export function activeRemoteAddress(config: DaemonConfig): string | null {
   }
 }
 
+export function activeRemoteTunnel(config: DaemonConfig): 'cloudflare' | null {
+  return config.remoteTunnel === 'cloudflare' ? 'cloudflare' : null;
+}
+
 /** Where clients reach the daemon: the configured address, else the given Tailscale (or bind) host over http. */
 export function resolveEndpoint(config: DaemonConfig, fallbackHost: string | null): RemoteEndpoint | null {
   const address = activeRemoteAddress(config);
@@ -113,6 +119,7 @@ export function endpointUrl({ scheme, host, port }: RemoteEndpoint): string {
 
 /** The host to serve besides loopback: the remote address decides it, else `config.host`. */
 export function bindHostFor(config: DaemonConfig): string {
+  if (activeRemoteTunnel(config)) return LOOPBACK_HOST;
   const address = activeRemoteAddress(config);
   if (!address) return config.host;
   if (address.startsWith('https://')) return LOOPBACK_HOST;
@@ -409,6 +416,10 @@ export async function loadOrCreateConfigWithStatus(
           console.warn('[config] Ignoring invalid remoteAddress.');
         }
       }
+      const remoteTunnel = parsed.remoteTunnel;
+      if (remoteTunnel !== undefined && remoteTunnel !== 'cloudflare') {
+        console.warn('[config] Ignoring unknown remoteTunnel.');
+      }
       return {
         config: {
           host: parsed.host,
@@ -429,6 +440,7 @@ export async function loadOrCreateConfigWithStatus(
             : {}),
           ...(typeof parsed.remoteAccess === 'boolean' ? { remoteAccess: parsed.remoteAccess } : {}),
           ...(remoteAddress !== undefined ? { remoteAddress: remoteAddress as string } : {}),
+          ...(remoteTunnel !== undefined ? { remoteTunnel } : {}),
           permissions: readPermissions(parsed.permissions),
         },
         created: false,

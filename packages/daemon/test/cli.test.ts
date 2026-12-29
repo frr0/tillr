@@ -74,6 +74,28 @@ describe('runCli', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+  it('does not print a loopback pairing URI for the tunnel', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tillr-pair-'));
+    vi.stubEnv('HOME', dir);
+    vi.stubEnv('XDG_CONFIG_HOME', path.join(dir, '.config'));
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      fs.mkdirSync(path.join(dir, '.config', 'tillr'), { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, '.config', 'tillr', 'config.json'),
+        JSON.stringify({ host: '127.0.0.1', port: 7890, authToken: 'tok', projectsRoot: dir, remoteTunnel: 'cloudflare' }),
+      );
+      expect(await runCli(['pair'])).toBe(0);
+      expect(log).not.toHaveBeenCalled();
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('Cloudflare tunnel selected'));
+    } finally {
+      log.mockRestore();
+      error.mockRestore();
+      vi.unstubAllEnvs();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
   it('dispatches agy-hook', async () => {
     const t = mk();
     const agyHook = vi.fn(async () => {});
@@ -88,8 +110,10 @@ describe('runCli', () => {
       uninstall: async () => ['removed'],
       status: async () => [],
     });
-    expect(await runCli(['service', 'uninstall'], { ...t.deps, serviceManager, removeAgyHooks })).toBe(0);
+    const stopTunnel = vi.fn(async () => {});
+    expect(await runCli(['service', 'uninstall'], { ...t.deps, serviceManager, removeAgyHooks, stopTunnel })).toBe(0);
     expect(removeAgyHooks).toHaveBeenCalledTimes(1);
+    expect(stopTunnel).toHaveBeenCalledTimes(1);
   });
   it('reports unsupported platforms with exit 1', async () => {
     const t = mk();

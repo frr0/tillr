@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { formatPairingUri } from '@tillr/shared';
 import { isLoopbackHost } from './bind.js';
-import { activeRemoteAddress, loadOrCreateConfigWithStatus, resolveEndpoint } from './config.js';
+import { activeRemoteAddress, activeRemoteTunnel, loadOrCreateConfigWithStatus, resolveEndpoint } from './config.js';
 import { removeAgyHooks } from './extensions.js';
 import { migrateLegacyConfigDir } from './legacy.js';
 import { getServiceManager, UnsupportedPlatformError, type ServiceManager } from './platform/index.js';
@@ -97,12 +97,17 @@ export interface CliDeps {
   pair: () => Promise<void>;
   agyHook: () => Promise<void>;
   removeAgyHooks: () => boolean;
+  stopTunnel: () => Promise<void>;
   update: (opts: { check: boolean }) => Promise<number>;
 }
 
 async function pairCommand(out: (line: string) => void, err: (line: string) => void): Promise<void> {
   migrateLegacyConfigDir();
   const { config } = await loadOrCreateConfigWithStatus();
+  if (activeRemoteTunnel(config)) {
+    err('Cloudflare tunnel selected: get the pairing URI from GET /api/remote-access.');
+    return;
+  }
   const uri = formatPairingUri({ ...resolveEndpoint(config, config.host)!, token: config.authToken });
   if (!activeRemoteAddress(config) && isLoopbackHost(config.host)) {
     err(
@@ -123,6 +128,10 @@ const defaultDeps: CliDeps = {
   pair: () => pairCommand((l) => console.log(l), (l) => console.error(l)),
   agyHook: async () => (await import('./tillrMcp/agyHook.js')).runAgyHook(),
   removeAgyHooks: () => removeAgyHooks(),
+  stopTunnel: async () => {
+    const tunnel = new (await import('./tunnel.js')).TunnelManager();
+    if (tunnel.hasState()) await tunnel.stop();
+  },
   update: async (opts) =>
     (await import('./update.js')).runUpdate(opts, {
       out: (l) => console.log(l),
@@ -172,6 +181,12 @@ export async function runCli(argv: string[], overrides: Partial<CliDeps> = {}): 
             deps.removeAgyHooks();
           } catch (err) {
             deps.err(`Warning: could not remove agy hook: ${(err as Error).message}`);
+          }
+          // Without the daemon the tunnel would point at a dead port.
+          try {
+            await deps.stopTunnel();
+          } catch (err) {
+            deps.err(`Warning: could not stop the tunnel: ${(err as Error).message}`);
           }
         }
         for (const l of lines) deps.out(l);
