@@ -4812,7 +4812,7 @@ impl App {
                 self.fetch_remote_access();
                 return;
             }
-            KeyCode::Char('e') if idle => {
+            KeyCode::Char('e' | 'E') if idle => {
                 if let Some(address) = m.status.as_ref().and_then(|s| s.address.as_ref()) {
                     m.edit = Some(InputModal::new(
                         InputKind::RemoteUrl,
@@ -4980,14 +4980,16 @@ impl App {
                 });
             };
             let step = Duration::from_secs(1);
-            if !enabled {
-                // Wait (up to ~10s) for the old daemon to go away, then bring a local one back.
-                for _ in 0..10 {
-                    tokio::time::sleep(step).await;
-                    if client.health().await.is_err() {
-                        break;
-                    }
+            // The old daemon keeps answering until the restart fires: wait (up to ~10s) for it to go
+            // away, or its status would be taken for the new daemon's.
+            for _ in 0..25 {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                if client.health().await.is_err() {
+                    break;
                 }
+            }
+            if !enabled {
+                // Bring a local daemon back.
                 if let Some(a) = autostart {
                     let started = tokio::task::spawn_blocking(move || {
                         crate::daemon_launcher::ensure_local_daemon(
@@ -5006,8 +5008,6 @@ impl App {
                         Err(e) => return send(Err(format!("Local daemon restart failed: {e}"))),
                     }
                 }
-            } else {
-                tokio::time::sleep(Duration::from_secs(2)).await;
             }
             let mut last = "Daemon did not come back, press r to retry".to_string();
             for _ in 0..15 {
@@ -10540,6 +10540,70 @@ mod tests {
         });
         assert!(app.remote_phase.is_idle());
         assert_eq!(remote_modal(&app).error.as_deref(), Some("boom"));
+    }
+
+    /// Answers every request with `body` until the returned task is aborted.
+    async fn serve_json(addr: &str, body: String) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let _ = stream.read(&mut [0u8; 4096]).await;
+                let res = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(res.as_bytes()).await;
+            }
+        });
+        (addr, task)
+    }
+
+    #[tokio::test]
+    async fn address_change_waits_for_the_restarted_daemon() {
+        // Serves both /api/health and /api/remote-access; `service` tells the two daemons apart.
+        let body = |service: &str| {
+            serde_json::json!({
+                "ok": true, "version": "1", "projectsRoot": "", "supported": true, "service": service,
+                "enabled": true, "tailscaleIp": null, "host": "127.0.0.1", "port": 1,
+                "pairingUri": null, "qrText": null, "apkUrl": null, "apkAvailable": false,
+                "localOnly": false, "address": "https://a"
+            })
+            .to_string()
+        };
+        let (addr, old) = serve_json("127.0.0.1:0", body("old")).await;
+        let cfg = crate::config::TuiConfig {
+            base_url: format!("http://{addr}"),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        client
+            .health()
+            .await
+            .expect("the mock must pass for a healthy daemon");
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (stx, _srx) = mpsc::unbounded_channel();
+        let mut app = App::new(client, tx, stx, String::new(), None);
+        while rx.try_recv().is_ok() {}
+        app.finish_remote_address(Ok(crate::protocol::SetRemoteAddressResponse {
+            enabled: true,
+            restarting: true,
+        }));
+        // The daemon restarts a few seconds after it answered.
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        old.abort();
+        let _ = old.await;
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        let (_, new) = serve_json(&addr, body("new")).await;
+        let service = loop {
+            if let AppAction::RemoteLoaded { result, .. } = rx.recv().await.unwrap() {
+                break result.unwrap().service;
+            }
+        };
+        assert_eq!(service, "new");
+        new.abort();
     }
 
     #[tokio::test]

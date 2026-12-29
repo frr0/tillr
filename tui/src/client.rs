@@ -714,10 +714,16 @@ impl DaemonClient {
             .send()
             .await
             .map_err(|e| e.to_string())?;
-        let status = resp.status();
-        if status.is_success() {
+        if resp.status().is_success() {
             return Ok(());
         }
+        let (code, message) = Self::remote_access_error(resp).await;
+        Err(crate::remote::code_message(code.as_deref(), &message))
+    }
+
+    /// The daemon's error code and text.
+    async fn remote_access_error(resp: reqwest::Response) -> (Option<String>, String) {
+        let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         let v = serde_json::from_str::<serde_json::Value>(&body).ok();
         let field = |k: &str| {
@@ -726,11 +732,8 @@ impl DaemonClient {
                 .and_then(|e| e.as_str())
                 .map(str::to_string)
         };
-        let fallback = field("error").unwrap_or_else(|| format!("HTTP {}", status.as_u16()));
-        Err(crate::remote::code_message(
-            field("code").as_deref(),
-            &fallback,
-        ))
+        let message = field("error").unwrap_or_else(|| format!("HTTP {}", status.as_u16()));
+        (field("code"), message)
     }
 
     /// Changes the remote address; errors carry the daemon's own text.
@@ -745,7 +748,10 @@ impl DaemonClient {
             .send()
             .await
             .map_err(|e| e.to_string())?;
-        Self::parse_response(resp).await.map_err(|e| e.to_string())
+        if !resp.status().is_success() {
+            return Err(Self::remote_access_error(resp).await.1);
+        }
+        resp.json().await.map_err(|e| e.to_string())
     }
 
     pub async fn start_handoff(&self, session_id: &str, req: &HandoffRequest) -> Result<()> {

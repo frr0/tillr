@@ -4802,7 +4802,7 @@ impl TillrApp {
     }
 
     pub fn toggle_remote_access(&mut self, enabled: bool) {
-        if self.remote.toggling {
+        if self.remote.toggling || self.remote.saving {
             return;
         }
         self.remote.toggling = true;
