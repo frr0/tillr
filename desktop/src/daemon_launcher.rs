@@ -352,6 +352,7 @@ mod tests {
         assert_eq!(daemon_bin_override(o("/new"), o("/old")), o("/new"));
         assert_eq!(daemon_bin_override(None, o("/old")), o("/old"));
     }
+    use socket2::{Domain, Socket, Type};
     use std::net::TcpListener;
 
     fn tmp(name: &str) -> PathBuf {
@@ -361,12 +362,20 @@ mod tests {
         d
     }
 
-    fn free_port() -> u16 {
-        TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
+    /// Generous upper bound for waits that are expected to succeed.
+    const PATIENCE: Duration = Duration::from_secs(60);
+
+    /// Reserves a port that refuses connections until `listen` is called on the socket.
+    ///
+    /// Binding a `TcpListener` and dropping it is racy: a process forked meanwhile by another
+    /// test holds a copy of the listening socket until it execs, so the port still looks up,
+    /// and once released the port can be handed to someone else.
+    fn reserve_port() -> (Socket, u16) {
+        let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        socket.bind(&addr.into()).unwrap();
+        let port = socket.local_addr().unwrap().as_socket().unwrap().port();
+        (socket, port)
     }
 
     #[test]
@@ -468,43 +477,36 @@ mod tests {
     #[test]
     fn spawns_once_when_down_and_waits_for_port() {
         let d = tmp("spawn");
-        let port = free_port();
+        let (socket, port) = reserve_port();
         let mut spawned = 0;
-        ensure_port_up(
-            port,
-            &d.join("daemon.lock"),
-            Duration::from_secs(1),
-            Duration::from_secs(5),
-            || {
-                spawned += 1;
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(300));
-                    let l = TcpListener::bind(("127.0.0.1", port)).unwrap();
-                    std::thread::sleep(Duration::from_secs(2));
-                    drop(l);
-                });
-                Ok(None)
-            },
-        )
+        let mut daemon = None;
+        ensure_port_up(port, &d.join("daemon.lock"), PATIENCE, PATIENCE, || {
+            spawned += 1;
+            let socket = socket.try_clone().unwrap();
+            daemon = Some(std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                socket.listen(16).unwrap();
+            }));
+            Ok(None)
+        })
         .unwrap();
+        assert!(is_listening(port), "returned before the port was up");
         assert_eq!(spawned, 1);
+        daemon.unwrap().join().unwrap();
         let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
     fn early_exit_is_reported() {
         let d = tmp("early");
+        let (_socket, port) = reserve_port();
         #[cfg(unix)]
         let child = Command::new("true").spawn().unwrap();
         #[cfg(windows)]
         let child = Command::new("cmd").args(["/C", "exit 0"]).spawn().unwrap();
-        let err = ensure_port_up(
-            free_port(),
-            &d.join("daemon.lock"),
-            Duration::from_secs(1),
-            Duration::from_secs(5),
-            || Ok(Some(child)),
-        )
+        let err = ensure_port_up(port, &d.join("daemon.lock"), PATIENCE, PATIENCE, || {
+            Ok(Some(child))
+        })
         .unwrap_err();
         assert!(err.to_string().contains("exited early"));
         let _ = fs::remove_dir_all(&d);
@@ -516,27 +518,18 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let d = tmp("concurrent");
         let lock = d.join("daemon.lock");
-        let port = free_port();
+        let (socket, port) = reserve_port();
+        let socket = Arc::new(socket);
         let spawns = Arc::new(AtomicUsize::new(0));
         let handles: Vec<_> = (0..2)
             .map(|_| {
-                let (lock, spawns) = (lock.clone(), spawns.clone());
+                let (lock, spawns, socket) = (lock.clone(), spawns.clone(), socket.clone());
                 std::thread::spawn(move || {
-                    ensure_port_up(
-                        port,
-                        &lock,
-                        Duration::from_secs(5),
-                        Duration::from_secs(5),
-                        || {
-                            spawns.fetch_add(1, Ordering::SeqCst);
-                            let l = TcpListener::bind(("127.0.0.1", port)).unwrap();
-                            std::thread::spawn(move || {
-                                std::thread::sleep(Duration::from_secs(3));
-                                drop(l);
-                            });
-                            Ok(None)
-                        },
-                    )
+                    ensure_port_up(port, &lock, PATIENCE, PATIENCE, || {
+                        spawns.fetch_add(1, Ordering::SeqCst);
+                        socket.listen(16).unwrap();
+                        Ok(None)
+                    })
                 })
             })
             .collect();
@@ -571,10 +564,11 @@ mod tests {
     #[test]
     fn startup_timeout_errors() {
         let d = tmp("timeout");
+        let (_socket, port) = reserve_port();
         let err = ensure_port_up(
-            free_port(),
+            port,
             &d.join("daemon.lock"),
-            Duration::from_secs(1),
+            PATIENCE,
             Duration::from_millis(300),
             || Ok(None),
         )

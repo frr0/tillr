@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -641,18 +641,53 @@ describe('side report propagation', () => {
   });
 
   it('starts the automatic turn when the main agent is already idle, batching', async () => {
+    // Finishing a side agent runs git, so two of them can land any time apart: close the window by hand.
+    const WINDOW = 123_456;
+    const windows: Array<() => void> = [];
+    const realSetTimeout = globalThis.setTimeout;
+    const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number, ...args: unknown[]) => {
+      if (ms !== WINDOW) return realSetTimeout(fn, ms, ...args);
+      windows.push(fn);
+      return { unref() {} };
+    }) as unknown as typeof setTimeout);
+    try {
+      const t = await running({ sideReportDebounceMs: WINDOW });
+      await t.side.start(t.sessionId, 'a');
+      await t.side.start(t.sessionId, 'b');
+      t.main.emit(done);
+      const [, a, b] = t.adapter.processes;
+      a.emit({ type: 'text_delta', text: 'A done' }, done);
+      b.emit({ type: 'text_delta', text: 'B done' }, done);
+      await waitFor(() => t.of('side_finished').length === 2);
+      expect(windows).toHaveLength(1);
+      expect(t.main.sent).toHaveLength(1);
+      windows[0]();
+      expect(t.main.sent).toHaveLength(2);
+      expect(t.main.sent[1].text).toContain('A done');
+      expect(t.main.sent[1].text).toContain('B done');
+      t.main.emit(done);
+      expect(windows).toHaveLength(1);
+      expect(t.main.sent).toHaveLength(2);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('gives a report that misses the batch its own automatic turn', async () => {
     const t = await running();
     await t.side.start(t.sessionId, 'a');
     await t.side.start(t.sessionId, 'b');
     t.main.emit(done);
     const [, a, b] = t.adapter.processes;
     a.emit({ type: 'text_delta', text: 'A done' }, done);
-    b.emit({ type: 'text_delta', text: 'B done' }, done);
     await waitFor(() => t.main.sent.length === 2);
-    await settle();
+    b.emit({ type: 'text_delta', text: 'B done' }, done);
+    await waitFor(() => t.of('side_finished').length === 2);
     expect(t.main.sent).toHaveLength(2);
-    expect(t.main.sent[1].text).toContain('A done');
-    expect(t.main.sent[1].text).toContain('B done');
+    t.main.emit(done);
+    await waitFor(() => t.main.sent.length === 3);
+    expect(t.main.sent[2].text).toContain('B done');
+    expect(t.main.sent[2].text).not.toContain('A done');
   });
 
   it('prepends the reports to a queued user turn instead of starting another', async () => {
