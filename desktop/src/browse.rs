@@ -934,6 +934,7 @@ mod tests {
                     plugins: vec![],
                     skills: vec![],
                     replaces_native_mcps: false,
+                    skill_selection: None,
                 }),
             });
             assert!(app.extensions_for(agent).is_some(), "{agent:?}");

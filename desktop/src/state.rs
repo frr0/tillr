@@ -39,6 +39,8 @@ pub struct LaunchOptions {
     /// One-shot, new chats only: run in an isolated Git worktree. Reset after each new chat.
     pub worktree: bool,
     pub mcp_mode: McpSelectionMode,
+    /// Skills turned off one by one, per agent since ids are agent specific.
+    pub disabled_skills: HashMap<AgentType, Vec<String>>,
     pub permission_mode: Option<ClaudePermissionMode>,
     pub agy_model: Option<String>,
     pub agy_model_label: Option<String>,
@@ -69,6 +71,7 @@ impl Default for LaunchOptions {
             chrome: false,
             worktree: false,
             mcp_mode: McpSelectionMode::Default,
+            disabled_skills: HashMap::new(),
             permission_mode: None,
             agy_model: None,
             agy_model_label: None,
@@ -209,6 +212,10 @@ impl LaunchOptions {
         };
     }
 
+    pub fn disabled_skills_for(&self, agent: AgentType) -> &[String] {
+        self.disabled_skills.get(&agent).map_or(&[], Vec::as_slice)
+    }
+
     pub fn to_enabled_mcps(&self) -> Option<Vec<String>> {
         match &self.mcp_mode {
             McpSelectionMode::Default => None,
@@ -257,6 +264,39 @@ pub fn toggle_mcp_id(
     next
 }
 
+/// Skills a chat can choose from: the ones enabled and active globally.
+pub fn listed_skills(skills: &[ExtensionItem]) -> impl Iterator<Item = &ExtensionItem> {
+    skills.iter().filter(|s| s.enabled && !s.inactive)
+}
+
+/// Sorted disabled skill ids after toggling `skill_id`. When all skills are `off`,
+/// the result leaves only `skill_id` on.
+pub fn toggle_skill_id(
+    off: bool,
+    disabled: &[String],
+    skills: &[ExtensionItem],
+    skill_id: &str,
+) -> Vec<String> {
+    let mut next: Vec<String> = if off {
+        listed_skills(skills)
+            .filter(|s| s.id != skill_id)
+            .map(|s| s.id.clone())
+            .collect()
+    } else {
+        let mut next = disabled.to_vec();
+        match next.iter().position(|id| id == skill_id) {
+            Some(pos) => {
+                next.remove(pos);
+            }
+            None => next.push(skill_id.to_string()),
+        }
+        next
+    };
+    next.sort();
+    next.dedup();
+    next
+}
+
 pub const RESUME_PROMPT: &str = "Continue from where you left off.";
 const MAX_REOPEN_ATTEMPTS: u32 = 5;
 
@@ -272,6 +312,7 @@ pub struct ActiveSession {
     pub chrome: bool,
     pub effort: Option<EffortLevel>,
     pub disable_skills: bool,
+    pub disabled_skill_ids: Option<Vec<String>>,
     pub safe_mode: bool,
     pub enabled_mcps: Option<Vec<String>>,
     /// Native agent only: billing mode the session runs with.
@@ -365,7 +406,6 @@ pub struct CommandPaletteModal {
 #[derive(Debug, Clone)]
 pub struct OptionsModal {
     pub for_launch: bool,
-    pub global_defaults_open: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -719,10 +759,6 @@ pub enum AppAction {
     QuotaLoaded(Result<QuotaResponse, String>),
     SystemLoaded(Result<SystemMetricsResponse, String>),
     ExtensionsLoaded {
-        agent: AgentType,
-        result: Result<ExtensionsResponse, String>,
-    },
-    ExtensionToggled {
         agent: AgentType,
         result: Result<ExtensionsResponse, String>,
     },
@@ -1080,7 +1116,6 @@ pub struct TillrApp {
     pub extensions_loading_copilot: bool,
     pub extensions_loading_kimi: bool,
     pub extensions_loading_native: bool,
-    pub extensions_toggling_id: Option<String>,
     pub extensions_error_agy: Option<String>,
     pub extensions_error_claude: Option<String>,
     pub extensions_error_opencode: Option<String>,
@@ -1239,7 +1274,6 @@ impl TillrApp {
             extensions_loading_copilot: false,
             extensions_loading_kimi: false,
             extensions_loading_native: false,
-            extensions_toggling_id: None,
             ext_settings: Default::default(),
             extensions_error_agy: None,
             extensions_error_claude: None,
@@ -2158,6 +2192,7 @@ impl TillrApp {
             model: None,
             effort: None,
             disable_skills: None,
+            disabled_skill_ids: None,
             safe_mode: None,
             // Reopening keeps the daemon's stored Chrome value.
             chrome: None,
@@ -2464,6 +2499,9 @@ impl TillrApp {
             } else {
                 None
             },
+            disabled_skill_ids: Some(self.launch_opts.disabled_skills_for(agent))
+                .filter(|ids| !ids.is_empty())
+                .map(<[String]>::to_vec),
             // OpenCode has no safe mode.
             safe_mode: if self.launch_opts.safe_mode && agent != AgentType::Opencode {
                 Some(true)
@@ -2722,7 +2760,6 @@ impl TillrApp {
         self.extensions_loading_copilot = false;
         self.extensions_loading_kimi = false;
         self.extensions_loading_native = false;
-        self.extensions_toggling_id = None;
         self.extensions_error_agy = None;
         self.extensions_error_claude = None;
         self.extensions_error_opencode = None;
@@ -3250,7 +3287,6 @@ impl TillrApp {
         };
         self.modal = Some(Modal::Options(OptionsModal {
             for_launch: actual_for_launch,
-            global_defaults_open: false,
         }));
         // Another client may have changed the list; the old one stays visible while this loads.
         self.fetch_extensions(agent);
@@ -3272,37 +3308,6 @@ impl TillrApp {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_commands_modal_open(&self, for_launch: bool) -> bool {
         matches!(self.modal, Some(Modal::Commands(ref m)) if m.for_launch == for_launch)
-    }
-
-    pub fn toggle_global_extension(
-        &mut self,
-        agent: AgentType,
-        kind: &str,
-        id: String,
-        enabled: bool,
-    ) {
-        self.extensions_toggling_id = Some(id.clone());
-        self.set_extensions_error(agent, None);
-        let client = self.client.clone();
-        let tx = self.action_tx.clone();
-        let repaint = self.repaint_ctx.clone();
-        let payload = ToggleExtensionRequest {
-            agent,
-            kind: kind.to_string(),
-            id,
-            enabled,
-        };
-        self.rt.spawn(async move {
-            let res = client
-                .toggle_extension(&payload)
-                .await
-                .map_err(|e| e.to_string());
-            Self::send_action(
-                &tx,
-                &repaint,
-                AppAction::ExtensionToggled { agent, result: res },
-            );
-        });
     }
 
     /// Switches the active session's model; `None` goes back to the agent's default.
@@ -3397,17 +3402,6 @@ impl TillrApp {
                 .await
                 .map_err(|e| e.to_string());
             Self::send_action(&tx, &repaint, AppAction::BrowserSet { ticket, result });
-        });
-    }
-
-    pub fn toggle_session_skills(&mut self) {
-        let Some(ref session) = self.active_session else {
-            return;
-        };
-        let next = !session.disable_skills;
-        self.update_session_settings(UpdateSessionRequest {
-            disable_skills: Some(next),
-            ..Default::default()
         });
     }
 
@@ -4640,6 +4634,7 @@ impl TillrApp {
             chrome: false,
             effort: None,
             disable_skills: false,
+            disabled_skill_ids: None,
             safe_mode: false,
             enabled_mcps: None,
             billing_mode: None,
@@ -4894,6 +4889,7 @@ impl TillrApp {
             chrome: false,
             effort,
             disable_skills: false,
+            disabled_skill_ids: None,
             safe_mode: false,
             enabled_mcps: None,
             billing_mode,
@@ -5085,28 +5081,6 @@ impl TillrApp {
                     },
                 }
             }
-            AppAction::ExtensionToggled { agent, result } => {
-                self.extensions_toggling_id = None;
-                match result {
-                    Ok(ext) => {
-                        self.set_extensions_error(agent, None);
-                        match agent {
-                            AgentType::Agy => self.agy_extensions = Some(ext),
-                            AgentType::Claude => self.claude_extensions = Some(ext),
-                            AgentType::Opencode => self.opencode_extensions = Some(ext),
-                            AgentType::Codex => self.codex_extensions = Some(ext),
-                            AgentType::Copilot => self.copilot_extensions = Some(ext),
-                            AgentType::Kimi => self.kimi_extensions = Some(ext),
-                            AgentType::Native => self.native_extensions = Some(ext),
-                        }
-                        self.status_text = "Extension updated".to_string();
-                    }
-                    Err(err) => {
-                        self.set_extensions_error(agent, Some(err.clone()));
-                        self.status_text = format!("Extension toggle failed: {err}");
-                    }
-                }
-            }
             AppAction::HistoryLoaded { req_id, result } => {
                 if req_id != self.open_req_id {
                     return;
@@ -5168,6 +5142,7 @@ impl TillrApp {
                             chrome: resp.chrome.unwrap_or(false),
                             effort,
                             disable_skills: resp.disable_skills.unwrap_or(false),
+                            disabled_skill_ids: resp.disabled_skill_ids,
                             safe_mode: resp.safe_mode.unwrap_or(false),
                             enabled_mcps: resp.enabled_mcps,
                             billing_mode: resp.billing_mode,
@@ -5421,6 +5396,7 @@ impl TillrApp {
                         s.chrome = settings.chrome;
                         s.effort = wanted.unwrap_or(settings.effort);
                         s.disable_skills = settings.disable_skills;
+                        s.disabled_skill_ids = settings.disabled_skill_ids;
                         s.safe_mode = settings.safe_mode;
                         s.enabled_mcps = settings.enabled_mcps;
                         if wanted.is_none() {
@@ -7013,6 +6989,7 @@ mod tests {
             chrome: false,
             effort: None,
             disable_skills: false,
+            disabled_skill_ids: None,
             safe_mode: false,
             enabled_mcps: None,
             billing_mode: None,
@@ -7108,6 +7085,9 @@ mod tests {
         );
         app.launch_opts.effort = Some(EffortLevel::High);
         app.launch_opts.disable_skills = true;
+        app.launch_opts
+            .disabled_skills
+            .insert(AgentType::Opencode, vec!["pdf".to_string()]);
         app.launch_opts.safe_mode = true;
         app.launch_opts.mcp_mode = McpSelectionMode::None;
         let req = app.build_create_session_request(
@@ -7121,6 +7101,10 @@ mod tests {
         assert_eq!(req.safe_mode, None);
         // Skills and MCPs are real opencode options.
         assert_eq!(req.disable_skills, Some(true));
+        assert_eq!(
+            serde_json::to_value(&req).unwrap()["disabledSkillIds"],
+            serde_json::json!(["pdf"])
+        );
         assert_eq!(req.enabled_mcps, Some(Vec::new()));
         assert!(app.should_auto_fetch_extensions(AgentType::Opencode));
     }
@@ -7265,6 +7249,7 @@ mod tests {
             chrome: false,
             effort: None,
             disable_skills: false,
+            disabled_skill_ids: None,
             safe_mode: false,
             enabled_mcps: None,
             billing_mode: None,
@@ -8010,6 +7995,7 @@ mod tests {
             chrome: false,
             effort: None,
             disable_skills: false,
+            disabled_skill_ids: None,
             safe_mode: false,
             enabled_mcps: None,
             billing_mode: None,
@@ -8115,6 +8101,7 @@ mod tests {
             chrome: false,
             effort: None,
             disable_skills: false,
+            disabled_skill_ids: None,
             safe_mode: false,
             enabled_mcps: None,
             billing_mode: None,
@@ -8683,6 +8670,7 @@ mod tests {
             chrome: false,
             effort: None,
             disable_skills: false,
+            disabled_skill_ids: None,
             safe_mode: false,
             enabled_mcps: None,
             billing_mode: None,
@@ -8831,6 +8819,7 @@ mod tests {
             chrome: false,
             effort: None,
             disable_skills: false,
+            disabled_skill_ids: None,
             safe_mode: false,
             enabled_mcps: None,
             billing_mode: None,
@@ -9003,6 +8992,7 @@ mod tests {
             chrome: false,
             effort: None,
             disable_skills: false,
+            disabled_skill_ids: None,
             safe_mode: false,
             enabled_mcps: None,
             billing_mode: None,
@@ -9435,6 +9425,7 @@ mod tests {
             chrome: false,
             effort: None,
             disable_skills: false,
+            disabled_skill_ids: None,
             safe_mode: false,
             enabled_mcps: None,
             billing_mode: None,
@@ -9713,6 +9704,7 @@ mod tests {
             chrome: false,
             effort: None,
             disable_skills: false,
+            disabled_skill_ids: None,
             safe_mode: false,
             enabled_mcps: None,
             billing_mode: None,
@@ -9799,6 +9791,7 @@ mod tests {
             chrome: false,
             effort: None,
             disable_skills: false,
+            disabled_skill_ids: None,
             safe_mode: false,
             enabled_mcps: None,
             billing_mode: None,
@@ -10242,6 +10235,7 @@ mod tests {
             agent: AgentType::Agy,
             result: Ok(ExtensionsResponse {
                 replaces_native_mcps: false,
+                skill_selection: None,
                 skills: vec![],
                 agent: AgentType::Agy,
                 mcps: vec![],
@@ -10251,11 +10245,12 @@ mod tests {
         assert_eq!(app.extensions_error(AgentType::Agy), None);
         assert_eq!(app.extensions_error(AgentType::Claude), Some("claude boom"));
 
-        // Toggling claude successfully clears claude's error without touching agy.
-        app.handle_action(AppAction::ExtensionToggled {
+        // Loading claude successfully clears claude's error without touching agy.
+        app.handle_action(AppAction::ExtensionsLoaded {
             agent: AgentType::Claude,
             result: Ok(ExtensionsResponse {
                 replaces_native_mcps: false,
+                skill_selection: None,
                 skills: vec![],
                 agent: AgentType::Claude,
                 mcps: vec![],
@@ -10265,10 +10260,11 @@ mod tests {
         assert_eq!(app.extensions_error(AgentType::Claude), None);
 
         // Opencode stores its own extensions and clears its error independently.
-        app.handle_action(AppAction::ExtensionToggled {
+        app.handle_action(AppAction::ExtensionsLoaded {
             agent: AgentType::Opencode,
             result: Ok(ExtensionsResponse {
                 replaces_native_mcps: false,
+                skill_selection: None,
                 skills: vec![],
                 agent: AgentType::Opencode,
                 mcps: vec![crate::protocol::ExtensionItem {
@@ -10322,6 +10318,7 @@ mod tests {
             agent: AgentType::Opencode,
             result: Ok(ExtensionsResponse {
                 replaces_native_mcps: false,
+                skill_selection: None,
                 skills: vec![],
                 agent: AgentType::Opencode,
                 mcps: vec![],
@@ -10346,6 +10343,7 @@ mod tests {
             agent: AgentType::Agy,
             result: Ok(ExtensionsResponse {
                 replaces_native_mcps: false,
+                skill_selection: None,
                 skills: vec![],
                 agent: AgentType::Agy,
                 mcps: vec![],
@@ -10421,6 +10419,7 @@ mod tests {
             chrome: false,
             effort: None,
             disable_skills: false,
+            disabled_skill_ids: None,
             safe_mode: false,
             enabled_mcps: None,
             billing_mode: None,
@@ -10473,15 +10472,9 @@ mod tests {
         assert!(app.composer_cursor_to_end);
         app.queued_messages.clear();
 
-        // Mutual exclusion & Global defaults reset on reopen.
+        // Modals are mutually exclusive.
         app.open_options_modal(false);
         assert!(app.is_options_modal_open(false));
-        if let Some(Modal::Options(ref mut m)) = app.modal {
-            assert!(!m.global_defaults_open);
-            m.global_defaults_open = true;
-        } else {
-            panic!("expected Options modal");
-        }
         app.open_commands_modal(false);
         assert!(!app.is_options_modal_open(false));
         assert!(app.is_commands_modal_open(false));
@@ -10490,11 +10483,6 @@ mod tests {
         assert!(matches!(app.modal, Some(Modal::ModelPicker(_))));
         app.open_options_modal(false);
         assert!(app.is_options_modal_open(false));
-        if let Some(Modal::Options(ref m)) = app.modal {
-            assert!(!m.global_defaults_open);
-        } else {
-            panic!("expected Options modal");
-        }
 
         // Sending a message closes Options modal.
         app.send_text_and_images("hello".into(), None);
@@ -11515,12 +11503,10 @@ mod tests {
         };
         app.remote.toggling = true;
         app.handoff_busy = Some("s".into());
-        app.extensions_toggling_id = Some("e".into());
         app.right_sidebar.testing_connection = true;
         app.swap_client(&cfg, crate::connection::ClientSettings::default());
         assert!(!app.remote.toggling);
         assert!(app.handoff_busy.is_none());
-        assert!(app.extensions_toggling_id.is_none());
         assert!(!app.right_sidebar.testing_connection);
         assert!(old_tx.send(AppAction::ProjectsLoaded(Ok(vec![]))).is_err());
         assert!(old_tx.is_closed());
@@ -11675,6 +11661,7 @@ mod tests {
             chrome: false,
             effort: None,
             disable_skills: false,
+            disabled_skill_ids: None,
             safe_mode: false,
             enabled_mcps: None,
             billing_mode: None,
@@ -11941,6 +11928,7 @@ mod tests {
             chrome: false,
             effort: None,
             disable_skills: false,
+            disabled_skill_ids: None,
             safe_mode: false,
             enabled_mcps: None,
             billing_mode: None,
@@ -11986,6 +11974,7 @@ mod tests {
                 effort: None,
                 effort_pending: false,
                 disable_skills: None,
+                disabled_skill_ids: None,
                 safe_mode: None,
                 enabled_mcps: None,
                 worktree_path: None,
