@@ -2993,19 +2993,20 @@ fn draw_remote_modal(frame: &mut Frame, m: &crate::remote::RemoteModal) -> Rect 
         )),
     ];
     let footer = m.footer();
-    let (notice, notice_style) = match (&m.phase, &m.error) {
-        (Phase::Sending, _) => (
+    let (notice, notice_style) = match (&m.phase, &m.error, &m.notice) {
+        (Phase::Sending, _, _) => (
             " Sending...".to_string(),
             Style::default().fg(theme::TEXT_DIM),
         ),
-        (Phase::Restarting(on), _) => (
+        (Phase::Restarting(on), _, _) => (
             format!(
                 " Daemon restarting ({})...",
                 if *on { "enabling" } else { "disabling" }
             ),
             Style::default().fg(theme::AMBER_SOFT),
         ),
-        (_, Some(e)) => (format!(" ⚠ {e}"), Style::default().fg(theme::RED)),
+        (_, Some(e), _) => (format!(" ⚠ {e}"), Style::default().fg(theme::RED)),
+        (_, None, Some(n)) => (format!(" {n}"), Style::default().fg(theme::TEXT_DIM)),
         _ => (String::new(), Style::default()),
     };
     // A wrapped notice or footer takes rows away from the QR.

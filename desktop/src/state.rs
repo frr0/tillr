@@ -849,6 +849,16 @@ pub enum AppAction {
     RemoteAccessToggled(Result<crate::remote_access::RemoteAccessStatus, String>),
     /// Daemon answer to an address change: whether it is restarting, or its error text.
     RemoteAddressPosted(Result<bool, String>),
+    /// Daemon answer to a transport change: target transport and whether it is restarting.
+    RemoteTransportPosted {
+        transport: String,
+        result: Result<bool, String>,
+    },
+    /// Daemon answer to a tunnel action (`"install"`, `"cancel"`, or `"retry"`).
+    RemoteTunnelActionDone {
+        action: String,
+        result: Result<crate::remote_access::TunnelStatus, String>,
+    },
     ConnectionTested(u64, Result<String, String>),
     ConnectionApplied(
         u64,
@@ -4750,6 +4760,7 @@ impl TillrApp {
         let req_id = self.remote.req_id.wrapping_add(1);
         self.remote.req_id = req_id;
         self.remote.loading = true;
+        self.remote.last_fetch = Some(std::time::Instant::now());
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         let repaint = self.repaint_ctx.clone();
@@ -4780,8 +4791,10 @@ impl TillrApp {
         let tx = self.action_tx.clone();
         let repaint = self.repaint_ctx.clone();
         self.rt.spawn(async move {
-            let res = client.set_remote_address(address.as_deref()).await;
-            let res = res.map_err(|f| f.message);
+            let res = client
+                .set_remote_address(address.as_deref())
+                .await
+                .map_err(|f| crate::remote_access::error_message(f.code.as_deref(), &f.message));
             Self::send_action(&tx, &repaint, AppAction::RemoteAddressPosted(res));
         });
     }
@@ -4801,6 +4814,8 @@ impl TillrApp {
         };
         // Saved: the next status may replace the text with the daemon's normalized form.
         self.remote.address_synced = self.remote.address_input.clone();
+        self.remote.selected_transport = None;
+        self.remote.pending_cloudflare_activation = false;
         if !restarting {
             self.fetch_remote_access();
             return;
@@ -4819,6 +4834,144 @@ impl TillrApp {
             .await;
             Self::send_action(&tx, &repaint, AppAction::RemoteAccessToggled(res));
         });
+    }
+
+    pub fn select_remote_transport(&mut self, transport: &str) {
+        if self.remote.toggling || self.remote.saving || self.remote.tunnel_busy {
+            return;
+        }
+        let Some(st) = self.remote.status.as_ref() else {
+            return;
+        };
+        match crate::remote_access::select_transport_action(transport, st) {
+            crate::remote_access::TransportAction::SelectLocal => {
+                self.remote.selected_transport = Some(transport.to_string());
+                self.remote.error = None;
+                let downloading = transport == "cloudflare"
+                    && st.tunnel.as_ref().is_some_and(|t| t.state == "downloading");
+                self.remote.pending_cloudflare_activation = downloading;
+            }
+            crate::remote_access::TransportAction::SendTransport(target) => {
+                self.remote.pending_cloudflare_activation = false;
+                self.set_remote_transport(target);
+            }
+        }
+    }
+
+    fn set_remote_transport(&mut self, transport: &str) {
+        if self.remote.toggling || self.remote.saving {
+            return;
+        }
+        self.remote.saving = true;
+        self.remote.error = None;
+        let transport_owned = transport.to_string();
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client
+                .set_remote_transport(&transport_owned)
+                .await
+                .map_err(|f| crate::remote_access::error_message(f.code.as_deref(), &f.message));
+            Self::send_action(
+                &tx,
+                &repaint,
+                AppAction::RemoteTransportPosted {
+                    transport: transport_owned,
+                    result: res,
+                },
+            );
+        });
+    }
+
+    fn remote_transport_posted(&mut self, transport: String, result: Result<bool, String>) {
+        if !self.remote.saving {
+            return;
+        }
+        self.remote.saving = false;
+        let restarting = match result {
+            Ok(restarting) => restarting,
+            Err(err) => {
+                self.remote.pending_cloudflare_activation = false;
+                self.remote.error = Some(err);
+                return;
+            }
+        };
+        self.remote.selected_transport = None;
+        self.remote.pending_cloudflare_activation = false;
+        if !restarting {
+            self.fetch_remote_access();
+            return;
+        }
+        self.remote.toggling = true;
+        self.remote.loading = false;
+        self.remote.req_id = self.remote.req_id.wrapping_add(1);
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let res = crate::remote_access::wait_for_restart(client, None, move |st| {
+                st.active_transport() == Some(transport.as_str())
+            })
+            .await;
+            Self::send_action(&tx, &repaint, AppAction::RemoteAccessToggled(res));
+        });
+    }
+
+    pub fn post_tunnel_action(&mut self, action: &str) {
+        if self.remote.toggling || self.remote.saving || self.remote.tunnel_busy {
+            return;
+        }
+        self.remote.tunnel_busy = true;
+        self.remote.error = None;
+        if action == "install" {
+            self.remote.selected_transport = Some("cloudflare".to_string());
+            self.remote.pending_cloudflare_activation = true;
+        } else if action == "cancel" {
+            self.remote.pending_cloudflare_activation = false;
+        }
+        let action_owned = action.to_string();
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client
+                .post_tunnel_action(&action_owned)
+                .await
+                .map_err(|f| crate::remote_access::error_message(f.code.as_deref(), &f.message));
+            Self::send_action(
+                &tx,
+                &repaint,
+                AppAction::RemoteTunnelActionDone {
+                    action: action_owned,
+                    result: res,
+                },
+            );
+        });
+    }
+
+    fn remote_tunnel_action_done(
+        &mut self,
+        action: String,
+        result: Result<crate::remote_access::TunnelStatus, String>,
+    ) {
+        self.remote.tunnel_busy = false;
+        match result {
+            Ok(tunnel) => {
+                if self.remote.apply_tunnel_status(&action, tunnel) {
+                    self.set_remote_transport("cloudflare");
+                } else {
+                    self.fetch_remote_access();
+                }
+            }
+            Err(err) => {
+                if action == "install" {
+                    self.remote.pending_cloudflare_activation = false;
+                }
+                self.remote.error = Some(err);
+                self.fetch_remote_access_impl(true);
+            }
+        }
     }
 
     pub fn toggle_remote_access(&mut self, enabled: bool) {
@@ -5396,9 +5549,12 @@ impl TillrApp {
                 self.remote.loading = false;
                 match result {
                     Ok(st) => {
-                        self.remote.set_status(st);
+                        let activate = self.remote.set_status(st);
                         if !keep_error {
                             self.remote.error = None;
+                        }
+                        if activate {
+                            self.set_remote_transport("cloudflare");
                         }
                     }
                     Err(err) => {
@@ -5423,6 +5579,12 @@ impl TillrApp {
                 }
             }
             AppAction::RemoteAddressPosted(result) => self.remote_address_posted(result),
+            AppAction::RemoteTransportPosted { transport, result } => {
+                self.remote_transport_posted(transport, result);
+            }
+            AppAction::RemoteTunnelActionDone { action, result } => {
+                self.remote_tunnel_action_done(action, result);
+            }
             AppAction::HandoffConfigLoaded(req_id, result) => {
                 if req_id == self.handoff_config_req_id {
                     self.handoff_config_loading = false;

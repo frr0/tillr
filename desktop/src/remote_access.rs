@@ -15,6 +15,18 @@ pub enum ServiceState {
     External,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TunnelStatus {
+    /// One of `unsupported | not_installed | downloading | stopped | starting | publishing | ready | failed`,
+    /// or any future unknown string from a newer daemon.
+    pub state: String,
+    pub url: Option<String>,
+    pub error: Option<String>,
+    pub download_bytes: u64,
+    pub downloaded_bytes: u64,
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RemoteAccessStatus {
@@ -34,6 +46,10 @@ pub struct RemoteAccessStatus {
     /// `Some(None)` if unset (Tailscale).
     #[serde(deserialize_with = "present")]
     pub address: Option<Option<String>>,
+    /// Active transport: `"tailscale" | "custom" | "cloudflare"`, or `None` on older daemons.
+    pub transport: Option<String>,
+    /// Cloudflare quick-tunnel status, or `None` on older daemons.
+    pub tunnel: Option<TunnelStatus>,
 }
 
 /// Keeps an explicit `null` apart from a missing field.
@@ -45,6 +61,239 @@ impl RemoteAccessStatus {
     /// The configured remote address, if any.
     pub fn remote_address(&self) -> Option<&str> {
         self.address.as_ref()?.as_deref().filter(|a| !a.is_empty())
+    }
+
+    /// True when the daemon reports both `transport` and `tunnel`.
+    pub fn supports_transport_selector(&self) -> bool {
+        self.transport.is_some() && self.tunnel.is_some()
+    }
+
+    /// Active transport reported by the daemon, if any.
+    pub fn active_transport(&self) -> Option<&str> {
+        self.transport.as_deref()
+    }
+}
+
+/// Known transport options in display order.
+pub const TRANSPORT_OPTIONS: [(&str, &str); 3] = [
+    ("tailscale", "Tailscale"),
+    ("cloudflare", "Cloudflare (beta)"),
+    ("custom", "Custom address"),
+];
+
+pub const CLOUDFLARE_BETA_NOTE: &str = "Beta: a new address can take up to 20 minutes to work.";
+pub const CLOUDFLARE_PUBLISHING_NOTE: &str =
+    "Waiting for Cloudflare to publish the address. A new address can take up to 20 minutes.";
+pub const CLOUDFLARE_WARNING: &str = "Temporary address: if it changes, pair your phone again.\nTraffic passes through Cloudflare, which terminates TLS.";
+
+/// Action to take when the user selects a transport option.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransportAction {
+    /// Keep the selection locally without sending a request.
+    SelectLocal,
+    /// Send `POST /api/remote-access` with `{"transport": ...}`.
+    SendTransport(&'static str),
+}
+
+/// Follow-up action after a status or tunnel update while a cloudflared download is pending.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadFollowup {
+    None,
+    /// Download finished while Cloudflare is still selected: send `{"transport":"cloudflare"}` once.
+    ActivateCloudflare,
+    /// Download failed, was cancelled, or user switched away: disarm without retrying.
+    Disarm,
+}
+
+/// What the Cloudflare tunnel section should render.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TunnelPanel {
+    Hidden,
+    NeedsDownload {
+        download_bytes: u64,
+        error: Option<String>,
+    },
+    Downloading {
+        downloaded_bytes: u64,
+        download_bytes: u64,
+    },
+    Starting,
+    Publishing,
+    Failed {
+        error: String,
+    },
+    Ready {
+        url: String,
+    },
+}
+
+/// True if `host_or_url` points to a loopback address (`localhost`, `127.0.0.0/8`, `::1`).
+pub fn is_loopback_host(host_or_url: &str) -> bool {
+    let s = host_or_url.trim();
+    if s.is_empty() {
+        return false;
+    }
+    let url_str = if s.contains("://") {
+        s.to_string()
+    } else if s.parse::<std::net::Ipv6Addr>().is_ok() {
+        // Bare IPv6 address (e.g. "::1").
+        format!("http://[{s}]")
+    } else {
+        format!("http://{s}")
+    };
+    let Ok(u) = url::Url::parse(&url_str) else {
+        return false;
+    };
+    match u.host() {
+        Some(url::Host::Domain(d)) => d.trim_end_matches('.').eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
+/// Transport currently shown as selected in the UI.
+pub fn effective_transport<'a>(selected: Option<&'a str>, s: &'a RemoteAccessStatus) -> &'a str {
+    selected.or(s.active_transport()).unwrap_or("tailscale")
+}
+
+/// Whether the Cloudflare option may be clicked.
+/// Disabled when `unsupported`, unless Cloudflare is already the active transport.
+pub fn cloudflare_option_enabled(s: &RemoteAccessStatus) -> bool {
+    let state = s.tunnel.as_ref().map(|t| t.state.as_str());
+    state != Some("unsupported") || s.active_transport() == Some("cloudflare")
+}
+
+/// Decides whether clicking `target` sends a request or stays as a local selection.
+pub fn select_transport_action(target: &str, s: &RemoteAccessStatus) -> TransportAction {
+    match target {
+        "tailscale" => TransportAction::SendTransport("tailscale"),
+        "custom" => {
+            if s.remote_address().is_some() {
+                TransportAction::SendTransport("custom")
+            } else {
+                TransportAction::SelectLocal
+            }
+        }
+        "cloudflare" => match s.tunnel.as_ref().map(|t| t.state.as_str()) {
+            Some("not_installed" | "downloading") => TransportAction::SelectLocal,
+            _ => TransportAction::SendTransport("cloudflare"),
+        },
+        _ => TransportAction::SelectLocal,
+    }
+}
+
+/// Decides what to do when `tunnel.state` changes while `pending_cloudflare` is armed.
+pub fn download_followup(
+    prev_tunnel_state: Option<&str>,
+    next_tunnel_state: Option<&str>,
+    pending_cloudflare: bool,
+    selected_transport: Option<&str>,
+    daemon_transport: Option<&str>,
+) -> DownloadFollowup {
+    if !pending_cloudflare {
+        return DownloadFollowup::None;
+    }
+    if selected_transport.or(daemon_transport) != Some("cloudflare") {
+        return DownloadFollowup::Disarm;
+    }
+    match (prev_tunnel_state, next_tunnel_state) {
+        (Some("downloading"), Some("stopped" | "starting" | "publishing" | "ready")) => {
+            DownloadFollowup::ActivateCloudflare
+        }
+        (Some("downloading"), Some("not_installed" | "failed" | "unsupported"))
+        | (_, Some("failed" | "unsupported")) => DownloadFollowup::Disarm,
+        _ => DownloadFollowup::None,
+    }
+}
+
+/// Whether the view should auto-refresh while visible.
+pub fn should_poll(visible: bool, status: Option<&RemoteAccessStatus>) -> bool {
+    if !visible {
+        return false;
+    }
+    matches!(
+        status
+            .and_then(|s| s.tunnel.as_ref())
+            .map(|t| t.state.as_str()),
+        Some("downloading" | "starting" | "publishing")
+    )
+}
+
+/// Whether the address input row should be shown.
+pub fn show_address_field(s: &RemoteAccessStatus, selected_transport: Option<&str>) -> bool {
+    if !s.supports_transport_selector() {
+        return s.address.is_some();
+    }
+    effective_transport(selected_transport, s) == "custom"
+}
+
+/// Formats the cloudflared download button label from the expected asset size.
+pub fn download_button_label(download_bytes: u64) -> String {
+    if download_bytes == 0 {
+        "Download".to_string()
+    } else {
+        format!("Download ({:.0} MB)", download_bytes as f64 / 1_000_000.0)
+    }
+}
+
+/// Formats the download progress text.
+pub fn download_progress_text(downloaded_bytes: u64, total_bytes: u64) -> String {
+    let done = format!("{:.0} MB", downloaded_bytes as f64 / 1_000_000.0);
+    if total_bytes == 0 {
+        format!("Downloading cloudflared… {done}")
+    } else {
+        let total = format!("{:.0} MB", total_bytes as f64 / 1_000_000.0);
+        let pct = (downloaded_bytes as f64 / total_bytes as f64 * 100.0).clamp(0.0, 100.0);
+        format!("Downloading cloudflared… {done} / {total} ({pct:.0}%)")
+    }
+}
+
+/// Computes what the Cloudflare tunnel section should display.
+pub fn tunnel_panel(s: &RemoteAccessStatus, selected_transport: Option<&str>) -> TunnelPanel {
+    if !s.supports_transport_selector()
+        || effective_transport(selected_transport, s) != "cloudflare"
+    {
+        return TunnelPanel::Hidden;
+    }
+    let Some(tunnel) = s.tunnel.as_ref() else {
+        return TunnelPanel::Hidden;
+    };
+    match tunnel.state.as_str() {
+        "not_installed" => {
+            return TunnelPanel::NeedsDownload {
+                download_bytes: tunnel.download_bytes,
+                error: tunnel.error.clone().filter(|e| !e.trim().is_empty()),
+            };
+        }
+        "downloading" => {
+            return TunnelPanel::Downloading {
+                downloaded_bytes: tunnel.downloaded_bytes,
+                download_bytes: tunnel.download_bytes,
+            };
+        }
+        _ => {}
+    }
+    if !is_on(s) || s.active_transport() != Some("cloudflare") {
+        return TunnelPanel::Hidden;
+    }
+    match tunnel.state.as_str() {
+        "starting" => TunnelPanel::Starting,
+        "publishing" => TunnelPanel::Publishing,
+        "failed" => TunnelPanel::Failed {
+            error: tunnel
+                .error
+                .clone()
+                .filter(|e| !e.trim().is_empty())
+                .unwrap_or_else(|| "Unknown error".to_string()),
+        },
+        "ready" => match tunnel.url.as_deref().map(str::trim) {
+            Some(url) if !url.is_empty() && !is_loopback_host(url) => TunnelPanel::Ready {
+                url: url.to_string(),
+            },
+            _ => TunnelPanel::Hidden,
+        },
+        _ => TunnelPanel::Hidden,
     }
 }
 
@@ -89,19 +338,93 @@ pub struct RemoteAccessUi {
     pub address_input: String,
     /// Field text that counts as unedited, so a newer status may replace it.
     pub address_synced: String,
-    /// An address change was sent and the daemon has not answered yet.
+    /// Local transport selection before it is sent to the daemon (e.g. Custom without address,
+    /// or Cloudflare while cloudflared is not installed / downloading).
+    pub selected_transport: Option<String>,
+    /// Armed when cloudflared is downloading for a pending Cloudflare selection.
+    pub pending_cloudflare_activation: bool,
+    /// A transport or address change was sent and the daemon has not answered yet.
     pub saving: bool,
+    /// A tunnel action (`install`, `cancel`, `retry`) is in flight.
+    pub tunnel_busy: bool,
+    /// When `GET /api/remote-access` was last dispatched (used to throttle transient polling).
+    pub last_fetch: Option<Instant>,
 }
 
 impl RemoteAccessUi {
     /// Stores a fresh status without overwriting an address being edited.
-    pub fn set_status(&mut self, st: RemoteAccessStatus) {
+    /// Returns `true` when a pending cloudflared download just completed and the caller
+    /// should send `{"transport":"cloudflare"}` once (already disarmed).
+    pub fn set_status(&mut self, st: RemoteAccessStatus) -> bool {
+        let prev_tunnel_state = self
+            .status
+            .as_ref()
+            .and_then(|s| s.tunnel.as_ref())
+            .map(|t| t.state.as_str());
+        let next_tunnel_state = st.tunnel.as_ref().map(|t| t.state.as_str());
+        let followup = download_followup(
+            prev_tunnel_state,
+            next_tunnel_state,
+            self.pending_cloudflare_activation,
+            self.selected_transport.as_deref(),
+            st.active_transport(),
+        );
+        let activate = match followup {
+            DownloadFollowup::ActivateCloudflare => {
+                self.pending_cloudflare_activation = false;
+                true
+            }
+            DownloadFollowup::Disarm => {
+                self.pending_cloudflare_activation = false;
+                false
+            }
+            DownloadFollowup::None => false,
+        };
+        if let Some(selected) = self.selected_transport.as_deref()
+            && st.active_transport() == Some(selected)
+        {
+            self.selected_transport = None;
+        }
         let stored = st.remote_address().unwrap_or_default().to_string();
         if self.address_input == self.address_synced {
             self.address_input = stored.clone();
         }
         self.address_synced = stored;
         self.status = Some(st);
+        activate
+    }
+
+    /// Applies a `POST /api/remote-access/tunnel` response directly so transient state
+    /// transitions are tracked accurately even before the next GET completes.
+    /// Returns `true` if Cloudflare should be activated immediately.
+    pub fn apply_tunnel_status(&mut self, action: &str, tunnel: TunnelStatus) -> bool {
+        let next_state = tunnel.state.clone();
+        if let Some(st) = self.status.as_mut() {
+            st.tunnel = Some(tunnel);
+        }
+        match action {
+            "install" => match next_state.as_str() {
+                "downloading" => false,
+                "stopped" | "starting" | "publishing" | "ready" => {
+                    let activate = self.pending_cloudflare_activation
+                        && self.status.as_ref().is_some_and(|s| {
+                            effective_transport(self.selected_transport.as_deref(), s)
+                                == "cloudflare"
+                        });
+                    self.pending_cloudflare_activation = false;
+                    activate
+                }
+                _ => {
+                    self.pending_cloudflare_activation = false;
+                    false
+                }
+            },
+            "cancel" => {
+                self.pending_cloudflare_activation = false;
+                false
+            }
+            _ => false,
+        }
     }
 
     /// Payload of a Save: `None` if there is nothing to save, `Some(None)` to clear the address.
@@ -115,16 +438,36 @@ impl RemoteAccessUi {
 }
 
 /// Why the toggle cannot be used, if so.
+#[cfg(test)]
 pub fn disabled_reason(s: &RemoteAccessStatus) -> Option<&'static str> {
+    disabled_reason_for(s, None)
+}
+
+/// Why the toggle cannot be used for the effective transport (`selected` overrides daemon state).
+pub fn disabled_reason_for(
+    s: &RemoteAccessStatus,
+    selected_transport: Option<&str>,
+) -> Option<&'static str> {
     if !s.supported {
         Some("Unsupported on this OS")
     } else if s.service == ServiceState::External {
         Some("Managed externally")
-    } else if !s.enabled
-        && s.remote_address().is_none()
-        && s.tailscale_ip.as_deref().is_none_or(str::is_empty)
-    {
-        Some("Tailscale not detected")
+    } else if !s.enabled {
+        let transport = if s.supports_transport_selector() {
+            Some(effective_transport(selected_transport, s))
+        } else {
+            None
+        };
+        match transport {
+            // Tailscale is not required when Cloudflare or Custom is selected.
+            Some("cloudflare" | "custom") => None,
+            _ if s.remote_address().is_none()
+                && s.tailscale_ip.as_deref().is_none_or(str::is_empty) =>
+            {
+                Some("Tailscale not detected")
+            }
+            _ => None,
+        }
     } else {
         None
     }
@@ -135,7 +478,21 @@ pub fn address_text(s: &RemoteAccessStatus) -> Option<String> {
     if !is_on(s) {
         return None;
     }
+    if s.supports_transport_selector() && s.active_transport() == Some("cloudflare") {
+        let tunnel = s.tunnel.as_ref()?;
+        if tunnel.state != "ready" {
+            return None;
+        }
+        let url = tunnel.url.as_deref().map(str::trim)?;
+        if url.is_empty() || is_loopback_host(url) {
+            return None;
+        }
+        return Some(format!("Reachable at {url}"));
+    }
     if let Some(a) = s.remote_address() {
+        if is_loopback_host(a) {
+            return None;
+        }
         return Some(if a.starts_with("https://") {
             format!("Reachable at {a}")
         } else if a.contains(':') {
@@ -144,9 +501,12 @@ pub fn address_text(s: &RemoteAccessStatus) -> Option<String> {
             format!("Reachable at http://{a}:{}", s.port)
         });
     }
+    if s.supports_transport_selector() && s.active_transport() == Some("custom") {
+        return None;
+    }
     s.tailscale_ip
         .as_deref()
-        .filter(|ip| !ip.is_empty())
+        .filter(|ip| !ip.is_empty() && !is_loopback_host(ip))
         .map(|ip| format!("Reachable via Tailscale \u{b7} {ip}:{}", s.port))
 }
 
@@ -156,8 +516,14 @@ pub fn is_on(s: &RemoteAccessStatus) -> bool {
 }
 
 /// Description of the current state, including why the toggle is disabled.
+#[cfg(test)]
 pub fn summary_text(s: &RemoteAccessStatus) -> String {
-    if let Some(reason) = disabled_reason(s) {
+    summary_text_for(s, None)
+}
+
+/// Description of the current state for the effective transport.
+pub fn summary_text_for(s: &RemoteAccessStatus, selected_transport: Option<&str>) -> String {
+    if let Some(reason) = disabled_reason_for(s, selected_transport) {
         return match reason {
             "Managed externally" => {
                 "A tillr-daemon.service (or legacy helm-daemon.service) not created by tillr is installed; it is left untouched."
@@ -165,6 +531,19 @@ pub fn summary_text(s: &RemoteAccessStatus) -> String {
             }
             other => format!("{other}. This computer only."),
         };
+    }
+    if s.supports_transport_selector() {
+        match effective_transport(selected_transport, s) {
+            "cloudflare" => return CLOUDFLARE_BETA_NOTE.to_string(),
+            "custom" if s.remote_address().is_none() => {
+                return if s.enabled {
+                    "Enter a custom address and save it to connect.".to_string()
+                } else {
+                    "This computer only. Enter a custom address and save it.".to_string()
+                };
+            }
+            _ => {}
+        }
     }
     if s.enabled {
         address_text(s).unwrap_or_else(|| "On, but no Tailscale address detected.".to_string())
@@ -176,17 +555,49 @@ pub fn summary_text(s: &RemoteAccessStatus) -> String {
 }
 
 /// Lines shown under the title, top to bottom.
+#[cfg(test)]
 pub fn header_lines(s: &RemoteAccessStatus, remote_managed: bool) -> Vec<String> {
+    header_lines_for(s, None, remote_managed)
+}
+
+/// Lines shown under the title, top to bottom, accounting for a local pending transport selection.
+pub fn header_lines_for(
+    s: &RemoteAccessStatus,
+    selected_transport: Option<&str>,
+    remote_managed: bool,
+) -> Vec<String> {
+    if s.supports_transport_selector() && effective_transport(selected_transport, s) == "cloudflare"
+    {
+        let mut lines = Vec::new();
+        if remote_managed {
+            lines.push("Managed on the remote machine".to_string());
+        } else if s.service == ServiceState::External {
+            lines.push(
+                "A tillr-daemon.service (or legacy helm-daemon.service) not created by tillr is installed; it is left untouched."
+                    .to_string(),
+            );
+        }
+        let panel = tunnel_panel(s, selected_transport);
+        if matches!(
+            panel,
+            TunnelPanel::Hidden
+                | TunnelPanel::NeedsDownload { .. }
+                | TunnelPanel::Downloading { .. }
+        ) {
+            lines.push(CLOUDFLARE_BETA_NOTE.to_string());
+        }
+        return lines;
+    }
     let mut lines: Vec<String> = if remote_managed {
         let note = "Managed on the remote machine".to_string();
         address_text(s).into_iter().chain([note]).collect()
     } else if s.service == ServiceState::External {
         address_text(s)
             .into_iter()
-            .chain([summary_text(s)])
+            .chain([summary_text_for(s, selected_transport)])
             .collect()
     } else {
-        vec![summary_text(s)]
+        vec![summary_text_for(s, selected_transport)]
     };
     if !is_on(s)
         && s.remote_address()
@@ -203,6 +614,27 @@ pub fn pairing_visible(s: &RemoteAccessStatus) -> bool {
     !s.local_only && s.pairing_uri.is_some()
 }
 
+/// Pairing visibility gated for the effective transport (for Cloudflare, only when remote access
+/// is on and the tunnel is `ready` with a non-loopback URL).
+pub fn pairing_visible_for(s: &RemoteAccessStatus, selected_transport: Option<&str>) -> bool {
+    if !pairing_visible(s) {
+        return false;
+    }
+    if !s.supports_transport_selector() {
+        return true;
+    }
+    if effective_transport(selected_transport, s) == "cloudflare" {
+        return is_on(s)
+            && s.active_transport() == Some("cloudflare")
+            && s.tunnel.as_ref().is_some_and(|t| t.state == "ready")
+            && s.tunnel
+                .as_ref()
+                .and_then(|t| t.url.as_deref())
+                .is_some_and(|u| !u.trim().is_empty() && !is_loopback_host(u));
+    }
+    true
+}
+
 pub fn apk_line(s: &RemoteAccessStatus) -> Option<Result<String, &'static str>> {
     if !pairing_visible(s) {
         return None;
@@ -211,6 +643,16 @@ pub fn apk_line(s: &RemoteAccessStatus) -> Option<Result<String, &'static str>> 
         return Some(Err("APK not built — run npm run build:apk"));
     }
     s.apk_url.clone().map(Ok)
+}
+
+pub fn apk_line_for(
+    s: &RemoteAccessStatus,
+    selected_transport: Option<&str>,
+) -> Option<Result<String, &'static str>> {
+    if !pairing_visible_for(s, selected_transport) {
+        return None;
+    }
+    apk_line(s)
 }
 
 /// Light border around the QR code, in modules (the size required by the QR specification).
@@ -287,7 +729,7 @@ pub fn qr_display_size(side: usize, pixels_per_point: f32, max: f32) -> f32 {
     }
 }
 
-/// Human message for a failed toggle request.
+/// Human message for a failed remote access or tunnel request.
 pub fn error_message(code: Option<&str>, fallback: &str) -> String {
     match code {
         Some("unsupported-platform") => "Unsupported on this OS".to_string(),
@@ -296,6 +738,12 @@ pub fn error_message(code: Option<&str>, fallback: &str) -> String {
             "Managed externally: the existing service is not touched".to_string()
         }
         Some("busy") => "Another change is in progress, try again in a few seconds".to_string(),
+        Some("tunnel-not-installed") if fallback.trim().is_empty() => {
+            "Install cloudflared first.".to_string()
+        }
+        Some("tunnel-not-selected") if fallback.trim().is_empty() => {
+            "Turn on remote access with the Cloudflare tunnel first.".to_string()
+        }
         _ => fallback.to_string(),
     }
 }
@@ -567,6 +1015,321 @@ mod tests {
             "Tailscale not detected"
         );
         assert!(error_message(Some("busy"), "x").contains("in progress"));
+        assert_eq!(
+            error_message(Some("tunnel-not-installed"), ""),
+            "Install cloudflared first."
+        );
+        assert_eq!(
+            error_message(Some("tunnel-not-installed"), "Server msg"),
+            "Server msg"
+        );
+        assert_eq!(
+            error_message(Some("tunnel-not-selected"), ""),
+            "Turn on remote access with the Cloudflare tunnel first."
+        );
+        assert_eq!(
+            error_message(
+                Some("weak-token"),
+                "Use an auth token of at least 32 characters."
+            ),
+            "Use an auth token of at least 32 characters."
+        );
         assert_eq!(error_message(None, "boom"), "boom");
+    }
+
+    #[test]
+    fn old_daemon_and_unknown_transport_or_tunnel_state() {
+        let old = status(
+            r#"{"supported":true,"service":"inactive","enabled":false,"port":7777,"address":null}"#,
+        );
+        assert!(!old.supports_transport_selector());
+        assert_eq!(old.transport, None);
+        assert_eq!(old.tunnel, None);
+        assert!(show_address_field(&old, None));
+        assert_eq!(tunnel_panel(&old, None), TunnelPanel::Hidden);
+
+        let unknown = status(
+            r#"{"supported":true,"enabled":false,"transport":"wireguard",
+            "tunnel":{"state":"future_state","url":null,"downloadBytes":0,"downloadedBytes":0}}"#,
+        );
+        assert!(unknown.supports_transport_selector());
+        assert_eq!(unknown.active_transport(), Some("wireguard"));
+        assert_eq!(unknown.tunnel.as_ref().unwrap().state, "future_state");
+        assert!(cloudflare_option_enabled(&unknown));
+        assert_eq!(
+            tunnel_panel(&unknown, Some("cloudflare")),
+            TunnelPanel::Hidden
+        );
+    }
+
+    #[test]
+    fn transport_selector_decisions() {
+        let mut s = status(
+            r#"{"supported":true,"enabled":false,"address":null,"transport":"tailscale",
+            "tunnel":{"state":"not_installed","url":null,"downloadBytes":40000000,"downloadedBytes":0}}"#,
+        );
+        // Custom without saved address stays local.
+        assert_eq!(
+            select_transport_action("custom", &s),
+            TransportAction::SelectLocal
+        );
+        assert!(show_address_field(&s, Some("custom")));
+        assert!(!show_address_field(&s, Some("tailscale")));
+        assert!(!show_address_field(&s, Some("cloudflare")));
+        // Custom with saved address sends transport change.
+        s.address = Some(Some("https://a.example".into()));
+        assert_eq!(
+            select_transport_action("custom", &s),
+            TransportAction::SendTransport("custom")
+        );
+        // Tailscale always sends.
+        assert_eq!(
+            select_transport_action("tailscale", &s),
+            TransportAction::SendTransport("tailscale")
+        );
+        // Cloudflare when not_installed or downloading stays local.
+        assert_eq!(
+            select_transport_action("cloudflare", &s),
+            TransportAction::SelectLocal
+        );
+        s.tunnel.as_mut().unwrap().state = "downloading".into();
+        assert_eq!(
+            select_transport_action("cloudflare", &s),
+            TransportAction::SelectLocal
+        );
+        // Cloudflare when installed sends transport change.
+        s.tunnel.as_mut().unwrap().state = "stopped".into();
+        assert_eq!(
+            select_transport_action("cloudflare", &s),
+            TransportAction::SendTransport("cloudflare")
+        );
+        // Unsupported disables Cloudflare unless it is already active.
+        s.tunnel.as_mut().unwrap().state = "unsupported".into();
+        assert!(!cloudflare_option_enabled(&s));
+        s.transport = Some("cloudflare".into());
+        assert!(cloudflare_option_enabled(&s));
+    }
+
+    #[test]
+    fn tailscale_does_not_block_cloudflare_or_custom() {
+        let s = status(
+            r#"{"supported":true,"service":"inactive","enabled":false,"tailscaleIp":null,
+            "address":null,"transport":"tailscale",
+            "tunnel":{"state":"not_installed","url":null,"downloadBytes":40000000,"downloadedBytes":0}}"#,
+        );
+        assert_eq!(
+            disabled_reason_for(&s, None),
+            Some("Tailscale not detected")
+        );
+        assert_eq!(disabled_reason_for(&s, Some("cloudflare")), None);
+        assert_eq!(disabled_reason_for(&s, Some("custom")), None);
+        assert_eq!(
+            header_lines_for(&s, Some("cloudflare"), false),
+            [CLOUDFLARE_BETA_NOTE]
+        );
+    }
+
+    #[test]
+    fn tunnel_states_on_and_off() {
+        let base = |enabled: bool, state: &str, url: Option<&str>, err: Option<&str>| {
+            let mut s = status(
+                r#"{"supported":true,"service":"active","localOnly":false,"pairingUri":"tillr://p",
+                "apkUrl":"https://abc.trycloudflare.com/api/apk","apkAvailable":true,
+                "transport":"cloudflare",
+                "tunnel":{"state":"stopped","url":null,"downloadBytes":40000000,"downloadedBytes":10000000}}"#,
+            );
+            s.enabled = enabled;
+            let t = s.tunnel.as_mut().unwrap();
+            t.state = state.into();
+            t.url = url.map(str::to_string);
+            t.error = err.map(str::to_string);
+            s
+        };
+
+        // Download UI shows even when remote access is off.
+        let s = base(false, "not_installed", None, Some("network down"));
+        assert_eq!(
+            tunnel_panel(&s, None),
+            TunnelPanel::NeedsDownload {
+                download_bytes: 40_000_000,
+                error: Some("network down".into()),
+            }
+        );
+        assert!(!pairing_visible_for(&s, None));
+        assert_eq!(apk_line_for(&s, None), None);
+        assert_eq!(download_button_label(40_000_000), "Download (40 MB)");
+        assert_eq!(download_button_label(0), "Download");
+
+        let s = base(false, "downloading", None, None);
+        assert_eq!(
+            tunnel_panel(&s, None),
+            TunnelPanel::Downloading {
+                downloaded_bytes: 10_000_000,
+                download_bytes: 40_000_000,
+            }
+        );
+        assert_eq!(
+            download_progress_text(10_000_000, 40_000_000),
+            "Downloading cloudflared… 10 MB / 40 MB (25%)"
+        );
+
+        // Remote access off: no active tunnel state lines and no QR.
+        for state in ["stopped", "starting", "publishing", "failed", "ready"] {
+            let s = base(
+                false,
+                state,
+                Some("https://abc-def.trycloudflare.com"),
+                Some("boom"),
+            );
+            assert_eq!(tunnel_panel(&s, None), TunnelPanel::Hidden);
+            assert!(!pairing_visible_for(&s, None));
+            assert_eq!(header_lines_for(&s, None, false), [CLOUDFLARE_BETA_NOTE]);
+        }
+
+        // Remote access on: each active state.
+        let s = base(true, "starting", None, None);
+        assert_eq!(tunnel_panel(&s, None), TunnelPanel::Starting);
+        assert!(!pairing_visible_for(&s, None));
+
+        let s = base(true, "publishing", None, None);
+        assert_eq!(tunnel_panel(&s, None), TunnelPanel::Publishing);
+        assert!(!pairing_visible_for(&s, None));
+        assert_eq!(apk_line_for(&s, None), None);
+
+        let s = base(true, "failed", None, Some("connection reset"));
+        assert_eq!(
+            tunnel_panel(&s, None),
+            TunnelPanel::Failed {
+                error: "connection reset".into()
+            }
+        );
+        assert!(!pairing_visible_for(&s, None));
+
+        let s = base(
+            true,
+            "ready",
+            Some("https://abc-def.trycloudflare.com"),
+            None,
+        );
+        assert_eq!(
+            tunnel_panel(&s, None),
+            TunnelPanel::Ready {
+                url: "https://abc-def.trycloudflare.com".into()
+            }
+        );
+        assert_eq!(
+            address_text(&s).as_deref(),
+            Some("Reachable at https://abc-def.trycloudflare.com")
+        );
+        assert!(pairing_visible_for(&s, None));
+        assert_eq!(
+            apk_line_for(&s, None),
+            Some(Ok("https://abc.trycloudflare.com/api/apk".into()))
+        );
+        assert!(header_lines_for(&s, None, false).is_empty());
+    }
+
+    #[test]
+    fn pending_cloudflare_activation_fires_once_and_never_loops() {
+        let mut ui = RemoteAccessUi::default();
+        let make = |transport: &str, state: &str, err: Option<&str>| {
+            let mut s = status(
+                r#"{"supported":true,"enabled":false,"address":null,
+                "tunnel":{"state":"not_installed","url":null,"downloadBytes":40000000,"downloadedBytes":0}}"#,
+            );
+            s.transport = Some(transport.into());
+            let t = s.tunnel.as_mut().unwrap();
+            t.state = state.into();
+            t.error = err.map(str::to_string);
+            s
+        };
+
+        assert!(!ui.set_status(make("tailscale", "not_installed", None)));
+        ui.selected_transport = Some("cloudflare".into());
+        ui.pending_cloudflare_activation = true;
+        // Start downloading: stays armed.
+        assert!(!ui.set_status(make("tailscale", "downloading", None)));
+        assert!(ui.pending_cloudflare_activation);
+        // Download completes: activates once and disarms.
+        assert!(ui.set_status(make("tailscale", "stopped", None)));
+        assert!(!ui.pending_cloudflare_activation);
+        // Subsequent status polls never re-trigger.
+        assert!(!ui.set_status(make("tailscale", "stopped", None)));
+
+        // Failure disarms without activating or looping.
+        ui.pending_cloudflare_activation = true;
+        assert!(!ui.set_status(make("tailscale", "downloading", None)));
+        assert!(!ui.set_status(make("tailscale", "not_installed", Some("download failed"))));
+        assert!(!ui.pending_cloudflare_activation);
+        assert!(!ui.set_status(make("tailscale", "stopped", None)));
+
+        // Cancel disarms via apply_tunnel_status.
+        ui.pending_cloudflare_activation = true;
+        assert!(!ui.apply_tunnel_status(
+            "cancel",
+            TunnelStatus {
+                state: "not_installed".into(),
+                ..Default::default()
+            }
+        ));
+        assert!(!ui.pending_cloudflare_activation);
+
+        // Switching away disarms.
+        ui.selected_transport = Some("tailscale".into());
+        ui.pending_cloudflare_activation = true;
+        assert!(!ui.set_status(make("tailscale", "downloading", None)));
+        assert!(!ui.pending_cloudflare_activation);
+    }
+
+    #[test]
+    fn loopback_hosts_are_never_shown_as_reachable() {
+        for h in [
+            "127.0.0.1",
+            "127.0.1.1:7777",
+            "http://127.0.0.1:7777",
+            "https://localhost",
+            "localhost",
+            "::1",
+            "http://[::1]:7777",
+        ] {
+            assert!(is_loopback_host(h), "expected loopback for {h}");
+        }
+        assert!(!is_loopback_host("https://abc-def.trycloudflare.com"));
+        assert!(!is_loopback_host("100.64.1.2"));
+
+        let s = status(
+            r#"{"supported":true,"enabled":true,"port":7777,"host":"127.0.0.1",
+            "transport":"cloudflare","localOnly":false,"pairingUri":"tillr://p",
+            "tunnel":{"state":"ready","url":"https://127.0.0.1:7777","downloadBytes":0,"downloadedBytes":0}}"#,
+        );
+        assert_eq!(address_text(&s), None);
+        assert_eq!(tunnel_panel(&s, None), TunnelPanel::Hidden);
+        assert!(!pairing_visible_for(&s, None));
+
+        let custom_loopback = status(
+            r#"{"supported":true,"enabled":true,"port":7777,"address":"127.0.0.1",
+            "tailscaleIp":"100.64.1.2","transport":"custom",
+            "tunnel":{"state":"not_installed","url":null,"downloadBytes":0,"downloadedBytes":0}}"#,
+        );
+        assert_eq!(address_text(&custom_loopback), None);
+    }
+
+    #[test]
+    fn polling_predicate() {
+        let with_state = |state: &str| {
+            let mut s = status(
+                r#"{"supported":true,"transport":"cloudflare","tunnel":{"state":"stopped","downloadBytes":0,"downloadedBytes":0}}"#,
+            );
+            s.tunnel.as_mut().unwrap().state = state.into();
+            s
+        };
+        assert!(!should_poll(false, Some(&with_state("downloading"))));
+        assert!(!should_poll(true, None));
+        for active in ["downloading", "starting", "publishing"] {
+            assert!(should_poll(true, Some(&with_state(active))));
+        }
+        for idle in ["unsupported", "not_installed", "stopped", "ready", "failed"] {
+            assert!(!should_poll(true, Some(&with_state(idle))));
+        }
     }
 }

@@ -10960,7 +10960,9 @@ fn draw_remote_pairing(ui: &mut Ui, qr: Option<&egui::TextureHandle>, uri: &str)
                 egui::Label::new(RichText::new(hint).size(11.0).color(theme::TEXT_MUTED)).wrap(),
             );
             ui.add_space(4.0);
-            copy = remote_button(ui, "Copy link").on_hover_text(uri).clicked();
+            copy = remote_button(ui, "Copy pairing link")
+                .on_hover_text(uri)
+                .clicked();
         });
     });
     copy
@@ -10985,7 +10987,7 @@ fn draw_remote_apk_row(ui: &mut Ui, apk: &Result<String, &str>) -> bool {
                     title(ui);
                     // Button on the right; the link takes the remaining width and truncates.
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        copy = remote_button(ui, "Copy").clicked();
+                        copy = remote_button(ui, "Copy APK link").clicked();
                         ui.add(
                             egui::Label::new(
                                 RichText::new(url)
@@ -11012,16 +11014,34 @@ fn draw_remote_apk_row(ui: &mut Ui, apk: &Result<String, &str>) -> bool {
 
 fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
     use crate::remote_access as ra;
+    // Auto-refresh only while this card is rendered and a tunnel transition is in flight.
+    if ra::should_poll(true, app.remote.status.as_ref()) && !app.remote.toggling {
+        let poll_interval = std::time::Duration::from_secs(2);
+        let elapsed = app.remote.last_fetch.map_or(poll_interval, |t| t.elapsed());
+        if elapsed >= poll_interval && !app.remote.loading {
+            app.fetch_remote_access();
+            ui.ctx().request_repaint_after(poll_interval);
+        } else {
+            ui.ctx().request_repaint_after(
+                poll_interval
+                    .saturating_sub(elapsed)
+                    .max(std::time::Duration::from_millis(200)),
+            );
+        }
+    }
     let mut toggle_to: Option<bool> = None;
     let mut copy: Option<(String, &'static str)> = None;
     let mut retry = false;
     let mut save = false;
+    let mut select_transport: Option<&'static str> = None;
+    let mut tunnel_action: Option<&'static str> = None;
     let status = app.remote.status.clone();
-    let busy = app.remote.toggling || app.remote.saving;
+    let selected_transport = app.remote.selected_transport.clone();
+    let busy = app.remote.toggling || app.remote.saving || app.remote.tunnel_busy;
     let remote_managed = !crate::connection::is_loopback_url(app.client.base_url());
     let qr_tex = status
         .as_ref()
-        .filter(|s| ra::pairing_visible(s))
+        .filter(|s| ra::pairing_visible_for(s, selected_transport.as_deref()))
         .and_then(|s| remote_qr_texture(ui.ctx(), app, s));
     let frame = egui::Frame::new()
         .fill(theme::BG_SURFACE)
@@ -11045,7 +11065,7 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
                 let reason = if remote_managed {
                     Some("Managed on the remote machine")
                 } else {
-                    ra::disabled_reason(st)
+                    ra::disabled_reason_for(st, selected_transport.as_deref())
                 };
                 let on = ra::is_on(st);
                 let tip = reason.unwrap_or(if on {
@@ -11115,10 +11135,49 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
             }
             return;
         };
-        for line in ra::header_lines(st, remote_managed) {
+        if st.supports_transport_selector() {
+            ui.add_space(4.0);
+            let effective = ra::effective_transport(selected_transport.as_deref(), st);
+            let cf_enabled = ra::cloudflare_option_enabled(st);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                ui.label(
+                    RichText::new("Connect via")
+                        .size(12.0)
+                        .color(theme::TEXT_BODY),
+                );
+                for (id, label) in ra::TRANSPORT_OPTIONS {
+                    let selected = effective == id;
+                    let option_enabled =
+                        !remote_managed && !busy && (id != "cloudflare" || cf_enabled);
+                    let resp = ui
+                        .add_enabled_ui(option_enabled, |ui| ext_tab_button(ui, label, selected))
+                        .inner;
+                    let resp = if id == "cloudflare" && !cf_enabled {
+                        resp.on_disabled_hover_text(
+                            "Quick tunnels are not supported on this platform.",
+                        )
+                    } else {
+                        resp
+                    };
+                    if resp.hovered() && option_enabled {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if option_enabled && !selected && resp.clicked() {
+                        select_transport = Some(id);
+                    }
+                }
+            });
+            ui.add_space(4.0);
+        }
+        for line in ra::header_lines_for(st, selected_transport.as_deref(), remote_managed) {
             ui.add(
                 egui::Label::new(RichText::new(line).size(11.5).color(theme::TEXT_MUTED)).wrap(),
             );
+        }
+        let panel = ra::tunnel_panel(st, selected_transport.as_deref());
+        if let Some(action) = draw_remote_tunnel_panel(ui, &panel, !remote_managed && !busy) {
+            tunnel_action = Some(action);
         }
         if app.remote.toggling {
             ui.add(
@@ -11131,19 +11190,23 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
             );
         }
         error(ui);
-        // Older daemons do not report an address: hide the field.
-        if st.address.is_some() {
+        if ra::show_address_field(st, selected_transport.as_deref()) {
             ui.add_space(6.0);
             let changed = app.remote.address_change().is_some();
             let input = &mut app.remote.address_input;
-            save = draw_remote_address_row(ui, input, !remote_managed && !busy, changed);
+            let hint = if st.supports_transport_selector() {
+                "Save to connect using this address."
+            } else {
+                "Leave empty to use Tailscale."
+            };
+            save = draw_remote_address_row(ui, input, !remote_managed && !busy, changed, hint);
         }
         let divider = |ui: &mut Ui| {
             ui.add_space(8.0);
             ui.separator();
             ui.add_space(8.0);
         };
-        if ra::pairing_visible(st)
+        if ra::pairing_visible_for(st, selected_transport.as_deref())
             && let Some(uri) = &st.pairing_uri
         {
             divider(ui);
@@ -11151,7 +11214,7 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
                 copy = Some((uri.clone(), "pairing link"));
             }
         }
-        if let Some(apk) = ra::apk_line(st) {
+        if let Some(apk) = ra::apk_line_for(st, selected_transport.as_deref()) {
             divider(ui);
             if draw_remote_apk_row(ui, &apk)
                 && let Ok(url) = apk
@@ -11172,10 +11235,154 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
     if save {
         app.save_remote_address();
     }
+    if let Some(transport) = select_transport {
+        app.select_remote_transport(transport);
+    }
+    if let Some(action) = tunnel_action {
+        app.post_tunnel_action(action);
+    }
+}
+
+/// Renders the Cloudflare tunnel status/action section. Returns a tunnel action if clicked.
+fn draw_remote_tunnel_panel(
+    ui: &mut Ui,
+    panel: &crate::remote_access::TunnelPanel,
+    enabled: bool,
+) -> Option<&'static str> {
+    use crate::remote_access as ra;
+    let mut action = None;
+    match panel {
+        ra::TunnelPanel::Hidden => {}
+        ra::TunnelPanel::NeedsDownload {
+            download_bytes,
+            error,
+        } => {
+            ui.add_space(4.0);
+            if let Some(err) = error {
+                ui.add(egui::Label::new(RichText::new(err).size(11.0).color(theme::RED)).wrap());
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+                ui.label(
+                    RichText::new("cloudflared is required.")
+                        .size(11.5)
+                        .color(theme::TEXT_MUTED),
+                );
+                let label = ra::download_button_label(*download_bytes);
+                if ui
+                    .add_enabled_ui(enabled, |ui| remote_button(ui, &label))
+                    .inner
+                    .clicked()
+                {
+                    action = Some("install");
+                }
+            });
+        }
+        ra::TunnelPanel::Downloading {
+            downloaded_bytes,
+            download_bytes,
+        } => {
+            ui.add_space(4.0);
+            let frac = (*downloaded_bytes as f32 / (*download_bytes).max(1) as f32).clamp(0.0, 1.0);
+            ui.add(egui::ProgressBar::new(frac).desired_height(6.0));
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+                ui.label(
+                    RichText::new(ra::download_progress_text(
+                        *downloaded_bytes,
+                        *download_bytes,
+                    ))
+                    .size(11.0)
+                    .color(theme::TEXT_MUTED),
+                );
+                if ui
+                    .add_enabled_ui(enabled, |ui| remote_button(ui, "Cancel"))
+                    .inner
+                    .clicked()
+                {
+                    action = Some("cancel");
+                }
+            });
+        }
+        ra::TunnelPanel::Starting => {
+            ui.add(
+                egui::Label::new(
+                    RichText::new("Starting tunnel…")
+                        .size(11.5)
+                        .color(theme::TEXT_MUTED),
+                )
+                .wrap(),
+            );
+        }
+        ra::TunnelPanel::Publishing => {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(ra::CLOUDFLARE_PUBLISHING_NOTE)
+                        .size(11.5)
+                        .color(theme::TEXT_MUTED),
+                )
+                .wrap(),
+            );
+        }
+        ra::TunnelPanel::Failed { error } => {
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("Tunnel failed: {error}"))
+                            .size(11.5)
+                            .color(theme::RED),
+                    )
+                    .wrap(),
+                );
+                if ui
+                    .add_enabled_ui(enabled, |ui| remote_button(ui, "Retry"))
+                    .inner
+                    .clicked()
+                {
+                    action = Some("retry");
+                }
+            });
+        }
+        ra::TunnelPanel::Ready { url } => {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(5.0, 2.0);
+                let (dot, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
+                ui.painter()
+                    .circle_filled(dot.center(), 3.5, theme::EMERALD);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("Reachable at {url}"))
+                            .size(11.5)
+                            .color(theme::TEXT_PRIMARY),
+                    )
+                    .wrap(),
+                );
+            });
+            ui.add_space(2.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!("\u{26a0} {}", ra::CLOUDFLARE_WARNING))
+                        .size(11.0)
+                        .color(theme::AMBER_SOFT),
+                )
+                .wrap(),
+            );
+        }
+    }
+    action
 }
 
 /// "Address" field with its Save button and hint. Returns true when Save was clicked.
-fn draw_remote_address_row(ui: &mut Ui, text: &mut String, editable: bool, changed: bool) -> bool {
+fn draw_remote_address_row(
+    ui: &mut Ui,
+    text: &mut String,
+    editable: bool,
+    changed: bool,
+    hint: &str,
+) -> bool {
     let mut save = false;
     ui.add_enabled_ui(editable, |ui| {
         ui.scope(|ui| {
@@ -11196,11 +11403,7 @@ fn draw_remote_address_row(ui: &mut Ui, text: &mut String, editable: bool, chang
             });
         });
     });
-    ui.label(
-        RichText::new("Leave empty to use Tailscale.")
-            .size(10.5)
-            .color(theme::TEXT_MUTED),
-    );
+    ui.label(RichText::new(hint).size(10.5).color(theme::TEXT_MUTED));
     save
 }
 

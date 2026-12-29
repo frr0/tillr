@@ -549,6 +549,23 @@ pub struct HandoffResponse {
     pub status: String,
 }
 
+/// `tunnel` field of `GET /api/remote-access` and response of `POST /api/remote-access/tunnel`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TunnelStatus {
+    /// `unsupported` | `not_installed` | `downloading` | `stopped` | `starting` | `publishing` | `ready` | `failed`.
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub download_bytes: u64,
+    #[serde(default)]
+    pub downloaded_bytes: u64,
+}
+
 /// `GET /api/remote-access` response.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -579,6 +596,12 @@ pub struct RemoteAccessStatus {
     /// Outer `None`: older daemon without the field; `Some(None)`: unset (Tailscale).
     #[serde(default, deserialize_with = "present")]
     pub address: Option<Option<String>>,
+    /// `tailscale` | `custom` | `cloudflare`; `None` on older daemons.
+    #[serde(default)]
+    pub transport: Option<String>,
+    /// Cloudflare quick tunnel state; `None` on older daemons.
+    #[serde(default)]
+    pub tunnel: Option<TunnelStatus>,
 }
 
 fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
@@ -598,6 +621,18 @@ pub struct SetRemoteAddressResponse {
     pub enabled: bool,
     #[serde(default)]
     pub restarting: bool,
+}
+
+/// `POST /api/remote-access` body changing the transport.
+#[derive(Debug, Clone, Serialize)]
+pub struct SetRemoteTransportRequest {
+    pub transport: String,
+}
+
+/// `POST /api/remote-access/tunnel` body.
+#[derive(Debug, Clone, Serialize)]
+pub struct TunnelActionRequest {
+    pub action: String,
 }
 
 /// `POST /api/remote-access` body.
@@ -1927,6 +1962,51 @@ mod tests {
         let body = |address| serde_json::to_string(&SetRemoteAddressRequest { address }).unwrap();
         assert_eq!(body(None), r#"{"address":null}"#);
         assert_eq!(body(Some("x".into())), r#"{"address":"x"}"#);
+    }
+
+    #[test]
+    fn remote_access_transport_and_tunnel_parse_including_unknowns() {
+        let old: RemoteAccessStatus = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.transport, None);
+        assert_eq!(old.tunnel, None);
+
+        let cur: RemoteAccessStatus = serde_json::from_str(
+            r#"{"transport":"cloudflare","tunnel":{"state":"downloading","url":null,"error":"boom","downloadBytes":40733367,"downloadedBytes":1024}}"#,
+        )
+        .unwrap();
+        assert_eq!(cur.transport.as_deref(), Some("cloudflare"));
+        assert_eq!(
+            cur.tunnel,
+            Some(TunnelStatus {
+                state: "downloading".into(),
+                url: None,
+                error: Some("boom".into()),
+                download_bytes: 40_733_367,
+                downloaded_bytes: 1024,
+            })
+        );
+
+        let unknown: RemoteAccessStatus = serde_json::from_str(
+            r#"{"transport":"carrier-pigeon","tunnel":{"state":"warming-up","url":null,"downloadBytes":0,"downloadedBytes":0}}"#,
+        )
+        .unwrap();
+        assert_eq!(unknown.transport.as_deref(), Some("carrier-pigeon"));
+        assert_eq!(unknown.tunnel.unwrap().state, "warming-up");
+
+        assert_eq!(
+            serde_json::to_string(&SetRemoteTransportRequest {
+                transport: "cloudflare".into()
+            })
+            .unwrap(),
+            r#"{"transport":"cloudflare"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&TunnelActionRequest {
+                action: "install".into()
+            })
+            .unwrap(),
+            r#"{"action":"install"}"#
+        );
     }
 
     #[test]

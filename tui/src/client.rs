@@ -754,6 +754,45 @@ impl DaemonClient {
         resp.json().await.map_err(|e| e.to_string())
     }
 
+    /// Changes the remote access transport; errors carry user-facing messages.
+    pub async fn set_remote_transport(
+        &self,
+        transport: &str,
+    ) -> Result<SetRemoteAddressResponse, String> {
+        let resp = self
+            .http
+            .post(self.url("/api/remote-access"))
+            .json(&SetRemoteTransportRequest {
+                transport: transport.to_string(),
+            })
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            let (code, message) = Self::remote_access_error(resp).await;
+            return Err(crate::remote::code_message(code.as_deref(), &message));
+        }
+        resp.json().await.map_err(|e| e.to_string())
+    }
+
+    /// Triggers a Cloudflare tunnel action (`install` | `cancel` | `retry`).
+    pub async fn post_tunnel_action(&self, action: &str) -> Result<TunnelStatus, String> {
+        let resp = self
+            .http
+            .post(self.url("/api/remote-access/tunnel"))
+            .json(&TunnelActionRequest {
+                action: action.to_string(),
+            })
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            let (code, message) = Self::remote_access_error(resp).await;
+            return Err(crate::remote::code_message(code.as_deref(), &message));
+        }
+        resp.json().await.map_err(|e| e.to_string())
+    }
+
     pub async fn start_handoff(&self, session_id: &str, req: &HandoffRequest) -> Result<()> {
         let resp = self
             .http
