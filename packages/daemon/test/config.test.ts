@@ -2,7 +2,14 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { defaultProjectsRoot, loadOrCreateConfig, readPermissions } from '../src/config.js';
+import {
+  bindHostFor,
+  defaultProjectsRoot,
+  loadOrCreateConfig,
+  parseRemoteAddress,
+  readPermissions,
+  saveConfigAtomic,
+} from '../src/config.js';
 import { DEFAULT_PERMISSION_POLICY } from '@tillr/shared';
 
 describe('readPermissions', () => {
@@ -124,5 +131,60 @@ describe('defaultProjectsRoot', () => {
     delete process.env.TILLR_PROJECTS_ROOT;
     delete process.env.SHELLGUI_PROJECTS_ROOT;
     expect(defaultProjectsRoot(home)).toBe(home);
+  });
+});
+
+describe('remote address', () => {
+  it('normalizes https URLs and private IPs', () => {
+    const cases: Array<[string, string | null]> = [
+      ['', null],
+      [' HTTPS://PC.Example.com:443/ ', 'https://pc.example.com'],
+      ['https://pc.example.com:8443', 'https://pc.example.com:8443'],
+      ['https://[FD00:0::1]', 'https://[fd00::1]'],
+      ['192.168.1.5', '192.168.1.5'],
+      ['10.0.0.1', '10.0.0.1'],
+      ['172.16.0.1', '172.16.0.1'],
+      ['100.64.0.5', '100.64.0.5'],
+      ['[FD00:0::1]', 'fd00::1'],
+    ];
+    for (const [input, expected] of cases) expect(parseRemoteAddress(input)).toBe(expected);
+  });
+
+  it('rejects everything else', () => {
+    for (const bad of [
+      'http://192.168.1.5', 'ftp://x', '8.8.8.8', 'pc.local', 'pc.tail.ts.net', 'localhost', '127.0.0.1', '::1', '0.0.0.0', '::',
+      '192.168.1.5:7890', 'https://localhost', 'https://127.1', 'https://0.0.0.0', 'https://[::1]', 'https://a.example/base',
+      'https://user@a.example', 'https://u:p@a.example', 'https://*.example',
+    ]) {
+      expect(() => parseRemoteAddress(bad), bad).toThrow();
+    }
+  });
+
+  it('derives the bind host', () => {
+    const base = { host: '100.64.0.5', port: 7890, authToken: 't', projectsRoot: '/tmp' };
+    expect(bindHostFor(base)).toBe('100.64.0.5');
+    expect(bindHostFor({ ...base, remoteAddress: 'https://pc.example.com' })).toBe('127.0.0.1');
+    expect(bindHostFor({ ...base, remoteAddress: '192.168.1.5' })).toBe('192.168.1.5');
+    expect(bindHostFor({ ...base, host: '0.0.0.0', remoteAddress: '192.168.1.5' })).toBe('0.0.0.0');
+    expect(bindHostFor({ ...base, remoteAddress: 'nonsense' })).toBe('100.64.0.5');
+  });
+
+  it('round-trips through the loader, keeping an invalid value on disk', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tillr-addr-'));
+    const configPath = path.join(dir, 'config.json');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      for (const [stored, loaded] of [['https://PC.example.com/', 'https://pc.example.com'], ['http://nope', 'http://nope']]) {
+        saveConfigAtomic(configPath, { host: '127.0.0.1', port: 7890, authToken: 't', projectsRoot: dir, remoteAddress: stored });
+        const config = await loadOrCreateConfig({ configPath });
+        expect(config.remoteAddress).toBe(loaded);
+        saveConfigAtomic(configPath, config);
+        expect(JSON.parse(await fs.readFile(configPath, 'utf8')).remoteAddress).toBe(loaded);
+      }
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });

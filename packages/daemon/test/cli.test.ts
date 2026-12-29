@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 import { parseArgs, resolveExecStart, runCli } from '../src/cli.js';
@@ -51,6 +52,27 @@ describe('runCli', () => {
     const serve = vi.fn(async () => {});
     expect(await runCli(['--local-only'], { ...t.deps, serve })).toBeNull();
     expect(serve).toHaveBeenCalledWith({ localOnly: true, showPairing: false });
+  });
+  it('pairs through the configured remote address', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tillr-pair-'));
+    vi.stubEnv('HOME', dir);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      fs.mkdirSync(path.join(dir, '.config', 'tillr'), { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, '.config', 'tillr', 'config.json'),
+        JSON.stringify({ host: '127.0.0.1', port: 7890, authToken: 'tok', projectsRoot: dir, remoteAddress: 'https://pc.example.com' }),
+      );
+      expect(await runCli(['pair'])).toBe(0);
+      expect(log).toHaveBeenCalledWith('Pairing URI: tillrs://pc.example.com?token=tok');
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+      error.mockRestore();
+      vi.unstubAllEnvs();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
   it('dispatches agy-hook', async () => {
     const t = mk();

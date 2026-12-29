@@ -1,6 +1,6 @@
 # tillr
 
-Mobile Android APK + Linux PC daemon to control `agy`, `claude` and `opencode` AI coding agents over Tailscale with a Claude-app-style chat interface.
+Mobile Android APK + Linux PC daemon to control `agy`, `claude` and `opencode` AI coding agents over Tailscale (or [without it](#remote-access-without-tailscale)) with a Claude-app-style chat interface.
 
 ## Install
 
@@ -108,9 +108,44 @@ adb install -r packages/mobile/android/app/build/outputs/apk/debug/app-debug.apk
 
 ## 3. Pair & Use
 
-1. Ensure Tailscale is connected on both PC and phone.
-2. Open **tillr** on your phone and paste the `tillr://...` pairing URI printed by the daemon.
+1. Ensure Tailscale is connected on both PC and phone, or set up [remote access without it](#remote-access-without-tailscale).
+2. Open **tillr** on your phone and paste the `tillr://...` (or `tillrs://...`) pairing URI printed by the daemon.
 3. Tap **Test & Connect**, then tap **New Chat** to launch `agy` (`--sandbox --dangerously-skip-permissions`) or `claude` (`auto` / `bypassPermissions` / `plan`) in any project under your configured `projectsRoot`.
+
+### Remote access without Tailscale
+
+Set `remoteAddress` in `~/.config/tillr/config.json` to how clients reach this PC; leave it unset to use Tailscale. It accepts `https://host[:port]` (a reverse proxy or tunnel on this PC; the daemon then listens on loopback only) or a private IP (WireGuard, NetBird, LAN; the daemon also listens on it, over plain http, and the app asks you to confirm).
+
+Restart the daemon after editing the file, then run `tillr-daemon pair`. You can also set it through the API (`null` clears it), which restarts the service by itself when remote access is enabled and the listening address changes:
+
+```bash
+curl -X POST http://127.0.0.1:7890/api/remote-access -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"address":"https://tillr.example.com"}'
+```
+
+Reverse proxy, minimal `Caddyfile` (Caddy gets the certificate itself; DNS must point to the PC, with ports 80 and 443 open):
+
+```caddy
+tillr.example.com {
+	reverse_proxy 127.0.0.1:7890
+}
+```
+
+Cloudflare Tunnel, after `cloudflared tunnel create tillr` and `cloudflared tunnel route dns tillr tillr.example.com`, with this `~/.cloudflared/config.yml`, then `cloudflared tunnel run tillr`:
+
+```yaml
+tunnel: <tunnel-UUID>
+credentials-file: /home/<user>/.cloudflared/<tunnel-UUID>.json
+ingress:
+  - hostname: tillr.example.com
+    service: http://127.0.0.1:7890
+  - service: http_status:404
+```
+
+Cloudflare Access is not supported: the apps cannot do its login.
+
+- Keep the generated token, or use one of at least 32 characters: with shorter ones, failed logins from the proxy's shared IP lock out valid clients too.
+- Turning remote access off does not stop a proxy or tunnel on the same PC from reaching the daemon: stop it too.
 
 ### Desktop and terminal clients
 
@@ -172,7 +207,7 @@ A side panel client for your daemon (Chrome 116 or later).
 
 1. Build it with `npm run build` (the output is in `packages/extension/dist`).
 2. Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked** and select `packages/extension/dist`.
-3. Click the tillr toolbar icon and pair with the pairing URI, or with host, port and token. Chrome asks for access to that host only. The host must be `localhost`, a Tailscale IP or a `*.ts.net` name, and the daemon must be up to date.
+3. Click the tillr toolbar icon and pair with the pairing URI, or with host, port and token. Chrome asks for access to that host only. The host must be `localhost`, a Tailscale IP, a `*.ts.net` name, an `https://` address or (after a confirmation) a private IP, and the daemon must be up to date.
 
 The extension never runs an agent without approvals. Only `claude` and `native` can ask for approval; `agy`, `codex`, `opencode`, `copilot`, `kimi`, `grok` and `mistral` are **read-only** (plan mode) there: they cannot change files or run commands, and have no browser tools (for ACP engines such as `kimi`, `grok` and `mistral`, read-only is enforced via permission requests unless the CLI itself is configured to auto-approve).
 

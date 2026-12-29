@@ -122,6 +122,100 @@ describe('remote access enable', () => {
   });
 });
 
+describe('remote address', () => {
+  const lan = () => ({ eth0: [{ address: '192.168.1.5' }, { address: 'fd00:0::1' }] }) as never;
+  const managed = (over: Parameters<typeof setup>[0] = {}) =>
+    setup({ unit: HELM_UNIT, mainPid: String(process.pid), enabledOut: 'enabled', networkInterfaces: lan, detectTailscaleIp: () => null, ...over });
+
+  it('drives status without Tailscale, for https and for an IP', async () => {
+    const https = setup({ unit: null, detectTailscaleIp: () => null });
+    https.config.remoteAddress = 'https://pc.example.com';
+    expect(await https.ctl.status()).toMatchObject({
+      address: 'https://pc.example.com', pairingUri: 'tillrs://pc.example.com?token=tok', apkUrl: 'https://pc.example.com/api/apk',
+    });
+    const ip = setup({ unit: null, detectTailscaleIp: () => null });
+    ip.config.remoteAddress = 'fd00::1';
+    expect(await ip.ctl.status()).toMatchObject({ pairingUri: 'tillr://[fd00::1]:7890?token=tok', apkUrl: 'http://[fd00::1]:7890/api/apk' });
+    expect((await setup({ unit: null }).ctl.status()).address).toBeNull();
+  });
+
+  it('enable binds loopback for https and a local IP otherwise, without Tailscale', async () => {
+    const https = managed({ unit: null });
+    https.config.remoteAddress = 'https://pc.example.com';
+    await https.ctl.enable();
+    expect(https.config).toMatchObject({ host: '127.0.0.1', remoteAccess: true });
+    for (const address of ['192.168.1.5', 'fd00::1']) {
+      const ip = managed({ unit: null });
+      ip.config.remoteAddress = address;
+      await ip.ctl.enable();
+      expect(ip.config.host).toBe(address);
+    }
+    const away = managed({ unit: null });
+    away.config.remoteAddress = '10.0.0.9';
+    await expect(away.ctl.enable()).rejects.toMatchObject({ status: 409, code: 'address-not-local' });
+    expect(away.save).not.toHaveBeenCalled();
+  });
+
+  it('only saves when remote access is off or no unit is managed', async () => {
+    const off = managed();
+    off.config.remoteAccess = false;
+    for (const t of [managed({ unit: null }), managed({ enabledOut: 'disabled' }), off]) {
+      expect(await t.ctl.setAddress('10.0.0.9')).toEqual({ accepted: true, enabled: false, restarting: false });
+      expect(t.config).toMatchObject({ host: '127.0.0.1', remoteAddress: '10.0.0.9' });
+      expect(t.save).toHaveBeenCalledOnce();
+      expect(t.calls.some((c) => c[0] === 'systemd-run')).toBe(false);
+    }
+  });
+
+  it('restarts only when the bind host changes', async () => {
+    const same = managed();
+    expect(await same.ctl.setAddress('https://pc.example.com/')).toEqual({ accepted: true, enabled: true, restarting: false });
+    expect(same.config.remoteAddress).toBe('https://pc.example.com');
+    const moved = managed();
+    expect(await moved.ctl.setAddress('192.168.1.5')).toEqual({ accepted: true, enabled: true, restarting: true });
+    expect(moved.config.host).toBe('192.168.1.5');
+    expect(moved.calls.find((c) => c[0] === 'systemd-run')!.join(' ')).toContain('restart tillr-daemon.service');
+    await expect(moved.ctl.setAddress(null)).rejects.toMatchObject({ code: 'busy' });
+  });
+
+  it('refuses invalid, non-local and Tailscale-less clears without saving', async () => {
+    const t = managed();
+    await expect(t.ctl.setAddress('http://x')).rejects.toMatchObject({ status: 400, code: 'invalid-address' });
+    await expect(t.ctl.setAddress('10.0.0.9')).rejects.toMatchObject({ code: 'address-not-local' });
+    t.config.remoteAddress = 'https://pc.example.com';
+    await expect(t.ctl.setAddress(null)).rejects.toMatchObject({ code: 'tailscale-not-detected' });
+    expect(t.save).not.toHaveBeenCalled();
+    expect(t.config.remoteAddress).toBe('https://pc.example.com');
+  });
+
+  it('clearing goes back to the Tailscale IP, and is a no-op when already unset', async () => {
+    const t = managed({ detectTailscaleIp: () => '100.64.0.5' });
+    t.config.remoteAddress = 'https://pc.example.com';
+    expect(await t.ctl.setAddress(null)).toMatchObject({ restarting: true });
+    expect(t.config.host).toBe('100.64.0.5');
+    expect('remoteAddress' in t.config).toBe(false);
+    const unset = managed();
+    expect(await unset.ctl.setAddress(null)).toMatchObject({ restarting: false });
+    expect(unset.config.host).toBe('127.0.0.1');
+  });
+
+  it('never rebinds an externally managed unit', async () => {
+    const t = managed({ unit: EXTERNAL_UNIT });
+    expect(await t.ctl.setAddress('https://pc.example.com')).toEqual({ accepted: true, enabled: false, restarting: false });
+    await expect(t.ctl.setAddress('192.168.1.5')).rejects.toMatchObject({ code: 'managed-externally' });
+    t.config.host = '0.0.0.0';
+    await t.ctl.setAddress('192.168.1.5');
+    expect(t.config).toMatchObject({ host: '0.0.0.0', remoteAddress: '192.168.1.5' });
+  });
+
+  it('restores memory when the save fails', async () => {
+    const t = managed({ saveConfig: () => { throw new Error('disk full'); } });
+    await expect(t.ctl.setAddress('192.168.1.5')).rejects.toThrow('disk full');
+    expect(t.config.host).toBe('127.0.0.1');
+    expect('remoteAddress' in t.config).toBe(false);
+  });
+});
+
 describe('remote access serialization', () => {
   it('rejects a concurrent toggle with busy, and any toggle after a handoff', async () => {
     let release!: () => void;
@@ -204,6 +298,10 @@ describe('/api/remote-access routes', () => {
       disable: vi.fn(async () => {
         throw new RemoteAccessError('managed-externally', 'nope');
       }),
+      setAddress: vi.fn(async (address: string | null) => {
+        if (address === 'bad') throw new RemoteAccessError('invalid-address', 'bad address');
+        return { accepted: true as const, enabled: false, restarting: false };
+      }),
     };
     const app = buildServer({
       config: { host: '127.0.0.1', port: 0, authToken: token, projectsRoot: os.tmpdir() },
@@ -219,6 +317,20 @@ describe('/api/remote-access routes', () => {
     const { app } = build();
     expect((await app.inject({ method: 'GET', url: '/api/remote-access' })).statusCode).toBe(401);
     expect((await app.inject({ method: 'POST', url: '/api/remote-access', payload: { enabled: true } })).statusCode).toBe(401);
+    await app.close();
+  });
+
+  it('accepts exactly one of enabled and address', async () => {
+    const { app, remoteAccess } = build();
+    const post = (payload: object) => app.inject({ method: 'POST', url: '/api/remote-access', headers: auth, payload });
+    for (const address of ['https://pc.example.com', '', null]) expect((await post({ address })).statusCode).toBe(202);
+    expect(remoteAccess.setAddress).toHaveBeenCalledTimes(3);
+    for (const payload of [{}, { enabled: true, address: null }]) expect((await post(payload)).statusCode).toBe(400);
+    for (const address of [5, 'bad']) {
+      const res = await post({ address });
+      expect([res.statusCode, res.json().code]).toEqual([400, 'invalid-address']);
+    }
+    expect(remoteAccess.enable).not.toHaveBeenCalled();
     await app.close();
   });
 

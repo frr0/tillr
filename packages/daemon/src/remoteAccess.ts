@@ -1,9 +1,20 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { formatPairingUri } from '@tillr/shared';
 import { resolveExecStart } from './cli.js';
-import { defaultDetectTailscaleIpAsync, saveConfigAtomic, type DaemonConfig } from './config.js';
+import {
+  activeRemoteAddress,
+  bindHostFor,
+  defaultDetectTailscaleIpAsync,
+  endpointUrl,
+  parseRemoteAddress,
+  resolveEndpoint,
+  saveConfigAtomic,
+  type DaemonConfig,
+} from './config.js';
+import { LOOPBACK_HOST } from './bind.js';
 import { getServiceManager } from './platform/index.js';
 import { defaultRunner, defaultSpawnDetached } from './platform/runner.js';
 import type { CommandRunner, DetachedSpawner, ServiceManager } from './platform/types.js';
@@ -23,13 +34,15 @@ export interface RemoteAccessStatus {
   tailscaleIp: string | null;
   host: string;
   port: number;
-  /** Only set when a Tailscale IP is available. */
+  /** The configured remote address; null means Tailscale. */
+  address: string | null;
+  /** Only set when a remote address is configured or a Tailscale IP is available. */
   pairingUri: string | null;
   /** QR code of `pairingUri` as a base64 PNG, WITHOUT the `data:image/png;base64,` prefix. */
   qrPng: string | null;
   /** QR code of `pairingUri` rendered with unicode block characters. */
   qrText: string | null;
-  /** APK download URL; the HTTP route appends a reusable `ticket` query param. Null without a Tailscale IP. */
+  /** APK download URL; the HTTP route appends a reusable `ticket` query param. Null without a remote address or a Tailscale IP. */
   apkUrl: string | null;
   /** Set by the HTTP route when apkUrl carries a ticket: ms until that link expires. */
   apkUrlExpiresInMs?: number;
@@ -41,14 +54,23 @@ export interface RemoteAccessStatus {
 export interface RemoteAccessResult {
   accepted: true;
   enabled: boolean;
+  /** Set by `setAddress`: the daemon is restarting to change what it binds. */
+  restarting?: boolean;
 }
 
-export type RemoteAccessErrorCode = 'unsupported-platform' | 'tailscale-not-detected' | 'managed-externally' | 'busy';
+export type RemoteAccessErrorCode =
+  | 'unsupported-platform'
+  | 'tailscale-not-detected'
+  | 'managed-externally'
+  | 'busy'
+  | 'invalid-address'
+  | 'address-not-local';
 
 export class RemoteAccessError extends Error {
-  readonly status = 409;
+  readonly status: number;
   constructor(readonly code: RemoteAccessErrorCode, message: string) {
     super(message);
+    this.status = code === 'invalid-address' ? 400 : 409;
     this.name = 'RemoteAccessError';
   }
 }
@@ -57,6 +79,7 @@ export interface RemoteAccessController {
   status(): Promise<RemoteAccessStatus>;
   enable(): Promise<RemoteAccessResult>;
   disable(): Promise<RemoteAccessResult>;
+  setAddress(address: string | null): Promise<RemoteAccessResult>;
 }
 
 export interface RemoteAccessDeps {
@@ -65,6 +88,7 @@ export interface RemoteAccessDeps {
   localOnly: boolean;
   platform?: NodeJS.Platform;
   detectTailscaleIp?: () => string | null | Promise<string | null>;
+  networkInterfaces?: typeof os.networkInterfaces;
   run?: CommandRunner;
   /** Unit file (Linux), plist (macOS), or task XML (Windows) path override. */
   unitPath?: string;
@@ -141,6 +165,28 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
   const delay = deps.detachedDelaySec ?? 4;
   const supported = platform === 'linux' || platform === 'darwin' || platform === 'win32';
 
+  const assertLocal = (ip: string): void => {
+    const canonical = (a: string): string => {
+      const bare = a.split('%')[0];
+      return bare.includes(':') ? new URL(`http://[${bare}]`).hostname.slice(1, -1) : bare;
+    };
+    const all = Object.values((deps.networkInterfaces ?? os.networkInterfaces)()).flat();
+    if (!all.some((i) => i && canonical(i.address) === ip)) {
+      throw new RemoteAccessError('address-not-local', `${ip} is not assigned to any network interface of this machine.`);
+    }
+  };
+  /** The host to persist when remote access is served as `address` (null: Tailscale). */
+  const hostFor = async (address: string | null): Promise<string> => {
+    if (address?.startsWith('https://')) return LOOPBACK_HOST;
+    if (address) {
+      assertLocal(address);
+      return address;
+    }
+    const ip = await detect();
+    if (!ip) throw new RemoteAccessError('tailscale-not-detected', 'Tailscale is not running or has no IPv4 address on this machine.');
+    return ip;
+  };
+
   const persist = (): void => {
     if (deps.configPath) save(deps.configPath, config);
   };
@@ -164,6 +210,16 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
     }
   };
 
+  const handoff = async (svc: ServiceManager, isService: boolean): Promise<void> => {
+    if (isService) {
+      await svc.scheduleRestart(delay);
+    } else {
+      await svc.scheduleStart(delay);
+      scheduleExit();
+    }
+    handoffScheduled = true;
+  };
+
   return {
     async status() {
       const tailscaleIp = await detect();
@@ -178,7 +234,8 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
           enabled = q.enabled;
         }
       }
-      const pairingUri = tailscaleIp ? formatPairingUri({ host: tailscaleIp, port: config.port, token: config.authToken }) : null;
+      const endpoint = resolveEndpoint(config, tailscaleIp);
+      const pairingUri = endpoint ? formatPairingUri({ ...endpoint, token: config.authToken }) : null;
       const qr = pairingUri ? await makeQr(pairingUri) : null;
       return {
         supported,
@@ -187,10 +244,11 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
         tailscaleIp,
         host: config.host,
         port: config.port,
+        address: activeRemoteAddress(config),
         pairingUri,
         qrPng: qr?.png ?? null,
         qrText: qr?.text ?? null,
-        apkUrl: tailscaleIp ? `http://${tailscaleIp}:${config.port}/api/apk` : null,
+        apkUrl: endpoint ? `${endpointUrl(endpoint)}/api/apk` : null,
         apkAvailable: apkAvailable(),
         localOnly: deps.localOnly,
       };
@@ -199,8 +257,7 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
     enable: () => exclusive(async () => {
       if (!supported) throw new RemoteAccessError('unsupported-platform', 'Remote access setup is only supported on Linux, macOS, and Windows.');
       const { svc, SERVICE_NAME, unitPath } = resolveUnit();
-      const ip = await detect();
-      if (!ip) throw new RemoteAccessError('tailscale-not-detected', 'Tailscale is not running or has no IPv4 address on this machine.');
+      const host = await hostFor(activeRemoteAddress(config));
       if (unitState(svc, unitPath).state === 'external') {
         throw new RemoteAccessError('managed-externally', `${SERVICE_NAME} exists but was not written by tillr; it is left untouched.`);
       }
@@ -209,16 +266,10 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
       const pathEnv = process.env.PATH ?? '';
       if (deps.installUnit) await deps.installUnit(execStart);
       else await svc.install({ execStart, pathEnv, start: false });
-      config.host = ip;
+      config.host = host;
       config.remoteAccess = true;
       persist();
-      if (isService) {
-        await svc.scheduleRestart(delay);
-      } else {
-        await svc.scheduleStart(delay);
-        scheduleExit();
-      }
-      handoffScheduled = true;
+      await handoff(svc, isService);
       return { accepted: true as const, enabled: true };
     }),
 
@@ -246,6 +297,40 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
         setTimeout(() => { handoffScheduled = false; }, 8000).unref();
       }
       return { accepted: true as const, enabled: false };
+    }),
+
+    setAddress: (input) => exclusive(async () => {
+      let address: string | null;
+      try {
+        address = parseRemoteAddress(input ?? '');
+      } catch (err) {
+        throw new RemoteAccessError('invalid-address', (err as Error).message);
+      }
+      const { svc, SERVICE_NAME, unitPath } = resolveUnit();
+      const { state } = unitState(svc, unitPath);
+      const enabled = state === 'inactive' && config.remoteAccess !== false && (await svc.queryState()).enabled;
+      if (state === 'external' && address && !address.startsWith('https://') && ![address, '0.0.0.0', '::'].includes(config.host)) {
+        throw new RemoteAccessError('managed-externally', `${SERVICE_NAME} was not written by tillr; set its host to ${address} first.`);
+      }
+      // Clearing an already unset address changes nothing, so a hand-written host is left alone.
+      const rebind = enabled && (address !== null || config.remoteAddress !== undefined);
+      const host = rebind ? await hostFor(address) : config.host;
+      const restarting = rebind && host !== bindHostFor(config);
+      const isService = restarting && (await svc.isCurrentProcessService());
+      const previous = { host: config.host, remoteAddress: config.remoteAddress };
+      config.host = host;
+      if (address) config.remoteAddress = address;
+      else delete config.remoteAddress;
+      try {
+        persist();
+      } catch (err) {
+        config.host = previous.host;
+        if (previous.remoteAddress === undefined) delete config.remoteAddress;
+        else config.remoteAddress = previous.remoteAddress;
+        throw err;
+      }
+      if (restarting) await handoff(svc, isService);
+      return { accepted: true as const, enabled, restarting };
     }),
   };
 }
