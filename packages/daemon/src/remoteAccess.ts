@@ -306,14 +306,15 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
       } catch (err) {
         throw new RemoteAccessError('invalid-address', (err as Error).message);
       }
+      if (!supported) throw new RemoteAccessError('unsupported-platform', 'Remote access setup is only supported on Linux, macOS, and Windows.');
       const { svc, SERVICE_NAME, unitPath } = resolveUnit();
       const { state } = unitState(svc, unitPath);
       const enabled = state === 'inactive' && config.remoteAccess !== false && (await svc.queryState()).enabled;
       if (state === 'external' && address && !address.startsWith('https://') && ![address, '0.0.0.0', '::'].includes(config.host)) {
         throw new RemoteAccessError('managed-externally', `${SERVICE_NAME} was not written by tillr; set its host to ${address} first.`);
       }
-      // Clearing an already unset address changes nothing, so a hand-written host is left alone.
-      const rebind = enabled && (address !== null || config.remoteAddress !== undefined);
+      // Clearing an unset or ignored (invalid) address changes nothing, so a hand-written host is left alone.
+      const rebind = enabled && (address !== null || activeRemoteAddress(config) !== null);
       const host = rebind ? await hostFor(address) : config.host;
       const restarting = rebind && host !== bindHostFor(config);
       const isService = restarting && (await svc.isCurrentProcessService());

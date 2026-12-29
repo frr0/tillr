@@ -208,6 +208,20 @@ describe('remote address', () => {
     expect(t.config).toMatchObject({ host: '0.0.0.0', remoteAddress: '192.168.1.5' });
   });
 
+  it('refuses to save an address on an unsupported platform', async () => {
+    const t = managed({ platform: 'freebsd' });
+    await expect(t.ctl.setAddress('https://pc.example.com')).rejects.toMatchObject({ status: 409, code: 'unsupported-platform' });
+    expect(t.save).not.toHaveBeenCalled();
+  });
+
+  it('removes an ignored invalid address without Tailscale', async () => {
+    const t = managed();
+    t.config.remoteAddress = 'nonsense';
+    expect(await t.ctl.setAddress(null)).toMatchObject({ restarting: false });
+    expect(t.config.host).toBe('127.0.0.1');
+    expect('remoteAddress' in t.config).toBe(false);
+  });
+
   it('restores memory when the save fails', async () => {
     const t = managed({ saveConfig: () => { throw new Error('disk full'); } });
     await expect(t.ctl.setAddress('192.168.1.5')).rejects.toThrow('disk full');
