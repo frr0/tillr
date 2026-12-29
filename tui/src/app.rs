@@ -961,6 +961,7 @@ pub struct App {
     remote_recovery: u64,
     remote_poll_gen: u64,
     remote_polling: bool,
+    remote_poll_fetch_gen: Option<u64>,
     settings_req_counter: u64,
     pub spinner_tick: usize,
     pub unread_notifications: Vec<NotificationItem>,
@@ -1105,6 +1106,7 @@ impl App {
             remote_recovery: 0,
             remote_poll_gen: 0,
             remote_polling: false,
+            remote_poll_fetch_gen: None,
             settings_req_counter: 0,
             spinner_tick: 0,
             unread_notifications: Vec::new(),
@@ -4839,8 +4841,13 @@ impl App {
     }
 
     fn fetch_remote_access(&mut self) {
+        self.fetch_remote_access_inner(false);
+    }
+
+    fn fetch_remote_access_inner(&mut self, preserve_error: bool) {
         self.remote_gen += 1;
         let gen_id = self.remote_gen;
+        self.remote_poll_fetch_gen = preserve_error.then_some(gen_id);
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         tokio::spawn(async move {
@@ -4854,6 +4861,11 @@ impl App {
     }
 
     fn set_remote_phase(&mut self, phase: crate::remote::Phase) {
+        if !phase.is_idle() {
+            // Invalidate any earlier in-flight GET so it cannot overwrite mutation state/errors.
+            self.remote_gen = self.remote_gen.wrapping_add(1);
+            self.remote_poll_fetch_gen = None;
+        }
         if let Some(Modal::Remote(m)) = &mut self.modal {
             m.phase = phase.clone();
         }
@@ -5029,7 +5041,9 @@ impl App {
                     && m.selected_transport() == "cloudflare"
                     && s.enabled
                     && s.transport.as_deref() == Some("cloudflare")
-                    && s.tunnel.as_ref().is_some_and(|t| t.state == "failed")
+                    && s.tunnel
+                        .as_ref()
+                        .is_some_and(|t| matches!(t.state.as_str(), "failed" | "stopped"))
                 {
                     m.error = None;
                     m.notice = None;
@@ -5191,6 +5205,7 @@ impl App {
             Err(e) => {
                 self.set_remote_phase(Phase::Idle);
                 if let Some(Modal::Remote(m)) = &mut self.modal {
+                    m.selected_transport = None;
                     m.pending_cloudflare_activation = false;
                     m.error = Some(e);
                 }
@@ -5270,7 +5285,7 @@ impl App {
         if self.remote_phase.is_idle()
             && crate::remote::should_poll(modal_open, self.remote_access.as_ref())
         {
-            self.fetch_remote_access();
+            self.fetch_remote_access_inner(true);
         }
     }
 
@@ -5312,10 +5327,15 @@ impl App {
         if !accepted {
             return;
         }
+        let preserve_error = !recovery && self.remote_poll_fetch_gen == Some(gen_id);
+        if preserve_error {
+            self.remote_poll_fetch_gen = None;
+        }
         if recovery {
             self.set_remote_phase(crate::remote::Phase::Idle);
             // Plain fetches issued while restarting may still be in flight: make them stale.
             self.remote_gen += 1;
+            self.remote_poll_fetch_gen = None;
         }
         match result {
             Ok(s) => {
@@ -5358,8 +5378,9 @@ impl App {
                         m.selected_transport = None;
                     }
                     m.status = Some(s);
-                    // A failed save stays visible next to the text being corrected.
-                    if m.edit.is_none() {
+                    // Keep save errors next to the text being corrected, and keep errors across
+                    // background poll ticks.
+                    if m.edit.is_none() && !preserve_error {
                         m.error = None;
                     }
                 }
@@ -5839,6 +5860,7 @@ impl App {
         self.remote_recovery = self.remote_recovery.wrapping_add(1);
         self.remote_poll_gen = self.remote_poll_gen.wrapping_add(1);
         self.remote_polling = false;
+        self.remote_poll_fetch_gen = None;
         self.settings_pending = None;
         self.options_in_flight = false;
         self.effort_sync.clear();
@@ -7409,13 +7431,18 @@ impl App {
                     self.scroll_modal(dir);
                 }
             } else if mouse.kind == MouseEventKind::Down(MouseButton::Left) && !inside {
+                let mut closed_remote = false;
                 match self.modal.take() {
                     Some(Modal::Handoff(m)) => self.save_handoff_request(&m),
                     Some(Modal::Approval(m)) => self.hide_approval(&m.request_id),
                     Some(Modal::Question(_)) => self.question_hidden = true,
+                    Some(Modal::Remote(_)) => closed_remote = true,
                     _ => {}
                 }
                 self.modal = None;
+                if closed_remote {
+                    self.sync_remote_polling();
+                }
             }
             return;
         }
@@ -11179,6 +11206,80 @@ mod tests {
         });
         assert!(app.remote_polling);
         app.handle_key(key(KeyCode::Esc));
+        assert!(!app.remote_polling);
+    }
+
+    #[tokio::test]
+    async fn remote_review_fixes_stale_poll_error_reset_and_mouse_close() {
+        use crate::protocol::TunnelStatus;
+        use crate::remote::Phase;
+
+        let make = |transport: &str, state: &str| {
+            let mut s = remote_status(false);
+            s.tailscale_ip = None;
+            s.transport = Some(transport.into());
+            s.tunnel = Some(TunnelStatus {
+                state: state.into(),
+                url: None,
+                error: None,
+                download_bytes: 40_000_000,
+                downloaded_bytes: 0,
+            });
+            s
+        };
+
+        let mut app = remote_app();
+        app.remote_access = Some(make("tailscale", "stopped"));
+        app.open_remote_modal((vec![], 0));
+
+        // Failed set_remote_transport clears selected_transport and pending activation.
+        if let Some(Modal::Remote(m)) = &mut app.modal {
+            m.selected_transport = Some("cloudflare".into());
+            m.pending_cloudflare_activation = true;
+        }
+        let stale_gen = app.remote_gen;
+        app.set_remote_phase(Phase::Sending);
+        // Earlier in-flight GET must be discarded.
+        assert!(app.remote_gen != stale_gen);
+        app.handle_action(AppAction::RemoteLoaded {
+            gen_id: stale_gen,
+            recovery: false,
+            result: Ok(make("cloudflare", "ready")),
+        });
+        assert_eq!(
+            app.remote_access.as_ref().unwrap().transport.as_deref(),
+            Some("tailscale")
+        );
+
+        app.handle_action(AppAction::RemoteTransportSaved {
+            transport: "cloudflare".into(),
+            result: Err("weak token".into()),
+        });
+        assert!(remote_modal(&app).selected_transport.is_none());
+        assert!(!remote_modal(&app).pending_cloudflare_activation);
+        assert_eq!(remote_modal(&app).selected_transport(), "tailscale");
+        assert_eq!(remote_modal(&app).error.as_deref(), Some("weak token"));
+
+        // Background poll load preserves m.error.
+        app.fetch_remote_access_inner(true);
+        let poll_gen = app.remote_gen;
+        app.handle_action(AppAction::RemoteLoaded {
+            gen_id: poll_gen,
+            recovery: false,
+            result: Ok(make("cloudflare", "publishing")),
+        });
+        assert_eq!(remote_modal(&app).error.as_deref(), Some("weak token"));
+        assert!(app.remote_polling);
+
+        // Mouse click outside modal closes Modal::Remote and stops polling immediately.
+        app.layout.modal = Some(ratatui::layout::Rect::new(10, 10, 20, 10));
+        app.apply_mouse(crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: 0,
+            row: 0,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        });
+        assert!(app.modal.is_none());
         assert!(!app.remote_polling);
     }
 

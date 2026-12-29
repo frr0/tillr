@@ -214,12 +214,13 @@ fn url_host(url: &str) -> Option<&str> {
     }
 }
 
-/// True when `host` refers to loopback (`127.x.x.x`, `::1`, `localhost`).
+/// True when `host` refers to loopback (`127.x.x.x`, `::1`, `localhost`, `*.localhost`).
 pub fn is_loopback_host(host: &str) -> bool {
     let bare = host
         .trim()
         .trim_start_matches('[')
         .trim_end_matches(']')
+        .trim_end_matches('.')
         .to_ascii_lowercase();
     if bare == "localhost" || bare.ends_with(".localhost") {
         return true;
@@ -259,14 +260,20 @@ pub fn selector_line(s: &RemoteAccessStatus, selected: &str) -> String {
 
 /// Short value shown next to the settings row.
 pub fn row_value(s: Option<&RemoteAccessStatus>) -> String {
-    match s.map(toggle_state) {
-        None => "...".to_string(),
-        Some(ToggleState::On) => "ON".to_string(),
-        Some(ToggleState::Off) => "OFF".to_string(),
-        Some(ToggleState::Blocked(why)) => match s {
-            Some(s) if s.enabled => "ON".to_string(),
-            _ => why.split(" (").next().unwrap_or(why).to_string(),
-        },
+    row_value_for(s, None)
+}
+
+/// Short value for the settings row or modal header, respecting a local transport selection.
+pub fn row_value_for(s: Option<&RemoteAccessStatus>, selected: Option<&str>) -> String {
+    let Some(s) = s else {
+        return "...".to_string();
+    };
+    let sel = effective_transport(s, selected);
+    match toggle_state_for(s, sel) {
+        ToggleState::On => "ON".to_string(),
+        ToggleState::Off => "OFF".to_string(),
+        ToggleState::Blocked(_) if s.enabled => "ON".to_string(),
+        ToggleState::Blocked(why) => why.split(" (").next().unwrap_or(why).to_string(),
     }
 }
 
@@ -359,7 +366,9 @@ fn push_pairing_section(
 ) {
     // The QR goes after the warning and address rows, before the URI.
     let at = out.len();
-    match s.pairing_uri.as_deref().and_then(non_loopback_url) {
+    let pairing_uri = s.pairing_uri.as_deref().and_then(non_loopback_url);
+    let pairing_filtered = s.pairing_uri.is_some() && pairing_uri.is_none();
+    match pairing_uri {
         Some(u) => out.push((Tone::Normal, format!("Pair URI: {u}"))),
         None => out.push((Tone::Dim, "Pair URI: not available".to_string())),
     }
@@ -373,7 +382,7 @@ fn push_pairing_section(
             _ => "APK not built - run npm run build:apk".to_string(),
         },
     ));
-    if let Some(qr) = s.qr_text.as_deref().filter(|q| !q.trim().is_empty()) {
+    if !pairing_filtered && let Some(qr) = s.qr_text.as_deref().filter(|q| !q.trim().is_empty()) {
         let used: usize = FIXED_ROWS
             + out
                 .iter()
@@ -515,8 +524,11 @@ pub fn body_lines_for(
                         "Beta: a new address can take up to 20 minutes to work.".to_string(),
                     ));
                 }
-                "starting" | "stopped" => {
+                "starting" => {
                     out.push((Tone::Dim, "Starting tunnel…".to_string()));
+                }
+                "stopped" => {
+                    out.push((Tone::Warn, "Tunnel stopped.".to_string()));
                 }
                 "publishing" => {
                     out.push((
@@ -747,7 +759,7 @@ impl RemoteModal {
             match tstate {
                 Some("not_installed") => keys.push("d download"),
                 Some("downloading") => keys.push("c cancel"),
-                Some("failed")
+                Some("failed" | "stopped")
                     if s.is_some_and(|s| {
                         s.enabled && s.transport.as_deref() == Some("cloudflare")
                     }) =>
@@ -774,7 +786,10 @@ impl RemoteModal {
     pub fn toggle_line(&self) -> String {
         match &self.status {
             None => "Loading...".to_string(),
-            Some(s) => format!(" Remote access / Android app   [{}]", row_value(Some(s))),
+            Some(s) => format!(
+                " Remote access / Android app   [{}]",
+                row_value_for(Some(s), Some(self.selected_transport()))
+            ),
         }
     }
 }
@@ -1320,5 +1335,45 @@ mod tests {
             code_message(Some("tunnel-not-selected"), ""),
             "Turn on remote access with the Cloudflare tunnel first."
         );
+    }
+
+    #[test]
+    fn toggle_line_uses_selected_transport_and_stopped_offers_retry() {
+        let mut s = status();
+        s.enabled = false;
+        s.local_only = true;
+        s.tailscale_ip = None;
+        s.transport = Some("tailscale".into());
+        s.tunnel = Some(tunnel("stopped"));
+        let mut m = RemoteModal::new((vec![], 0));
+        m.status = Some(s.clone());
+        assert!(m.toggle_line().contains("[Tailscale not detected]"));
+        m.selected_transport = Some("cloudflare".into());
+        assert!(m.toggle_line().contains("[OFF]"));
+        assert!(!m.toggle_line().contains("Tailscale"));
+
+        s.enabled = true;
+        s.local_only = false;
+        s.transport = Some("cloudflare".into());
+        m.selected_transport = None;
+        m.status = Some(s.clone());
+        let lines = body_lines_for(&s, "cloudflare", 70, 30);
+        assert!(lines.iter().any(|(_, l)| l == "Tunnel stopped."));
+        assert!(lines.iter().all(|(_, l)| l != "Starting tunnel…"));
+        assert!(m.footer().contains("t retry"));
+    }
+
+    #[test]
+    fn loopback_pairing_uri_suppresses_qr_and_matches_mixed_case_localhost() {
+        assert!(is_loopback_host("SUB.LOCALHOST"));
+        assert!(is_loopback_host("LocalHost."));
+        assert!(is_loopback_host("foo.localhost."));
+
+        let mut s = status();
+        s.pairing_uri = Some("tillr://sub.LOCALHOST:17891?token=x".into());
+        s.qr_text = Some("##\n##".into());
+        let lines = body_lines(&s, 70, 30);
+        assert!(lines.iter().any(|(_, l)| l == "Pair URI: not available"));
+        assert!(lines.iter().all(|(t, _)| *t != Tone::Qr));
     }
 }

@@ -4752,9 +4752,14 @@ impl TillrApp {
         self.fetch_remote_access_impl(false);
     }
 
-    /// `keep_error` preserves an existing error (set by a failed toggle) when the refresh succeeds.
+    /// Background poll tick: keeps any displayed error so transient refreshes do not wipe it.
+    pub fn poll_remote_access(&mut self) {
+        self.fetch_remote_access_impl(true);
+    }
+
+    /// `keep_error` preserves an existing error (set by a failed mutation) when the refresh succeeds.
     fn fetch_remote_access_impl(&mut self, keep_error: bool) {
-        if self.remote.toggling {
+        if self.remote.toggling || self.remote.saving || self.remote.tunnel_busy {
             return;
         }
         let req_id = self.remote.req_id.wrapping_add(1);
@@ -4786,6 +4791,8 @@ impl TillrApp {
             return;
         };
         self.remote.saving = true;
+        self.remote.loading = false;
+        self.remote.req_id = self.remote.req_id.wrapping_add(1);
         self.remote.error = None;
         let client = self.client.clone();
         let tx = self.action_tx.clone();
@@ -4863,6 +4870,8 @@ impl TillrApp {
             return;
         }
         self.remote.saving = true;
+        self.remote.loading = false;
+        self.remote.req_id = self.remote.req_id.wrapping_add(1);
         self.remote.error = None;
         let transport_owned = transport.to_string();
         let client = self.client.clone();
@@ -4892,6 +4901,7 @@ impl TillrApp {
         let restarting = match result {
             Ok(restarting) => restarting,
             Err(err) => {
+                self.remote.selected_transport = None;
                 self.remote.pending_cloudflare_activation = false;
                 self.remote.error = Some(err);
                 return;
@@ -4923,6 +4933,8 @@ impl TillrApp {
             return;
         }
         self.remote.tunnel_busy = true;
+        self.remote.loading = false;
+        self.remote.req_id = self.remote.req_id.wrapping_add(1);
         self.remote.error = None;
         if action == "install" {
             self.remote.selected_transport = Some("cloudflare".to_string());
@@ -5543,7 +5555,11 @@ impl TillrApp {
                 keep_error,
                 result,
             } => {
-                if req_id != self.remote.req_id || self.remote.toggling {
+                if req_id != self.remote.req_id
+                    || self.remote.toggling
+                    || self.remote.saving
+                    || self.remote.tunnel_busy
+                {
                     return;
                 }
                 self.remote.loading = false;
@@ -11930,6 +11946,74 @@ mod tests {
             RemoteAccessStatus::default(),
         )));
         assert!(app.remote.error.is_none());
+    }
+
+    #[tokio::test]
+    async fn remote_transport_mutation_invalidates_stale_polls_and_clears_selection_on_error() {
+        use crate::remote_access::RemoteAccessStatus;
+        let mut app = quick_reply_app();
+        app.remote.req_id = 10;
+        let stale_id = app.remote.req_id;
+        app.remote.selected_transport = Some("cloudflare".into());
+        app.remote.pending_cloudflare_activation = true;
+
+        app.set_remote_transport("cloudflare");
+        assert!(app.remote.saving);
+        assert!(app.remote.req_id > stale_id);
+        assert!(!app.remote.loading);
+
+        // Stale GET arriving during mutation is ignored.
+        app.handle_action(AppAction::RemoteAccessLoaded {
+            req_id: stale_id,
+            keep_error: false,
+            result: Ok(RemoteAccessStatus::default()),
+        });
+        assert!(app.remote.status.is_none());
+
+        // Background poll does not start while saving.
+        let saving_req_id = app.remote.req_id;
+        app.poll_remote_access();
+        assert_eq!(app.remote.req_id, saving_req_id);
+        assert!(!app.remote.loading);
+
+        // Failed transport change clears local selection & pending activation and displays error.
+        app.handle_action(AppAction::RemoteTransportPosted {
+            transport: "cloudflare".into(),
+            result: Err("Use an auth token of at least 32 characters.".into()),
+        });
+        assert!(!app.remote.saving);
+        assert_eq!(app.remote.selected_transport, None);
+        assert!(!app.remote.pending_cloudflare_activation);
+        assert_eq!(
+            app.remote.error.as_deref(),
+            Some("Use an auth token of at least 32 characters.")
+        );
+
+        // Stale GET arriving after failure must not wipe status or error.
+        app.handle_action(AppAction::RemoteAccessLoaded {
+            req_id: stale_id,
+            keep_error: false,
+            result: Ok(RemoteAccessStatus::default()),
+        });
+        assert!(app.remote.status.is_none());
+        assert_eq!(
+            app.remote.error.as_deref(),
+            Some("Use an auth token of at least 32 characters.")
+        );
+
+        // Background poll preserves error when it succeeds.
+        app.poll_remote_access();
+        let poll_id = app.remote.req_id;
+        app.handle_action(AppAction::RemoteAccessLoaded {
+            req_id: poll_id,
+            keep_error: true,
+            result: Ok(RemoteAccessStatus::default()),
+        });
+        assert!(app.remote.status.is_some());
+        assert_eq!(
+            app.remote.error.as_deref(),
+            Some("Use an auth token of at least 32 characters.")
+        );
     }
 
     #[tokio::test]

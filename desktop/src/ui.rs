@@ -11015,11 +11015,12 @@ fn draw_remote_apk_row(ui: &mut Ui, apk: &Result<String, &str>) -> bool {
 fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
     use crate::remote_access as ra;
     // Auto-refresh only while this card is rendered and a tunnel transition is in flight.
-    if ra::should_poll(true, app.remote.status.as_ref()) && !app.remote.toggling {
+    let busy = app.remote.toggling || app.remote.saving || app.remote.tunnel_busy;
+    if ra::should_poll(true, app.remote.status.as_ref()) && !busy {
         let poll_interval = std::time::Duration::from_secs(2);
         let elapsed = app.remote.last_fetch.map_or(poll_interval, |t| t.elapsed());
         if elapsed >= poll_interval && !app.remote.loading {
-            app.fetch_remote_access();
+            app.poll_remote_access();
             ui.ctx().request_repaint_after(poll_interval);
         } else {
             ui.ctx().request_repaint_after(
@@ -11037,7 +11038,6 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
     let mut tunnel_action: Option<&'static str> = None;
     let status = app.remote.status.clone();
     let selected_transport = app.remote.selected_transport.clone();
-    let busy = app.remote.toggling || app.remote.saving || app.remote.tunnel_busy;
     let remote_managed = !crate::connection::is_loopback_url(app.client.base_url());
     let qr_tex = status
         .as_ref()

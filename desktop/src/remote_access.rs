@@ -127,7 +127,7 @@ pub enum TunnelPanel {
     },
 }
 
-/// True if `host_or_url` points to a loopback address (`localhost`, `127.0.0.0/8`, `::1`).
+/// True if `host_or_url` points to a loopback address (`localhost`, `*.localhost`, `127.0.0.0/8`, `::1`).
 pub fn is_loopback_host(host_or_url: &str) -> bool {
     let s = host_or_url.trim();
     if s.is_empty() {
@@ -145,7 +145,10 @@ pub fn is_loopback_host(host_or_url: &str) -> bool {
         return false;
     };
     match u.host() {
-        Some(url::Host::Domain(d)) => d.trim_end_matches('.').eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Domain(d)) => {
+            let host = d.trim_end_matches('.').to_ascii_lowercase();
+            host == "localhost" || host.ends_with(".localhost")
+        }
         Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
         Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
         None => false,
@@ -380,10 +383,24 @@ impl RemoteAccessUi {
             }
             DownloadFollowup::None => false,
         };
-        if let Some(selected) = self.selected_transport.as_deref()
-            && st.active_transport() == Some(selected)
-        {
-            self.selected_transport = None;
+        match self.selected_transport.as_deref() {
+            Some(selected) if st.active_transport() == Some(selected) => {
+                self.selected_transport = None;
+            }
+            Some("cloudflare")
+                if !activate
+                    && !self.pending_cloudflare_activation
+                    && !matches!(
+                        st.tunnel.as_ref().map(|t| t.state.as_str()),
+                        Some("not_installed" | "downloading")
+                    ) =>
+            {
+                self.selected_transport = None;
+            }
+            Some("custom") if st.remote_address().is_some() => {
+                self.selected_transport = None;
+            }
+            _ => {}
         }
         let stored = st.remote_address().unwrap_or_default().to_string();
         if self.address_input == self.address_synced {
@@ -453,6 +470,11 @@ pub fn disabled_reason_for(
     } else if s.service == ServiceState::External {
         Some("Managed externally")
     } else if !s.enabled {
+        if s.supports_transport_selector()
+            && let Some(reason) = unsaved_transport_reason(s, selected_transport)
+        {
+            return Some(reason);
+        }
         let transport = if s.supports_transport_selector() {
             Some(effective_transport(selected_transport, s))
         } else {
@@ -470,6 +492,29 @@ pub fn disabled_reason_for(
         }
     } else {
         None
+    }
+}
+
+/// Blocks enabling remote access while the UI holds an unsaved local transport selection.
+fn unsaved_transport_reason(
+    s: &RemoteAccessStatus,
+    selected_transport: Option<&str>,
+) -> Option<&'static str> {
+    match selected_transport {
+        Some("cloudflare") if s.active_transport() != Some("cloudflare") => {
+            match s.tunnel.as_ref().map(|t| t.state.as_str()) {
+                Some("not_installed") => Some("Install cloudflared first"),
+                Some("downloading") => Some("Waiting for cloudflared download"),
+                Some("unsupported") => Some("Quick tunnels are not supported on this platform"),
+                _ => None,
+            }
+        }
+        Some("custom")
+            if s.active_transport() != Some("custom") && s.remote_address().is_none() =>
+        {
+            Some("Save a custom address first")
+        }
+        _ => None,
     }
 }
 
@@ -1112,21 +1157,58 @@ mod tests {
 
     #[test]
     fn tailscale_does_not_block_cloudflare_or_custom() {
-        let s = status(
+        let cf = status(
+            r#"{"supported":true,"service":"inactive","enabled":false,"tailscaleIp":null,
+            "address":null,"transport":"cloudflare",
+            "tunnel":{"state":"stopped","url":null,"downloadBytes":40000000,"downloadedBytes":0}}"#,
+        );
+        assert_eq!(disabled_reason_for(&cf, None), None);
+        assert_eq!(header_lines_for(&cf, None, false), [CLOUDFLARE_BETA_NOTE]);
+
+        let custom = status(
+            r#"{"supported":true,"service":"inactive","enabled":false,"tailscaleIp":null,
+            "address":"https://a.example","transport":"custom",
+            "tunnel":{"state":"not_installed","url":null,"downloadBytes":40000000,"downloadedBytes":0}}"#,
+        );
+        assert_eq!(disabled_reason_for(&custom, None), None);
+
+        // Unsaved local selections block enabling while off, with transport-specific reasons.
+        let mut ts = status(
             r#"{"supported":true,"service":"inactive","enabled":false,"tailscaleIp":null,
             "address":null,"transport":"tailscale",
             "tunnel":{"state":"not_installed","url":null,"downloadBytes":40000000,"downloadedBytes":0}}"#,
         );
         assert_eq!(
-            disabled_reason_for(&s, None),
+            disabled_reason_for(&ts, None),
             Some("Tailscale not detected")
         );
-        assert_eq!(disabled_reason_for(&s, Some("cloudflare")), None);
-        assert_eq!(disabled_reason_for(&s, Some("custom")), None);
         assert_eq!(
-            header_lines_for(&s, Some("cloudflare"), false),
+            disabled_reason_for(&ts, Some("cloudflare")),
+            Some("Install cloudflared first")
+        );
+        ts.tunnel.as_mut().unwrap().state = "downloading".into();
+        assert_eq!(
+            disabled_reason_for(&ts, Some("cloudflare")),
+            Some("Waiting for cloudflared download")
+        );
+        ts.tunnel.as_mut().unwrap().state = "unsupported".into();
+        assert_eq!(
+            disabled_reason_for(&ts, Some("cloudflare")),
+            Some("Quick tunnels are not supported on this platform")
+        );
+        assert_eq!(
+            disabled_reason_for(&ts, Some("custom")),
+            Some("Save a custom address first")
+        );
+        assert_eq!(
+            header_lines_for(&ts, Some("cloudflare"), false),
             [CLOUDFLARE_BETA_NOTE]
         );
+
+        // Turning off when already on must always remain allowed.
+        ts.enabled = true;
+        assert_eq!(disabled_reason_for(&ts, Some("cloudflare")), None);
+        assert_eq!(disabled_reason_for(&ts, Some("custom")), None);
     }
 
     #[test]
@@ -1279,6 +1361,20 @@ mod tests {
         ui.pending_cloudflare_activation = true;
         assert!(!ui.set_status(make("tailscale", "downloading", None)));
         assert!(!ui.pending_cloudflare_activation);
+
+        // Settled cloudflare tunnel (not downloading/not_installed) clears stale local selection
+        // when activation is not pending.
+        ui.selected_transport = Some("cloudflare".into());
+        ui.pending_cloudflare_activation = false;
+        assert!(!ui.set_status(make("tailscale", "stopped", None)));
+        assert_eq!(ui.selected_transport, None);
+
+        // Saved custom address clears stale local custom selection.
+        ui.selected_transport = Some("custom".into());
+        let mut with_addr = make("tailscale", "not_installed", None);
+        with_addr.address = Some(Some("https://saved.example".into()));
+        assert!(!ui.set_status(with_addr));
+        assert_eq!(ui.selected_transport, None);
     }
 
     #[test]
@@ -1289,11 +1385,15 @@ mod tests {
             "http://127.0.0.1:7777",
             "https://localhost",
             "localhost",
+            "sub.localhost",
+            "APP.LOCALHOST.:8080",
+            "http://a.b.localhost",
             "::1",
             "http://[::1]:7777",
         ] {
             assert!(is_loopback_host(h), "expected loopback for {h}");
         }
+        assert!(!is_loopback_host("notlocalhost"));
         assert!(!is_loopback_host("https://abc-def.trycloudflare.com"));
         assert!(!is_loopback_host("100.64.1.2"));
 
