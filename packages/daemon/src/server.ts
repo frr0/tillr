@@ -17,7 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TerminalManager } from './terminals.js';
-import Fastify, { type FastifyError, type FastifyInstance, type FastifyReply } from 'fastify';
+import Fastify, { type FastifyError, type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import websocket from '@fastify/websocket';
 import type {
@@ -201,6 +201,9 @@ export function buildInteractiveShellScript(shellPath: string): string {
   return `${rc}${cwdTrap}\neval "$TILLR_CMD"`;
 }
 
+/** Shorter tokens are treated as guessable: rate-limited IPs are blocked before the credential check. */
+const MIN_UNGUESSABLE_TOKEN_LENGTH = 32;
+
 export function buildServer(deps: ServerDeps): FastifyInstance {
   const app = Fastify({ logger: false, bodyLimit: 20 * 1024 * 1024 });
   const { config, sessionManager, harnessLog, brainDir, claudeProjectsDir, opencodeDbPath, codexSessionsDir } = deps;
@@ -348,6 +351,16 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     authFailures.set(ip, recent);
   };
 
+  const rejectRateLimited = (reply: FastifyReply): FastifyReply =>
+    reply.code(429).header('Retry-After', '60').send({ error: 'Too many failed auth attempts' });
+
+  const rejectUnauthorized = (request: FastifyRequest, reply: FastifyReply): FastifyReply => {
+    const clientIp = request.ip || 'unknown';
+    if (isAuthRateLimited(clientIp)) return rejectRateLimited(reply);
+    recordAuthFailure(clientIp);
+    return reply.code(401).send({ error: 'Unauthorized' });
+  };
+
   app.register(cors, {
     origin: (origin, cb) => {
       cb(null, isAllowedOrigin(origin));
@@ -360,9 +373,11 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       return reply.code(403).send({ error: 'Forbidden origin' });
     }
 
-    const clientIp = request.ip || 'unknown';
-    if (isAuthRateLimited(clientIp)) {
-      return reply.code(429).header('Retry-After', '60').send({ error: 'Too many failed auth attempts' });
+    // Behind a tunnel or reverse proxy every client shares one IP, so blocking before the credential
+    // check would let anyone lock out authenticated clients. Generated tokens (256-bit) and tickets
+    // cannot be guessed, so only a short, hand-written token needs that block.
+    if (config.authToken.length < MIN_UNGUESSABLE_TOKEN_LENGTH && isAuthRateLimited(request.ip || 'unknown')) {
+      return rejectRateLimited(reply);
     }
 
     const pathname = new URL(request.url, 'http://localhost').pathname;
@@ -383,8 +398,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       try {
         sessionId = decodeURIComponent(streamMatch[1]);
       } catch {
-        recordAuthFailure(clientIp);
-        return reply.code(401).send({ error: 'Unauthorized' });
+        return rejectUnauthorized(request, reply);
       }
       if (ticketStore.consume(query?.ticket, 'stream', sessionId)) {
         return;
@@ -408,8 +422,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       }
     }
 
-    recordAuthFailure(clientIp);
-    return reply.code(401).send({ error: 'Unauthorized' });
+    return rejectUnauthorized(request, reply);
   });
 
   app.post('/api/auth/ticket', async (request, reply) => {
