@@ -145,6 +145,23 @@ function availableModelIds(models: unknown): Set<string> {
   );
 }
 
+function availableModeIds(modes: unknown): Set<string> {
+  const list = Array.isArray(modes)
+    ? modes
+    : modes && typeof modes === 'object'
+      ? (modes as Record<string, unknown>).availableModes
+      : undefined;
+  if (!Array.isArray(list)) return new Set();
+  return new Set(
+    list.flatMap((mode) => {
+      if (typeof mode === 'string') return [mode];
+      if (!mode || typeof mode !== 'object') return [];
+      const id = (mode as Record<string, unknown>).id;
+      return typeof id === 'string' ? [id] : [];
+    }),
+  );
+}
+
 export interface AcpEngine {
   label: string;
   toolIdPrefix: string;
@@ -153,10 +170,14 @@ export interface AcpEngine {
   cannotDisableSkills?: boolean;
   /** Config option id(s) carrying the thought level (default `thought_level`). First matching option wins. */
   effortConfigId?: string | readonly string[];
-  /** Per-engine effort to option value map (default: agy thought levels). */
-  effortValues?: Partial<Record<string, string>>;
+  /** Per-engine effort to option value map (default: agy thought levels). Arrays try candidates in order. */
+  effortValues?: Partial<Record<string, string | readonly string[]>>;
   /** Value(s) of the `mode` config option that auto-approve everything, set when no permission policy is active. */
   autoModeValue?: string | readonly string[];
+  /** Value(s) of a restrictive/plan mode set via `session/set_mode` (or `mode` config option) under plan/strict mode. */
+  planModeValue?: string | readonly string[];
+  /** Optional selector for the ACP `authenticate` handshake before `session/new` / `session/load`. */
+  pickAuthMethod?: (methods: ReadonlyArray<{ id: string }>, env: NodeJS.ProcessEnv) => string | undefined;
   /** Set only when permission titles are the engine's own tool names; see `isBrowserToolRequest`. */
   browserToolTitlePrefix?: string;
 }
@@ -203,6 +224,7 @@ export function spawnAcpProcess(
 
   let child: ChildProcess;
   let home = opts.cwd;
+  let spawnEnv: NodeJS.ProcessEnv = {};
   try {
     const baseEnv = getEnv();
     const env = opts.tillrMcp?.hookUrl
@@ -213,6 +235,7 @@ export function spawnAcpProcess(
           TILLR_HOOK_TOKEN: opts.tillrMcp.token,
         }
       : baseEnv;
+    spawnEnv = env;
     home = env.HOME ?? process.env.HOME ?? opts.cwd;
     child = spawnChild(binary, args, { cwd: opts.cwd, stdio: ['pipe', 'pipe', 'pipe'], env });
   } catch (error) {
@@ -374,10 +397,19 @@ export function spawnAcpProcess(
   ];
 
   const startup = (async () => {
-    await request('initialize', {
+    const init = (await request('initialize', {
       protocolVersion: 1,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } },
-    });
+    })) as { authMethods?: unknown } | undefined;
+    if (engine.pickAuthMethod && Array.isArray(init?.authMethods)) {
+      const methods = init.authMethods.filter(
+        (m): m is { id: string } => Boolean(m) && typeof m === 'object' && typeof (m as { id?: unknown }).id === 'string',
+      );
+      if (methods.length > 0) {
+        const methodId = engine.pickAuthMethod(methods, spawnEnv);
+        if (methodId) await request('authenticate', { methodId });
+      }
+    }
     const params = opts.conversationId
       ? { sessionId: opts.conversationId, cwd: opts.cwd, mcpServers }
       : { cwd: opts.cwd, mcpServers };
@@ -385,6 +417,8 @@ export function spawnAcpProcess(
       sessionId?: string;
       configOptions?: unknown;
       models?: unknown;
+      modes?: unknown;
+      availableModes?: unknown;
     };
     sessionId = result?.sessionId ?? opts.conversationId;
     if (!sessionId) throw new Error(`${engine.label} ACP did not return a session id`);
@@ -400,15 +434,36 @@ export function spawnAcpProcess(
       const configIds = typeof engine.effortConfigId === 'string'
         ? [engine.effortConfigId]
         : (engine.effortConfigId ?? ['thought_level']);
-      const thoughtLevel = (engine.effortValues ?? thoughtLevels)[opts.effort];
-      if (thoughtLevel) {
-        const matchedId = configIds.find((id) => configOptionValues(result.configOptions, id).has(thoughtLevel));
-        if (matchedId) {
-          await request('session/set_config_option', { sessionId, configId: matchedId, value: thoughtLevel });
+      const rawValue = (engine.effortValues ?? thoughtLevels)[opts.effort];
+      const candidates = typeof rawValue === 'string' ? [rawValue] : (rawValue ?? []);
+      outer: for (const thoughtLevel of candidates) {
+        for (const id of configIds) {
+          if (configOptionValues(result.configOptions, id).has(thoughtLevel)) {
+            await request('session/set_config_option', { sessionId, configId: id, value: thoughtLevel });
+            break outer;
+          }
         }
       }
     }
-    if (engine.autoModeValue && !opts.permissionPolicy) {
+    const isPlanMode = opts.permissionMode === 'plan' || opts.permissionPolicy?.preset === 'strict';
+    if (engine.planModeValue && isPlanMode) {
+      const modeCandidates = typeof engine.planModeValue === 'string' ? [engine.planModeValue] : engine.planModeValue;
+      const advertisedModes = availableModeIds(result.modes ?? result.availableModes);
+      const matchedAvailableMode = modeCandidates.find((value) => advertisedModes.has(value));
+      if (matchedAvailableMode) {
+        await request('session/set_mode', { sessionId, modeId: matchedAvailableMode });
+      } else {
+        const modeOptions = configOptionValues(result.configOptions, 'mode');
+        const matchedOption = modeCandidates.find((value) => modeOptions.has(value));
+        if (matchedOption) {
+          await request('session/set_config_option', {
+            sessionId,
+            configId: 'mode',
+            value: matchedOption,
+          });
+        }
+      }
+    } else if (engine.autoModeValue && !opts.permissionPolicy) {
       const modeCandidates = typeof engine.autoModeValue === 'string' ? [engine.autoModeValue] : engine.autoModeValue;
       const modeOptions = configOptionValues(result.configOptions, 'mode');
       const matchedMode = modeCandidates.find((value) => modeOptions.has(value));

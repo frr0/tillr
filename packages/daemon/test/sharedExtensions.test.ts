@@ -352,16 +352,24 @@ describe('routes', () => {
     expect((await post()).statusCode).toBe(409);
   });
 
-  it('detects enabled TOML [mcp_servers.<name>] headers for grok', async () => {
+  it('detects enabled TOML [mcp_servers.<name>] headers, subtables, dotted keys, and inline entries for grok', async () => {
     fs.mkdirSync(path.join(home, '.grok'), { recursive: true });
     fs.writeFileSync(
       path.join(home, '.grok', 'config.toml'),
       [
+        'mcp_servers.dotted = { command = "npx" }',
+        'mcp_servers."dotted-quoted" = { url = "https://example.com/d" }',
+        'mcp_servers.dotted_off = { command = "x", enabled = false }',
         '# [mcp_servers.commented]',
+        '[mcp_servers]',
+        'inline_on = { command = "y" }',
+        'inline_off = { command = "z", enabled = false }',
         '[mcp_servers.pw]',
         'command = "npx"',
         '[mcp_servers.pw.env]',
         'enabled = false',
+        '[mcp_servers.sub_only.env]',
+        'TOKEN = "abc"',
         '[mcp_servers."quoted-one"] # inline comment',
         'url = "https://example.com/mcp"',
         "[mcp_servers.'single_one']",
@@ -379,12 +387,21 @@ describe('routes', () => {
     );
     const { stillLoadsNativeMcp, tomlMcpServerIds } = await import('../src/sharedExtensions.js');
     expect(tomlMcpServerIds(path.join(home, '.grok', 'config.toml'))).toEqual([
+      'dotted',
+      'dotted-quoted',
+      'inline_on',
       'pw',
+      'sub_only',
       'quoted-one',
       'single_one',
       're_on',
     ]);
     expect(stillLoadsNativeMcp('grok', 'pw', home)).toBe(true);
+    expect(stillLoadsNativeMcp('grok', 'dotted', home)).toBe(true);
+    expect(stillLoadsNativeMcp('grok', 'inline_on', home)).toBe(true);
+    expect(stillLoadsNativeMcp('grok', 'sub_only', home)).toBe(true);
+    expect(stillLoadsNativeMcp('grok', 'dotted_off', home)).toBe(false);
+    expect(stillLoadsNativeMcp('grok', 'inline_off', home)).toBe(false);
     expect(stillLoadsNativeMcp('grok', 'quoted-one', home)).toBe(true);
     expect(stillLoadsNativeMcp('grok', 'off_one', home)).toBe(false);
     expect(stillLoadsNativeMcp('grok', 'commented', home)).toBe(false);

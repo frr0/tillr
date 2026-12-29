@@ -13,7 +13,6 @@ pub enum AgentType {
     Codex,
     Copilot,
     Kimi,
-    #[serde(rename = "grok")]
     Grok,
     Native,
 }

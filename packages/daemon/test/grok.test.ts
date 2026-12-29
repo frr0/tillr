@@ -6,7 +6,7 @@ import { MANAGED_MCP_ENGINES } from '@tillr/shared';
 import { GrokAdapter, resolveGrokBinary } from '../src/adapters/grokAdapter.js';
 import { AGENT_TYPES } from '../src/agents.js';
 import { detectGrokLogin, type CliRunner } from '../src/cliLogin.js';
-import { parseGrokModels } from '../src/models.js';
+import { fetchGrokModels, parseGrokModels } from '../src/models.js';
 import { PROVIDER_KEY_ENV_VARS } from '../src/providerKeys.js';
 
 const configOptions = [
@@ -26,9 +26,11 @@ const configOptions = [
   { id: 'mode', category: 'mode', options: [{ value: 'default' }, { value: 'plan' }, { value: 'yolo' }] },
 ];
 
-/** Fake `grok agent stdio` that answers initialize/session/new/session/load/set_config/prompt and records requests. */
+/** Fake `grok agent stdio` that answers initialize/authenticate/session/new/session/load/set_config/prompt and records requests. */
 function fakeGrok(opts: {
   sessionConfigOptions?: unknown;
+  sessionModes?: unknown;
+  authMethods?: Array<{ id: string }>;
   onPrompt?: (stdout: PassThrough, id: number, sessionId: string) => void;
   onPermission?: (params: Record<string, unknown>) => void;
 } = {}) {
@@ -67,9 +69,15 @@ function fakeGrok(opts: {
         }
         if (msg.id !== undefined) {
           const result =
-            msg.method === 'session/new' || msg.method === 'session/load'
-              ? { sessionId, configOptions: opts.sessionConfigOptions ?? configOptions }
-              : {};
+            msg.method === 'initialize'
+              ? { ...(opts.authMethods ? { authMethods: opts.authMethods } : {}) }
+              : msg.method === 'session/new' || msg.method === 'session/load'
+                ? {
+                    sessionId,
+                    configOptions: opts.sessionConfigOptions ?? configOptions,
+                    ...(opts.sessionModes ? { modes: opts.sessionModes } : {}),
+                  }
+                : {};
           stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }) + '\n');
         }
       } else if (msg.result) {
@@ -87,7 +95,17 @@ describe('GrokAdapter', () => {
     expect(PROVIDER_KEY_ENV_VARS.grok).toBe('XAI_API_KEY');
   });
 
-  it.skipIf(process.platform === 'win32')('resolves the binary from GROK_BIN, PATH, then ~/.grok/bin', () => {
+  it.skipIf(process.platform === 'win32')('resolves the binary from TILLR_GROK_BIN, GROK_BIN, PATH, then ~/.grok/bin', () => {
+    expect(
+      resolveGrokBinary(
+        { TILLR_GROK_BIN: '/tillr/grok', HELM_GROK_BIN: '/helm/grok', GROK_BIN: '/opt/grok', PATH: '/b' },
+        '/h',
+        () => false,
+      ),
+    ).toBe('/tillr/grok');
+    expect(resolveGrokBinary({ HELM_GROK_BIN: '/helm/grok', GROK_BIN: '/opt/grok', PATH: '/b' }, '/h', () => false)).toBe(
+      '/helm/grok',
+    );
     expect(resolveGrokBinary({ GROK_BIN: '/opt/grok', PATH: '/b' }, '/h', () => false)).toBe('/opt/grok');
     expect(resolveGrokBinary({ PATH: '/a:/b' }, '/h', (f) => f === '/b/grok')).toBe('grok');
     expect(resolveGrokBinary({ PATH: '/a' }, '/h', (f) => f === '/h/.grok/bin/grok')).toBe('/h/.grok/bin/grok');
@@ -259,9 +277,87 @@ describe('GrokAdapter', () => {
     expect(requests.some((r) => r.method === 'session/new')).toBe(false);
     expect(requests.some((r) => r.method === 'session/set_config_option')).toBe(false);
   });
+
+  it('calls authenticate before session/new when initialize advertises authMethods', async () => {
+    const authMethods = [{ id: 'cached_token' }, { id: 'xai.api_key' }];
+
+    const cached = fakeGrok({ authMethods });
+    const p1 = new GrokAdapter(() => ({}), (() => cached.child as unknown as ChildProcess) as never).spawn({
+      cwd: '/w',
+      binary: 'grok',
+    } as never);
+    p1.sendUserMessage('hi');
+    await vi.waitFor(() => expect(cached.requests.some((r) => r.method === 'session/prompt')).toBe(true));
+    expect(cached.requests.map((r) => r.method).slice(0, 3)).toEqual(['initialize', 'authenticate', 'session/new']);
+    expect(cached.requests[1]?.params).toEqual({ methodId: 'cached_token' });
+
+    const withKey = fakeGrok({ authMethods });
+    const p2 = new GrokAdapter(
+      () => ({ XAI_API_KEY: 'xai-secret' }),
+      (() => withKey.child as unknown as ChildProcess) as never,
+    ).spawn({ cwd: '/w', binary: 'grok' } as never);
+    p2.sendUserMessage('hi');
+    await vi.waitFor(() => expect(withKey.requests.some((r) => r.method === 'session/prompt')).toBe(true));
+    expect(withKey.requests.map((r) => r.method).slice(0, 3)).toEqual(['initialize', 'authenticate', 'session/new']);
+    expect(withKey.requests[1]?.params).toEqual({ methodId: 'xai.api_key' });
+
+    const none = fakeGrok({ authMethods: [] });
+    const p3 = new GrokAdapter(() => ({}), (() => none.child as unknown as ChildProcess) as never).spawn({
+      cwd: '/w',
+      binary: 'grok',
+    } as never);
+    p3.sendUserMessage('hi');
+    await vi.waitFor(() => expect(none.requests.some((r) => r.method === 'session/prompt')).toBe(true));
+    expect(none.requests.some((r) => r.method === 'authenticate')).toBe(false);
+  });
+
+  it('sets plan mode via session/set_mode and falls back max effort to xhigh', async () => {
+    const { child, requests } = fakeGrok({
+      sessionModes: { availableModes: [{ id: 'default' }, { id: 'plan' }, { id: 'yolo' }] },
+    });
+    const proc = new GrokAdapter(() => ({}), (() => child as unknown as ChildProcess) as never).spawn({
+      cwd: '/w',
+      binary: 'grok',
+      permissionMode: 'plan',
+      effort: 'max',
+    } as never);
+    proc.sendUserMessage('inspect');
+    await vi.waitFor(() => expect(requests.some((r) => r.method === 'session/prompt')).toBe(true));
+    expect(requests.find((r) => r.method === 'session/set_mode')?.params).toEqual({
+      sessionId: 's1',
+      modeId: 'plan',
+    });
+    expect(requests.filter((r) => r.method === 'session/set_config_option').map((r) => r.params)).toContainEqual({
+      sessionId: 's1',
+      configId: 'reasoning_effort',
+      value: 'xhigh',
+    });
+  });
 });
 
 describe('Grok models and login', () => {
+  it('authenticates before session/new in fetchGrokModels when authMethods are advertised', async () => {
+    const authMethods = [{ id: 'cached_token' }, { id: 'xai.api_key' }];
+
+    const cached = fakeGrok({ authMethods });
+    const r1 = await fetchGrokModels(() => ({}), (() => cached.child as unknown as ChildProcess) as never, 2_000);
+    expect(cached.requests.map((r) => r.method)).toEqual(['initialize', 'authenticate', 'session/new']);
+    expect(cached.requests[1]?.params).toEqual({ methodId: 'cached_token' });
+    expect(r1.models.map((m) => m.value)).toEqual(['grok-4', 'grok-4-mini']);
+
+    const withKey = fakeGrok({ authMethods });
+    await fetchGrokModels(
+      () => ({ XAI_API_KEY: 'xai-secret' }),
+      (() => withKey.child as unknown as ChildProcess) as never,
+      2_000,
+    );
+    expect(withKey.requests.map((r) => r.method)).toEqual(['initialize', 'authenticate', 'session/new']);
+    expect(withKey.requests[1]?.params).toEqual({ methodId: 'xai.api_key' });
+
+    const none = fakeGrok({ authMethods: [] });
+    await fetchGrokModels(() => ({}), (() => none.child as unknown as ChildProcess) as never, 2_000);
+    expect(none.requests.map((r) => r.method)).toEqual(['initialize', 'session/new']);
+  });
   it('parses model and effort config options, falling back to availableModels', () => {
     expect(parseGrokModels({ configOptions })).toEqual([
       { value: 'grok-4', label: 'Grok 4', group: 'Grok', efforts: ['low', 'medium', 'high', 'xhigh'] },
@@ -280,8 +376,9 @@ describe('Grok models and login', () => {
   });
 
   it('detects login from XAI_API_KEY or `grok models` without reading credentials', async () => {
+    const noFiles = () => false;
     const unusedRunner = vi.fn<CliRunner>();
-    expect(await detectGrokLogin({ XAI_API_KEY: 'xai-key' }, unusedRunner)).toBe('logged-in');
+    expect(await detectGrokLogin({ XAI_API_KEY: 'xai-key' }, unusedRunner, '/fake-home', noFiles)).toBe('logged-in');
     expect(unusedRunner).not.toHaveBeenCalled();
 
     const okRunner = vi.fn<CliRunner>(async () => ({
@@ -289,7 +386,7 @@ describe('Grok models and login', () => {
       stderr: '',
       exitCode: 0,
     }));
-    expect(await detectGrokLogin({}, okRunner)).toBe('logged-in');
+    expect(await detectGrokLogin({}, okRunner, '/fake-home', noFiles)).toBe('logged-in');
     expect(okRunner).toHaveBeenCalledWith('grok', ['models'], 5_000, {});
 
     const authErrRunner = vi.fn<CliRunner>(async () => ({
@@ -297,14 +394,28 @@ describe('Grok models and login', () => {
       stderr: 'Authentication required. Please log in.',
       exitCode: 1,
     }));
-    expect(await detectGrokLogin({}, authErrRunner)).toBe('logged-out');
+    expect(await detectGrokLogin({}, authErrRunner, '/fake-home', noFiles)).toBe('logged-out');
 
     const authErrExit0Runner = vi.fn<CliRunner>(async () => ({
       stdout: 'Not logged in',
       stderr: '',
       exitCode: 0,
     }));
-    expect(await detectGrokLogin({}, authErrExit0Runner)).toBe('logged-out');
+    expect(await detectGrokLogin({}, authErrExit0Runner, '/fake-home', noFiles)).toBe('logged-out');
+
+    const emptyExit0Runner = vi.fn<CliRunner>(async () => ({
+      stdout: '   \n',
+      stderr: '',
+      exitCode: 0,
+    }));
+    expect(await detectGrokLogin({}, emptyExit0Runner, '/fake-home', noFiles)).toBe('unknown');
+
+    const unknownErrRunner = vi.fn<CliRunner>(async () => ({
+      stdout: '',
+      stderr: 'temporary network error',
+      exitCode: 1,
+    }));
+    expect(await detectGrokLogin({}, unknownErrRunner, '/fake-home', noFiles)).toBe('unknown');
 
     const missingRunner = vi.fn<CliRunner>(async () => ({
       stdout: '',
@@ -312,6 +423,6 @@ describe('Grok models and login', () => {
       exitCode: 1,
       spawnError: 'ENOENT',
     }));
-    expect(await detectGrokLogin({}, missingRunner)).toBe('logged-out');
+    expect(await detectGrokLogin({}, missingRunner, '/fake-home', noFiles)).toBe('logged-out');
   });
 });

@@ -12,7 +12,7 @@ export function resolveGrokBinary(
   homeDir: string = os.homedir(),
   exists: (file: string) => boolean = fs.existsSync,
 ): string {
-  const fromEnv = (env.GROK_BIN ?? (env === process.env ? tillrEnv('GROK_BIN') : undefined))?.trim();
+  const fromEnv = (tillrEnv('GROK_BIN', env) ?? env.GROK_BIN)?.trim();
   if (fromEnv) return fromEnv;
   const binName = process.platform === 'win32' ? 'grok.exe' : 'grok';
   for (const dir of (env.PATH ?? '').split(path.delimiter)) {
@@ -20,6 +20,20 @@ export function resolveGrokBinary(
   }
   const installed = path.join(homeDir, '.grok', 'bin', binName);
   return exists(installed) ? installed : 'grok';
+}
+
+/** Picks an advertised ACP auth method, preferring API key when `XAI_API_KEY` is set. */
+export function pickGrokAuthMethod(
+  methods: ReadonlyArray<{ id: string }>,
+  env: NodeJS.ProcessEnv,
+): string | undefined {
+  if (methods.length === 0) return undefined;
+  if (env.XAI_API_KEY?.trim()) {
+    const apiKey = methods.find((m) => /api[_-]?key/i.test(m.id));
+    if (apiKey) return apiKey.id;
+  }
+  const cached = methods.find((m) => /cached|token|oauth|session/i.test(m.id));
+  return cached?.id ?? methods[0]?.id;
 }
 
 /** Grok Build CLI by xAI over ACP (`grok agent stdio`, newline-delimited JSON-RPC on stdio). */
@@ -51,10 +65,10 @@ export class GrokAdapter implements AgentAdapter {
         cannotDisableSkills: true,
         applyEffort: true,
         effortConfigId: ['reasoning_effort', 'effort', 'thinking', 'thought_level'],
-        effortValues: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+        effortValues: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: ['max', 'xhigh'] },
         autoModeValue: ['yolo', 'auto'],
-        // Match the MCP tool naming convention used for tillr browser approvals.
-        browserToolTitlePrefix: 'mcp__tillr__',
+        planModeValue: ['plan', 'read-only', 'readonly'],
+        pickAuthMethod: pickGrokAuthMethod,
       },
     );
   }

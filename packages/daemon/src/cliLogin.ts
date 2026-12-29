@@ -202,8 +202,8 @@ export async function detectGrokLogin(
     ) {
       return 'logged-out';
     }
-    if (result.exitCode === 0) return result.stdout.trim() ? 'logged-in' : 'logged-out';
-    return 'logged-out';
+    if (result.exitCode === 0) return result.stdout.trim() ? 'logged-in' : 'unknown';
+    return 'unknown';
   } catch {
     return 'unknown';
   }

@@ -245,21 +245,21 @@ describe('browser tool registration and permissions', () => {
     return answer;
   }
 
-  it('kimi and grok: allow only the exact tillr tool titles', async () => {
-    for (const adapter of [new KimiAdapter(), new GrokAdapter()]) {
-      expect(await permission(adapter, { title: 'mcp__tillr__browser_open' })).toBe('yes');
-      expect(await permission(adapter, { title: 'mcp__other__browser_open' })).toBe('no');
-      expect(await permission(adapter, { title: 'mcp__tillr__browser_open_all' })).toBe('no');
-      expect(await permission(adapter, { title: 'Bash' })).toBe('no');
-      expect(await permission(adapter, { title: 'mcp__tillr__browser_open', kind: 'execute' })).toBe('no');
-      expect(await permission(adapter, { title: 'mcp__tillr__browser_open' }, { tillrMcp: { ...tillrMcp, browserTools: false } })).toBe('no');
-    }
+  it('kimi: allows only the exact tillr tool titles', async () => {
+    const kimi = new KimiAdapter();
+    expect(await permission(kimi, { title: 'mcp__tillr__browser_open' })).toBe('yes');
+    expect(await permission(kimi, { title: 'mcp__other__browser_open' })).toBe('no');
+    expect(await permission(kimi, { title: 'mcp__tillr__browser_open_all' })).toBe('no');
+    expect(await permission(kimi, { title: 'Bash' })).toBe('no');
+    expect(await permission(kimi, { title: 'mcp__tillr__browser_open', kind: 'execute' })).toBe('no');
+    expect(await permission(kimi, { title: 'mcp__tillr__browser_open' }, { tillrMcp: { ...tillrMcp, browserTools: false } })).toBe('no');
   });
 
-  it('agy: stays denied, since its approval shape cannot be matched safely', async () => {
-    const agy = new AgyAdapter();
-    expect(await permission(agy, { title: 'mcp__tillr__browser_open' })).toBe('no');
-    expect(await permission(agy, { kind: 'execute', rawInput: { command: 'touch x' } })).toBe('no');
+  it('agy and grok: stay denied, since their approval shapes cannot be matched safely', async () => {
+    for (const adapter of [new AgyAdapter(), new GrokAdapter()]) {
+      expect(await permission(adapter, { title: 'mcp__tillr__browser_open' })).toBe('no');
+      expect(await permission(adapter, { kind: 'execute', rawInput: { command: 'touch x' } })).toBe('no');
+    }
   });
 
   it.skipIf(process.platform === 'win32')('opencode: allows the six tools and still denies shell and edit', async () => {

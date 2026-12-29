@@ -169,7 +169,7 @@ A side panel client for your daemon (Chrome 116 or later).
 2. Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked** and select `packages/extension/dist`.
 3. Click the tillr toolbar icon and pair with the pairing URI, or with host, port and token. Chrome asks for access to that host only. The host must be `localhost`, a Tailscale IP or a `*.ts.net` name, and the daemon must be up to date.
 
-The extension never runs an agent without approvals. Only `claude` and `native` can ask for approval; `agy`, `codex`, `opencode`, `copilot`, `kimi` and `grok` are **read-only** (plan mode) there: they cannot change files or run commands, and have no browser tools.
+The extension never runs an agent without approvals. Only `claude` and `native` can ask for approval; `agy`, `codex`, `opencode`, `copilot`, `kimi` and `grok` are **read-only** (plan mode) there: they cannot change files or run commands, and have no browser tools (for ACP engines such as `kimi` and `grok`, read-only is enforced via permission requests unless the CLI itself is configured to auto-approve).
 
 ### Attaching from the page
 
