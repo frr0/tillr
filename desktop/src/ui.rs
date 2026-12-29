@@ -2355,7 +2355,7 @@ fn draw_subagents_panel(
                                     egui::Frame::new()
                                         .fill(theme::BG_CODE)
                                         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                                        .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
                                         .inner_margin(Margin::symmetric(10, 6))
                                         .show(ui, |ui| {
                                             ui.set_width(ui.available_width());
@@ -2767,7 +2767,7 @@ fn header_menu_row(
     let p = ui.painter();
     p.rect_filled(
         rect,
-        CornerRadius::same(theme::RADIUS_SM),
+        CornerRadius::same(8),
         if resp.hovered() {
             theme::BG_ELEVATED
         } else {
@@ -2838,7 +2838,7 @@ fn draw_header_menu(app: &mut TillrApp, ui: &mut Ui) {
             egui::Frame::new()
                 .fill(theme::BG_SURFACE)
                 .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
                 .shadow(theme::modal_shadow())
                 .inner_margin(Margin::same(4))
                 .show(ui, |ui| {
@@ -3530,7 +3530,7 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                                         || app.expanded_thinking.contains(&msg.id);
                                     let header_resp = egui::Frame::new()
                                         .fill(theme::BG_SUBTLE)
-                                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                                        .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
                                         .inner_margin(Margin::symmetric(11, 7))
                                         .show(ui, |ui| {
                                             ui.set_width(ui.available_width());
@@ -3585,7 +3585,7 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                                                 ui.add_space(6.0);
                                                 egui::Frame::new()
                                                     .fill(theme::BG_BASE)
-                                                    .corner_radius(CornerRadius::same(theme::RADIUS_SM))
+                                                    .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
                                                     .inner_margin(Margin::symmetric(10, 8))
                                                     .show(ui, |ui| {
                                                         ui.set_width(ui.available_width());
@@ -5029,7 +5029,7 @@ fn draw_send_options_menu(ui: &mut Ui, id: egui::Id, enabled: bool) -> bool {
                 egui::Frame::new()
                     .fill(theme::BG_SURFACE)
                     .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                    .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
                     .shadow(theme::modal_shadow())
                     .inner_margin(Margin::same(4))
                     .show(ui, |ui| {
@@ -5041,7 +5041,7 @@ fn draw_send_options_menu(ui: &mut Ui, id: egui::Id, enabled: bool) -> bool {
                             )
                             .fill(Color32::TRANSPARENT)
                             .stroke(Stroke::NONE)
-                            .corner_radius(CornerRadius::same(theme::RADIUS_SM))
+                            .corner_radius(CornerRadius::same(8))
                             .min_size(vec2(124.0, 28.0)),
                         );
                         if btn.hovered() {
@@ -5500,7 +5500,7 @@ pub(crate) fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                 egui::Frame::new()
                     .fill(theme::BG_SUBTLE)
                     .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                    .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
                     .inner_margin(Margin::symmetric(12, 6))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -10244,7 +10244,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                     egui::Frame::new()
                         .fill(theme::BG_BASE)
                         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
                         .inner_margin(Margin::same(10))
                         .show(ui, |ui| {
                             ScrollArea::both()
@@ -11878,7 +11878,7 @@ fn draw_quick_command_tile(
                 theme::BORDER
             },
         ))
-        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+        .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
         .inner_margin(Margin::symmetric(10, 7))
         .show(ui, |ui| {
             let inner_w = (width - 22.0).max(100.0);
@@ -11983,7 +11983,7 @@ fn draw_extensions_error_banner(ui: &mut Ui, id: egui::Id, error: &str) -> bool 
     egui::Frame::new()
         .fill(theme::RED.gamma_multiply(0.10))
         .stroke(Stroke::new(1.0_f32, theme::RED.gamma_multiply(0.35)))
-        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+        .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
         .inner_margin(Margin::symmetric(10, 7))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -18513,6 +18513,62 @@ mod tests {
         open_header_menu(&ctx, &mut app);
         header_click(&ctx, &mut app, egui::pos2(600.0, 500.0));
         assert!(!ctx.memory(|m| m.any_popup_open()));
+    }
+
+    #[tokio::test]
+    async fn header_menu_popup_uses_box_corner_radius() {
+        let ctx = egui::Context::default();
+        let mut app = make_alt_test_app();
+        app.messages = vec![user_message()];
+        open_header_menu(&ctx, &mut app);
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 700.0),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run(raw, |ctx| {
+            super::handle_keyboard(&mut app, ctx);
+            egui::SidePanel::left("sidebar")
+                .exact_width(210.0)
+                .show(ctx, |ui| super::draw_sidebar(&mut app, ui));
+            egui::CentralPanel::default().show(ctx, |ui| {
+                egui::TopBottomPanel::top("session_header")
+                    .exact_height(48.0)
+                    .show_inside(ui, |ui| super::draw_session_header(&mut app, ui));
+            });
+        });
+        fn collect_popup_radii(shape: &egui::Shape, out: &mut Vec<egui::CornerRadius>) {
+            match shape {
+                egui::Shape::Rect(r)
+                    if r.rect.left() > 700.0 && r.rect.height() > 100.0 && r.stroke.width > 0.0 =>
+                {
+                    out.push(r.corner_radius);
+                }
+                egui::Shape::Vec(shapes) => {
+                    for s in shapes {
+                        collect_popup_radii(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut popup_radii = Vec::new();
+        for s in &output.shapes {
+            collect_popup_radii(&s.shape, &mut popup_radii);
+        }
+        assert!(
+            !popup_radii.is_empty(),
+            "expected open header menu popup frame shapes"
+        );
+        assert!(
+            popup_radii
+                .iter()
+                .all(|&r| r == egui::CornerRadius::same(crate::theme::RADIUS_BOX)
+                    && r.nw < crate::theme::RADIUS_PILL),
+            "header menu popup should use RADIUS_BOX instead of pill radius, got {popup_radii:?}"
+        );
     }
 
     #[tokio::test]
