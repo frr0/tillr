@@ -52,12 +52,13 @@ function statusText(agent: SubagentInfo): string {
   return agent.activity || 'working';
 }
 
-function formatGroupedSummary(subagents: SubagentInfo[], hasRunning: boolean): string {
+function formatGroupedSummary(subagents: SubagentInfo[]): string {
   let subCount = 0;
   let bgCount = 0;
   const workers: SubagentInfo[] = [];
 
   for (const item of subagents) {
+    if (item.status !== 'running') continue;
     const kind = activityKind(item);
     if (kind === 'delegation') workers.push(item);
     else if (kind === 'background') bgCount += 1;
@@ -69,10 +70,10 @@ function formatGroupedSummary(subagents: SubagentInfo[], hasRunning: boolean): s
   if (workers.length > 0) {
     const engines = Array.from(new Set(workers.map((w) => w.engine).filter(Boolean)));
     const label = `${workers.length} ${workers.length === 1 ? 'worker' : 'workers'}`;
-    parts.push(hasRunning && engines.length > 0 ? `${label} (${engines.join(', ')})` : label);
+    parts.push(engines.length > 0 ? `${label} (${engines.join(', ')})` : label);
   }
   if (bgCount > 0) parts.push(`${bgCount} bg`);
-  return parts.join(' · ');
+  return parts.join(' · ') || 'Activity';
 }
 
 function formatExpandedHeader(subagents: SubagentInfo[]): string {
@@ -147,7 +148,7 @@ export function SubagentsPanel({ subagents, onCancelDelegation }: SubagentsPanel
   };
 
   const listId = 'subagents-list';
-  const groupedSummary = formatGroupedSummary(subagents, hasRunning);
+  const groupedSummary = formatGroupedSummary(subagents);
   const primaryActive = runningItems[0];
   const collapsedElapsed = primaryActive
     ? elapsedFor(primaryActive, now)

@@ -2364,11 +2364,14 @@ fn activity_badge(a: &SubagentInfo) -> String {
     }
 }
 
-fn format_grouped_activity_summary(agents: &[SubagentInfo], has_running: bool) -> String {
+fn format_grouped_activity_summary(agents: &[SubagentInfo]) -> String {
     let mut sub_count = 0usize;
     let mut bg_count = 0usize;
     let mut workers: Vec<&SubagentInfo> = Vec::new();
-    for a in agents {
+    for a in agents
+        .iter()
+        .filter(|a| a.status == SubagentStatus::Running)
+    {
         match a.effective_kind() {
             ActivityKind::Subagent => sub_count += 1,
             ActivityKind::Delegation => workers.push(a),
@@ -2389,26 +2392,25 @@ fn format_grouped_activity_summary(agents: &[SubagentInfo], has_running: bool) -
         } else {
             format!("{} workers", workers.len())
         };
-        if has_running {
-            let mut engines: Vec<&str> = Vec::new();
-            for w in &workers {
-                if let Some(e) = w.engine.as_deref().filter(|e| !e.is_empty())
-                    && !engines.contains(&e)
-                {
-                    engines.push(e);
-                }
+        let mut engines: Vec<&str> = Vec::new();
+        for w in &workers {
+            if let Some(e) = w.engine.as_deref().filter(|e| !e.is_empty())
+                && !engines.contains(&e)
+            {
+                engines.push(e);
             }
-            if engines.is_empty() {
-                parts.push(label);
-            } else {
-                parts.push(format!("{label} ({})", engines.join(", ")));
-            }
-        } else {
+        }
+        if engines.is_empty() {
             parts.push(label);
+        } else {
+            parts.push(format!("{label} ({})", engines.join(", ")));
         }
     }
     if bg_count > 0 {
         parts.push(format!("{bg_count} bg"));
+    }
+    if parts.is_empty() {
+        return "Activity".to_string();
     }
     parts.join(" · ")
 }
@@ -2492,7 +2494,7 @@ fn activity_panel_lines(
         let mut spans = vec![
             Span::styled(format!(" {icon}"), Style::default().fg(icon_color)),
             Span::styled(
-                format!(" {}", format_grouped_activity_summary(agents, has_running)),
+                format!(" {}", format_grouped_activity_summary(agents)),
                 muted,
             ),
         ];
@@ -3840,7 +3842,7 @@ mod tests {
         let lines = activity_panel_lines(&done, false, 0, &empty, sub_now(), 0, 80, 12);
         assert_eq!(lines.len(), 1);
         let text = render_line(lines[0].clone(), 80);
-        assert!(text.contains("✓ 1 subagent · 9s"), "{text:?}");
+        assert!(text.contains("✓ Activity · 9s"), "{text:?}");
         assert!(text.contains("[Alt+p]"), "{text:?}");
         assert!(!SPINNER_FRAMES.iter().any(|f| text.contains(f)));
     }
@@ -3863,13 +3865,53 @@ mod tests {
         assert_eq!(lines.len(), 1);
         let text = render_line(lines[0].clone(), 80);
         assert!(
-            text.contains("2 subagents · 1 worker (claude) · 1 bg"),
+            text.contains("1 subagent · 1 worker (claude) · 1 bg"),
             "{text:?}"
         );
         assert!(text.contains("Explore 12s"), "{text:?}");
         assert!(text.contains("[Alt+p]"), "{text:?}");
         let spinner_count: usize = SPINNER_FRAMES.iter().map(|f| text.matches(f).count()).sum();
         assert_eq!(spinner_count, 1, "{text:?}");
+    }
+
+    #[test]
+    fn activity_panel_counts_only_running_items_when_collapsed() {
+        let delegation = |name: &str, engine: &str, status| {
+            let mut w = sub(name, status, "2026-01-01T00:00:00Z");
+            w.kind = Some(ActivityKind::Delegation);
+            w.engine = Some(engine.into());
+            w
+        };
+        let mut old_bg = sub("old build", SubagentStatus::Done, "2026-01-01T00:00:00Z");
+        old_bg.kind = Some(ActivityKind::Background);
+        let list = vec![
+            sub("Explore", SubagentStatus::Running, "2026-01-01T00:00:00Z"),
+            sub("old", SubagentStatus::Done, "2026-01-01T00:00:00Z"),
+            delegation("fix auth", "claude", SubagentStatus::Running),
+            delegation("old fix", "codex", SubagentStatus::Done),
+            old_bg,
+            sub("broken", SubagentStatus::Error, "2026-01-01T00:00:00Z"),
+        ];
+        let empty = HashSet::new();
+        let lines = activity_panel_lines(&list, false, 0, &empty, sub_now(), 0, 80, 12);
+        let text = render_line(lines[0].clone(), 80);
+        assert!(
+            text.contains("1 subagent · 1 worker (claude) · "),
+            "{text:?}"
+        );
+        assert!(!text.contains("codex"), "{text:?}");
+        assert!(!text.contains(" bg"), "{text:?}");
+
+        let lines = activity_panel_lines(&list, true, 0, &empty, sub_now(), 0, 80, 20);
+        let text: Vec<String> = lines.iter().map(|l| render_line(l.clone(), 80)).collect();
+        let text = text.join("\n");
+        assert!(
+            text.contains("Activity · 2 active, 3 done, 1 failed"),
+            "{text}"
+        );
+        for agent in &list {
+            assert!(text.contains(&agent.name), "{}: {text}", agent.name);
+        }
     }
 
     #[test]
