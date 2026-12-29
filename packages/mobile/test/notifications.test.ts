@@ -939,7 +939,7 @@ describe('App notification tap routing', () => {
   });
 });
 
-describe('cleartext-only native service', () => {
+describe('native service host policy', () => {
   beforeEach(() => {
     resetMocks();
     mocks.isNativePlatform.mockReturnValue(true);
@@ -950,9 +950,35 @@ describe('cleartext-only native service', () => {
     { host: 'h.example.com', port: 443, token: 't', scheme: 'https' as const },
     { host: '100.64.0.1', port: 443, token: 't', scheme: 'https' as const },
     { host: '192.168.1.2', port: 7890, token: 't', allowInsecure: true },
+  ])('is started with scheme and consent for $host', async (config) => {
+    await expect(startBackgroundNotificationService(config)).resolves.toBe(true);
+    expect(mocks.nativeStartService).toHaveBeenCalledWith(config);
+  });
+
+  it.each([
+    { host: '192.168.1.2', port: 7890, token: 't' },
+    { host: '192.168.1.2', port: 7890, token: 't', allowInsecure: false },
+    { host: 'h.example.com', port: 80, token: 't', allowInsecure: true },
+    { host: 'h.example.com/x', port: 443, token: 't', scheme: 'https' as const },
   ])('is stopped, never started, for $host', async (config) => {
     await expect(startBackgroundNotificationService(config)).resolves.toBe(false);
     expect(mocks.nativeStartService).not.toHaveBeenCalled();
+    expect(mocks.nativeStopService).toHaveBeenCalled();
+  });
+
+  it('ends stopped when stop arrives while the native start is in flight', async () => {
+    let resolveStart: (value: { running: boolean }) => void = () => {};
+    mocks.nativeStartService.mockReturnValue(
+      new Promise((resolve) => {
+        resolveStart = resolve;
+      }),
+    );
+    const starting = startBackgroundNotificationService({ host: '100.64.0.1', port: 7890, token: 't' });
+    await waitFor(() => expect(mocks.nativeStartService).toHaveBeenCalled());
+    await stopBackgroundNotificationService();
+    resolveStart({ running: true });
+    await expect(starting).resolves.toBe(false);
+    expect(isNativeNotificationServiceActive()).toBe(false);
     expect(mocks.nativeStopService).toHaveBeenCalled();
   });
 

@@ -89,7 +89,13 @@ export function formatNotificationBody(item: NotificationItem): string {
 }
 
 interface TillrNotificationsPlugin {
-  startService(options: { host: string; port: number; token: string }): Promise<{ running: boolean }>;
+  startService(options: {
+    host: string;
+    port: number;
+    token: string;
+    scheme?: 'http' | 'https';
+    allowInsecure?: boolean;
+  }): Promise<{ running: boolean }>;
   stopService(): Promise<void>;
   setAppState(options: {
     inForeground: boolean;
@@ -123,10 +129,11 @@ export async function startBackgroundNotificationService(config: {
   port: number;
   token: string;
   scheme?: 'http' | 'https';
+  allowInsecure?: boolean;
 }): Promise<boolean> {
-  // The native service only speaks cleartext ws://, and only to hosts that need no consent.
-  // Stopping also keeps a running one from staying on the previous daemon.
-  if (config.scheme === 'https' || checkHost(config.host, config.scheme) !== 'ok') {
+  // Stopping also keeps a running service from staying on the previous daemon.
+  const policy = checkHost(config.host, config.scheme);
+  if (policy === 'forbidden' || (policy === 'needs-consent' && config.allowInsecure !== true)) {
     await stopBackgroundNotificationService();
     return false;
   }
@@ -138,8 +145,8 @@ export async function startBackgroundNotificationService(config: {
   try {
     await initNotifications();
     if (generation !== serviceGeneration) return false;
-    const { host, port, token } = config;
-    const res = await TillrNotifications.startService({ host, port, token });
+    const { host, port, token, scheme, allowInsecure } = config;
+    const res = await TillrNotifications.startService({ host, port, token, scheme, allowInsecure });
     if (generation !== serviceGeneration) return false;
     nativeServiceActive = Boolean(res?.running);
     return nativeServiceActive;
