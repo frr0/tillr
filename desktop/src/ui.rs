@@ -11115,9 +11115,10 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
                 }
             });
         });
-        ui.add_space(2.0);
+        ui.add_space(6.0);
         let error = |ui: &mut Ui| {
             if let Some(err) = &app.remote.error {
+                ui.add_space(4.0);
                 ui.add(egui::Label::new(RichText::new(err).size(11.0).color(theme::RED)).wrap());
             }
         };
@@ -11130,22 +11131,22 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
             ui.label(RichText::new(msg).size(11.5).color(theme::TEXT_MUTED));
             error(ui);
             if !app.remote.loading && !busy {
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 retry = remote_button(ui, "Retry").clicked();
             }
             return;
         };
         if st.supports_transport_selector() {
-            ui.add_space(4.0);
             let effective = ra::effective_transport(selected_transport.as_deref(), st);
             let cf_enabled = ra::cloudflare_option_enabled(st);
+            ui.label(
+                RichText::new("Connect via")
+                    .size(11.0)
+                    .color(theme::TEXT_MUTED),
+            );
+            ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-                ui.label(
-                    RichText::new("Connect via")
-                        .size(12.0)
-                        .color(theme::TEXT_BODY),
-                );
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                 for (id, label) in ra::TRANSPORT_OPTIONS {
                     let selected = effective == id;
                     let option_enabled =
@@ -11168,9 +11169,10 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
                     }
                 }
             });
-            ui.add_space(4.0);
+            ui.add_space(8.0);
         }
-        for line in ra::header_lines_for(st, selected_transport.as_deref(), remote_managed) {
+        let header_lines = ra::header_lines_for(st, selected_transport.as_deref(), remote_managed);
+        for line in &header_lines {
             ui.add(
                 egui::Label::new(RichText::new(line).size(11.5).color(theme::TEXT_MUTED)).wrap(),
             );
@@ -11180,6 +11182,7 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
             tunnel_action = Some(action);
         }
         if app.remote.toggling {
+            ui.add_space(4.0);
             ui.add(
                 egui::Label::new(
                     RichText::new("Applying — waiting for the daemon to restart...")
@@ -11191,7 +11194,7 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
         }
         error(ui);
         if ra::show_address_field(st, selected_transport.as_deref()) {
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             let changed = app.remote.address_change().is_some();
             let input = &mut app.remote.address_input;
             let hint = if st.supports_transport_selector() {
@@ -11257,12 +11260,13 @@ fn draw_remote_tunnel_panel(
             download_bytes,
             error,
         } => {
-            ui.add_space(4.0);
+            ui.add_space(6.0);
             if let Some(err) = error {
                 ui.add(egui::Label::new(RichText::new(err).size(11.0).color(theme::RED)).wrap());
+                ui.add_space(4.0);
             }
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+                ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
                 ui.label(
                     RichText::new("cloudflared is required.")
                         .size(11.5)
@@ -11282,12 +11286,12 @@ fn draw_remote_tunnel_panel(
             downloaded_bytes,
             download_bytes,
         } => {
-            ui.add_space(4.0);
+            ui.add_space(6.0);
             let frac = (*downloaded_bytes as f32 / (*download_bytes).max(1) as f32).clamp(0.0, 1.0);
             ui.add(egui::ProgressBar::new(frac).desired_height(6.0));
-            ui.add_space(4.0);
+            ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+                ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
                 ui.label(
                     RichText::new(ra::download_progress_text(
                         *downloaded_bytes,
@@ -11306,6 +11310,7 @@ fn draw_remote_tunnel_panel(
             });
         }
         ra::TunnelPanel::Starting => {
+            ui.add_space(6.0);
             ui.add(
                 egui::Label::new(
                     RichText::new("Starting tunnel…")
@@ -11316,6 +11321,7 @@ fn draw_remote_tunnel_panel(
             );
         }
         ra::TunnelPanel::Publishing => {
+            ui.add_space(6.0);
             ui.add(
                 egui::Label::new(
                     RichText::new(ra::CLOUDFLARE_PUBLISHING_NOTE)
@@ -11326,9 +11332,9 @@ fn draw_remote_tunnel_panel(
             );
         }
         ra::TunnelPanel::Failed { error } => {
-            ui.add_space(2.0);
+            ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+                ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
                 ui.add(
                     egui::Label::new(
                         RichText::new(format!("Tunnel failed: {error}"))
@@ -11347,6 +11353,7 @@ fn draw_remote_tunnel_panel(
             });
         }
         ra::TunnelPanel::Ready { url } => {
+            ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(5.0, 2.0);
                 let (dot, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
@@ -11361,7 +11368,7 @@ fn draw_remote_tunnel_panel(
                     .wrap(),
                 );
             });
-            ui.add_space(2.0);
+            ui.add_space(4.0);
             ui.add(
                 egui::Label::new(
                     RichText::new(format!("\u{26a0} {}", ra::CLOUDFLARE_WARNING))
@@ -14407,6 +14414,7 @@ pub(crate) fn ext_tab_button(ui: &mut Ui, label: &str, selected: bool) -> egui::
         } else {
             theme::TEXT_MUTED
         }))
+        .wrap_mode(egui::TextWrapMode::Extend)
         .fill(if selected {
             theme::BG_ELEVATED
         } else {
@@ -15118,7 +15126,6 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
     let mut do_refresh = false;
     let mut do_refresh_models = false;
     let mut key_action: Option<ProviderKeyUiAction> = None;
-    let mut do_test_conn = false;
     let mut do_test_notif = false;
     let mut do_mark_all_read = false;
     let mut energy_update: Option<UpdateEnergySettingsRequest> = None;
@@ -15434,113 +15441,89 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                 Some(SettingsSection::RemoteAccess) => {
                     draw_remote_access_card(ui, app);
                     ui.add_space(12.0);
-                    ui.separator();
-                    ui.add_space(12.0);
-                    ui.scope(|ui| {
-                        apply_flat_settings_radii(ui);
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new("Daemon Connection")
-                                    .size(13.0)
-                                    .strong()
-                                    .color(theme::TEXT_PRIMARY),
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let (lbl, col) = if app.daemon_online {
-                                    ("Online", theme::EMERALD)
-                                } else {
-                                    ("Offline", theme::RED)
-                                };
+                    egui::Frame::new()
+                        .fill(theme::BG_SURFACE)
+                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                        .corner_radius(SETTINGS_CARD_RADIUS)
+                        .inner_margin(Margin::same(12))
+                        .show(ui, |ui| {
+                            apply_flat_settings_radii(ui);
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
                                 ui.label(
-                                    RichText::new(lbl)
-                                        .size(11.0)
-                                        .monospace()
+                                    RichText::new("Daemon Connection")
+                                        .size(13.0)
                                         .strong()
-                                        .color(col),
+                                        .color(theme::TEXT_PRIMARY),
                                 );
-                            });
-                        });
-
-                        crate::connection::draw_controls(ui, app);
-                        if let Some(ref root) = app.projects_root {
-                            ui.add_space(8.0);
-                            ui.label(
-                                RichText::new("Projects Root")
-                                    .size(10.5)
-                                    .color(theme::TEXT_MUTED),
-                            );
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(shorten_home(root))
-                                        .size(11.0)
-                                        .monospace()
-                                        .color(theme::TEXT_DIM),
-                                )
-                                .truncate(),
-                            );
-                        }
-
-                        if let Some((ok, ref msg)) = app.right_sidebar.connection_status {
-                            ui.add_space(8.0);
-                            let (bg, border, fg) = if ok {
-                                (
-                                    Color32::from_rgba_unmultiplied(52, 211, 153, 22),
-                                    Color32::from_rgba_unmultiplied(52, 211, 153, 65),
-                                    theme::EMERALD_SOFT,
-                                )
-                            } else {
-                                (
-                                    Color32::from_rgba_unmultiplied(248, 113, 113, 22),
-                                    Color32::from_rgba_unmultiplied(248, 113, 113, 65),
-                                    theme::RED,
-                                )
-                            };
-                            egui::Frame::new()
-                                .fill(bg)
-                                .stroke(Stroke::new(1.0_f32, border))
-                                .corner_radius(SETTINGS_RADIUS)
-                                .inner_margin(Margin::symmetric(9, 6))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.vertical_centered(|ui| {
-                                        ui.label(RichText::new(msg).size(11.0).color(fg));
-                                    });
-                                });
-                        }
-
-                        // The remote form has its own Test button.
-                        if !app.connection.remote {
-                            ui.add_space(8.0);
-                            let testing = app.right_sidebar.testing_connection;
-                            let test_btn = ui.add_enabled(
-                                !testing,
-                                settings_button(
-                                    RichText::new(if testing {
-                                        "Checking..."
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let (lbl, col) = if app.daemon_online {
+                                        ("Online", theme::EMERALD)
                                     } else {
-                                        "Test connection"
-                                    })
-                                    .size(12.0)
-                                    .strong()
-                                    .color(theme::BG_BASE),
-                                )
-                                .min_size(vec2(ui.available_width(), 32.0))
-                                .fill(if testing {
-                                    theme::ACCENT_HOVER
+                                        ("Offline", theme::RED)
+                                    };
+                                    ui.label(
+                                        RichText::new(lbl)
+                                            .size(11.0)
+                                            .monospace()
+                                            .strong()
+                                            .color(col),
+                                    );
+                                });
+                            });
+
+                            ui.add_space(6.0);
+                            crate::connection::draw_controls(ui, app);
+
+                            if let Some((ok, ref msg)) = app.right_sidebar.connection_status {
+                                ui.add_space(8.0);
+                                let (bg, border, fg) = if ok {
+                                    (
+                                        Color32::from_rgba_unmultiplied(52, 211, 153, 22),
+                                        Color32::from_rgba_unmultiplied(52, 211, 153, 65),
+                                        theme::EMERALD_SOFT,
+                                    )
                                 } else {
-                                    theme::ACCENT
-                                })
-                                .stroke(Stroke::new(1.0_f32, theme::ACCENT)),
-                            );
-                            if test_btn.hovered() && !testing {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    (
+                                        Color32::from_rgba_unmultiplied(248, 113, 113, 22),
+                                        Color32::from_rgba_unmultiplied(248, 113, 113, 65),
+                                        theme::RED,
+                                    )
+                                };
+                                egui::Frame::new()
+                                    .fill(bg)
+                                    .stroke(Stroke::new(1.0_f32, border))
+                                    .corner_radius(SETTINGS_RADIUS)
+                                    .inner_margin(Margin::symmetric(9, 6))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.vertical_centered(|ui| {
+                                            ui.label(RichText::new(msg).size(11.0).color(fg));
+                                        });
+                                    });
                             }
-                            if test_btn.clicked() {
-                                do_test_conn = true;
+
+                            if let Some(ref root) = app.projects_root {
+                                ui.add_space(8.0);
+                                ui.separator();
+                                ui.add_space(8.0);
+                                ui.label(
+                                    RichText::new("Projects Root")
+                                        .size(10.5)
+                                        .color(theme::TEXT_MUTED),
+                                );
+                                ui.add_space(2.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(shorten_home(root))
+                                            .size(11.0)
+                                            .monospace()
+                                            .color(theme::TEXT_DIM),
+                                    )
+                                    .truncate(),
+                                );
                             }
-                        }
-                    });
+                        });
                 }
                 Some(SettingsSection::Notifications) => {
                     ui.scope(|ui| {
@@ -15656,9 +15639,6 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
             ProviderKeyUiAction::CancelEdit => app.cancel_edit_provider_key(),
             ProviderKeyUiAction::Save(agent, key) => app.save_provider_key(agent, key),
         }
-    }
-    if do_test_conn {
-        app.test_daemon_connection();
     }
     if do_test_notif {
         app.send_test_notification();

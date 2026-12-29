@@ -7,7 +7,7 @@ use crate::state::{AppAction, TillrApp};
 use crate::theme;
 use crate::ui::{settings_button, settings_field};
 use anyhow::{Context, Result, anyhow, bail};
-use egui::{RichText, Ui};
+use egui::{Align, Layout, RichText, Stroke, TextWrapMode, Ui, vec2};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -443,60 +443,148 @@ impl TillrApp {
 pub fn draw_controls(ui: &mut Ui, app: &mut TillrApp) {
     let flag = matches!(app.connection.source, Source::Flag | Source::Config);
     let ctx = ui.ctx().clone();
-    let (mut test, mut apply, mut fill) = (false, false, false);
-    ui.add_space(8.0);
+    let (mut test_remote, mut test_local, mut apply, mut fill) = (false, false, false, false);
     if flag {
-        ui.label(
-            RichText::new(format!("Overridden by {}", app.connection.source.label()))
-                .size(11.0)
-                .color(theme::TEXT_MUTED),
+        ui.add(
+            egui::Label::new(
+                RichText::new(format!("Overridden by {}", app.connection.source.label()))
+                    .size(11.0)
+                    .color(theme::TEXT_MUTED),
+            )
+            .wrap(),
         );
+        ui.add_space(6.0);
     }
-    ui.add_enabled_ui(!flag && !app.connection.busy, |ui| {
+    let controls_enabled = !flag && !app.connection.busy;
+    let testing_local = app.right_sidebar.testing_connection;
+    ui.add_enabled_ui(controls_enabled, |ui| {
         let c = &mut app.connection;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(12.0, 4.0);
             ui.radio_value(&mut c.remote, false, "Local daemon");
             ui.radio_value(&mut c.remote, true, "Remote daemon");
         });
         if c.remote {
+            ui.add_space(8.0);
             ui.label(
                 RichText::new("Pairing URI")
                     .size(10.5)
                     .color(theme::TEXT_MUTED),
             );
+            ui.add_space(2.0);
             ui.horizontal(|ui| {
-                ui.add(
-                    settings_field(egui::TextEdit::singleline(&mut c.pairing))
-                        .hint_text("tillr://host:7890?token=... or tillrs://host?token=..."),
-                );
-                fill = ui.add(settings_button("Fill")).clicked();
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    fill = ui
+                        .add(
+                            settings_button(
+                                RichText::new("Fill").size(11.5).color(theme::TEXT_BODY),
+                            )
+                            .wrap_mode(TextWrapMode::Extend)
+                            .fill(theme::BG_ELEVATED)
+                            .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG)),
+                        )
+                        .clicked();
+                    ui.add(
+                        settings_field(egui::TextEdit::singleline(&mut c.pairing))
+                            .hint_text("tillr://host:7890?token=... or tillrs://host?token=...")
+                            .desired_width(f32::INFINITY),
+                    );
+                });
             });
+            ui.add_space(6.0);
             ui.label(RichText::new("URL").size(10.5).color(theme::TEXT_MUTED));
+            ui.add_space(2.0);
             ui.add(
                 settings_field(egui::TextEdit::singleline(&mut c.url))
-                    .hint_text("http://host:7890"),
+                    .hint_text("http://host:7890")
+                    .desired_width(f32::INFINITY),
             );
             if is_unencrypted_url(&c.url) {
-                ui.label(
-                    RichText::new("Not encrypted: your token can be read on the network.")
-                        .size(11.0)
-                        .color(theme::AMBER),
+                ui.add_space(4.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("Not encrypted: your token can be read on the network.")
+                            .size(11.0)
+                            .color(theme::AMBER),
+                    )
+                    .wrap(),
                 );
             }
+            ui.add_space(6.0);
             ui.label(RichText::new("Token").size(10.5).color(theme::TEXT_MUTED));
+            ui.add_space(2.0);
             ui.horizontal(|ui| {
-                ui.add(
-                    settings_field(egui::TextEdit::singleline(&mut c.token))
-                        .password(!c.show_token),
-                );
-                let label = if c.show_token { "Hide" } else { "Show" };
-                if ui.add(settings_button(label)).clicked() {
-                    c.show_token = !c.show_token;
-                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let label = if c.show_token { "Hide" } else { "Show" };
+                    if ui
+                        .add(
+                            settings_button(
+                                RichText::new(label).size(11.5).color(theme::TEXT_BODY),
+                            )
+                            .wrap_mode(TextWrapMode::Extend)
+                            .fill(theme::BG_ELEVATED)
+                            .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG)),
+                        )
+                        .clicked()
+                    {
+                        c.show_token = !c.show_token;
+                    }
+                    ui.add(
+                        settings_field(egui::TextEdit::singleline(&mut c.token))
+                            .password(!c.show_token)
+                            .desired_width(f32::INFINITY),
+                    );
+                });
             });
-            test = ui.add(settings_button("Test connection")).clicked();
         }
-        apply = ui.add(settings_button("Apply & reconnect")).clicked();
+    });
+    ui.add_space(8.0);
+    let is_remote = app.connection.remote;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        let apply_btn = ui.add_enabled(
+            controls_enabled,
+            settings_button(
+                RichText::new("Apply & reconnect")
+                    .size(11.5)
+                    .color(theme::TEXT_PRIMARY),
+            )
+            .wrap_mode(TextWrapMode::Extend)
+            .fill(theme::BG_ELEVATED)
+            .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG)),
+        );
+        if apply_btn.hovered() && controls_enabled {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        apply = apply_btn.clicked();
+
+        let test_enabled = if is_remote {
+            controls_enabled
+        } else {
+            !testing_local
+        };
+        let test_label = if !is_remote && testing_local {
+            "Checking..."
+        } else {
+            "Test connection"
+        };
+        let test_btn = ui.add_enabled(
+            test_enabled,
+            settings_button(RichText::new(test_label).size(11.5).color(theme::TEXT_BODY))
+                .wrap_mode(TextWrapMode::Extend)
+                .fill(theme::BG_ELEVATED)
+                .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG)),
+        );
+        if test_btn.hovered() && test_enabled {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if test_btn.clicked() {
+            if is_remote {
+                test_remote = true;
+            } else {
+                test_local = true;
+            }
+        }
     });
     let c = &mut app.connection;
     if fill {
@@ -512,26 +600,34 @@ pub fn draw_controls(ui: &mut Ui, app: &mut TillrApp) {
         }
     }
     if c.busy {
+        ui.add_space(6.0);
         ui.label(
             RichText::new("Working...")
                 .size(11.0)
                 .color(theme::TEXT_MUTED),
         );
     } else if let Some((ok, msg)) = &c.result {
+        ui.add_space(6.0);
         let col = if *ok { theme::EMERALD_SOFT } else { theme::RED };
-        ui.label(RichText::new(msg).size(11.0).color(col));
+        ui.add(egui::Label::new(RichText::new(msg).size(11.0).color(col)).wrap());
     }
-    ui.label(
-        RichText::new(format!(
-            "Active: {} · source: {}",
-            app.client.base_url(),
-            app.connection.source.label()
-        ))
-        .size(10.5)
-        .color(theme::TEXT_MUTED),
+    ui.add_space(6.0);
+    ui.add(
+        egui::Label::new(
+            RichText::new(format!(
+                "Active: {} · source: {}",
+                app.client.base_url(),
+                app.connection.source.label()
+            ))
+            .size(10.5)
+            .color(theme::TEXT_MUTED),
+        )
+        .wrap(),
     );
-    if test {
+    if test_remote {
         app.test_remote_connection(ctx);
+    } else if test_local {
+        app.test_daemon_connection();
     } else if apply {
         app.apply_connection(ctx);
     }
