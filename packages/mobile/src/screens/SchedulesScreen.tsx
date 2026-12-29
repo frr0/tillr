@@ -8,14 +8,18 @@ import type {
   ScheduleRun,
   UpdateScheduleRequest,
 } from '@tillr/shared';
-import { CalendarClock, Pause, Play, Plus, RefreshCw, Zap } from 'lucide-react';
+import { CalendarClock, Plus, RefreshCw } from 'lucide-react';
 import { TillrWordmark } from '../components/TillrLogo';
 import { ScheduleDetailSheet } from '../components/ScheduleDetailSheet';
-import { ScheduleFormSheet, type ScheduleFormInitial } from '../components/ScheduleFormSheet';
+import { ScheduleFormSheet } from '../components/ScheduleFormSheet';
+import { ActionsMenu } from '../components/schedules/ActionsMenu';
+import { dismissTopLayer } from '../components/schedules/layers';
+import { PRIMARY_BUTTON } from '../components/browseShared';
+import { CARD_RADIUS, CONTROL, tabClass } from '../components/shapes';
 import {
+  canTogglePauseSchedule,
   formatActionSummary,
-  formatTriggerSummary,
-  formatScheduleSubtitle,
+  formatCardTrigger,
   isActiveScheduleStatus,
   isHistoryScheduleStatus,
   isIssueWorkerActionEnabled,
@@ -79,7 +83,6 @@ export function SchedulesScreen({
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [editingJob, setEditingJob] = useState<ScheduleJob | null>(null);
-  const [formInitial, setFormInitial] = useState<ScheduleFormInitial | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [loadingRunsId, setLoadingRunsId] = useState<string | null>(null);
@@ -130,35 +133,21 @@ export function SchedulesScreen({
     [jobs, selectedJobId],
   );
 
+  // Menus, form pages and the detail page each register their own layer.
   useEffect(() => {
     if (!onBackHandlerChange) return;
-    const handler = () => {
-      if (showForm) {
-        setShowForm(false);
-        setEditingJob(null);
-        setFormInitial(null);
-        return true;
-      }
-      if (selectedJob) {
-        setSelectedJobId(null);
-        return true;
-      }
-      return false;
-    };
-    onBackHandlerChange(handler);
+    onBackHandlerChange(dismissTopLayer);
     return () => onBackHandlerChange(null);
-  }, [onBackHandlerChange, showForm, selectedJob]);
+  }, [onBackHandlerChange]);
 
   const openCreate = () => {
     setEditingJob(null);
-    setFormInitial(null);
     setShowForm(true);
   };
 
   const openEdit = (job: ScheduleJob) => {
     setSelectedJobId(null);
     setEditingJob(job);
-    setFormInitial(null);
     setShowForm(true);
   };
 
@@ -182,7 +171,7 @@ export function SchedulesScreen({
             type="button"
             onClick={onOpenDrawer}
             aria-label="Open chats"
-            className="shrink-0 rounded-xl active:scale-95 transition-transform"
+            className={`shrink-0 inline-flex items-center justify-center ${CONTROL} active:scale-95 transition-transform`}
           >
             <TillrWordmark className="text-zinc-400 text-[1.75rem]" />
           </button>
@@ -195,7 +184,7 @@ export function SchedulesScreen({
             type="button"
             onClick={() => void onRefresh()}
             aria-label="Refresh schedules"
-            className="w-10 h-10 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all"
+            className={`flex items-center justify-center ${CONTROL} text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all`}
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-zinc-300' : ''}`} />
           </button>
@@ -203,7 +192,7 @@ export function SchedulesScreen({
             type="button"
             onClick={openCreate}
             aria-label="New schedule"
-            className="min-h-10 inline-flex items-center gap-1.5 rounded-full bg-accent hover:bg-accent-soft px-3.5 text-xs font-semibold text-white active:scale-95 transition-all"
+            className={`${PRIMARY_BUTTON} gap-1.5`}
           >
             <Plus className="w-4 h-4" />
             <span>New</span>
@@ -229,11 +218,7 @@ export function SchedulesScreen({
                 role="tab"
                 aria-selected={active}
                 onClick={() => setFilter(tab.id)}
-                className={`min-h-10 shrink-0 inline-flex items-center gap-1.5 rounded-full px-3.5 text-xs font-medium border transition-colors ${
-                  active
-                    ? 'bg-white/[0.12] text-zinc-100 border-white/[0.2]'
-                    : 'bg-[#111113] text-zinc-400 border-white/[0.06] hover:text-zinc-200 hover:bg-white/[0.05]'
-                }`}
+                className={`${tabClass(active)} inline-flex items-center justify-center gap-1.5`}
               >
                 <span>{tab.label}</span>
                 <span className="text-[11px] tabular-nums text-zinc-500">{counts[tab.id]}</span>
@@ -269,7 +254,7 @@ export function SchedulesScreen({
             <button
               type="button"
               onClick={openCreate}
-              className="min-h-11 inline-flex items-center gap-1.5 rounded-full bg-accent hover:bg-accent-soft px-4 text-xs font-semibold text-white transition-colors"
+              className={`${PRIMARY_BUTTON} gap-1.5`}
             >
               <Plus className="w-4 h-4" />
               Create schedule
@@ -279,23 +264,18 @@ export function SchedulesScreen({
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
             {visibleJobs.map((job) => {
               const isPaused = job.status === 'paused';
-              const canTogglePause =
-                job.status === 'paused' ||
-                job.status === 'scheduled' ||
-                job.status === 'waiting_quota';
-              const disabled = busyId === job.id;
 
               return (
                 <article
                   key={job.id}
-                  className="rounded-2xl bg-[#111113] border border-white/[0.07] hover:border-white/[0.15] transition-colors flex flex-col"
+                  className={`${CARD_RADIUS} flex items-start bg-surface-card border border-white/[0.06] hover:border-white/[0.15] transition-colors`}
                 >
                   <button
                     type="button"
                     onClick={() => setSelectedJobId(job.id)}
-                    className="w-full text-left p-3.5 space-y-2 flex-1"
+                    className="min-w-0 flex-1 self-stretch text-left p-3.5 pr-1 space-y-1.5"
                   >
-                    <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
                         <span
                           className={`w-2 h-2 rounded-full shrink-0 ${scheduleStatusDotClass(job.status)}`}
@@ -309,12 +289,9 @@ export function SchedulesScreen({
                       </span>
                     </div>
 
-                    <p className="text-xs text-zinc-300 truncate">{formatScheduleSubtitle(job)}</p>
+                    <p className="text-xs text-zinc-300 line-clamp-2 break-words">{formatCardTrigger(job)}</p>
                     <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-                      <p className="text-[11px] text-zinc-500 truncate">
-                        {formatActionSummary(job.action)}
-                        {job.action.kind === 'orch' && ` · ${formatTriggerSummary(job.trigger)}`}
-                      </p>
+                      <p className="text-[11px] text-zinc-500 truncate">{formatActionSummary(job.action)}</p>
                       {isIssueWorkerActionEnabled(job.action) && (
                         <span className="shrink-0 inline-flex items-center rounded-full border border-indigo-500/30 bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-300">
                           Issue worker
@@ -327,41 +304,29 @@ export function SchedulesScreen({
                     )}
                   </button>
 
-                  <div className="flex items-center justify-end gap-1.5 px-3 pb-3 pt-1 border-t border-white/[0.05]">
-                    {canTogglePause && (
-                      <button
-                        type="button"
-                        disabled={disabled}
-                        aria-label={`${isPaused ? 'Resume' : 'Pause'} ${job.name}`}
-                        onClick={() =>
-                          void quickAction(
-                            job.id,
-                            () => (isPaused ? onResume(job.id) : onPause(job.id)),
-                            isPaused ? 'Failed to resume schedule.' : 'Failed to pause schedule.',
-                          )
-                        }
-                        className="min-h-10 inline-flex items-center gap-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] px-2.5 text-xs font-medium text-zinc-200 disabled:opacity-50 transition-colors"
-                      >
-                        {isPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-                        {isPaused ? 'Resume' : 'Pause'}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={disabled}
-                      aria-label={`Run ${job.name} now`}
-                      onClick={() =>
-                        void quickAction(
-                          job.id,
-                          () => onRunNow(job.id),
-                          'Failed to trigger schedule.',
-                        )
+                  <div className="p-1">
+                    <ActionsMenu
+                      name={job.name}
+                      disabled={busyId === job.id}
+                      paused={isPaused}
+                      onRunNow={() =>
+                        void quickAction(job.id, () => onRunNow(job.id), 'Failed to trigger schedule.')
                       }
-                      className="min-h-10 inline-flex items-center gap-1 rounded-lg bg-accent/18 hover:bg-accent/28 border border-accent/35 px-2.5 text-xs font-semibold text-accent-soft disabled:opacity-50 transition-colors"
-                    >
-                      <Zap className="w-3.5 h-3.5" />
-                      Run now
-                    </button>
+                      onTogglePause={
+                        canTogglePauseSchedule(job.status)
+                          ? () =>
+                              void quickAction(
+                                job.id,
+                                () => (isPaused ? onResume(job.id) : onPause(job.id)),
+                                isPaused ? 'Failed to resume schedule.' : 'Failed to pause schedule.',
+                              )
+                          : undefined
+                      }
+                      onEdit={() => openEdit(job)}
+                      onDelete={() =>
+                        void quickAction(job.id, () => onDelete(job.id), 'Failed to delete schedule.')
+                      }
+                    />
                   </div>
                 </article>
               );
@@ -391,7 +356,6 @@ export function SchedulesScreen({
       <ScheduleFormSheet
         open={showForm}
         editingJob={editingJob}
-        initial={formInitial}
         projects={projects}
         generalDir={generalDir}
         activeSessionId={activeSessionId}
@@ -400,7 +364,6 @@ export function SchedulesScreen({
         onClose={() => {
           setShowForm(false);
           setEditingJob(null);
-          setFormInitial(null);
         }}
         onCreate={onCreate}
         onUpdate={onUpdate}

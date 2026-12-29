@@ -21,6 +21,13 @@ html, body, #root {
   }
 }
 
+/* Keeps the native picker icons visible on the dark background. */
+input[type='time'],
+input[type='date'],
+input[type='datetime-local'] {
+  color-scheme: dark;
+}
+
 .safe-top {
   padding-top: env(safe-area-inset-top, 0px);
 }

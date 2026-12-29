@@ -359,7 +359,7 @@ describe('codex models, extensions, and history', () => {
   });
 
   it('returns empty extensions for codex and rejects toggles', async () => {
-    expect(await listExtensions('codex', tmp)).toEqual({ agent: 'codex', mcps: [], plugins: [], skills: [] });
+    expect(await listExtensions('codex', tmp)).toEqual({ agent: 'codex', mcps: [], plugins: [], skills: [], skillSelection: 'each' });
     await expect(
       toggleExtension({ agent: 'codex', kind: 'mcp', id: 'foo', enabled: false }, tmp),
     ).rejects.toThrow(/not yet supported/i);

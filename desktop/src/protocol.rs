@@ -210,6 +210,29 @@ pub struct ExtensionsResponse {
     /// Catalog only: tillr MCP servers replace all of the engine's own ones.
     #[serde(default)]
     pub replaces_native_mcps: bool,
+    /// `each`, `all` or `none`; absent on older daemons. Read through `skill_selection()`.
+    #[serde(default)]
+    pub skill_selection: Option<String>,
+}
+
+/// How far skills can be turned off for one chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkillSelection {
+    /// One by one.
+    Each,
+    /// Only all together.
+    All,
+    None,
+}
+
+impl ExtensionsResponse {
+    pub fn skill_selection(&self) -> SkillSelection {
+        match self.skill_selection.as_deref() {
+            Some("each") => SkillSelection::Each,
+            Some("none") => SkillSelection::None,
+            _ => SkillSelection::All,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1211,6 +1234,8 @@ pub struct CreateSessionRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disable_skills: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub disabled_skill_ids: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub safe_mode: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chrome: Option<bool>,
@@ -1253,6 +1278,8 @@ pub struct CreateSessionResponse {
     pub effort_pending: bool,
     #[serde(default)]
     pub disable_skills: Option<bool>,
+    #[serde(default)]
+    pub disabled_skill_ids: Option<Vec<String>>,
     #[serde(default)]
     pub safe_mode: Option<bool>,
     #[serde(default)]
@@ -1318,6 +1345,9 @@ pub struct UpdateSessionRequest {
     pub safe_mode: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled_mcps: Option<Option<Vec<String>>>,
+    /// `Some(None)` clears the per-chat skill selection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disabled_skill_ids: Option<Option<Vec<String>>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1333,6 +1363,8 @@ pub struct SessionSettingsResponse {
     pub effort_pending: bool,
     #[serde(default)]
     pub disable_skills: bool,
+    #[serde(default)]
+    pub disabled_skill_ids: Option<Vec<String>>,
     #[serde(default)]
     pub safe_mode: bool,
     #[serde(default)]

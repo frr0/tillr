@@ -28,6 +28,14 @@ const execFileAsync = promisify(execFile);
 
 const SAFE_ID_RE = /^[a-zA-Z0-9._:@/\-\s]{1,160}$/;
 
+/**
+ * Skill ids are free-form frontmatter names, wider than other extension ids. They only reach JSON,
+ * in-memory lists and API bodies, never a command-line argument of their own.
+ */
+export function isValidSkillId(id: unknown): id is string {
+  return typeof id === 'string' && id.trim().length > 0 && id.length <= 1024 && !/\p{Cc}/u.test(id);
+}
+
 export function isValidExtensionId(id: string): boolean {
   return typeof id === 'string' && id.trim().length > 0 && !id.startsWith('-') && SAFE_ID_RE.test(id);
 }
@@ -646,7 +654,27 @@ async function toggleClaudeSkill(id: string, enabled: boolean, homeDir: string):
   }
 }
 
+const SKILL_SELECTION: Record<AgentType, NonNullable<ExtensionsResponse['skillSelection']>> = {
+  claude: 'each',
+  opencode: 'each',
+  codex: 'each',
+  native: 'each',
+  agy: 'all',
+  copilot: 'all',
+  kimi: 'none',
+};
+
 export async function listExtensions(
+  agent: AgentType,
+  homeDir: string = os.homedir(),
+  env?: Record<string, string | undefined>,
+  options: ExtensionsOptions = {},
+): Promise<ExtensionsResponse> {
+  const result = await readExtensions(agent, homeDir, env, options);
+  return { ...result, skillSelection: SKILL_SELECTION[agent] };
+}
+
+async function readExtensions(
   agent: AgentType,
   homeDir: string = os.homedir(),
   env?: Record<string, string | undefined>,

@@ -712,6 +712,7 @@ mod tests {
             plugins: vec![],
             skills: vec![],
             replaces_native_mcps: false,
+            skill_selection: None,
         }
     }
 

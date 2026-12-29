@@ -74,7 +74,7 @@ import {
 } from './config.js';
 import { MAX_WAV_BYTES, MAX_DURATION_SEC, TranscriptionError, TranscriptionManager } from './transcription.js';
 import { isAllowedOrigin, TicketStore, verifyBearerToken } from './auth.js';
-import { isValidExtensionId, listExtensions, toggleExtension } from './extensions.js';
+import { isValidExtensionId, isValidSkillId, listExtensions, toggleExtension } from './extensions.js';
 import { InvalidCwdError, createProject, listProjects, validateProjectCwd } from './projects.js';
 import {
   isValidConversationId,
@@ -898,11 +898,13 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   }
 
   app.get('/api/extensions', async (request, reply) => {
-    const { agent } = request.query as { agent?: string };
+    const { agent, skills } = request.query as { agent?: string; skills?: string };
     if (!isAgentType(agent)) {
       return reply.code(400).send({ error: 'Invalid agent' });
     }
     const result = await listExtensions(agent, extensionsHomeDir, buildProviderEnv(agent, config), {
+      // agy lists skills by spawning its CLI, so only on request; for claude this would create links.
+      ...(agent === 'agy' && skills === '1' ? { includeSkills: true } : {}),
       disabledSkills: config.disabledSharedSkills,
     });
     const managed = managedExtensionItems(agent);
@@ -1518,6 +1520,12 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     ) {
       return reply.code(400).send({ error: 'Invalid enabledMcps' });
     }
+    if (
+      body.disabledSkillIds !== undefined &&
+      (!Array.isArray(body.disabledSkillIds) || !body.disabledSkillIds.every(isValidSkillId))
+    ) {
+      return reply.code(400).send({ error: 'Invalid disabledSkillIds' });
+    }
     if (body.agent === 'native') {
       // Fail fast: surface a missing API key now instead of on the first message.
       try {
@@ -1605,7 +1613,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (!body || typeof body !== 'object') {
       return reply.code(400).send({ error: 'Invalid session settings' });
     }
-    const { model, chrome, effort, disableSkills, safeMode, enabledMcps } = body;
+    const { model, chrome, effort, disableSkills, safeMode, enabledMcps, disabledSkillIds } = body;
     const validEfforts: EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
     if (
       model !== undefined &&
@@ -1633,6 +1641,13 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
         enabledMcps.some((m) => typeof m !== 'string' || !isValidExtensionId(m)))
     ) {
       return reply.code(400).send({ error: 'Invalid enabledMcps' });
+    }
+    if (
+      disabledSkillIds !== undefined &&
+      disabledSkillIds !== null &&
+      (!Array.isArray(disabledSkillIds) || !disabledSkillIds.every(isValidSkillId))
+    ) {
+      return reply.code(400).send({ error: 'Invalid disabledSkillIds' });
     }
     try {
       const { agent } = sessionManager.getLaunchSettings(id);
@@ -1669,6 +1684,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
         disableSkills,
         safeMode,
         enabledMcps,
+        disabledSkillIds,
       });
       const supervisorSettings = await supervisor.getSettings(id, sessionManager.getSupervisorContext(id).projectCwd);
       return { ...updated, supervisor: supervisorSettings };

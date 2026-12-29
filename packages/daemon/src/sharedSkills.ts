@@ -283,6 +283,26 @@ export function claudeSkillKeysOff(homeDir: string = os.homedir(), disabled: rea
   return [...keys];
 }
 
+/**
+ * `skillOverrides` keys for the skills one chat turned off: each id, plus the folder name of the
+ * personal or project skill it names, unless that folder name also belongs to another skill.
+ */
+export function claudeChatSkillKeys(homeDir: string = os.homedir(), ids: readonly string[], cwd?: string): string[] {
+  const entries = [
+    ...readSkillDir(path.join(homeDir, '.claude', 'skills')),
+    ...(cwd ? readSkillDir(path.join(cwd, '.claude', 'skills')) : []),
+  ];
+  const keys = new Set(ids);
+  for (const entry of entries) {
+    if (!ids.includes(entry.name)) continue;
+    const taken = entries.some(
+      (o) => o.realPath !== entry.realPath && !ids.includes(o.name) && (o.name === entry.dirName || o.dirName === entry.dirName),
+    );
+    if (!taken) keys.add(entry.dirName);
+  }
+  return [...keys];
+}
+
 /** Engines that read the shared folder themselves and offer tillr no per-skill switch. */
 const NO_SKILL_SWITCH: readonly AgentType[] = ['agy', 'copilot', 'kimi', 'grok'];
 const DISABLED_REASON = 'Turned off for all engines.';

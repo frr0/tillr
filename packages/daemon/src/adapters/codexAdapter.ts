@@ -97,9 +97,10 @@ export class CodexAdapter implements AgentAdapter {
         if (native.has(id)) args.push('-c', `mcp_servers.${id}.enabled=false`);
       }
     }
-    if (opts.disabledSkills?.length) {
+    const disabledSkills = [...(opts.disabledSkills ?? []), ...(opts.chatDisabledSkillIds ?? [])];
+    if (disabledSkills.length > 0) {
       // By path, so an own codex skill with the same name stays on.
-      const entries = disabledSharedSkillEntries(this.homeDir, opts.disabledSkills).map(
+      const entries = disabledSharedSkillEntries(this.homeDir, disabledSkills).map(
         (s) => `{path=${tomlString(path.join(s.path, 'SKILL.md'))},enabled=false}`,
       );
       if (entries.length > 0) args.push('-c', `skills.config=[${entries.join(',')}]`);

@@ -726,7 +726,8 @@ impl DaemonClient {
         let resp = self
             .http
             .get(self.url("/api/extensions"))
-            .query(&[("agent", agent.as_str())])
+            // `skills=1` adds the agy skills; other agents and older daemons ignore it.
+            .query(&[("agent", agent.as_str()), ("skills", "1")])
             .send()
             .await?;
         Self::parse_response(resp).await

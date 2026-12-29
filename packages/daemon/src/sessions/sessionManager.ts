@@ -110,6 +110,8 @@ interface ManagedSession {
   safeMode: boolean;
   billingMode?: NativeBillingMode;
   enabledMcps?: string[];
+  /** Skills turned off for this chat only. */
+  disabledSkillIds?: string[];
   status: 'running' | 'idle';
   rewinding: boolean;
   process: AgentProcess | null;
@@ -607,6 +609,7 @@ export class SessionManager {
             safeMode: existing.safeMode,
             billingMode: existing.billingMode,
             enabledMcps: existing.enabledMcps,
+            disabledSkillIds: existing.disabledSkillIds,
             worktreePath: existing.worktreePath,
             worktreeBranch: existing.worktreeBranch,
             projectCwd: existing.projectCwd,
@@ -700,6 +703,7 @@ export class SessionManager {
       safeMode: Boolean(req.safeMode),
       ...(req.agent === 'native' && req.billingMode ? { billingMode: req.billingMode } : {}),
       enabledMcps: req.enabledMcps ? [...req.enabledMcps] : undefined,
+      disabledSkillIds: req.disabledSkillIds?.length ? [...req.disabledSkillIds] : undefined,
       status: 'idle',
       rewinding: false,
       process: null,
@@ -766,6 +770,7 @@ export class SessionManager {
       safeMode: session.safeMode,
       billingMode: session.billingMode,
       enabledMcps: session.enabledMcps,
+      disabledSkillIds: session.disabledSkillIds,
       worktreePath: session.worktreePath,
       worktreeBranch: session.worktreeBranch,
       projectCwd: session.projectCwd,
@@ -1045,6 +1050,7 @@ export class SessionManager {
       ...(managedMcp ? { managedMcp } : {}),
       ...(disabledMcps.length > 0 ? { disabledMcps } : {}),
       ...(disabledSkills.length > 0 ? { disabledSkills } : {}),
+      ...(session.disabledSkillIds ? { chatDisabledSkillIds: session.disabledSkillIds } : {}),
       billingMode: session.billingMode,
       tillrMcp:
         ['claude', 'codex', 'opencode', 'agy', 'copilot', 'kimi', 'grok', 'native'].includes(session.agent) && this.tillrMcp
@@ -1331,6 +1337,7 @@ export class SessionManager {
     permissionMode?: ClaudePermissionMode;
     safeMode: boolean;
     disableSkills: boolean;
+    chatDisabledSkillIds?: string[];
     permissionPolicy: PermissionPolicy;
   } | null {
     const session = this.sessions.get(sessionId);
@@ -1342,6 +1349,7 @@ export class SessionManager {
       ),
       safeMode: session.safeMode,
       disableSkills: session.disableSkills,
+      ...(session.disabledSkillIds ? { chatDisabledSkillIds: session.disabledSkillIds } : {}),
     };
   }
 
@@ -1448,6 +1456,7 @@ export class SessionManager {
         ...(managedMcp ? { managedMcp } : {}),
         ...(disabledMcps.length > 0 ? { disabledMcps } : {}),
         ...(disabledSkills.length > 0 ? { disabledSkills } : {}),
+        ...(session.disabledSkillIds ? { chatDisabledSkillIds: session.disabledSkillIds } : {}),
       },
     };
   }
@@ -2263,6 +2272,14 @@ export class SessionManager {
 
     const mcpsChanged =
       JSON.stringify(enabledMcps ?? null) !== JSON.stringify(session.enabledMcps ?? null);
+    const disabledSkillIds =
+      changes.disabledSkillIds === undefined
+        ? session.disabledSkillIds
+        : changes.disabledSkillIds?.length
+          ? [...changes.disabledSkillIds]
+          : undefined;
+    const skillsChanged =
+      JSON.stringify(disabledSkillIds ?? null) !== JSON.stringify(session.disabledSkillIds ?? null);
 
     if (
       model !== session.model ||
@@ -2270,7 +2287,8 @@ export class SessionManager {
       effort !== session.effort ||
       disableSkills !== session.disableSkills ||
       safeMode !== session.safeMode ||
-      mcpsChanged
+      mcpsChanged ||
+      skillsChanged
     ) {
       const announce = model !== session.model || effort !== session.effort;
       if (model !== session.model) {
@@ -2286,13 +2304,14 @@ export class SessionManager {
       session.disableSkills = disableSkills;
       session.safeMode = safeMode;
       session.enabledMcps = enabledMcps;
+      session.disabledSkillIds = disabledSkillIds;
       if (chromeChanged) this.syncChrome(session, true);
       session.lastActivityAt = Date.now();
       // These are launch flags: the next message respawns the agent and resumes the conversation.
       if (!running) this.retireProcess(session, 'settings changed');
       if (announce) this.announceSettings(session);
     }
-    return { model, chrome, effort, effortPending: this.effortPending(session), disableSkills, safeMode, enabledMcps };
+    return { model, chrome, effort, effortPending: this.effortPending(session), disableSkills, safeMode, enabledMcps, disabledSkillIds };
   }
 
   /** Remembers that tillr owns this conversation, so it is never mistaken for an automated one. */

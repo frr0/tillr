@@ -457,7 +457,20 @@ export function spawnOpencodeProcess(
         server = await ensureDedicatedServer(baseEnv, abort.signal);
         if (server && servePassword) clientEnv = clientEnvForServer(baseEnv, servePassword);
         if (!rulesApplied) {
-          const restricted = wantsRestrictions({ ...opts, disableSkills });
+          // A chat's own selection is denied by name as picked, own skills included.
+          const disabledSkills = [
+            ...new Set([
+              ...(opts.disabledSkills?.length
+                ? deniableSkillNames('opencode', opts.disabledSkills, baseEnv.HOME, opts.cwd)
+                : []),
+              ...(opts.chatDisabledSkillIds ?? []),
+            ]),
+          ];
+          const restricted = wantsRestrictions({
+            ...opts,
+            disableSkills,
+            disabledSkills: [...(opts.disabledSkills ?? []), ...(opts.chatDisabledSkillIds ?? [])],
+          });
           try {
             const created = await prepareOpencodeSession({
               binary,
@@ -466,9 +479,7 @@ export function spawnOpencodeProcess(
               disableSkills,
               enabledMcps: opts.enabledMcps,
               disabledMcps: opts.disabledMcps,
-              disabledSkills: opts.disabledSkills?.length
-                ? deniableSkillNames('opencode', opts.disabledSkills, baseEnv.HOME, opts.cwd)
-                : undefined,
+              disabledSkills: disabledSkills.length > 0 ? disabledSkills : undefined,
               permissionPolicy: opts.permissionPolicy,
               permissionMode: opts.permissionMode,
               signal: abort.signal,

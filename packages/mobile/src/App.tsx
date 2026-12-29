@@ -30,6 +30,7 @@ import { ChatsDrawer } from './components/ChatsDrawer';
 import { ScheduleFormSheet, type ScheduleFormInitial } from './components/ScheduleFormSheet';
 import { useSchedules } from './hooks/useSchedules';
 import { buildQuickScheduleTrigger } from './schedules/scheduleFormat';
+import { dismissTopLayer } from './components/schedules/layers';
 import {
   dismissSyncedNotifications,
   initNotifications,
@@ -196,7 +197,8 @@ export function App() {
         client: c,
       } = stateRef.current;
       if (quickFormOpen) {
-        setShowQuickScheduleForm(false);
+        // A form sub-page goes back to its root before the form closes.
+        if (!dismissTopLayer()) setShowQuickScheduleForm(false);
         return;
       }
       if (drawer) {

@@ -60,6 +60,7 @@ export interface DelegationManagerOptions {
     permissionMode?: ClaudePermissionMode;
     safeMode: boolean;
     disableSkills?: boolean;
+    chatDisabledSkillIds?: string[];
     permissionPolicy?: PermissionPolicy;
   } | null;
   /** Children are registered here like a normal session of their agent, but without `delegate`. */

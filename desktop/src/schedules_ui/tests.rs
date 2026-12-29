@@ -1,0 +1,857 @@
+use super::detail::draw_decision_banner;
+use super::form::{Expand, action_line, options_line, route_error, trigger_line};
+use super::list::{card_trigger_line, menu_id};
+use super::trigger::draw_bucket;
+use super::widgets::{
+    bucket_brand_color, combo, field, header_icon_button, primary_button, secondary_button,
+    tab_button, tinted_fill, toggle_row,
+};
+use super::*;
+use crate::protocol::{AgentType, ClaudePermissionMode};
+use crate::schedules::{
+    ActionKind, QuotaPacedBucketRow, ScheduleAction, ScheduleMissedPolicy, ScheduleTrigger,
+    SchedulesTab, TriggerKind,
+};
+use crate::state::Modal;
+use crate::ui::SETTINGS_CONTROL_HEIGHT;
+use egui::{ComboBox, TextEdit, pos2};
+
+/// Screen whose modal is clamped to its minimum size (480 x 380).
+const MIN_SCREEN: egui::Vec2 = egui::vec2(552.0, 452.0);
+
+struct Harness {
+    _rt: tokio::runtime::Runtime,
+    ctx: egui::Context,
+    app: TillrApp,
+    screen: egui::Vec2,
+}
+
+impl Harness {
+    fn new() -> Self {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let client = crate::client::DaemonClient::new(&crate::config::AppConfig {
+            base_url: "http://127.0.0.1:1".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        })
+        .unwrap();
+        let app = {
+            let _guard = rt.enter();
+            TillrApp::new(rt.handle().clone(), client, "/tmp/repo".into(), None, None)
+        };
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx);
+        Self {
+            _rt: rt,
+            ctx,
+            app,
+            screen: MIN_SCREEN,
+        }
+    }
+
+    fn run(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.screen)),
+            events,
+            ..Default::default()
+        };
+        let app = &mut self.app;
+        self.ctx.run(input, |ctx| {
+            if app.modal.is_some() {
+                draw_modal(app, ctx, false);
+            }
+        })
+    }
+
+    /// Lets layout settle and returns the last frame.
+    fn settle(&mut self) -> egui::FullOutput {
+        self.run(Vec::new());
+        self.run(Vec::new());
+        self.run(Vec::new())
+    }
+
+    fn texts(&mut self) -> Vec<(String, Rect, Rect)> {
+        let out = self.settle();
+        let mut texts = Vec::new();
+        for clipped in &out.shapes {
+            collect_texts(&clipped.shape, clipped.clip_rect, &mut texts);
+        }
+        texts
+    }
+
+    fn shows(&mut self, text: &str) -> bool {
+        self.texts().iter().any(|(t, ..)| t.contains(text))
+    }
+
+    /// Clicks the first visible text equal to `text`.
+    fn click(&mut self, text: &str) {
+        let pos = self
+            .texts()
+            .iter()
+            .find(|(t, rect, clip)| t == text && clip.contains(rect.center()))
+            .map(|(_, rect, _)| rect.center())
+            .unwrap_or_else(|| panic!("text not on screen: {text}"));
+        self.click_at(pos);
+    }
+
+    fn click_at(&mut self, pos: egui::Pos2) {
+        self.run(vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            self.run(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        self.run(vec![egui::Event::PointerGone]);
+    }
+
+    fn escape(&mut self) {
+        for pressed in [true, false] {
+            self.run(vec![egui::Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        self.run(Vec::new());
+    }
+
+    fn new_form(&mut self) {
+        let _guard = self._rt.enter();
+        self.app.open_new_schedule_modal();
+    }
+
+    fn add_job(&mut self, job: ScheduleJob) {
+        self.app.schedules.upsert_job(job);
+    }
+
+    fn page(&self) -> FormPage {
+        self.app.schedules.nav.page
+    }
+
+    fn submit(&mut self) {
+        self.click("Create schedule");
+        self.settle();
+    }
+}
+
+fn collect_texts(shape: &egui::Shape, clip: Rect, out: &mut Vec<(String, Rect, Rect)>) {
+    match shape {
+        egui::Shape::Text(t) => out.push((
+            t.galley.text().to_string(),
+            t.galley.rect.translate(t.pos.to_vec2()),
+            clip,
+        )),
+        egui::Shape::Vec(shapes) => {
+            for s in shapes {
+                collect_texts(s, clip, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn sample_job(trigger: ScheduleTrigger, action: ScheduleAction) -> ScheduleJob {
+    let now = Utc::now();
+    ScheduleJob {
+        id: "j1".to_string(),
+        name: "Nightly triage of every open pull request in the whole organisation".to_string(),
+        trigger,
+        action,
+        missed_policy: ScheduleMissedPolicy::Skip,
+        status: ScheduleJobStatus::Scheduled,
+        created_at: now.to_rfc3339(),
+        updated_at: now.to_rfc3339(),
+        next_run_at: Some((now + chrono::Duration::hours(2)).to_rfc3339()),
+        last_run_at: None,
+        last_run_id: None,
+        last_error: Some(
+            "Spawn failed: the working directory /very/long/path/that/never/ends is missing"
+                .to_string(),
+        ),
+        quota_status: None,
+        run_count: 0,
+    }
+}
+
+fn shell_job() -> ScheduleJob {
+    sample_job(
+        ScheduleTrigger::Interval {
+            every_ms: 3_600_000,
+        },
+        ScheduleAction::Shell {
+            cwd: "/repo".to_string(),
+            command: "cargo test --locked --all-targets -- --nocapture".to_string(),
+            timeout_ms: None,
+        },
+    )
+}
+
+fn waiting_job() -> ScheduleJob {
+    let mut job = sample_job(
+        ScheduleTrigger::QuotaPaced {
+            buckets: vec![],
+            timezone: None,
+            windows: None,
+            min_duration_ms: None,
+            max_duration_ms: None,
+            grace_period_ms: None,
+            max_concurrent_global: None,
+        },
+        ScheduleAction::NewSession {
+            cwd: "/repo/shellgui".to_string(),
+            agent: AgentType::Claude,
+            prompt: "go".to_string(),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            safe_mode: None,
+            worktree: None,
+            browser_tools: None,
+            disable_skills: None,
+            billing_mode: None,
+            issue_worker: Some(Box::new(crate::schedules::ScheduleIssueWorkerConfig {
+                enabled: Some(true),
+                repo: None,
+                include_labels: None,
+                exclude_labels: None,
+                exclude_keywords: None,
+                exclude_numbers: None,
+                assignee: None,
+                milestone: None,
+                order: None,
+                skip_with_open_pr: None,
+                prompt_template: None,
+                no_issue_retry_ms: None,
+            })),
+        },
+    );
+    job.status = ScheduleJobStatus::WaitingQuota;
+    job.quota_status = Some(crate::schedules::ScheduleQuotaStatus {
+        reason: Some("Waiting: all eligible buckets are busy".to_string()),
+        ..Default::default()
+    });
+    job
+}
+
+#[test]
+fn modal_controls_share_one_shape() {
+    let ctx = egui::Context::default();
+    theme::apply_theme(&ctx);
+    let _ = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            apply_modal_style(ui);
+            let mut text = String::new();
+            let mut on = false;
+            ui.horizontal(|ui| {
+                let input = ui.add(field(TextEdit::singleline(&mut text)));
+                let tab = tab_button(ui, "Cron", true);
+                let action = secondary_button(ui, "Add window", theme::SKY, true);
+                let primary = primary_button(ui, "Save changes", false);
+                let icon = header_icon_button(ui, "Actions", |_, _, _| {});
+                let dropdown = ui.scope(|ui| {
+                    combo(ui, ComboBox::from_id_salt("test"), |_| {});
+                });
+                // A TextEdit response reports the area inside its top+bottom margin (2+2).
+                for height in [
+                    input.rect.height() + 4.0,
+                    tab.rect.height(),
+                    action.rect.height(),
+                    primary.rect.height(),
+                    icon.rect.height(),
+                    dropdown.response.rect.height(),
+                ] {
+                    assert_eq!(height, SETTINGS_CONTROL_HEIGHT);
+                }
+            });
+            let before = ui.visuals().widgets.inactive;
+            toggle_row(ui, "Safe mode", &mut on);
+            primary_button(ui, "Save changes", true);
+            tab_button(ui, "Quota paced", true);
+            // Local style overrides do not leak into the following widgets.
+            assert_eq!(ui.visuals().widgets.inactive, before);
+        });
+    });
+}
+
+#[test]
+fn tinted_fills_stay_dark_and_translucent() {
+    let composite_luma = |bg: Color32, fg: Color32| {
+        let a = f32::from(fg.a()) / 255.0;
+        let mix = |b: u8, f: u8| f32::from(f) * a + f32::from(b) * (1.0 - a);
+        0.2126 * mix(bg.r(), fg.r()) + 0.7152 * mix(bg.g(), fg.g()) + 0.0722 * mix(bg.b(), fg.b())
+    };
+    for (color, alpha) in [
+        (theme::AMBER, 0.14),
+        (theme::SKY, 0.10),
+        (theme::AMBER, 0.05),
+    ] {
+        let fill = tinted_fill(color, alpha);
+        // Gamma-space alpha stays genuinely translucent, never near-opaque mustard/olive.
+        assert!(
+            fill.a() > 0 && fill.a() <= 60,
+            "unexpected alpha: {}",
+            fill.a()
+        );
+        let luma = composite_luma(theme::BG_SUBTLE, fill);
+        assert!(luma < 65.0, "composited fill too bright (luma={luma:.1})");
+    }
+    // Banner tint stays far darker than opaque amber.
+    assert!(tinted_fill(theme::AMBER, 0.05).a() < 25);
+}
+
+#[test]
+fn expanded_time_window_fits_and_time_inputs_match() {
+    let mut h = Harness::new();
+    h.new_form();
+    h.app
+        .schedules
+        .form
+        .set_trigger_kind(TriggerKind::QuotaPaced);
+    h.app.schedules.form.apply_day_night_preset();
+    h.app.schedules.form.paced_buckets.clear();
+    h.app.schedules.nav.page = FormPage::Trigger;
+    h.app.schedules.nav.open_window = Some(h.app.schedules.form.paced_windows[0].id);
+    h.screen = vec2(552.0, 1400.0);
+    let start = h.app.schedules.form.paced_windows[0].start_time.clone();
+    let end = h.app.schedules.form.paced_windows[0].end_time.clone();
+    let out = h.settle();
+    let mut texts = Vec::new();
+    let mut rects = Vec::new();
+    for clipped in &out.shapes {
+        collect_texts(&clipped.shape, clipped.clip_rect, &mut texts);
+        if let egui::Shape::Rect(r) = &clipped.shape
+            && (r.rect.height() - SETTINGS_CONTROL_HEIGHT).abs() < 1.5
+        {
+            rects.push(r.rect);
+        }
+    }
+    let input_of = |value: &str| {
+        let (_, text, _) = texts
+            .iter()
+            .find(|(t, ..)| t == value)
+            .unwrap_or_else(|| panic!("{value} must render"));
+        *rects
+            .iter()
+            .find(|r| r.contains(text.center()))
+            .unwrap_or_else(|| panic!("{value} must sit in an input"))
+    };
+    assert!((input_of(&start).width() - input_of(&end).width()).abs() <= 1.0);
+    assert!(texts.iter().any(|(t, ..)| t == "Remove window"));
+}
+
+#[test]
+fn decision_banner_wraps_long_skip_reason() {
+    let ctx = egui::Context::default();
+    theme::apply_theme(&ctx);
+    let long_reason =
+        "Quota unavailable (connection timed out after 30s while querying upstream API)";
+    let mut job = waiting_job();
+    job.quota_status = Some(crate::schedules::ScheduleQuotaStatus {
+        reason: Some("All eligible buckets are currently busy".to_string()),
+        decision: Some(Box::new(crate::schedules::QuotaPacedDecision {
+            should_run: false,
+            selected_bucket: None,
+            selected_model: None,
+            selected_effort: None,
+            reason: "All eligible buckets are currently busy".to_string(),
+            active_window_name: None,
+            reserve_floor_five_hour_pct: Some(15.0),
+            computed_max_duration_ms: None,
+            next_wakeup_at: None,
+            next_wakeup_reason: None,
+            candidates: vec![crate::schedules::QuotaPacedBucketDecision {
+                bucket: "claude".to_string(),
+                eligible: false,
+                score: None,
+                reason: Some(long_reason.to_string()),
+                five_hour_remaining: Some(64.0),
+                weekly_remaining: Some(71.0),
+                five_hour_resets_at: None,
+                weekly_resets_at: None,
+                weekly_pace_ratio: None,
+                expiring_surplus: Some(false),
+            }],
+        })),
+        ..Default::default()
+    });
+    let container_w = 440.0_f32;
+    let mut right_edge = 0.0_f32;
+    let out = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 400.0))),
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new())
+                .show(ctx, |ui| {
+                    apply_modal_style(ui);
+                    ui.allocate_ui(vec2(container_w, 300.0), |ui| {
+                        ui.set_max_width(container_w);
+                        draw_decision_banner(ui, &job);
+                        right_edge = ui.min_rect().right();
+                    });
+                });
+        },
+    );
+    let mut found = false;
+    for clipped in &out.shapes {
+        if let egui::Shape::Text(t) = &clipped.shape
+            && t.galley.text().starts_with("Quota unavailable")
+        {
+            found = true;
+            let rect = t.galley.rect.translate(t.pos.to_vec2());
+            assert!(t.galley.rows.len() >= 2, "long skip reason must wrap");
+            assert!(rect.right() <= container_w + 1.0);
+        }
+    }
+    assert!(found, "long skip reason must render");
+    assert!(right_edge <= container_w + 1.0);
+}
+
+#[test]
+fn quota_bucket_label_click_toggles_enabled() {
+    let ctx = egui::Context::default();
+    theme::apply_theme(&ctx);
+    let mut bucket = QuotaPacedBucketRow::default_for("agy:gemini");
+    let frame = |events: Vec<egui::Event>, bucket: &mut QuotaPacedBucketRow| {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 300.0))),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    apply_modal_style(ui);
+                    draw_bucket(ui, bucket, false);
+                });
+            },
+        )
+    };
+    let out = frame(Vec::new(), &mut bucket);
+    let mut texts = Vec::new();
+    for clipped in &out.shapes {
+        collect_texts(&clipped.shape, clipped.clip_rect, &mut texts);
+    }
+    let name = texts
+        .iter()
+        .find(|(t, ..)| t == "agy:gemini")
+        .expect("bucket name must render")
+        .1
+        .center();
+    assert!(texts.iter().any(|(t, ..)| t == "Priority"));
+    frame(vec![egui::Event::PointerMoved(name)], &mut bucket);
+    for pressed in [true, false] {
+        frame(
+            vec![egui::Event::PointerButton {
+                pos: name,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut bucket,
+        );
+    }
+    assert!(!bucket.enabled, "clicking the bucket name must toggle it");
+    // The settings of a disabled bucket are hidden.
+    let out = frame(Vec::new(), &mut bucket);
+    let mut texts = Vec::new();
+    for clipped in &out.shapes {
+        collect_texts(&clipped.shape, clipped.clip_rect, &mut texts);
+    }
+    assert!(!texts.iter().any(|(t, ..)| t == "Priority"));
+}
+
+#[test]
+fn disabled_modal_controls_stay_visible() {
+    let ctx = egui::Context::default();
+    theme::apply_theme(&ctx);
+    let _ = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            apply_modal_style(ui);
+            assert_ne!(ui.visuals().fade_out_to_color(), Color32::TRANSPARENT);
+        });
+    });
+}
+
+#[test]
+fn bucket_brand_colors_are_distinct() {
+    assert_eq!(bucket_brand_color("claude"), theme::CLAUDE);
+    assert_eq!(bucket_brand_color("agy:gemini"), theme::AGY);
+    assert_eq!(bucket_brand_color("agy:claude"), theme::VIOLET);
+    assert_ne!(
+        bucket_brand_color("claude"),
+        bucket_brand_color("agy:gemini")
+    );
+}
+
+#[test]
+fn cards_open_pages_and_form_state_survives_navigation() {
+    let mut h = Harness::new();
+    h.screen = vec2(900.0, 900.0);
+    h.new_form();
+    h.app.schedules.form.name = "Keep me".to_string();
+    for (card, page, marker) in [
+        ("Trigger", FormPage::Trigger, "Recurring"),
+        ("Action", FormPage::Action, "Project folder"),
+        ("Options", FormPage::Options, "Missed-run policy"),
+    ] {
+        h.click(card);
+        assert_eq!(h.page(), page);
+        assert!(h.shows(&format!("← {card}")));
+        assert!(h.shows(marker), "{marker} missing on {card}");
+        assert!(h.shows("Create schedule"), "footer must stay visible");
+        h.click(&format!("← {card}"));
+        assert_eq!(h.page(), FormPage::Root);
+    }
+    h.click("Trigger");
+    h.click("Recurring");
+    assert_eq!(h.app.schedules.form.trigger_kind, TriggerKind::Interval);
+    h.click("Cron");
+    assert_eq!(h.app.schedules.form.trigger_kind, TriggerKind::Cron);
+    h.click("← Trigger");
+    assert!(h.shows("Recurring · Cron 0 9 * * 1-5"));
+    assert_eq!(h.app.schedules.form.name, "Keep me");
+}
+
+#[test]
+fn quota_reset_prompt_job_needs_no_options_page() {
+    let mut h = Harness::new();
+    h.screen = vec2(900.0, 900.0);
+    h.new_form();
+    h.click("Trigger");
+    h.click("Quota reset");
+    h.click("← Trigger");
+    h.click("Action");
+    h.app.schedules.form.prompt = "Summarize".to_string();
+    h.click("← Action");
+    let request = h.app.schedules.form.build_create_request().unwrap();
+    assert!(matches!(
+        request.trigger,
+        ScheduleTrigger::QuotaReady { .. }
+    ));
+    assert!(matches!(request.action, ScheduleAction::NewSession { .. }));
+}
+
+#[test]
+fn summaries_describe_the_form() {
+    let mut form = ScheduleForm::new_default("/home/me/shellgui".into(), AgentType::Claude);
+    assert!(trigger_line(&form).starts_with("One-shot · "));
+    form.at_input = "nope".into();
+    assert_eq!(trigger_line(&form), "One-shot · no date");
+    assert_eq!(action_line(&form), "New session · shellgui");
+    assert_eq!(options_line(&form), "Auto · run on startup");
+
+    form.set_trigger_kind(TriggerKind::QuotaPaced);
+    form.paced_buckets[0].enabled = false;
+    assert_eq!(trigger_line(&form), "Quota paced · 2 buckets · Day/Night");
+    assert_eq!(options_line(&form), "Auto · worktree · skip missed");
+    form.issue_worker_enabled = true;
+    assert_eq!(action_line(&form), "New session · shellgui · issue worker");
+
+    form.action_kind = ActionKind::Orch;
+    assert_eq!(trigger_line(&form), "Quota paced · Day/Night");
+    assert_eq!(action_line(&form), "Orch · shellgui · max 1");
+    assert_eq!(options_line(&form), "Skip missed");
+
+    form.set_trigger_kind(TriggerKind::Interval);
+    assert!(trigger_line(&form).starts_with("Recurring · Every "));
+    form.action_kind = ActionKind::Shell;
+    assert_eq!(action_line(&form), "Shell · no command");
+    form.action_kind = ActionKind::FollowUp;
+    assert_eq!(action_line(&form), "Follow-up · no session");
+    form.permission_mode = ClaudePermissionMode::Plan;
+    assert_eq!(options_line(&form), "Skip missed");
+}
+
+#[test]
+fn every_validation_error_routes_to_its_field() {
+    use FormPage::{Action, Root, Trigger};
+    let mut form = ScheduleForm::new_default("/repo".into(), AgentType::Claude);
+    let error = |f: &ScheduleForm| f.build_create_request().unwrap_err();
+    let check = |f: &ScheduleForm, page, expand| {
+        let message = error(f);
+        assert_eq!(route_error(&message), (page, expand), "{message}");
+    };
+
+    form.name = "x".repeat(200);
+    check(&form, Root, None);
+    form.name.clear();
+    check(&form, Action, None);
+    form.cwd.clear();
+    check(&form, Action, None);
+    form.cwd = "/repo".into();
+    form.at_input = "nope".into();
+    check(&form, Trigger, None);
+
+    form.set_trigger_kind(TriggerKind::Interval);
+    form.interval_value = "0".into();
+    check(&form, Trigger, None);
+    form.set_trigger_kind(TriggerKind::Cron);
+    form.cron_expression = "*".into();
+    check(&form, Trigger, None);
+    form.set_trigger_kind(TriggerKind::QuotaReady);
+    form.min_five_hour_pct = "200".into();
+    check(&form, Trigger, None);
+
+    form.set_trigger_kind(TriggerKind::QuotaPaced);
+    form.prompt = "go".into();
+    form.paced_buckets[0].priority = "0".into();
+    check(&form, Trigger, None);
+    form.paced_buckets[0].priority = "1".into();
+    form.paced_windows[1].start_time = "9".into();
+    check(&form, Trigger, Some(Expand::Window(1)));
+    form.apply_day_night_preset();
+    form.paced_min_duration_min = "0".into();
+    check(&form, Trigger, Some(Expand::Limits));
+    form.paced_min_duration_min = "10".into();
+    form.paced_max_concurrent_global = "99".into();
+    check(&form, Trigger, Some(Expand::Limits));
+    form.paced_max_concurrent_global = "1".into();
+    form.issue_worker_enabled = true;
+    form.issue_worker_exclude_numbers = "abc".into();
+    check(&form, Action, Some(Expand::Filters));
+
+    form.set_trigger_kind(TriggerKind::Interval);
+    form.interval_value = "5".into();
+    form.action_kind = ActionKind::Shell;
+    check(&form, Action, None);
+    form.shell_command = "ls".into();
+    form.shell_timeout_ms = "1".into();
+    check(&form, Action, None);
+    form.action_kind = ActionKind::FollowUp;
+    check(&form, Action, None);
+    form.action_kind = ActionKind::Orch;
+    form.max_issues = "0".into();
+    check(&form, Action, None);
+
+    assert_eq!(route_error("HTTP 500 from daemon"), (Root, None));
+}
+
+#[test]
+fn submit_moves_to_the_failing_field() {
+    let mut h = Harness::new();
+    h.screen = vec2(900.0, 900.0);
+    h.new_form();
+    h.submit();
+    assert_eq!(h.page(), FormPage::Action);
+    assert!(h.shows("Prompt is required."));
+    // The same error submitted again from the root page moves there again.
+    h.click("← Action");
+    assert!(!h.shows("Prompt is required."));
+    h.submit();
+    assert_eq!(h.page(), FormPage::Action);
+
+    h.app.schedules.form.prompt = "go".into();
+    h.app
+        .schedules
+        .form
+        .set_trigger_kind(TriggerKind::QuotaPaced);
+    h.app.schedules.form.paced_min_duration_min = "0".into();
+    h.submit();
+    assert_eq!(h.page(), FormPage::Trigger);
+    assert!(h.app.schedules.nav.limits_open);
+    assert!(h.shows("Min duration (m) must be between"));
+
+    // Daemon errors have no field and show on the root page.
+    h.app.schedules.form_error = Some("HTTP 500".into());
+    h.settle();
+    assert_eq!(h.page(), FormPage::Root);
+    assert!(h.shows("HTTP 500"));
+}
+
+#[test]
+fn escape_unwinds_menu_page_form_detail_and_modal() {
+    let mut h = Harness::new();
+    h.screen = vec2(900.0, 900.0);
+    h.add_job(shell_job());
+    h.app.schedules.view = ScheduleModalView::Manager;
+    h.app.modal = Some(Modal::Schedules);
+    h.settle();
+    {
+        let _guard = h._rt.enter();
+        h.app.open_schedule_detail("j1", DetailTab::Config);
+    }
+    h.app.schedules.nav.editing = true;
+    h.app.schedules.nav.page = FormPage::Action;
+    h.app.schedules.form.shell_command = "changed".into();
+    h.settle();
+
+    h.escape();
+    assert_eq!(h.page(), FormPage::Root);
+    assert!(h.app.schedules.nav.editing);
+    h.escape();
+    assert!(!h.app.schedules.nav.editing);
+    // Leaving the form drops the unsaved edits.
+    assert!(h.app.schedules.form.shell_command.starts_with("cargo test"));
+
+    h.app.schedules.nav.menu = Some("j1".into());
+    h.ctx.memory_mut(|m| m.open_popup(menu_id("j1")));
+    h.settle();
+    assert!(h.shows("Edit"));
+    h.escape();
+    assert!(!h.ctx.memory(|m| m.any_popup_open()));
+    assert!(matches!(
+        h.app.schedules.view,
+        ScheduleModalView::Detail { .. }
+    ));
+    h.escape();
+    assert_eq!(h.app.schedules.view, ScheduleModalView::Manager);
+    assert!(h.app.modal.is_some());
+    h.escape();
+    assert!(h.app.modal.is_none());
+}
+
+#[test]
+fn list_menu_offers_actions_and_confirms_delete() {
+    let mut h = Harness::new();
+    h.screen = vec2(900.0, 900.0);
+    h.add_job(shell_job());
+    h.app.modal = Some(Modal::Schedules);
+    h.app.schedules.tab = SchedulesTab::All;
+    assert!(h.shows("All (1)"));
+    for inline in ["Run now", "Pause", "Delete"] {
+        assert!(
+            !h.texts().iter().any(|(t, ..)| t == inline),
+            "{inline} must live in the menu"
+        );
+    }
+    // Open the menu through its state, as the button has no text.
+    h.ctx.memory_mut(|m| m.open_popup(menu_id("j1")));
+    for item in ["Run now", "Pause", "Edit", "Delete"] {
+        assert!(h.shows(item), "{item}");
+    }
+    h.click("Delete");
+    assert_eq!(h.app.schedules.confirm_delete_id.as_deref(), Some("j1"));
+    assert!(h.shows("Confirm delete"));
+    h.click("Cancel");
+    assert_eq!(h.app.schedules.confirm_delete_id, None);
+    h.ctx.memory_mut(|m| m.open_popup(menu_id("j1")));
+    h.click("Edit");
+    assert!(h.app.schedules.nav.editing);
+    assert!(h.shows("Save changes"));
+}
+
+#[test]
+fn clicking_a_card_opens_the_detail() {
+    let mut h = Harness::new();
+    h.screen = vec2(900.0, 900.0);
+    let job = shell_job();
+    let name = job.name.clone();
+    h.add_job(job);
+    h.app.modal = Some(Modal::Schedules);
+    let pos = h
+        .texts()
+        .iter()
+        .find(|(t, ..)| t.starts_with("Every 1h"))
+        .map(|(_, rect, _)| rect.center())
+        .expect("card trigger line");
+    h.click_at(pos);
+    assert_eq!(
+        h.app.schedules.view,
+        ScheduleModalView::Detail {
+            job_id: "j1".into()
+        }
+    );
+    assert!(h.shows(&name));
+}
+
+#[test]
+fn card_and_detail_do_not_repeat_labels() {
+    let job = waiting_job();
+    let line = card_trigger_line(&job, Utc::now());
+    assert!(line.starts_with("Quota paced"), "{line}");
+    assert!(!line.contains("Issue worker"), "{line}");
+    assert_eq!(line.matches("Waiting:").count(), 1, "{line}");
+    let line = card_trigger_line(&shell_job(), Utc::now());
+    assert!(
+        line.starts_with("Every 1h") && line.contains("next "),
+        "{line}"
+    );
+
+    let mut h = Harness::new();
+    h.screen = vec2(900.0, 900.0);
+    h.add_job(job);
+    {
+        let _guard = h._rt.enter();
+        h.app.open_schedule_detail("j1", DetailTab::Config);
+    }
+    for text in ["Status", "Next run", "Last run", "Run now", "Why waiting"] {
+        assert!(h.shows(text), "{text}");
+    }
+    assert!(h.shows("Run history (0)"));
+    assert!(h.shows("Spawn failed"));
+    h.click("Why waiting");
+    assert!(h.app.schedules.nav.why_open);
+}
+
+#[test]
+fn nothing_overflows_at_the_minimum_modal_size() {
+    let mut h = Harness::new();
+    let assert_fits = |h: &mut Harness, what: &str| {
+        let texts = h.texts();
+        let window = h
+            .ctx
+            .memory(|m| m.area_rect(egui::Id::new("schedules_modal")))
+            .unwrap();
+        assert!(window.width() <= 523.0, "{what}: width {}", window.width());
+        assert!(
+            window.height() <= 423.0,
+            "{what}: height {}",
+            window.height()
+        );
+        for (text, rect, clip) in texts {
+            if clip.intersects(rect) {
+                assert!(
+                    rect.right() <= window.right() - 19.0 && rect.left() >= window.left() + 19.0,
+                    "{what}: {text:?} at {rect:?} leaves {window:?}"
+                );
+            }
+        }
+    };
+
+    h.add_job(shell_job());
+    h.app.modal = Some(Modal::Schedules);
+    assert_fits(&mut h, "list");
+    {
+        let _guard = h._rt.enter();
+        h.app.open_schedule_detail("j1", DetailTab::Runs);
+    }
+    assert_fits(&mut h, "detail");
+
+    for kind in [
+        TriggerKind::QuotaReady,
+        TriggerKind::At,
+        TriggerKind::Interval,
+        TriggerKind::Cron,
+        TriggerKind::QuotaPaced,
+    ] {
+        h.new_form();
+        h.app.schedules.form.set_trigger_kind(kind);
+        h.app.schedules.form.issue_worker_enabled = true;
+        h.app.schedules.nav.limits_open = true;
+        h.app.schedules.nav.filters_open = true;
+        h.app.schedules.nav.open_window = Some(h.app.schedules.form.paced_windows[0].id);
+        for page in [
+            FormPage::Root,
+            FormPage::Trigger,
+            FormPage::Action,
+            FormPage::Options,
+        ] {
+            h.app.schedules.nav.page = page;
+            assert_fits(&mut h, &format!("{kind:?} {page:?}"));
+        }
+    }
+    for kind in ActionKind::ALL {
+        h.new_form();
+        h.app.schedules.form.action_kind = kind;
+        h.app.schedules.nav.page = FormPage::Action;
+        assert_fits(&mut h, kind.label());
+    }
+}
