@@ -17,7 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TerminalManager } from './terminals.js';
-import Fastify, { type FastifyError, type FastifyInstance, type FastifyReply } from 'fastify';
+import Fastify, { type FastifyError, type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import websocket from '@fastify/websocket';
 import type {
@@ -348,6 +348,17 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     authFailures.set(ip, recent);
   };
 
+  // Only failed requests are limited: behind a tunnel or reverse proxy every client shares one IP,
+  // so blocking before the credential check would let anyone lock out authenticated clients.
+  const rejectUnauthorized = (request: FastifyRequest, reply: FastifyReply): FastifyReply => {
+    const clientIp = request.ip || 'unknown';
+    if (isAuthRateLimited(clientIp)) {
+      return reply.code(429).header('Retry-After', '60').send({ error: 'Too many failed auth attempts' });
+    }
+    recordAuthFailure(clientIp);
+    return reply.code(401).send({ error: 'Unauthorized' });
+  };
+
   app.register(cors, {
     origin: (origin, cb) => {
       cb(null, isAllowedOrigin(origin));
@@ -358,11 +369,6 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   app.addHook('onRequest', async (request, reply) => {
     if (!isAllowedOrigin(request.headers.origin)) {
       return reply.code(403).send({ error: 'Forbidden origin' });
-    }
-
-    const clientIp = request.ip || 'unknown';
-    if (isAuthRateLimited(clientIp)) {
-      return reply.code(429).header('Retry-After', '60').send({ error: 'Too many failed auth attempts' });
     }
 
     const pathname = new URL(request.url, 'http://localhost').pathname;
@@ -383,8 +389,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       try {
         sessionId = decodeURIComponent(streamMatch[1]);
       } catch {
-        recordAuthFailure(clientIp);
-        return reply.code(401).send({ error: 'Unauthorized' });
+        return rejectUnauthorized(request, reply);
       }
       if (ticketStore.consume(query?.ticket, 'stream', sessionId)) {
         return;
@@ -408,8 +413,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       }
     }
 
-    recordAuthFailure(clientIp);
-    return reply.code(401).send({ error: 'Unauthorized' });
+    return rejectUnauthorized(request, reply);
   });
 
   app.post('/api/auth/ticket', async (request, reply) => {
