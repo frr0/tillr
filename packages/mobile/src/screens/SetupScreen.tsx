@@ -174,7 +174,7 @@ export function SetupScreen({
   const handlePairingPaste = (value: string) => {
     setPairingUri(value);
     setConsent(false);
-    if (/^(tillrs|tillr|helm|shellgui):\/\//.test(value.trim())) {
+    if (/^(tillrs|tillr|helm|shellgui):\/\//i.test(value.trim())) {
       try {
         const parsed = parsePairingUri(value);
         setHost(parsed.scheme === 'https' ? `https://${parsed.host}` : parsed.host);

@@ -20,6 +20,28 @@ afterEach(async () => {
 });
 
 describe('pairing', () => {
+  it('asks for consent before cleartext to a private IP, again after each host change', async () => {
+    fakeChrome();
+    render(<App clientOptions={fakeDaemon().options} />);
+    await screen.findByText('Pair with your tillr daemon');
+    const connect = screen.getByText('Connect') as HTMLButtonElement;
+    const consent = () => screen.getByLabelText('Connect anyway') as HTMLInputElement;
+    type('Host', '192.168.1.2');
+    expect(connect.disabled).toBe(true);
+    fireEvent.click(consent());
+    expect(connect.disabled).toBe(false);
+    type('Host', '192.168.1.3');
+    expect(consent().checked).toBe(false);
+    expect(connect.disabled).toBe(true);
+    fireEvent.click(consent());
+    type('Pairing URI', 'tillr://10.0.0.1?token=t');
+    expect(consent().checked).toBe(false);
+    expect(connect.disabled).toBe(true);
+    type('Pairing URI', 'tillrs://10.0.0.1?token=t');
+    expect(screen.queryByLabelText('Connect anyway')).toBeNull();
+    expect(connect.disabled).toBe(false);
+  });
+
   it('verifies against the daemon, stores locally and never renders the token', async () => {
     const { chrome, data } = fakeChrome();
     const daemon = fakeDaemon();

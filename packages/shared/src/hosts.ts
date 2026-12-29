@@ -16,12 +16,11 @@ export function isAllowedTailscaleHost(host: string): boolean {
   if (TS_NET_HOSTNAME.test(h)) return true;
 
   // Tailscale CGNAT range: 100.64.0.0/10 (100.64.0.0 – 100.127.255.255)
-  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
-  if (ipv4) {
-    const [a, b, c, d] = ipv4.slice(1).map(Number);
-    if (a === 100 && b >= 64 && b <= 127 && c <= 255 && d <= 255) return true;
-  }
-  return false;
+  // IPV4 refuses leading zeros: URLs read them as octal, so 100.064.0.1 would reach 100.52.0.1.
+  const ipv4 = IPV4.exec(h);
+  if (!ipv4) return false;
+  const [a, b] = ipv4.slice(1).map(Number);
+  return a === 100 && b >= 64 && b <= 127;
 }
 
 /** The canonical bracketed form of an IPv6 literal (bracketed or not), or null. */
@@ -88,7 +87,7 @@ export function parseHostInput(input: string): HostInput {
   if (!isHttpsInput(value)) return { host: value };
   const [, authority, rest] = /^([^/?#\\]*)(.*)$/.exec(value.slice('https://'.length))!;
   if (rest !== '' && rest !== '/') {
-    throw new Error('Base paths are not supported: use https://host[:port]');
+    throw new Error('Base paths and queries are not supported: use https://host[:port]');
   }
   const match = /^(\[[^\]]*\]|[^:]*)(?::(\d*))?$/.exec(authority);
   if (!match || checkHost(match[1], 'https') !== 'ok') throw new Error('Invalid https URL');

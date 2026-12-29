@@ -22,18 +22,18 @@ export function formatPairingUri(config: PairingConfig): string {
     return `tillrs://${formatHostForUrl(host)}${port}${query}`;
   }
   if (config.scheme !== undefined && config.scheme !== 'http') throw new Error('Unknown scheme');
-  return `tillr://${host}:${config.port}${query}`;
+  return `tillr://${formatHostForUrl(host)}:${config.port}${query}`;
 }
 
 export function parsePairingUri(uri: string): PairingConfig {
   const trimmed = uri.trim();
   // `helm://` and `shellgui://` are pre-rename schemes and are still accepted.
   // `tillrs://` is the TLS form: a separate scheme, so that older clients reject it.
-  const tls = trimmed.startsWith('tillrs://');
-  if (!tls && !/^(tillr|helm|shellgui):\/\//.test(trimmed)) {
-    throw new Error('Pairing URI must start with tillr://');
+  const tls = /^tillrs:\/\//i.test(trimmed);
+  if (!tls && !/^(tillr|helm|shellgui):\/\//i.test(trimmed)) {
+    throw new Error('Pairing URI must start with tillr:// or tillrs://');
   }
-  const normalized = trimmed.replace(/^(?:tillrs|tillr|helm|shellgui):\/\//, tls ? 'https://' : 'http://');
+  const normalized = trimmed.replace(/^(?:tillrs|tillr|helm|shellgui):\/\//i, tls ? 'https://' : 'http://');
   let parsed: URL;
   try {
     parsed = new URL(normalized);

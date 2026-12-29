@@ -18,6 +18,17 @@ describe('tillrs pairing URIs', () => {
     expect(parsePairingUri('tillr://100.64.0.1?token=t&tls=1')).toEqual({ host: '100.64.0.1', port: 7890, token: 't' });
   });
 
+  it('accepts any scheme case, like the Rust clients', () => {
+    expect(parsePairingUri('TILLRS://h?token=t')).toEqual({ scheme: 'https', host: 'h', port: 443, token: 't' });
+    expect(parsePairingUri('Tillr://h?token=t')).toEqual({ host: 'h', port: 7890, token: 't' });
+  });
+
+  it('brackets IPv6 hosts over http too', () => {
+    const uri = formatPairingUri({ host: 'fd00::1', port: 7890, token: 't' });
+    expect(uri).toBe('tillr://[fd00::1]:7890?token=t');
+    expect(parsePairingUri(uri)).toEqual({ host: '[fd00::1]', port: 7890, token: 't' });
+  });
+
   it.each(['tillrs://h', 'tillrs://a@evil.com?token=t', 'tillrs://h/base?token=t', 'tillrs://h:0?token=t'])(
     'rejects %s',
     (uri) => expect(() => parsePairingUri(uri)).toThrow(),
@@ -25,6 +36,12 @@ describe('tillrs pairing URIs', () => {
 });
 
 describe('checkHost', () => {
+  it('refuses leading zeros, which URLs read as octal', () => {
+    expect(new URL('http://100.064.0.1').hostname).toBe('100.52.0.1');
+    expect(checkHost('100.064.0.1')).toBe('forbidden');
+    expect(() => new TillrClient({ host: '100.064.0.1', port: 7890, token: 't' })).toThrow();
+  });
+
   it.each(['10.0.0.1', '172.16.0.1', '172.31.255.255', '192.168.1.2', 'fd12::1', '[fc00::2]'])(
     'needs consent for http to %s',
     (host) => {
