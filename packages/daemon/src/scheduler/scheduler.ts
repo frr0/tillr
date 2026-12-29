@@ -24,6 +24,7 @@ import type { NotificationStore } from '../notifications.js';
 import type { QuotaService } from '../quota.js';
 import type { SessionManager } from '../sessions/sessionManager.js';
 import { getNextCronDate } from './cron.js';
+import { hasUnpublishedWork } from './unpublishedWork.js';
 import {
   createIssueWorkerPreflight,
   DEFAULT_NO_ISSUE_RETRY_MS,
@@ -184,6 +185,8 @@ export interface SchedulerDeps {
   validateCwd?: (cwd: string) => Promise<string>;
   maxConcurrentShell?: number;
   preflight?: QuotaPacedPreflightHook;
+  /** Whether a run's worktree holds changes that were never pushed. */
+  hasUnpublishedWork?: (cwd: string) => Promise<boolean>;
   orchBinary?: string;
   orchStateRoot?: string;
   orchPollIntervalMs?: number;
@@ -610,6 +613,7 @@ export class SchedulerService {
   private readonly quotaService?: SchedulerDeps['quotaService'];
   private readonly sessionManager?: SchedulerDeps['sessionManager'];
   private readonly hasPendingFollowUp?: SchedulerDeps['hasPendingFollowUp'];
+  private readonly hasUnpublishedWork: NonNullable<SchedulerDeps['hasUnpublishedWork']>;
   private readonly abortHandoff?: SchedulerDeps['abortHandoff'];
   private readonly notificationStore?: SchedulerDeps['notificationStore'];
   private readonly shellRunner: ShellRunner;
@@ -663,6 +667,7 @@ export class SchedulerService {
     this.quotaService = deps.quotaService;
     this.sessionManager = deps.sessionManager;
     this.hasPendingFollowUp = deps.hasPendingFollowUp;
+    this.hasUnpublishedWork = deps.hasUnpublishedWork ?? hasUnpublishedWork;
     this.abortHandoff = deps.abortHandoff;
     this.notificationStore = deps.notificationStore;
     this.shellRunner = deps.shellRunner ?? defaultShellRunner;
@@ -1348,7 +1353,7 @@ export class SchedulerService {
     const nowIso = new Date(nowMs).toISOString();
     let preflightResult: QuotaPacedPreflightResult;
     try {
-      const inFlightIssueNumbers = this.getInFlightIssueNumbers(initial.cwdKey);
+      const inFlightIssueNumbers = await this.getTakenIssueNumbers(initial.jobSnapshot.action, initial.cwdKey);
       preflightResult = await this.preflight!({
         job: initial.jobSnapshot,
         trigger: initial.triggerSnapshot,
@@ -1767,11 +1772,11 @@ export class SchedulerService {
           if (decision.shouldRun && decision.selectedBucket) {
             let preflightOk: QuotaPacedPreflightOkResult | undefined;
             if (this.preflight) {
-              const inFlightIssueNumbers = this.getInFlightIssueNumbers(cwdKey);
               this.preflightInFlightJobs.add(liveJob.id);
               if (cwdKey) this.preflightInFlightCwds.add(cwdKey);
               let preflightResult: QuotaPacedPreflightResult;
               try {
+                const inFlightIssueNumbers = await this.getTakenIssueNumbers(liveJob.action, cwdKey);
                 preflightResult = await this.preflight({
                   job: cloneJob(liveJob),
                   trigger: structuredClone(trigger),
@@ -2136,6 +2141,43 @@ export class SchedulerService {
         out.add(run.issueNumber);
       }
     }
+    return out;
+  }
+
+  /**
+   * Issues a new run must not pick: those of active runs, plus those an earlier run still holds.
+   * A completed run only means its turn ended: the agent may be waiting for an answer, or have
+   * stopped before opening a PR, so it holds its issue as long as its worktree exists. A failed
+   * run may be retried, unless its worktree has unpublished work. Worktrees are checked on disk
+   * because sessions do not survive idle pruning or a daemon restart.
+   */
+  private async getTakenIssueNumbers(action: ScheduleAction, cwdKey?: string): Promise<Set<number>> {
+    const out = this.getInFlightIssueNumbers(cwdKey);
+    if (!cwdKey || !isIssueWorkerEnabled(action)) return out;
+    const checks: Promise<void>[] = [];
+    for (const job of this.state.jobs) {
+      if (job.action.kind !== 'new_session' || normalizeCwdKey(job.action.cwd) !== cwdKey) continue;
+      for (const run of this.state.runs[job.id] ?? []) {
+        const { issueNumber, worktreePath } = run;
+        if (issueNumber === undefined || out.has(issueNumber)) continue;
+        if (!worktreePath) {
+          // Without a worktree only a live chat tells that the work may go on.
+          if (run.status === 'completed' && run.sessionId && this.sessionManager?.getSessionCwd?.(run.sessionId)) {
+            out.add(issueNumber);
+          }
+        } else if (fs.existsSync(worktreePath)) {
+          if (run.status === 'completed') out.add(issueNumber);
+          else {
+            checks.push(
+              this.hasUnpublishedWork(worktreePath).then((held) => {
+                if (held) out.add(issueNumber);
+              }),
+            );
+          }
+        }
+      }
+    }
+    await Promise.all(checks);
     return out;
   }
 
@@ -2519,6 +2561,7 @@ export class SchedulerService {
         return;
       }
       run.sessionId = created.sessionId;
+      if (created.worktreePath) run.worktreePath = created.worktreePath;
       active.sessionId = created.sessionId;
       this.persist();
       this.broadcast({ type: 'run_updated', run: cloneRun(run) });

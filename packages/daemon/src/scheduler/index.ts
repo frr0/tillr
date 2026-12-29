@@ -134,3 +134,4 @@ export {
   validateTrigger,
   validateUpdateScheduleRequest,
 } from './validation.js';
+export { hasUnpublishedWork } from './unpublishedWork.js';
