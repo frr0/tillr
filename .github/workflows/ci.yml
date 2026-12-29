@@ -122,11 +122,11 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
 
-  # Not part of PR CI and not a required check: macOS runs only after merge to main
-  # (and on demand). One job on purpose, to keep the number of runners low.
+  # Not part of PR CI and not a required check: macOS runs only on demand
+  # while its development is paused (#177). One job on purpose, to keep the number of runners low.
   macos:
     name: macOS (daemon test + SEA, Rust clippy/test)
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -161,11 +161,11 @@ jobs:
           cargo clippy --all-targets --locked -- -D warnings
           cargo test --locked
 
-  # Not part of PR CI and not a required check: Windows runs only after merge to main
-  # (and on demand), like macOS.
+  # Not part of PR CI and not a required check: Windows runs only on demand
+  # while its development is paused (#178), like macOS.
   windows:
     name: Windows (daemon test + SEA, Rust clippy/test)
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
