@@ -1184,6 +1184,8 @@ export interface ScheduleRun {
   completedAt?: string;
   triggerReason: string;
   sessionId?: string;
+  /** Worktree the run works in; while it exists the run may hold its issue. */
+  worktreePath?: string;
   exitCode?: number;
   output?: string;
   error?: string;
