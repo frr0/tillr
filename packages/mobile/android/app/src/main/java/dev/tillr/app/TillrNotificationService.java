@@ -55,6 +55,8 @@ public class TillrNotificationService extends Service {
     private static final int HTTP_TIMEOUT_MS = 10_000;
 
     private static volatile boolean running = false;
+    /** startForegroundService() calls that have not reached onStartCommand() yet. */
+    static final AtomicInteger pendingStarts = new AtomicInteger(0);
 
     private final Object stateLock = new Object();
     private final Object sleepLock = new Object();
@@ -72,6 +74,8 @@ public class TillrNotificationService extends Service {
     private String activeHost = null;
     private int activePort = -1;
     private String activeToken = null;
+    private String activeScheme = null;
+    private boolean activeAllowInsecure = false;
 
     private ConnectivityManager connectivityManager = null;
     private ConnectivityManager.NetworkCallback networkCallback = null;
@@ -108,22 +112,30 @@ public class TillrNotificationService extends Service {
             }
         } catch (SecurityException | IllegalStateException e) {
             Log.w(TAG, "Unable to enter foreground: " + e.getMessage());
+            markStartHandled(intent);
             running = false;
-            stopSelf();
+            stopWorker();
+            stopSelf(startId);
             return START_NOT_STICKY;
         }
+        // Before the preferences are read: from here on stopService() may stop the service.
+        markStartHandled(intent);
 
         SharedPreferences prefs = getSharedPreferences(TillrNotificationPlugin.PREFS_NAME, MODE_PRIVATE);
         String host = prefs.getString(TillrNotificationPlugin.KEY_HOST, "");
         int port = prefs.getInt(TillrNotificationPlugin.KEY_PORT, 0);
         String token = prefs.getString(TillrNotificationPlugin.KEY_TOKEN, "");
+        // Preferences saved by older versions have neither: plain http, no consent.
+        String scheme = prefs.getString(TillrNotificationPlugin.KEY_SCHEME, "http");
+        boolean allowInsecure = prefs.getBoolean(TillrNotificationPlugin.KEY_ALLOW_INSECURE, false);
 
         if (host == null || host.trim().isEmpty()
                 || port < 1 || port > 65535
                 || token == null || token.trim().isEmpty()
-                || !MinimalWebSocketClient.isAllowedHost(host)) {
+                || !MinimalWebSocketClient.isAllowedHost(host, scheme, allowInsecure)) {
             running = false;
-            stopSelf();
+            stopWorker();
+            stopSelf(startId);
             return START_NOT_STICKY;
         }
 
@@ -135,7 +147,9 @@ public class TillrNotificationService extends Service {
         synchronized (stateLock) {
             boolean sameConfig = trimmedHost.equals(activeHost)
                     && port == activePort
-                    && trimmedToken.equals(activeToken);
+                    && trimmedToken.equals(activeToken)
+                    && scheme.equals(activeScheme)
+                    && allowInsecure == activeAllowInsecure;
             if (sameConfig && workerThread != null && workerThread.isAlive()) {
                 return START_STICKY;
             }
@@ -143,6 +157,8 @@ public class TillrNotificationService extends Service {
             activeHost = trimmedHost;
             activePort = port;
             activeToken = trimmedToken;
+            activeScheme = scheme;
+            activeAllowInsecure = allowInsecure;
 
             int gen = generation.incrementAndGet();
             MinimalWebSocketClient prevClient = activeClient;
@@ -156,7 +172,7 @@ public class TillrNotificationService extends Service {
             wakeSleep();
 
             Thread next = new Thread(
-                    () -> runConnectionLoop(gen, trimmedHost, port, trimmedToken),
+                    () -> runConnectionLoop(gen, trimmedHost, port, scheme, allowInsecure, trimmedToken),
                     "tillr-notif-ws-" + gen
             );
             next.setDaemon(true);
@@ -167,13 +183,17 @@ public class TillrNotificationService extends Service {
         return START_STICKY;
     }
 
-    @Override
-    public void onDestroy() {
-        stopped.set(true);
-        running = false;
-        generation.incrementAndGet();
+    private static void markStartHandled(Intent intent) {
+        // A null intent is a restart by the system, which nothing counted.
+        if (intent != null && pendingStarts.get() > 0) {
+            pendingStarts.decrementAndGet();
+        }
+    }
 
-        unregisterNetworkCallback();
+    /** Ends the connection loop and closes its socket. */
+    private void stopWorker() {
+        stopped.set(true);
+        generation.incrementAndGet();
 
         MinimalWebSocketClient client;
         synchronized (stateLock) {
@@ -187,8 +207,15 @@ public class TillrNotificationService extends Service {
         if (client != null) {
             closeClientAsync(client);
         }
-        closeExecutor.shutdown();
         wakeSleep();
+    }
+
+    @Override
+    public void onDestroy() {
+        running = false;
+        unregisterNetworkCallback();
+        stopWorker();
+        closeExecutor.shutdown();
 
         super.onDestroy();
     }
@@ -244,19 +271,20 @@ public class TillrNotificationService extends Service {
         editor.apply();
     }
 
-    private void runConnectionLoop(int gen, String host, int port, String token) {
+    private void runConnectionLoop(int gen, String host, int port, String scheme,
+            boolean allowInsecure, String token) {
         final NotificationSnapshotTracker tracker = loadTracker();
         final long[] backoffMs = new long[]{INITIAL_BACKOFF_MS};
 
         while (!stopped.get() && generation.get() == gen) {
-            if (!MinimalWebSocketClient.isAllowedHost(host)) {
+            if (!MinimalWebSocketClient.isAllowedHost(host, scheme, allowInsecure)) {
                 Log.w(TAG, "Stopping connection loop for disallowed host");
                 break;
             }
 
             String ticket = null;
             try {
-                ticket = fetchNotificationTicket(host, port, token);
+                ticket = fetchNotificationTicket(host, port, scheme, token);
             } catch (IOException | JSONException e) {
                 Log.d(TAG, "Ticket request failed: " + e.getClass().getSimpleName());
             }
@@ -273,6 +301,8 @@ public class TillrNotificationService extends Service {
                     MinimalWebSocketClient client = new MinimalWebSocketClient(
                             host,
                             port,
+                            scheme,
+                            allowInsecure,
                             path,
                             new MinimalWebSocketClient.Listener() {
                                 @Override
@@ -326,9 +356,10 @@ public class TillrNotificationService extends Service {
         }
     }
 
-    private String fetchNotificationTicket(String host, int port, String token)
+    private String fetchNotificationTicket(String host, int port, String scheme, String token)
             throws IOException, JSONException {
-        String urlStr = "http://" + MinimalWebSocketClient.formatHostForUrl(host)
+        // HttpsURLConnection verifies the certificate and the hostname by default.
+        String urlStr = ("https".equals(scheme) ? "https://" : "http://") + MinimalWebSocketClient.formatHostForUrl(host)
                 + ":" + port + "/api/auth/ticket";
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         try {

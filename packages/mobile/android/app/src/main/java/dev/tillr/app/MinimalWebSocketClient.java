@@ -14,15 +14,25 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import javax.net.SocketFactory;
+import javax.net.ssl.HostnameVerifier;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLPeerUnverifiedException;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
 
 /**
  * Minimal, zero-dependency RFC 6455 WebSocket client over java.net.Socket.
- * Designed for text-based notification streams over ws:// inside Tailscale/localhost.
+ * Designed for text-based notification streams: wss:// to any host, or ws:// inside
+ * Tailscale/localhost and, with the user's consent, to private IP addresses.
  */
 public class MinimalWebSocketClient implements Closeable {
 
@@ -45,6 +55,21 @@ public class MinimalWebSocketClient implements Closeable {
     private static final int MAX_MESSAGE_BYTES = 8 * 1024 * 1024;
     private static final int MAX_CONTROL_BYTES = 125;
 
+    private static final int CLOSE_FRAME_TIMEOUT_MS = 500;
+
+    // Same rules as packages/shared/src/hosts.ts.
+    private static final Pattern TS_NET_HOSTNAME = Pattern.compile(
+            "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\\.ts\\.net");
+    private static final Pattern HOSTNAME = Pattern.compile(
+            "[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?"
+                    + "(?:\\.[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?)*\\.?");
+    // URL parsers read a host ending in such a label as an IPv4 address.
+    private static final Pattern NUMERIC_LABEL = Pattern.compile("[0-9]+|0[xX][0-9a-fA-F]*");
+    private static final String OCTET = "(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)";
+    private static final Pattern IPV4 =
+            Pattern.compile(OCTET + "\\." + OCTET + "\\." + OCTET + "\\." + OCTET);
+    private static final Pattern IPV6_GROUP = Pattern.compile("[0-9a-fA-F]{1,4}");
+
     private static final int OPCODE_CONT = 0x0;
     private static final int OPCODE_TEXT = 0x1;
     private static final int OPCODE_BINARY = 0x2;
@@ -54,85 +79,139 @@ public class MinimalWebSocketClient implements Closeable {
 
     private final String host;
     private final int port;
+    private final String scheme;
+    private final boolean allowInsecure;
     private final String pathAndQuery;
     private final Listener listener;
+    private final SocketFactory socketFactory;
+    private final SSLSocketFactory sslSocketFactory;
+    private final HostnameVerifier hostnameVerifier;
     private final SecureRandom random = new SecureRandom();
     private final Object writeLock = new Object();
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
-    private volatile Socket socket;
+    /** Released once close() is done with the socket. */
+    private final CountDownLatch aborted = new CountDownLatch(1);
+
+    private volatile Socket rawSocket;
+    private volatile SSLSocket tlsSocket;
+    private volatile boolean upgraded;
     private volatile OutputStream out;
     private volatile ScheduledExecutorService pingExecutor;
     private volatile ScheduledFuture<?> pingFuture;
 
-    public MinimalWebSocketClient(String host, int port, String pathAndQuery, Listener listener) {
+    public MinimalWebSocketClient(String host, int port, String scheme, boolean allowInsecure,
+            String pathAndQuery, Listener listener) {
+        this(host, port, scheme, allowInsecure, pathAndQuery, listener, null, null, null);
+    }
+
+    /** Lets tests replace the sockets and the certificate checks; null keeps the platform default. */
+    MinimalWebSocketClient(String host, int port, String scheme, boolean allowInsecure,
+            String pathAndQuery, Listener listener, SocketFactory socketFactory,
+            SSLSocketFactory sslSocketFactory, HostnameVerifier hostnameVerifier) {
         this.host = host;
         this.port = port;
+        this.scheme = scheme;
+        this.allowInsecure = allowInsecure;
         this.pathAndQuery = pathAndQuery;
         this.listener = listener;
+        this.socketFactory = socketFactory;
+        this.sslSocketFactory = sslSocketFactory;
+        this.hostnameVerifier = hostnameVerifier;
     }
 
     /**
-     * Validates that the target host is restricted to Tailscale IPv4 (100.64.0.0/10),
-     * *.ts.net MagicDNS names, or localhost (localhost, 127.0.0.1, ::1).
+     * Whether the client may talk to {@code host}; a missing scheme means http. Over https any
+     * bare hostname or IP literal is accepted. Cleartext is limited to localhost, Tailscale
+     * (100.64.0.0/10, *.ts.net) and, only with consent, private IP literals. Never resolves names.
      */
-    public static boolean isAllowedHost(String host) {
+    public static boolean isAllowedHost(String host, String scheme, boolean allowInsecure) {
         if (host == null) return false;
+        if ("https".equals(scheme)) return isValidHost(host);
+        if (scheme != null && !"http".equals(scheme)) return false;
         String h = host.trim().toLowerCase(Locale.US);
-        if (h.isEmpty()) return false;
+        return isTailscaleHost(h) || (allowInsecure && isPrivateIp(h));
+    }
 
-        if (h.startsWith("[") && h.endsWith("]")) {
-            h = h.substring(1, h.length() - 1);
-            if (h.isEmpty()) return false;
-        }
-
-        if ("localhost".equals(h) || "127.0.0.1".equals(h) || "::1".equals(h)) {
+    private static boolean isTailscaleHost(String h) {
+        if ("localhost".equals(h) || "127.0.0.1".equals(h) || "::1".equals(h) || "[::1]".equals(h)) {
             return true;
         }
-
-        if (h.endsWith(".ts.net")) {
-            return isValidTsNetHost(h);
-        }
-
-        return isTailscaleIpv4(h);
+        if (TS_NET_HOSTNAME.matcher(h).matches()) return true;
+        // 100.64.0.0/10 -> 100.64.0.0 through 100.127.255.255
+        int[] ipv4 = parseIpv4(h);
+        return ipv4 != null && ipv4[0] == 100 && ipv4[1] >= 64 && ipv4[1] <= 127;
     }
 
-    private static boolean isTailscaleIpv4(String h) {
-        String[] parts = h.split("\\.", -1);
-        if (parts.length != 4) return false;
+    private static boolean isPrivateIp(String h) {
+        int[] ipv4 = parseIpv4(h);
+        if (ipv4 != null) {
+            return ipv4[0] == 10
+                    || (ipv4[0] == 172 && ipv4[1] >= 16 && ipv4[1] <= 31)
+                    || (ipv4[0] == 192 && ipv4[1] == 168);
+        }
+        // IPv6 unique local addresses, fc00::/7.
+        int[] ipv6 = parseIpv6(h);
+        return ipv6 != null && (ipv6[0] & 0xfe00) == 0xfc00;
+    }
+
+    /** A bare hostname or IP literal: nothing that could change where a URL built from it points. */
+    private static boolean isValidHost(String host) {
+        if (parseIpv6(host) != null) return true;
+        if (host.length() > 253 || !HOSTNAME.matcher(host).matches()) return false;
+        String name = host.endsWith(".") ? host.substring(0, host.length() - 1) : host;
+        String lastLabel = name.substring(name.lastIndexOf('.') + 1);
+        // Leading zeros are read as octal, which would turn the address into another one.
+        return !NUMERIC_LABEL.matcher(lastLabel).matches() || parseIpv4(host) != null;
+    }
+
+    /** The four octets of a canonical dotted IPv4 address, or null. */
+    private static int[] parseIpv4(String h) {
+        Matcher m = IPV4.matcher(h);
+        if (!m.matches()) return null;
         int[] octets = new int[4];
         for (int i = 0; i < 4; i++) {
-            String p = parts[i];
-            if (p.isEmpty() || p.length() > 3) return false;
-            int val = 0;
-            for (int j = 0; j < p.length(); j++) {
-                char c = p.charAt(j);
-                if (c < '0' || c > '9') return false;
-                val = val * 10 + (c - '0');
-            }
-            if (val > 255) return false;
-            // Reject leading zeros on multi-digit octets (e.g. "064")
-            if (p.length() > 1 && p.charAt(0) == '0') return false;
-            octets[i] = val;
+            octets[i] = Integer.parseInt(m.group(i + 1));
         }
-        // 100.64.0.0/10 -> 100.64.0.0 through 100.127.255.255
-        return octets[0] == 100 && octets[1] >= 64 && octets[1] <= 127;
+        return octets;
     }
 
-    private static boolean isValidTsNetHost(String h) {
-        if (h.length() > 253) return false;
-        String[] labels = h.split("\\.", -1);
-        if (labels.length < 3) return false;
-        for (String label : labels) {
-            if (label.isEmpty() || label.length() > 63) return false;
-            if (label.charAt(0) == '-' || label.charAt(label.length() - 1) == '-') return false;
-            for (int i = 0; i < label.length(); i++) {
-                char c = label.charAt(i);
-                boolean ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
-                if (!ok) return false;
+    /** The eight groups of an IPv6 literal (bracketed or not), or null. */
+    private static int[] parseIpv6(String host) {
+        String h = host.startsWith("[") && host.endsWith("]")
+                ? host.substring(1, host.length() - 1) : host;
+        int gap = h.indexOf("::");
+        if (gap != h.lastIndexOf("::")) return null;
+        int[] head = parseIpv6Groups(gap < 0 ? h : h.substring(0, gap), gap < 0);
+        int[] tail = gap < 0 ? new int[0] : parseIpv6Groups(h.substring(gap + 2), true);
+        if (head == null || tail == null) return null;
+        int length = head.length + tail.length;
+        if (gap < 0 ? length != 8 : length > 7) return null;
+        int[] groups = new int[8];
+        System.arraycopy(head, 0, groups, 0, head.length);
+        System.arraycopy(tail, 0, groups, 8 - tail.length, tail.length);
+        return groups;
+    }
+
+    private static int[] parseIpv6Groups(String part, boolean allowIpv4Suffix) {
+        if (part.isEmpty()) return new int[0];
+        String[] pieces = part.split(":", -1);
+        int[] groups = new int[pieces.length + 1];
+        int n = 0;
+        for (int i = 0; i < pieces.length; i++) {
+            int[] ipv4 = allowIpv4Suffix && i == pieces.length - 1 ? parseIpv4(pieces[i]) : null;
+            if (ipv4 != null) {
+                groups[n++] = (ipv4[0] << 8) | ipv4[1];
+                groups[n++] = (ipv4[2] << 8) | ipv4[3];
+            } else if (IPV6_GROUP.matcher(pieces[i]).matches()) {
+                groups[n++] = Integer.parseInt(pieces[i], 16);
+            } else {
+                return null;
             }
         }
-        return true;
+        int[] result = new int[n];
+        System.arraycopy(groups, 0, result, 0, n);
+        return result;
     }
 
     /**
@@ -184,29 +263,31 @@ public class MinimalWebSocketClient implements Closeable {
         Throwable failure = null;
 
         try {
-            if (!isAllowedHost(host)) {
+            if (!isAllowedHost(host, scheme, allowInsecure)) {
                 throw new SecurityException("Disallowed host");
             }
 
-            Socket s = new Socket();
-            this.socket = s;
+            Socket s = socketFactory != null ? socketFactory.createSocket() : new Socket();
+            this.rawSocket = s;
+            // close() either sees the socket stored above or has set the flag read here.
+            if (closed.get()) {
+                throw new IOException("Closed");
+            }
             s.setTcpNoDelay(true);
             s.connect(new InetSocketAddress(stripIpv6Brackets(host), port), CONNECT_TIMEOUT_MS);
             s.setSoTimeout(SO_TIMEOUT_MS);
-
-            if (closed.get()) {
-                safeCloseSocket();
-                return;
+            if ("https".equals(scheme)) {
+                s = startTls(s);
             }
 
             InputStream in = new BufferedInputStream(s.getInputStream());
             this.out = s.getOutputStream();
 
             performHandshake(in, this.out);
+            this.upgraded = true;
 
             if (closed.get()) {
-                safeCloseSocket();
-                return;
+                throw new IOException("Closed");
             }
 
             startPingLoop();
@@ -226,8 +307,11 @@ public class MinimalWebSocketClient implements Closeable {
             }
         } finally {
             stopPingLoop();
+            // False when close() was called: let it send its close frame first.
+            if (!closed.compareAndSet(false, true)) {
+                awaitAbort();
+            }
             safeCloseSocket();
-            closed.set(true);
         }
 
         if (failure != null && listener != null) {
@@ -238,13 +322,36 @@ public class MinimalWebSocketClient implements Closeable {
         }
     }
 
+    /** Fails before anything is sent unless the certificate matches the host: the path has a ticket. */
+    private SSLSocket startTls(Socket raw) throws IOException {
+        String name = stripIpv6Brackets(host);
+        if (name.endsWith(".")) {
+            name = name.substring(0, name.length() - 1);
+        }
+        SSLSocketFactory factory = sslSocketFactory != null
+                ? sslSocketFactory : (SSLSocketFactory) SSLSocketFactory.getDefault();
+        HostnameVerifier verifier = hostnameVerifier != null
+                ? hostnameVerifier : HttpsURLConnection.getDefaultHostnameVerifier();
+        SSLSocket tls = (SSLSocket) factory.createSocket(raw, name, port, true);
+        this.tlsSocket = tls;
+        // A stalled handshake must not hold the connection loop for the whole read timeout.
+        tls.setSoTimeout(CONNECT_TIMEOUT_MS);
+        tls.startHandshake();
+        tls.setSoTimeout(SO_TIMEOUT_MS);
+        if (!verifier.verify(name, tls.getSession())) {
+            throw new SSLPeerUnverifiedException("Certificate does not match the host");
+        }
+        return tls;
+    }
+
     private void performHandshake(InputStream in, OutputStream os) throws IOException {
         byte[] keyBytes = new byte[16];
         random.nextBytes(keyBytes);
         String wsKey = base64Encode(keyBytes);
         String expectedAccept = computeAcceptKey(wsKey);
 
-        String hostHeader = formatHostForUrl(host) + ":" + port;
+        int defaultPort = "https".equals(scheme) ? 443 : 80;
+        String hostHeader = formatHostForUrl(host) + (port == defaultPort ? "" : ":" + port);
         StringBuilder req = new StringBuilder(256);
         req.append("GET ").append(pathAndQuery).append(" HTTP/1.1\r\n");
         req.append("Host: ").append(hostHeader).append("\r\n");
@@ -490,18 +597,52 @@ public class MinimalWebSocketClient implements Closeable {
         }
     }
 
+    /**
+     * Safe to call from any thread, the main one included, at any phase: it never writes on the
+     * caller's thread. The thread in connectAndRun() releases the TLS layer.
+     */
     @Override
     public void close() {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
         stopPingLoop();
+        if (!upgraded) {
+            abortRawSocket();
+            aborted.countDown();
+            return;
+        }
+        Thread closer = new Thread(this::sendCloseFrameAndAbort, "tillr-ws-abort");
+        closer.setDaemon(true);
+        closer.start();
+    }
+
+    private void sendCloseFrameAndAbort() {
+        // A second thread, so that a stalled write cannot delay the abort.
+        Thread sender = new Thread(() -> {
+            try {
+                sendCloseFrame();
+            } catch (Throwable ignored) {
+                // Socket may already be broken
+            }
+        }, "tillr-ws-close-frame");
+        sender.setDaemon(true);
+        sender.start();
         try {
-            sendCloseFrame();
-        } catch (Throwable ignored) {
-            // Socket may already be broken or disallowed on current thread
-        } finally {
-            safeCloseSocket();
+            sender.join(CLOSE_FRAME_TIMEOUT_MS);
+        } catch (InterruptedException e) {
+            // Abort right away
+        }
+        abortRawSocket();
+        aborted.countDown();
+    }
+
+    private void awaitAbort() {
+        try {
+            aborted.await(2L * CLOSE_FRAME_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            // The service interrupts its worker on shutdown: keep the flag and go on.
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -520,12 +661,35 @@ public class MinimalWebSocketClient implements Closeable {
         }
     }
 
+    /** Unblocks any thread waiting on the connection. Writes no data, unlike closing TLS. */
+    private void abortRawSocket() {
+        Socket s = this.rawSocket;
+        if (s == null) return;
+        try {
+            s.shutdownInput();
+        } catch (IOException ignored) {
+            // Not connected
+        }
+        try {
+            s.shutdownOutput();
+        } catch (IOException ignored) {
+            // Not connected
+        }
+        try {
+            s.close();
+        } catch (IOException ignored) {
+            // Ignore close errors
+        }
+    }
+
     private void safeCloseSocket() {
-        Socket s = this.socket;
-        this.socket = null;
-        if (s != null) {
+        // The raw socket goes first, so that closing the TLS layer cannot block on a stalled peer.
+        abortRawSocket();
+        SSLSocket tls = this.tlsSocket;
+        this.tlsSocket = null;
+        if (tls != null) {
             try {
-                s.close();
+                tls.close();
             } catch (IOException ignored) {
                 // Ignore close errors
             }

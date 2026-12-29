@@ -21,6 +21,8 @@ public class TillrNotificationPlugin extends Plugin {
     public static final String KEY_HOST = "host";
     public static final String KEY_PORT = "port";
     public static final String KEY_TOKEN = "token";
+    public static final String KEY_SCHEME = "scheme";
+    public static final String KEY_ALLOW_INSECURE = "allow_insecure";
     public static final String KEY_SEEN_IDS = "seen_ids";
     public static final String KEY_LAST_CREATED_AT = "last_created_at";
     public static final String KEY_HAS_WATERMARK = "has_watermark";
@@ -181,9 +183,17 @@ public class TillrNotificationPlugin extends Plugin {
         Integer portObj = call.getInt("port", 0);
         int port = portObj != null ? portObj : 0;
         String token = call.getString("token", "");
+        Object schemeObj = call.getData().has("scheme") ? call.getData().opt("scheme") : "http";
+        boolean allowInsecure = Boolean.TRUE.equals(call.getBoolean("allowInsecure", false));
 
-        if (!MinimalWebSocketClient.isAllowedHost(host)) {
-            call.reject("Invalid host: only Tailscale (100.64.0.0/10, *.ts.net) and localhost are allowed");
+        if (!"http".equals(schemeObj) && !"https".equals(schemeObj)) {
+            call.reject("Invalid scheme");
+            return;
+        }
+        String scheme = (String) schemeObj;
+        if (!MinimalWebSocketClient.isAllowedHost(host, scheme, allowInsecure)) {
+            call.reject("Invalid host: plain HTTP is limited to Tailscale, localhost "
+                    + "and private IP addresses you agreed to");
             return;
         }
         if (port < 1 || port > 65535) {
@@ -201,15 +211,24 @@ public class TillrNotificationPlugin extends Plugin {
                 .putString(KEY_HOST, host)
                 .putInt(KEY_PORT, port)
                 .putString(KEY_TOKEN, token.trim())
+                .putString(KEY_SCHEME, scheme)
+                .putBoolean(KEY_ALLOW_INSECURE, allowInsecure)
                 .apply();
 
         boolean running = false;
+        boolean started = false;
         Intent serviceIntent = new Intent(context, TillrNotificationService.class);
+        TillrNotificationService.pendingStarts.incrementAndGet();
         try {
             ContextCompat.startForegroundService(context, serviceIntent);
+            started = true;
             running = true;
         } catch (SecurityException | IllegalStateException e) {
             running = TillrNotificationService.isRunning();
+        } finally {
+            if (!started) {
+                TillrNotificationService.pendingStarts.decrementAndGet();
+            }
         }
 
         JSObject ret = new JSObject();
@@ -222,7 +241,11 @@ public class TillrNotificationPlugin extends Plugin {
         Context context = getContext();
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         prefs.edit().clear().apply();
-        context.stopService(new Intent(context, TillrNotificationService.class));
+        // Stopping a service before it called startForeground() crashes the app. A pending start
+        // finds the cleared preferences and stops itself.
+        if (TillrNotificationService.pendingStarts.get() == 0) {
+            context.stopService(new Intent(context, TillrNotificationService.class));
+        }
         call.resolve(new JSObject());
     }
 

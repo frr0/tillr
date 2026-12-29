@@ -29,37 +29,37 @@ public class NotificationHelpersTest {
 
     @Test
     public void isAllowedHostAcceptsTailscaleAndLocalhost() {
-        assertTrue(MinimalWebSocketClient.isAllowedHost("100.64.0.1"));
-        assertTrue(MinimalWebSocketClient.isAllowedHost("100.64.0.0"));
-        assertTrue(MinimalWebSocketClient.isAllowedHost("100.127.255.254"));
-        assertTrue(MinimalWebSocketClient.isAllowedHost("100.100.100.100"));
-        assertTrue(MinimalWebSocketClient.isAllowedHost("mybox.ts.net"));
-        assertTrue(MinimalWebSocketClient.isAllowedHost("dev.tail1234.ts.net"));
-        assertTrue(MinimalWebSocketClient.isAllowedHost("MYBOX.TS.NET"));
-        assertTrue(MinimalWebSocketClient.isAllowedHost("localhost"));
-        assertTrue(MinimalWebSocketClient.isAllowedHost("LOCALHOST"));
-        assertTrue(MinimalWebSocketClient.isAllowedHost("127.0.0.1"));
-        assertTrue(MinimalWebSocketClient.isAllowedHost("::1"));
-        assertTrue(MinimalWebSocketClient.isAllowedHost("[::1]"));
+        assertTrue(MinimalWebSocketClient.isAllowedHost("100.64.0.1", "http", false));
+        assertTrue(MinimalWebSocketClient.isAllowedHost("100.64.0.0", "http", false));
+        assertTrue(MinimalWebSocketClient.isAllowedHost("100.127.255.254", "http", false));
+        assertTrue(MinimalWebSocketClient.isAllowedHost("100.100.100.100", "http", false));
+        assertTrue(MinimalWebSocketClient.isAllowedHost("mybox.ts.net", "http", false));
+        assertTrue(MinimalWebSocketClient.isAllowedHost("dev.tail1234.ts.net", "http", false));
+        assertTrue(MinimalWebSocketClient.isAllowedHost("MYBOX.TS.NET", "http", false));
+        assertTrue(MinimalWebSocketClient.isAllowedHost("localhost", "http", false));
+        assertTrue(MinimalWebSocketClient.isAllowedHost("LOCALHOST", "http", false));
+        assertTrue(MinimalWebSocketClient.isAllowedHost("127.0.0.1", "http", false));
+        assertTrue(MinimalWebSocketClient.isAllowedHost("::1", "http", false));
+        assertTrue(MinimalWebSocketClient.isAllowedHost("[::1]", "http", false));
     }
 
     @Test
     public void isAllowedHostRejectsNonTailscaleAndMalformedHosts() {
-        assertFalse(MinimalWebSocketClient.isAllowedHost(null));
-        assertFalse(MinimalWebSocketClient.isAllowedHost(""));
-        assertFalse(MinimalWebSocketClient.isAllowedHost("   "));
-        assertFalse(MinimalWebSocketClient.isAllowedHost("100.63.255.255"));
-        assertFalse(MinimalWebSocketClient.isAllowedHost("100.128.0.0"));
-        assertFalse(MinimalWebSocketClient.isAllowedHost("100.064.0.1"));
-        assertFalse(MinimalWebSocketClient.isAllowedHost("evil.com"));
-        assertFalse(MinimalWebSocketClient.isAllowedHost("192.168.1.1"));
-        assertFalse(MinimalWebSocketClient.isAllowedHost("10.0.0.1"));
-        assertFalse(MinimalWebSocketClient.isAllowedHost(".ts.net"));
-        assertFalse(MinimalWebSocketClient.isAllowedHost("..ts.net"));
-        assertFalse(MinimalWebSocketClient.isAllowedHost("foo.ts.net.evil.com"));
-        assertFalse(MinimalWebSocketClient.isAllowedHost("127.0.0.1.evil.com"));
-        assertFalse(MinimalWebSocketClient.isAllowedHost("user@100.64.0.1"));
-        assertFalse(MinimalWebSocketClient.isAllowedHost("100.64.0.1:8080"));
+        assertFalse(MinimalWebSocketClient.isAllowedHost(null, "http", false));
+        assertFalse(MinimalWebSocketClient.isAllowedHost("", "http", false));
+        assertFalse(MinimalWebSocketClient.isAllowedHost("   ", "http", false));
+        assertFalse(MinimalWebSocketClient.isAllowedHost("100.63.255.255", "http", false));
+        assertFalse(MinimalWebSocketClient.isAllowedHost("100.128.0.0", "http", false));
+        assertFalse(MinimalWebSocketClient.isAllowedHost("100.064.0.1", "http", false));
+        assertFalse(MinimalWebSocketClient.isAllowedHost("evil.com", "http", false));
+        assertFalse(MinimalWebSocketClient.isAllowedHost("192.168.1.1", "http", false));
+        assertFalse(MinimalWebSocketClient.isAllowedHost("10.0.0.1", "http", false));
+        assertFalse(MinimalWebSocketClient.isAllowedHost(".ts.net", "http", false));
+        assertFalse(MinimalWebSocketClient.isAllowedHost("..ts.net", "http", false));
+        assertFalse(MinimalWebSocketClient.isAllowedHost("foo.ts.net.evil.com", "http", false));
+        assertFalse(MinimalWebSocketClient.isAllowedHost("127.0.0.1.evil.com", "http", false));
+        assertFalse(MinimalWebSocketClient.isAllowedHost("user@100.64.0.1", "http", false));
+        assertFalse(MinimalWebSocketClient.isAllowedHost("100.64.0.1:8080", "http", false));
     }
 
     @Test

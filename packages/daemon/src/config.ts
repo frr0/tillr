@@ -2,11 +2,22 @@ import crypto from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import type { AgentType, HandoffConfig, NativeBillingMode, PermissionPolicy, TranscriptionConfig } from '@tillr/shared';
-import { DEFAULT_PERMISSION_POLICY, NATIVE_BILLING_MODES } from '@tillr/shared';
+import {
+  checkHost,
+  DEFAULT_PERMISSION_POLICY,
+  defaultPort,
+  formatHostForUrl,
+  isAllowedTailscaleHost,
+  isHttpsInput,
+  NATIVE_BILLING_MODES,
+  parseHostInput,
+} from '@tillr/shared';
 import { isAgentType } from './agents.js';
+import { isLoopbackHost, LOOPBACK_HOST } from './bind.js';
 import { validateManagedMcp, type ManagedMcpConfig } from './managedMcp.js';
 import { tillrConfigDir, tillrDataDir, tillrEnv } from './legacy.js';
 import { pathFor } from './platformDirs.js';
@@ -40,6 +51,73 @@ export interface DaemonConfig {
    * even when `host` is a Tailscale address; `true` or absent keeps the default behaviour.
    */
   remoteAccess?: boolean;
+  /**
+   * How clients reach the daemon without relying on Tailscale detection: `https://host[:port]` (a reverse
+   * proxy or tunnel on this machine) or a private/Tailscale IP literal. Absent means Tailscale.
+   * See {@link parseRemoteAddress}; an invalid stored value is kept on disk but ignored.
+   */
+  remoteAddress?: string;
+}
+
+export interface RemoteEndpoint {
+  scheme: 'http' | 'https';
+  host: string;
+  port: number;
+}
+
+const INVALID_ADDRESS =
+  'Invalid remote address: use https://host[:port] or a private or Tailscale IP address (no http:// URL, port, path or public address).';
+
+/** Normalized form of a remote address, or null when empty. Throws on anything unusable. */
+export function parseRemoteAddress(input: string): string | null {
+  const value = input.trim();
+  if (!value) return null;
+  if (isHttpsInput(value)) {
+    const { host, port } = parseHostInput(value);
+    const canonical = new URL(`https://${formatHostForUrl(host)}`).hostname;
+    const bare = canonical.replace(/\.$/, '');
+    if (isLoopbackHost(bare) || bare === '0.0.0.0' || bare === '[::]') throw new Error(INVALID_ADDRESS);
+    return `https://${canonical}${port && port !== defaultPort('https') ? `:${port}` : ''}`;
+  }
+  const ip = value.replace(/^\[(.*)\]$/, '$1');
+  const family = net.isIP(ip);
+  const tailscale = family === 4 && ip !== LOOPBACK_HOST && isAllowedTailscaleHost(ip);
+  if (!family || ip.includes('%') || (!tailscale && checkHost(ip) !== 'needs-consent')) throw new Error(INVALID_ADDRESS);
+  return family === 6 ? new URL(`http://[${ip}]`).hostname.slice(1, -1) : ip;
+}
+
+/** The configured remote address, or null when unset or invalid. */
+export function activeRemoteAddress(config: DaemonConfig): string | null {
+  try {
+    return typeof config.remoteAddress === 'string' ? parseRemoteAddress(config.remoteAddress) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Where clients reach the daemon: the configured address, else the given Tailscale (or bind) host over http. */
+export function resolveEndpoint(config: DaemonConfig, fallbackHost: string | null): RemoteEndpoint | null {
+  const address = activeRemoteAddress(config);
+  if (address?.startsWith('https://')) {
+    const { host, port } = parseHostInput(address);
+    return { scheme: 'https', host, port: port ?? defaultPort('https') };
+  }
+  const host = address ?? fallbackHost;
+  return host ? { scheme: 'http', host, port: config.port } : null;
+}
+
+export function endpointUrl({ scheme, host, port }: RemoteEndpoint): string {
+  const suffix = scheme === 'https' && port === defaultPort('https') ? '' : `:${port}`;
+  return `${scheme}://${formatHostForUrl(host)}${suffix}`;
+}
+
+/** The host to serve besides loopback: the remote address decides it, else `config.host`. */
+export function bindHostFor(config: DaemonConfig): string {
+  const address = activeRemoteAddress(config);
+  if (!address) return config.host;
+  if (address.startsWith('https://')) return LOOPBACK_HOST;
+  // A wildcard host already covers the address, and binding both would collide.
+  return config.host === '0.0.0.0' || config.host === '::' ? config.host : address;
 }
 
 export const DEFAULT_HANDOFF: HandoffConfig = { mode: 'ask', thresholdPct: 60, thresholdTokens: 150_000 };
@@ -322,6 +400,15 @@ export async function loadOrCreateConfigWithStatus(
       if (parsed.mcpServers !== undefined && !mcpServers.ok) {
         console.warn(`[tillr] Ignoring invalid mcpServers config: ${mcpServers.error}`);
       }
+      let remoteAddress: unknown = parsed.remoteAddress;
+      if (remoteAddress !== undefined) {
+        try {
+          remoteAddress = parseRemoteAddress(remoteAddress as string) ?? undefined;
+        } catch {
+          // Kept as written, so that an unrelated save does not erase it.
+          console.warn('[config] Ignoring invalid remoteAddress.');
+        }
+      }
       return {
         config: {
           host: parsed.host,
@@ -341,6 +428,7 @@ export async function loadOrCreateConfigWithStatus(
             ? { transcription: normalizeTranscriptionConfig(parsed.transcription) }
             : {}),
           ...(typeof parsed.remoteAccess === 'boolean' ? { remoteAccess: parsed.remoteAccess } : {}),
+          ...(remoteAddress !== undefined ? { remoteAddress: remoteAddress as string } : {}),
           permissions: readPermissions(parsed.permissions),
         },
         created: false,

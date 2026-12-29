@@ -1131,12 +1131,18 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   });
 
   app.post('/api/remote-access', async (request, reply) => {
-    const body = request.body as { enabled?: unknown } | undefined;
-    if (!body || typeof body.enabled !== 'boolean') {
-      return reply.code(400).send({ error: 'enabled (boolean) is required' });
+    const body = (request.body ?? {}) as { enabled?: unknown; address?: unknown };
+    const { enabled, address } = body;
+    if ((enabled === undefined) === (address === undefined) || (enabled !== undefined && typeof enabled !== 'boolean')) {
+      return reply.code(400).send({ error: 'Either enabled (boolean) or address (string or null) is required' });
+    }
+    if (address !== undefined && address !== null && typeof address !== 'string') {
+      return reply.code(400).send({ error: 'address must be a string or null', code: 'invalid-address' });
     }
     try {
-      const result = body.enabled ? await remoteAccess.enable() : await remoteAccess.disable();
+      const result = address !== undefined
+        ? await remoteAccess.setAddress(address)
+        : enabled ? await remoteAccess.enable() : await remoteAccess.disable();
       return reply.code(202).send(result);
     } catch (err) {
       if (err instanceof RemoteAccessError) {
