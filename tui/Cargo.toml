@@ -25,6 +25,9 @@ tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 unicode-width = "0.2"
 url = "2"
 
+[dev-dependencies]
+socket2 = "0.6"
+
 [profile.release]
 lto = true
 codegen-units = 1
