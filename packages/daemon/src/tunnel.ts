@@ -199,8 +199,9 @@ export class TunnelManager {
       const binary = this.findBinary();
       if (!binary) throw new TunnelError(409, 'cloudflared is not installed.');
       this.startError = undefined;
+      // Outside the try: a tunnel that cannot be stopped keeps its state file.
+      if (unit !== 'inactive') await this.stopUnit();
       try {
-        if (unit !== 'inactive') await this.stopUnit();
         await this.run('systemctl', ['--user', 'reset-failed', SERVICE]);
         await this.launch(binary, daemonPort);
       } catch (err) {

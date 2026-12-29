@@ -250,13 +250,28 @@ describe('TunnelManager tunnel', () => {
   });
 
   it('reports a crashed unit that systemd already collected', async () => {
-    fakeBinary(path.join(dir, 'path'));
-    const tunnel = manager({ pathEnv: path.join(dir, 'path') });
     await tunnel.start(8787);
     unit = 'inactive';
     clock += 60_001;
     expect(await tunnel.status()).toMatchObject({ state: 'failed', url: null, error: 'The tunnel stopped unexpectedly.' });
     expect((await tunnel.stop()).state).toBe('stopped');
+  });
+
+  it('keeps the state of a running tunnel that cannot be stopped', async () => {
+    await tunnel.start(8787);
+    const stuck = manager({
+      run: async (cmd, args) => (args[1] === 'stop' ? { code: 1, stdout: '', stderr: 'denied' } : run(cmd, args)),
+    });
+    fakeBinary(path.dirname(managed()));
+    fs.renameSync(path.join(path.dirname(managed()), 'cloudflared'), managed());
+    await expect(stuck.start(9000)).rejects.toThrow('Could not stop the tunnel service.');
+    expect((await stuck.status()).state).toBe('ready');
+    expect(started()).toHaveLength(1);
+  });
+
+  it('rejects invalid ports and a missing binary', async () => {
+    await expect(tunnel.start(0)).rejects.toMatchObject({ statusCode: 400 });
+    await expect(manager({ baseDir: path.join(dir, 'empty') }).start(8787)).rejects.toMatchObject({ statusCode: 409 });
   });
 
   it('stops idempotently and removes the state file', async () => {
