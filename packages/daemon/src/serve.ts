@@ -1,5 +1,10 @@
 import { formatPairingUri } from '@tillr/shared';
-import { defaultGeneralDir, loadOrCreateConfigWithStatus } from './config.js';
+import {
+  bindHostFor,
+  defaultGeneralDir,
+  loadOrCreateConfigWithStatus,
+  resolveEndpoint,
+} from './config.js';
 import { migrateLegacyConfigDir } from './legacy.js';
 import { ensureGeneralDir } from './projects.js';
 import { AgyAdapter } from './adapters/agyAdapter.js';
@@ -148,7 +153,7 @@ export async function serve(options: ServeOptions): Promise<void> {
   let shutdown: () => Promise<void> = async () => {};
   const localOnly = options.localOnly || config.remoteAccess === false;
   const server = buildServer({ config, configPath, sessionManager, systemMonitor, modelService, harnessLog, tillrMcp, browserBridge: tillrMcp?.browser, quotaService, delegationManager, sideAgentManager, handoffManager, localOnly, onExit: () => void shutdown() });
-  const bind = selectBindHosts(config.host, localOnly);
+  const bind = selectBindHosts(bindHostFor(config), localOnly);
   await server.listen({ host: bind.primary, port: config.port });
   const extra = bind.extra ? listenExtraWithRetry(server.server, bind.extra, config.port) : undefined;
 
@@ -157,8 +162,7 @@ export async function serve(options: ServeOptions): Promise<void> {
   console.log(`Projects root: ${config.projectsRoot}`);
   if (created || options.showPairing) {
     const pairingUri = formatPairingUri({
-      host: config.host,
-      port: config.port,
+      ...resolveEndpoint(config, config.host)!,
       token: config.authToken,
     });
     console.log(`Pairing URI:   ${pairingUri}`);

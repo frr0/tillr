@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { formatPairingUri } from '@tillr/shared';
 import { isLoopbackHost } from './bind.js';
-import { loadOrCreateConfigWithStatus } from './config.js';
+import { activeRemoteAddress, loadOrCreateConfigWithStatus, resolveEndpoint } from './config.js';
 import { removeAgyHooks } from './extensions.js';
 import { migrateLegacyConfigDir } from './legacy.js';
 import { getServiceManager, UnsupportedPlatformError, type ServiceManager } from './platform/index.js';
@@ -103,8 +103,8 @@ export interface CliDeps {
 async function pairCommand(out: (line: string) => void, err: (line: string) => void): Promise<void> {
   migrateLegacyConfigDir();
   const { config } = await loadOrCreateConfigWithStatus();
-  const uri = formatPairingUri({ host: config.host, port: config.port, token: config.authToken });
-  if (isLoopbackHost(config.host)) {
+  const uri = formatPairingUri({ ...resolveEndpoint(config, config.host)!, token: config.authToken });
+  if (!activeRemoteAddress(config) && isLoopbackHost(config.host)) {
     err(
       `Warning: host ${config.host} is loopback, so remote clients cannot reach it. ` +
         'Set TILLR_HOST or join Tailscale, then update host in the config file.',
