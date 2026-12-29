@@ -1,0 +1,60 @@
+import type { ClaudePermissionMode, ScheduleMissedPolicy } from '@tillr/shared';
+import { AlertTriangle } from 'lucide-react';
+import { Field, Group, INPUT_CLASS, ToggleRow } from './fields';
+import type { ScheduleForm } from './useScheduleForm';
+
+export function OptionsPage({ form }: { form: ScheduleForm }) {
+  const { action: a, patchAction } = form;
+  return (
+    <>
+      <Group title="Schedule">
+        <Field id="schedule-missed-policy" label="Missed-run policy">
+          <select
+            id="schedule-missed-policy"
+            value={form.missedPolicy}
+            onChange={(e) => form.setMissedPolicy(e.target.value as ScheduleMissedPolicy)}
+            className={INPUT_CLASS}
+          >
+            <option value="skip">Skip missed</option>
+            <option value="run_now">Run immediately on startup</option>
+          </select>
+        </Field>
+      </Group>
+
+      {form.isSession && (
+        <Group title="Session">
+          <Field id="schedule-permission-mode" label="Permission mode">
+            <select
+              id="schedule-permission-mode"
+              value={a.permissionMode}
+              onChange={(e) => patchAction({ permissionMode: e.target.value as ClaudePermissionMode })}
+              className={INPUT_CLASS}
+            >
+              <option value="auto">Auto (default)</option>
+              <option value="bypassPermissions">Bypass permissions</option>
+              <option value="plan">Plan (read-only)</option>
+            </select>
+            {a.permissionMode === 'auto' && (
+              <div
+                role="status"
+                className="flex items-start gap-2 rounded-md bg-amber-500/10 border border-amber-500/30 px-3 py-2 text-[11px] leading-snug text-amber-200"
+              >
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-300" />
+                <span>
+                  Unattended scheduled runs in auto mode may block waiting for approval when an action
+                  needs confirmation. Use bypass only for trusted prompts, or plan for read-only runs.
+                </span>
+              </div>
+            )}
+          </Field>
+          <ToggleRow
+            label="Use isolated git worktree"
+            description="Run each session in its own branch/worktree to avoid conflicts."
+            checked={Boolean(a.worktree)}
+            onClick={() => patchAction({ worktree: !a.worktree })}
+          />
+        </Group>
+      )}
+    </>
+  );
+}

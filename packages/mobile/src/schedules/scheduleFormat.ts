@@ -35,6 +35,10 @@ export function isHistoryScheduleStatus(status: ScheduleJobStatus): boolean {
   return HISTORY_SCHEDULE_STATUSES.has(status);
 }
 
+export function canTogglePauseSchedule(status: ScheduleJobStatus): boolean {
+  return status === 'paused' || status === 'scheduled' || status === 'waiting_quota';
+}
+
 export function scheduleStatusLabel(status: ScheduleJobStatus | ScheduleRunStatus): string {
   switch (status) {
     case 'scheduled':
@@ -333,6 +337,15 @@ export function formatScheduleSubtitle(job: ScheduleJob, now = Date.now()): stri
   if (job.status === 'paused') return `Paused \u00b7 ${formatTriggerSummary(job.trigger)}`;
   if (job.lastRunAt) return `${scheduleStatusLabel(job.status)} \u00b7 ${formatRelativeTimeFromNow(job.lastRunAt, now)}`;
   return formatTriggerSummary(job.trigger);
+}
+
+/** Trigger line of a list card: what fires the job, and when next if known. */
+export function formatCardTrigger(job: ScheduleJob, now = Date.now()): string {
+  const subtitle = formatScheduleSubtitle(job, now);
+  // Quota subtitles already describe the trigger.
+  if (job.trigger.kind === 'quota_ready' || job.trigger.kind === 'quota_paced') return subtitle;
+  const summary = formatTriggerSummary(job.trigger);
+  return subtitle.includes(summary) ? subtitle : `${summary} \u00b7 ${subtitle}`;
 }
 
 export function folderBasename(cwd: string): string {
