@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,6 +16,7 @@ import {
   createIssueWorkerPreflight,
   DEFAULT_NO_ISSUE_RETRY_MS,
   extractLinkedIssueNumbersFromPrs,
+  hasUnpublishedWork,
   MAX_ISSUE_BODY_CHARS,
   MAX_NO_ISSUE_RETRY_MS,
   MIN_NO_ISSUE_RETRY_MS,
@@ -842,5 +844,122 @@ describe('SchedulerService issueWorker integration', () => {
       'scheduler',
     );
     svc.stop();
+  });
+
+  describe('issues still held by an earlier chat', () => {
+    const cwds = new Map<string, string>();
+
+    async function setup() {
+      cwds.clear();
+      const issues = [makeIssue({ number: 10 }), makeIssue({ number: 20 })];
+      const runGh = vi.fn<GhRunner>(async (args) =>
+        JSON.stringify(args[0] === 'issue' ? issues : []),
+      );
+      const hasUnpublishedWork = vi.fn(async (_cwd: string) => false);
+      const svc = new SchedulerService({
+        storePath,
+        now: () => currentTimeMs,
+        quotaService: { getQuota: vi.fn(async () => quotaState) },
+        sessionManager: { ...sessionManager, getSessionCwd: (id: string) => cwds.get(id) ?? null },
+        preflight: createIssueWorkerPreflight({ runGh }),
+        hasUnpublishedWork,
+      });
+      svc.start();
+      const job = await svc.createJob({
+        name: 'Worker',
+        trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }] },
+        action: {
+          kind: 'new_session',
+          cwd: repoDir,
+          agent: 'claude',
+          prompt: '',
+          issueWorker: { enabled: true },
+        },
+      });
+      const first = await svc.runNow(job.id);
+      await svc.waitForIdle();
+      expect(first.issueNumber).toBe(10);
+      cwds.set('sess-1', path.join(tmpDir, 'worktree-1'));
+      return { svc, job, hasUnpublishedWork };
+    }
+
+    function stopSession(sessionId: string) {
+      const ev: StreamEventPayload = { type: 'status_change', status: 'idle' };
+      for (const hook of [...eventHooks]) hook({ sessionId, agent: 'claude', cwd: repoDir }, ev);
+    }
+
+    it('does not pick an issue again while the chat that worked on it exists', async () => {
+      const { svc, job } = await setup();
+      emitTurnComplete('sess-1', 'claude');
+      await svc.waitForIdle();
+      expect((await svc.runNow(job.id)).issueNumber).toBe(20);
+      svc.stop();
+    });
+
+    it('applies the same rule to automatic runs', async () => {
+      const { svc, job } = await setup();
+      emitTurnComplete('sess-1', 'claude');
+      await svc.waitForIdle();
+      currentTimeMs += 3 * 60 * 60_000;
+      await svc.pollQuotaNow();
+      await svc.waitForIdle();
+      expect(svc.getRuns(job.id)[0].issueNumber).toBe(20);
+      svc.stop();
+    });
+
+    it('releases the issue once the chat is deleted', async () => {
+      const { svc, job } = await setup();
+      emitTurnComplete('sess-1', 'claude');
+      await svc.waitForIdle();
+      cwds.delete('sess-1');
+      expect((await svc.runNow(job.id)).issueNumber).toBe(10);
+      svc.stop();
+    });
+
+    it('retries a failed run unless its worktree holds unpublished work', async () => {
+      const { svc, job, hasUnpublishedWork } = await setup();
+      stopSession('sess-1');
+      await svc.waitForIdle();
+      const retry = await svc.runNow(job.id);
+      await svc.waitForIdle();
+      expect(retry.issueNumber).toBe(10);
+
+      cwds.set('sess-2', path.join(tmpDir, 'worktree-2'));
+      stopSession('sess-2');
+      await svc.waitForIdle();
+      hasUnpublishedWork.mockImplementation(async (cwd) => cwd.endsWith('worktree-2'));
+      expect((await svc.runNow(job.id)).issueNumber).toBe(20);
+      svc.stop();
+    });
+  });
+});
+
+describe('hasUnpublishedWork', () => {
+  it('detects uncommitted and unpushed changes, and nothing in a clean clone', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tillr-unpublished-'));
+    try {
+      const origin = path.join(dir, 'origin');
+      const clone = path.join(dir, 'clone');
+      const git = (cwd: string, ...args: string[]) =>
+        execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], {
+          cwd,
+          stdio: 'pipe',
+        });
+      await fs.mkdir(origin);
+      git(origin, 'init', '-q');
+      git(origin, 'commit', '-q', '--allow-empty', '-m', 'init');
+      git(dir, 'clone', '-q', origin, clone);
+      expect(await hasUnpublishedWork(clone)).toBe(false);
+
+      await fs.writeFile(path.join(clone, 'a.txt'), 'a');
+      expect(await hasUnpublishedWork(clone)).toBe(true);
+
+      git(clone, 'add', '.');
+      git(clone, 'commit', '-q', '-m', 'work');
+      expect(await hasUnpublishedWork(clone)).toBe(true);
+      expect(await hasUnpublishedWork(path.join(dir, 'missing'))).toBe(false);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });

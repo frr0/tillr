@@ -24,6 +24,7 @@ import type { NotificationStore } from '../notifications.js';
 import type { QuotaService } from '../quota.js';
 import type { SessionManager } from '../sessions/sessionManager.js';
 import { getNextCronDate } from './cron.js';
+import { hasUnpublishedWork } from './unpublishedWork.js';
 import {
   createIssueWorkerPreflight,
   DEFAULT_NO_ISSUE_RETRY_MS,
@@ -184,6 +185,8 @@ export interface SchedulerDeps {
   validateCwd?: (cwd: string) => Promise<string>;
   maxConcurrentShell?: number;
   preflight?: QuotaPacedPreflightHook;
+  /** Whether a chat's worktree holds changes that were never pushed. */
+  hasUnpublishedWork?: (cwd: string) => Promise<boolean>;
   orchBinary?: string;
   orchStateRoot?: string;
   orchPollIntervalMs?: number;
@@ -610,6 +613,7 @@ export class SchedulerService {
   private readonly quotaService?: SchedulerDeps['quotaService'];
   private readonly sessionManager?: SchedulerDeps['sessionManager'];
   private readonly hasPendingFollowUp?: SchedulerDeps['hasPendingFollowUp'];
+  private readonly hasUnpublishedWork: NonNullable<SchedulerDeps['hasUnpublishedWork']>;
   private readonly abortHandoff?: SchedulerDeps['abortHandoff'];
   private readonly notificationStore?: SchedulerDeps['notificationStore'];
   private readonly shellRunner: ShellRunner;
@@ -663,6 +667,7 @@ export class SchedulerService {
     this.quotaService = deps.quotaService;
     this.sessionManager = deps.sessionManager;
     this.hasPendingFollowUp = deps.hasPendingFollowUp;
+    this.hasUnpublishedWork = deps.hasUnpublishedWork ?? hasUnpublishedWork;
     this.abortHandoff = deps.abortHandoff;
     this.notificationStore = deps.notificationStore;
     this.shellRunner = deps.shellRunner ?? defaultShellRunner;
@@ -1348,7 +1353,7 @@ export class SchedulerService {
     const nowIso = new Date(nowMs).toISOString();
     let preflightResult: QuotaPacedPreflightResult;
     try {
-      const inFlightIssueNumbers = this.getInFlightIssueNumbers(initial.cwdKey);
+      const inFlightIssueNumbers = await this.getTakenIssueNumbers(initial.cwdKey);
       preflightResult = await this.preflight!({
         job: initial.jobSnapshot,
         trigger: initial.triggerSnapshot,
@@ -1767,11 +1772,11 @@ export class SchedulerService {
           if (decision.shouldRun && decision.selectedBucket) {
             let preflightOk: QuotaPacedPreflightOkResult | undefined;
             if (this.preflight) {
-              const inFlightIssueNumbers = this.getInFlightIssueNumbers(cwdKey);
               this.preflightInFlightJobs.add(liveJob.id);
               if (cwdKey) this.preflightInFlightCwds.add(cwdKey);
               let preflightResult: QuotaPacedPreflightResult;
               try {
+                const inFlightIssueNumbers = await this.getTakenIssueNumbers(cwdKey);
                 preflightResult = await this.preflight({
                   job: cloneJob(liveJob),
                   trigger: structuredClone(trigger),
@@ -2134,6 +2139,33 @@ export class SchedulerService {
     for (const run of this.activeQuotaPacedRuns.values()) {
       if (run.cwd === cwdKey && run.issueNumber !== undefined) {
         out.add(run.issueNumber);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Issues a new run must not pick: those of active runs, plus those an earlier run left in a
+   * chat that still exists. A completed run only means its turn ended: the agent may be waiting
+   * for an answer, or have stopped before opening a PR. A failed run may be retried, unless its
+   * worktree holds unpublished work. Deleting the chat releases the issue.
+   */
+  private async getTakenIssueNumbers(cwdKey?: string): Promise<Set<number>> {
+    const out = this.getInFlightIssueNumbers(cwdKey);
+    if (!cwdKey) return out;
+    for (const job of [...this.state.jobs]) {
+      if (job.action.kind !== 'new_session' || normalizeCwdKey(job.action.cwd) !== cwdKey) continue;
+      for (const run of [...(this.state.runs[job.id] ?? [])]) {
+        if (run.issueNumber === undefined || !run.sessionId || out.has(run.issueNumber)) continue;
+        const chatCwd = this.sessionManager?.getSessionCwd?.(run.sessionId);
+        if (!chatCwd) continue;
+        if (
+          run.status === 'completed' ||
+          // Changes in the shared checkout cannot be attributed to this run.
+          (normalizeCwdKey(chatCwd) !== cwdKey && (await this.hasUnpublishedWork(chatCwd)))
+        ) {
+          out.add(run.issueNumber);
+        }
       }
     }
     return out;

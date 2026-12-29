@@ -1,0 +1,20 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+const GIT_TIMEOUT_MS = 10_000;
+
+/** Whether a checkout has uncommitted changes, or commits that no remote branch contains. */
+export async function hasUnpublishedWork(cwd: string): Promise<boolean> {
+  const git = async (...args: string[]) => {
+    const { stdout } = await execFileAsync('git', args, { cwd, timeout: GIT_TIMEOUT_MS });
+    return stdout.trim();
+  };
+  try {
+    if (await git('--no-optional-locks', 'status', '--porcelain')) return true;
+    return Boolean(await git('rev-list', '--max-count=1', 'HEAD', '--not', '--remotes'));
+  } catch {
+    // Missing directory or not a git checkout: there is nothing to protect.
+    return false;
+  }
+}
