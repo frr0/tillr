@@ -109,7 +109,7 @@ pub(crate) fn draw_notice(app: &mut TillrApp, ui: &mut Ui) {
     egui::Frame::new()
         .fill(theme::BG_SUBTLE)
         .stroke(Stroke::new(1.0_f32, theme::AMBER_SOFT))
-        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+        .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
         .inner_margin(Margin::symmetric(12, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
