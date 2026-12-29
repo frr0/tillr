@@ -112,6 +112,8 @@ public class MinimalWebSocketClientTest {
             MinimalWebSocketClient client = new MinimalWebSocketClient(
                     "127.0.0.1",
                     port,
+                    "http",
+                    false,
                     "/api/notifications/stream?ticket=abc123",
                     new MinimalWebSocketClient.Listener() {
                         @Override
