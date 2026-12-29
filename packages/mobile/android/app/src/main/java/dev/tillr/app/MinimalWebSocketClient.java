@@ -334,8 +334,10 @@ public class MinimalWebSocketClient implements Closeable {
                 ? hostnameVerifier : HttpsURLConnection.getDefaultHostnameVerifier();
         SSLSocket tls = (SSLSocket) factory.createSocket(raw, name, port, true);
         this.tlsSocket = tls;
-        tls.setSoTimeout(SO_TIMEOUT_MS);
+        // A stalled handshake must not hold the connection loop for the whole read timeout.
+        tls.setSoTimeout(CONNECT_TIMEOUT_MS);
         tls.startHandshake();
+        tls.setSoTimeout(SO_TIMEOUT_MS);
         if (!verifier.verify(name, tls.getSession())) {
             throw new SSLPeerUnverifiedException("Certificate does not match the host");
         }
