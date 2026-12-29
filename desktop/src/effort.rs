@@ -117,7 +117,6 @@ impl TillrApp {
             return;
         }
         opts.effort = EffortLevel::cycle_next(opts.effort_for(agent), opts.efforts_for(agent));
-        opts.sync_preset(agent);
     }
 
     pub fn cycle_session_effort(&mut self) {
