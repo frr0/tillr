@@ -24,6 +24,7 @@ fn app() -> TillrApp {
         session_id: "sess-1".into(),
         agent: crate::protocol::AgentType::Claude,
         cwd: "/tmp/proj".into(),
+        project_cwd: None,
         conversation_id: None,
         title: "Test".into(),
         status: crate::protocol::SessionStatus::Idle,

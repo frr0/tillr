@@ -3918,6 +3918,7 @@ mod tests {
             session_id: "live-42".into(),
             agent: AgentType::Agy,
             cwd: "/ws/app".into(),
+            project_cwd: None,
             conversation_id: None,
             title: "Live chat".into(),
             status: crate::protocol::SessionStatus::Idle,

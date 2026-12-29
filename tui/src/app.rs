@@ -205,6 +205,14 @@ fn queue_preview(n: usize, item: &QueuedMessageItem) -> String {
     format!("{n} {body}")
 }
 
+fn draft_title(path: &str) -> String {
+    let folder = std::path::Path::new(path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("new chat");
+    format!("New ({folder})")
+}
+
 #[derive(Debug, Clone)]
 pub struct ActiveSession {
     /// Empty while `draft` (no daemon session exists yet).
@@ -213,6 +221,8 @@ pub struct ActiveSession {
     pub draft: bool,
     pub agent: AgentType,
     pub cwd: String,
+    /// Original project folder, set when `cwd` is a worktree.
+    pub project_cwd: Option<String>,
     pub conversation_id: Option<String>,
     pub title: String,
     pub status: SessionStatus,
@@ -253,18 +263,15 @@ impl ActiveSession {
         cwd: String,
         permission_mode: Option<ClaudePermissionMode>,
     ) -> Self {
-        let folder = std::path::Path::new(&cwd)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("new chat")
-            .to_string();
+        let title = draft_title(&cwd);
         Self {
             session_id: String::new(),
             draft: true,
             agent,
             cwd,
+            project_cwd: None,
             conversation_id: None,
-            title: format!("New ({folder})"),
+            title,
             status: SessionStatus::Idle,
             model: None,
             chrome: false,
@@ -287,6 +294,22 @@ impl ActiveSession {
             interrupted: None,
             worktree: false,
             worktree_branch: None,
+        }
+    }
+
+    pub fn label_path(&self) -> &str {
+        label_path(&self.cwd, self.project_cwd.as_deref())
+    }
+
+    pub fn is_worktree(&self) -> bool {
+        is_worktree(&self.cwd, self.project_cwd.as_deref())
+    }
+
+    /// Records the project behind a worktree `cwd`; a draft is named after it.
+    fn set_project_cwd(&mut self, project_cwd: Option<String>) {
+        self.project_cwd = project_cwd;
+        if self.draft {
+            self.title = draft_title(self.label_path());
         }
     }
 
@@ -1134,6 +1157,28 @@ impl App {
         )
     }
 
+    /// Like `active_cwd`, but the project folder for worktree chats.
+    pub fn active_label_path(&self) -> String {
+        match self.active_session {
+            Some(ref s) => s.label_path().to_string(),
+            None => self.active_cwd(),
+        }
+    }
+
+    /// Known project behind `cwd`, from the open chat or the chat list.
+    fn project_cwd_for(&self, cwd: &str) -> Option<String> {
+        self.active_session
+            .iter()
+            .filter(|s| s.cwd == cwd)
+            .find_map(|s| s.project_cwd.clone())
+            .or_else(|| {
+                self.conversations
+                    .iter()
+                    .filter(|c| c.cwd == cwd)
+                    .find_map(|c| c.project_cwd.clone())
+            })
+    }
+
     pub fn active_cwd(&self) -> String {
         if let Some(ref s) = self.active_session {
             return s.cwd.clone();
@@ -1162,7 +1207,10 @@ impl App {
         if let Some(handle) = self.stream_handle.take() {
             handle.abort();
         }
-        self.active_session = Some(ActiveSession::new_draft(agent, cwd, permission_mode));
+        let project_cwd = self.project_cwd_for(&cwd);
+        let mut draft = ActiveSession::new_draft(agent, cwd, permission_mode);
+        draft.set_project_cwd(project_cwd);
+        self.active_session = Some(draft);
         self.options_in_flight = false;
         self.clear_approvals();
         self.reset_browser();
@@ -1603,7 +1651,8 @@ impl App {
         let Some(old) = self.active_session.as_ref() else {
             return;
         };
-        let (cwd, perm) = (old.cwd.clone(), old.permission_mode);
+        // The daemon starts the handoff session in the project, not in the old worktree.
+        let (cwd, perm) = (old.label_path().to_string(), old.permission_mode);
         let session_id = target.session_id;
         let mut s = ActiveSession::new_draft(target.agent, cwd, perm);
         s.model = target.model;
@@ -1677,7 +1726,9 @@ impl App {
         if s.agent != agent {
             let cwd = s.cwd.clone();
             let perm = s.permission_mode;
+            let project_cwd = s.project_cwd.take();
             *s = ActiveSession::new_draft(agent, cwd, perm);
+            s.set_project_cwd(project_cwd);
         }
         self.remember_agent(agent, false);
         self.status_banner = format!("Subscription: {}", agent.label());
@@ -1912,6 +1963,7 @@ impl App {
         let client2 = self.client.clone();
         let tx2 = self.action_tx.clone();
         let title = conv.title.clone();
+        let project_cwd = conv.project_cwd.clone();
         let req = CreateSessionRequest {
             agent: conv.agent,
             cwd: conv.cwd.clone(),
@@ -1929,6 +1981,10 @@ impl App {
             let res = client2
                 .create_session(&req)
                 .await
+                .map(|mut resp| {
+                    resp.project_cwd = resp.project_cwd.or(project_cwd);
+                    resp
+                })
                 .map_err(|e| e.to_string());
             let _ = tx2.send(AppAction::SessionCreated {
                 req_id,
@@ -3434,17 +3490,23 @@ impl App {
 
     /// Recent conversations, those in the current folder first.
     pub fn open_chats_popup(&mut self) {
-        let cwd = self.active_cwd();
+        let cwd = self.active_label_path();
         let (here, other): (Vec<&ConversationSummary>, Vec<&ConversationSummary>) = self
             .conversations
             .iter()
-            .partition(|c| is_same_or_subpath(&c.cwd, &cwd));
+            .partition(|c| is_same_or_subpath(c.label_path(), &cwd));
         // All chats stay searchable; only the rendered rows are capped by the popup.
         let items: Vec<PopupItem> = here
             .into_iter()
             .chain(other)
             .map(|c| {
-                let folder = c.cwd.rsplit('/').find(|p| !p.is_empty()).unwrap_or("");
+                let project = c.label_path();
+                let folder = project.rsplit('/').find(|p| !p.is_empty()).unwrap_or("");
+                let search = if project == c.cwd {
+                    c.cwd.clone()
+                } else {
+                    format!("{project} {}", c.cwd)
+                };
                 let label = if c.running {
                     format!("● {}", c.title)
                 } else if self.has_unread_conversation(&c.id) {
@@ -3454,7 +3516,7 @@ impl App {
                 };
                 let mut item = PopupItem::action(label, c.id.clone())
                     .with_value(format!("{} · {folder}", c.agent.label()))
-                    .with_search(c.cwd.clone());
+                    .with_search(search);
                 if self.is_hidden_automated(c) {
                     item = item.hidden_unless_filtered();
                 }
@@ -4402,7 +4464,9 @@ impl App {
             session_id: Some(session_id.clone()),
             ..Default::default()
         });
+        let project_cwd = self.project_cwd_for(&cwd);
         let mut s = ActiveSession::new_draft(agent, cwd, None);
+        s.set_project_cwd(project_cwd);
         s.draft = false;
         s.session_id = session_id.clone();
         s.title = title.clone();
@@ -5563,7 +5627,7 @@ impl App {
     }
 
     pub fn open_new_chat_modal(&mut self) {
-        let target_cwd = self.active_cwd();
+        let target_cwd = self.active_label_path();
         let default_idx = self
             .projects
             .iter()
@@ -5630,6 +5694,7 @@ impl App {
             draft: false,
             agent: resp.agent,
             cwd: resp.cwd,
+            project_cwd: resp.project_cwd,
             conversation_id: resp.conversation_id,
             title,
             status: resp.status,
@@ -6679,6 +6744,7 @@ impl App {
             agent: s.agent,
             title: s.title,
             cwd: s.cwd,
+            project_cwd: s.project_cwd,
             updated_at: String::new(),
             running: false,
             running_subagents: 0,
@@ -6969,10 +7035,11 @@ impl App {
         match crate::links::classify(url, Some(&cwd)) {
             LinkTarget::Uri(uri) => self.open_external(&uri, "Opened"),
             LinkTarget::Markdown(path) => {
-                let project = std::path::Path::new(&cwd)
+                let root = self.active_label_path();
+                let project = std::path::Path::new(&root)
                     .file_name()
                     .and_then(|n| n.to_str())
-                    .filter(|_| self.projects_root.as_deref() != Some(cwd.as_str()))
+                    .filter(|_| self.projects_root.as_deref() != Some(root.as_str()))
                     .map(str::to_string);
                 let client = self.client.clone();
                 let tx = self.action_tx.clone();
@@ -9739,6 +9806,7 @@ mod tests {
             agent: AgentType::Agy,
             title: title.to_string(),
             cwd: String::new(),
+            project_cwd: None,
             updated_at: String::new(),
             running: false,
             running_subagents: 0,
@@ -9759,6 +9827,7 @@ mod tests {
             draft: false,
             agent: AgentType::Agy,
             cwd: "/home/user/projects/shellgui".to_string(),
+            project_cwd: None,
             conversation_id: None,
             title: "Test".to_string(),
             status: SessionStatus::Running,
@@ -10614,6 +10683,7 @@ mod tests {
             agent: AgentType::Claude,
             title: format!("chat {id}"),
             cwd: cwd.into(),
+            project_cwd: None,
             updated_at: String::new(),
             running: false,
             running_subagents: 0,
@@ -11910,6 +11980,7 @@ mod tests {
             agent: AgentType::Claude,
             title: title.into(),
             cwd: cwd.into(),
+            project_cwd: None,
             updated_at: "2026-12-15T09:00:00Z".into(),
             running: false,
             running_subagents: 0,
@@ -11940,6 +12011,41 @@ mod tests {
             .map(|i| i.label.clone())
             .collect();
         assert_eq!(labels, ["Probe a", "● Probe c"]);
+    }
+
+    #[tokio::test]
+    async fn worktree_chats_are_labelled_by_their_project() {
+        let mut app = mk_app_with_cwd("/p/app", None);
+        let mut worktree = sample_conv("w", "In worktree", "/data/wt/3f2a");
+        worktree.project_cwd = Some("/p/app".into());
+        app.conversations = vec![sample_conv("o", "Other", "/p/other"), worktree];
+
+        // The chats popup shows the project and lists it under the current folder.
+        app.open_chats_popup();
+        let Some(Modal::Popup(state)) = &app.modal else {
+            panic!("chats popup not open");
+        };
+        let items = state.popup.items();
+        assert_eq!(items[0].label, "In worktree");
+        assert!(items[0].value.as_deref().unwrap().ends_with("· app"));
+        app.modal = None;
+
+        // A new chat in the same worktree is named after the project.
+        app.start_draft(AgentType::Claude, "/data/wt/3f2a".into(), None);
+        let s = app.active_session.as_ref().unwrap();
+        assert_eq!(s.title, "New (app)");
+        assert!(s.is_worktree());
+        assert_eq!(app.active_cwd(), "/data/wt/3f2a");
+        assert_eq!(app.active_label_path(), "/p/app");
+        assert_eq!(crate::ui::statusline_folder(&app), "/p/app (worktree)");
+
+        // Without a project the label falls back to the cwd.
+        app.start_draft(AgentType::Claude, "/p/plain".into(), None);
+        let s = app.active_session.as_ref().unwrap();
+        assert_eq!(s.title, "New (plain)");
+        assert!(!s.is_worktree());
+        assert_eq!(app.active_label_path(), "/p/plain");
+        assert_eq!(crate::ui::statusline_folder(&app), "/p/plain");
     }
 
     #[test]
@@ -15533,6 +15639,9 @@ mod tests {
     async fn handoff_completed_switches_to_the_new_session() {
         let mut app = app_with_started_chat().await;
         let sid = app.active_session.as_ref().unwrap().session_id.clone();
+        let old = app.active_session.as_mut().unwrap();
+        old.cwd = "/wt/3f2a".into();
+        old.project_cwd = Some("/p/app".into());
         app.handoff_busy = true;
         app.handle_stream_signal(handoff_event(
             &sid,
@@ -15546,6 +15655,8 @@ mod tests {
         ));
         let s = app.active_session.as_ref().unwrap();
         assert_eq!(s.session_id, "new-1");
+        assert_eq!(s.cwd, "/p/app");
+        assert!(!s.is_worktree());
         assert!(!s.draft);
         // Claude -> Codex handoff opens a Codex session with the daemon's model.
         assert_eq!(s.agent, AgentType::Codex);

@@ -1,3 +1,5 @@
+import { isWorktree, projectNameOf } from '../projectName';
+import { WorktreeBadge } from './WorktreeBadge';
 import type { ActionFeedback } from '../schedules/scheduleFormat';
 import { FeedbackBanner } from './schedules/FeedbackBanner';
 import { useState } from 'react';
@@ -42,12 +44,6 @@ export interface ChatsDrawerProps {
   onCreateSchedule?: () => void;
   onSelectSchedule?: (job: ScheduleJob) => void;
   onRunScheduleNow?: (job: ScheduleJob) => void;
-}
-
-function projectNameFromCwd(cwd: string): string {
-  if (!cwd) return 'Projects';
-  const parts = cwd.split('/').filter(Boolean);
-  return parts[parts.length - 1] ?? cwd;
 }
 
 function formatRelativeTime(iso: string): string {
@@ -96,7 +92,7 @@ export function ChatsDrawer({
   const isFiltering = Boolean(q);
   const matched = conversations.filter((c) => {
     if (!q) return true;
-    return c.title.toLowerCase().includes(q) || c.cwd.toLowerCase().includes(q);
+    return [c.title, c.cwd, c.projectCwd].some((value) => value?.toLowerCase().includes(q));
   });
 
   const { normal, automated } = splitAutomated(matched, activeConversationId);
@@ -110,7 +106,8 @@ export function ChatsDrawer({
 
   const renderRow = (conv: ConversationSummary) => {
     const isActive = Boolean(activeConversationId && activeConversationId === conv.id);
-    const projectName = conv.cwd ? projectNameFromCwd(conv.cwd) : '';
+    const projectName = conv.cwd ? projectNameOf(conv) : '';
+    const worktree = isWorktree(conv);
     const relTime = formatRelativeTime(conv.updatedAt);
     const details = [agentMeta(conv.agent).label, projectName, relTime]
       .filter(Boolean)
@@ -148,6 +145,7 @@ export function ChatsDrawer({
         >
           {conv.title}
         </span>
+        {worktree && <WorktreeBadge />}
         <span id={descId} className="sr-only">
           {details}
         </span>

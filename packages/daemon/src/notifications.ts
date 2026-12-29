@@ -14,6 +14,8 @@ export interface CreateNotificationInput {
   scheduleId?: string;
   agent: AgentType;
   cwd: string;
+  /** Main project folder, when `cwd` is a session worktree. */
+  projectCwd?: string;
   preview?: string;
   kind: NotificationKind;
 }
@@ -41,7 +43,8 @@ export class NotificationStore {
   constructor(private readonly maxItems: number = 50) {}
 
   push(input: CreateNotificationInput): NotificationItem {
-    const projectName = path.basename(input.cwd.replace(/\/+$/, '')) || input.cwd || 'Project';
+    const folder = input.projectCwd ?? input.cwd;
+    const projectName = path.basename(folder.replace(/\/+$/, '')) || folder || 'Project';
     const item: NotificationItem = {
       id: crypto.randomUUID(),
       sessionId: input.sessionId,

@@ -40,6 +40,8 @@ import { Composer, type ComposerDraft, type QueuedComposerMessage } from '../com
 import { filterSlashCommands, type TillrAction, type SlashEntry } from '../slashCommands';
 import type { SettingsSection } from './SetupScreen';
 import { ChatSettingsBar, type LiveSessionSettings } from '../components/ChatSettingsBar';
+import { WorktreeBadge } from '../components/WorktreeBadge';
+import { isWorktree } from '../projectName';
 import { ChatQuotaSummary, QuotaDetailsSheet, hasChatQuota } from '../components/QuotaStrip';
 import { getDepletedQuota, quotaBucketForAgent } from '../schedules/scheduleFormat';
 import { BottomSheet } from '../components/BottomSheet';
@@ -1175,6 +1177,7 @@ export function ChatScreen({
     action();
   };
   const hasHandoffRow = Boolean(onHandoff) && messages.length > 0;
+  const worktree = Boolean(cwd) && isWorktree({ cwd: cwd!, projectCwd });
   const childToolsByParent = useMemo(() => collectChildTools(messages), [messages]);
   const hasRunningSubagents = subagents.some((a) => a.status === 'running');
   const hasRunningMainTool = useMemo(
@@ -1457,8 +1460,9 @@ export function ChatScreen({
             >
               <AgentIcon agent={agent} className="w-4 h-4" />
             </span>
-            <span className="text-xs text-zinc-400 truncate">{projectName}</span>
-            {worktreeBranch && (
+            <span className="text-xs text-zinc-400 truncate min-w-0">{projectName}</span>
+            {worktree && <WorktreeBadge />}
+            {worktreeBranch && !worktree && (
               <span className="text-[10px] text-emerald-300/80 truncate">{worktreeBranch}</span>
             )}
           </div>
@@ -1807,6 +1811,7 @@ export function ChatScreen({
             browser={typeof client.getSessionBrowser === 'function' ? browser : undefined}
             agent={agent}
             projectName={projectName}
+            worktree={worktree}
             initialModel={initialModel}
             onModelChange={setCurrentModel}
             initialChrome={initialChrome}
@@ -1951,6 +1956,23 @@ export function ChatScreen({
               <Terminal className="w-5 h-5 text-zinc-400 shrink-0" />
               <span>Terminal</span>
             </button>
+          )}
+          {worktree && (
+            <dl className="px-5 py-3 space-y-2 text-xs">
+              {[
+                ['Project', projectCwd],
+                ['Worktree', cwd],
+                ['Branch', worktreeBranch],
+              ].map(
+                ([label, value]) =>
+                  value && (
+                    <div key={label}>
+                      <dt className="text-zinc-500">{label}</dt>
+                      <dd className="font-mono text-zinc-300 break-all">{value}</dd>
+                    </div>
+                  ),
+              )}
+            </dl>
           )}
         </div>
       </BottomSheet>

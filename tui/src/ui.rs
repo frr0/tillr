@@ -1264,6 +1264,16 @@ fn context_label(tokens: u64, window: Option<u64>) -> (String, Color) {
     }
 }
 
+/// Project folder of the current chat, marked when it runs in a worktree.
+pub(crate) fn statusline_folder(app: &App) -> String {
+    let folder = shorten_home(&app.active_label_path());
+    if app.active_session.as_ref().is_some_and(|s| s.is_worktree()) {
+        format!("{folder} (worktree)")
+    } else {
+        folder
+    }
+}
+
 /// Context usage of the latest assistant reply that reported it.
 fn context_extra(
     messages: &[ChatMessage],
@@ -1583,7 +1593,7 @@ fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) -> (Rect, Rect) {
         extras.push(ctx);
     }
     let info = StatusInfo {
-        folder: shorten_home(&app.active_cwd()),
+        folder: statusline_folder(app),
         title: match session {
             Some(s) if s.draft => "new chat".to_string(),
             Some(s) => s.title.clone(),

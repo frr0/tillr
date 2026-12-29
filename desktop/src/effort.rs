@@ -310,6 +310,7 @@ mod tests {
             session_id: "s1".into(),
             agent,
             cwd: "/tmp".into(),
+            project_cwd: None,
             conversation_id: None,
             title: "Test".into(),
             status,

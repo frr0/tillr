@@ -102,6 +102,9 @@ pub struct ConversationSummary {
     pub agent: AgentType,
     pub title: String,
     pub cwd: String,
+    /// Original project folder, set only when `cwd` is a worktree.
+    #[serde(default)]
+    pub project_cwd: Option<String>,
     pub updated_at: String,
     #[serde(default)]
     pub running: bool,
@@ -111,6 +114,27 @@ pub struct ConversationSummary {
     /// Started by automation (subagent, automated review, headless probe), not by the user.
     #[serde(default)]
     pub automated: bool,
+}
+
+/// A worktree session runs in a folder other than its project.
+pub fn is_worktree(cwd: &str, project_cwd: Option<&str>) -> bool {
+    let trim = |p: &str| p.trim_end_matches(['/', '\\']).to_string();
+    project_cwd.is_some_and(|p| !p.is_empty() && trim(p) != trim(cwd))
+}
+
+/// Folder to show in labels: the project behind a worktree, else `cwd`.
+/// File, terminal and git operations must keep using `cwd`.
+pub fn label_path<'a>(cwd: &'a str, project_cwd: Option<&'a str>) -> &'a str {
+    match project_cwd {
+        Some(p) if is_worktree(cwd, project_cwd) => p,
+        _ => cwd,
+    }
+}
+
+impl ConversationSummary {
+    pub fn label_path(&self) -> &str {
+        label_path(&self.cwd, self.project_cwd.as_deref())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1087,6 +1111,8 @@ pub struct CreateSessionResponse {
     pub agent: AgentType,
     pub cwd: String,
     #[serde(default)]
+    pub project_cwd: Option<String>,
+    #[serde(default)]
     pub conversation_id: Option<String>,
     pub status: SessionStatus,
     #[serde(default)]
@@ -1535,6 +1561,24 @@ pub struct OpenObsidianResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_cwd_labels_worktrees_and_falls_back_to_cwd() {
+        let conv = |json: &str| serde_json::from_str::<ConversationSummary>(json).unwrap();
+        let worktree = conv(
+            r#"{"id":"1","agent":"claude","title":"t","cwd":"/wt/3f2a","projectCwd":"/p/app","updatedAt":"u"}"#,
+        );
+        assert_eq!(worktree.label_path(), "/p/app");
+        let plain = conv(r#"{"id":"1","agent":"claude","title":"t","cwd":"/x","updatedAt":"u"}"#);
+        assert_eq!(plain.label_path(), "/x");
+        assert!(!is_worktree("/p/app/", Some("/p/app")));
+        assert_eq!(label_path("/p/app/", Some("/p/app")), "/p/app/");
+        let resp: CreateSessionResponse = serde_json::from_str(
+            r#"{"sessionId":"s","agent":"claude","cwd":"/wt/3f2a","projectCwd":"/p/app","status":"idle"}"#,
+        )
+        .unwrap();
+        assert_eq!(resp.project_cwd.as_deref(), Some("/p/app"));
+    }
 
     #[test]
     fn deserializes_optional_context_fields() {

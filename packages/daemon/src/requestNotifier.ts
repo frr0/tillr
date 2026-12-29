@@ -80,6 +80,7 @@ export class RequestNotifier {
       conversationId: ctx.conversationId,
       agent: ctx.agent,
       cwd: ctx.cwd,
+      projectCwd: ctx.projectCwd,
       preview,
       kind: 'question',
     }).id;

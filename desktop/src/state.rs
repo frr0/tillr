@@ -339,6 +339,8 @@ pub struct ActiveSession {
     pub session_id: String,
     pub agent: AgentType,
     pub cwd: String,
+    /// Original project folder, set when `cwd` is a worktree.
+    pub project_cwd: Option<String>,
     pub conversation_id: Option<String>,
     pub title: String,
     pub status: SessionStatus,
@@ -354,6 +356,16 @@ pub struct ActiveSession {
     pub last_seq: u64,
     /// Seq of the user message replayed when a chat is reopened mid-turn, `None` if it was idle.
     pub resume_user_seq: Option<u64>,
+}
+
+impl ActiveSession {
+    pub fn label_path(&self) -> &str {
+        label_path(&self.cwd, self.project_cwd.as_deref())
+    }
+
+    pub fn is_worktree(&self) -> bool {
+        is_worktree(&self.cwd, self.project_cwd.as_deref())
+    }
 }
 
 /// Name of the neutral folder shown as "General" in the pickers.
@@ -1470,6 +1482,7 @@ impl TillrApp {
                 q.is_empty()
                     || c.title.to_lowercase().contains(&q)
                     || c.cwd.to_lowercase().contains(&q)
+                    || c.label_path().to_lowercase().contains(&q)
             })
             .collect()
     }
@@ -1613,7 +1626,7 @@ impl TillrApp {
     }
 
     /// Indices into `self.projects` of the unpinned projects used most recently,
-    /// newest first. Last use = newest conversation whose cwd is in the project.
+    /// newest first. Last use = newest conversation whose project folder is in the project.
     fn recent_project_indices(&self) -> Vec<usize> {
         let paths: Vec<String> = self
             .projects
@@ -1622,7 +1635,7 @@ impl TillrApp {
             .collect();
         let mut last: Vec<Option<&str>> = vec![None; self.projects.len()];
         for c in self.conversations.iter().filter(|c| !c.automated) {
-            let cwd = normalize_path(&c.cwd);
+            let cwd = normalize_path(c.label_path());
             for (i, pp) in paths.iter().enumerate() {
                 if self.projects[i].pinned || !path_within(&cwd, pp) {
                     continue;
@@ -2228,6 +2241,7 @@ impl TillrApp {
         let tx2 = self.action_tx.clone();
         let repaint2 = self.repaint_ctx.clone();
         let title = conv.title.clone();
+        let project_cwd = conv.project_cwd.clone();
         let req = CreateSessionRequest {
             agent: conv.agent,
             cwd: if conv.cwd.trim().is_empty() {
@@ -2253,6 +2267,10 @@ impl TillrApp {
             let res = client2
                 .create_session(&req)
                 .await
+                .map(|mut resp| {
+                    resp.project_cwd = resp.project_cwd.or(project_cwd);
+                    resp
+                })
                 .map_err(|e| e.to_string());
             Self::send_action(
                 &tx2,
@@ -4395,7 +4413,7 @@ impl TillrApp {
         let cwd = self
             .active_session
             .as_ref()
-            .map(|s| s.cwd.as_str())
+            .map(|s| s.label_path())
             .unwrap_or(self.launch_cwd.as_str());
         if cwd.is_empty() {
             return None;
@@ -4695,7 +4713,9 @@ impl TillrApp {
         self.active_session = Some(ActiveSession {
             session_id: new_session_id.clone(),
             agent,
-            cwd: old.cwd,
+            // The daemon starts the handoff session in the project, not in the old worktree.
+            cwd: old.label_path().to_string(),
+            project_cwd: None,
             conversation_id: None,
             title: "Handoff".to_string(),
             status: SessionStatus::Idle,
@@ -4947,10 +4967,16 @@ impl TillrApp {
         self.start_new_assistant = true;
         self.scroll_to_bottom = true;
         self.modal = None;
+        let project_cwd = self
+            .conversations
+            .iter()
+            .find(|c| c.cwd == cwd)
+            .and_then(|c| c.project_cwd.clone());
         self.active_session = Some(ActiveSession {
             session_id: session_id.clone(),
             agent,
             cwd,
+            project_cwd,
             conversation_id: None,
             title,
             status: SessionStatus::Idle,
@@ -5206,6 +5232,7 @@ impl TillrApp {
                             session_id: resp.session_id,
                             agent: resp.agent,
                             cwd: resp.cwd,
+                            project_cwd: resp.project_cwd,
                             conversation_id: resp.conversation_id,
                             title,
                             status: resp.status,
@@ -5411,6 +5438,7 @@ impl TillrApp {
                             agent: s.agent,
                             title: s.title,
                             cwd: s.cwd,
+                            project_cwd: s.project_cwd,
                             updated_at: String::new(),
                             running: false,
                             running_subagents: 0,
@@ -5931,6 +5959,7 @@ impl TillrApp {
                                 agent: s.agent,
                                 title: s.title,
                                 cwd: s.cwd,
+                                project_cwd: s.project_cwd,
                                 updated_at: String::new(),
                                 running: false,
                                 running_subagents: 0,
@@ -6263,6 +6292,7 @@ impl TillrApp {
             agent: s.agent,
             title: s.title,
             cwd: s.cwd,
+            project_cwd: s.project_cwd,
             updated_at: String::new(),
             running: false,
             running_subagents: 0,
@@ -7053,6 +7083,7 @@ mod tests {
             session_id: "s1".into(),
             agent: AgentType::Claude,
             cwd: "/tmp".into(),
+            project_cwd: None,
             conversation_id: None,
             title: "T".into(),
             status: SessionStatus::Idle,
@@ -7313,6 +7344,7 @@ mod tests {
             session_id: "s1".into(),
             agent,
             cwd: "/home/user/projects/alpha".into(),
+            project_cwd: None,
             conversation_id: None,
             title: "Handoff".into(),
             status: SessionStatus::Idle,
@@ -7422,6 +7454,9 @@ mod tests {
     #[tokio::test]
     async fn handoff_completed_event_switches_to_new_session() {
         let mut app = handoff_app(AgentType::Claude).await;
+        let old = app.active_session.as_mut().unwrap();
+        old.cwd = "/wt/3f2a".into();
+        old.project_cwd = Some("/p/app".into());
         app.handoff_busy = Some("s1".into());
         app.handoff_target = Some(AgentType::Codex);
         handoff_event(
@@ -7436,6 +7471,8 @@ mod tests {
         );
         let s = app.active_session.as_ref().expect("session");
         assert_eq!(s.session_id, "s2");
+        assert_eq!(s.cwd, "/p/app");
+        assert!(!s.is_worktree());
         assert_eq!(s.agent, AgentType::Opencode);
         assert_eq!(s.model.as_deref(), Some("m1"));
         assert!(app.messages.is_empty());
@@ -8030,6 +8067,7 @@ mod tests {
                 agent: AgentType::Agy,
                 title: "Tillr desktop".into(),
                 cwd: "/home/user/projects/shellgui".into(),
+                project_cwd: None,
                 updated_at: "2026-12-15T09:00:00Z".into(),
                 running: false,
                 running_subagents: 0,
@@ -8059,6 +8097,7 @@ mod tests {
             session_id: "s1".into(),
             agent: AgentType::Claude,
             cwd: "/home/user/projects/alpha".into(),
+            project_cwd: None,
             conversation_id: None,
             title: "Test".into(),
             status: SessionStatus::Idle,
@@ -8165,6 +8204,7 @@ mod tests {
             session_id: "s1".into(),
             agent: AgentType::Claude,
             cwd: "/tmp".into(),
+            project_cwd: None,
             conversation_id: None,
             title: String::new(),
             status: SessionStatus::Running,
@@ -8251,6 +8291,7 @@ mod tests {
                 },
                 title: format!("Chat {i}"),
                 cwd: "/home/user/projects/shellgui".into(),
+                project_cwd: None,
                 updated_at: "2026-12-15T09:00:00Z".into(),
                 running: false,
                 running_subagents: 0,
@@ -8295,6 +8336,7 @@ mod tests {
             agent: AgentType::Claude,
             title: "Probe reply".into(),
             cwd: "/tmp/cap".into(),
+            project_cwd: None,
             updated_at: "2026-12-15T09:00:00Z".into(),
             running,
             running_subagents: 0,
@@ -8497,6 +8539,7 @@ mod tests {
             agent: AgentType::Claude,
             title: "t".into(),
             cwd: cwd.into(),
+            project_cwd: None,
             updated_at: updated_at.into(),
             running: false,
             running_subagents: 0,
@@ -8543,6 +8586,18 @@ mod tests {
         dedup.sort();
         dedup.dedup();
         assert_eq!(paths.len(), dedup.len());
+    }
+
+    #[tokio::test]
+    async fn worktree_chats_count_and_match_as_their_project() {
+        let mut app = general_app("/home/user", None).await;
+        app.projects = vec![proj("p0", false), proj("p1", false)];
+        let mut chat = conv("/data/worktrees/3f2a", "2026-02-01");
+        chat.project_cwd = Some("/home/user/projects/p1".into());
+        app.conversations = vec![chat];
+        assert_eq!(order(&app, "")[0], "p1:Recent");
+        app.sidebar_search = "projects/p1".into();
+        assert_eq!(app.matched_conversations().len(), 1);
     }
 
     #[tokio::test]
@@ -8688,6 +8743,7 @@ mod tests {
             agent: AgentType::Claude,
             title: "t".into(),
             cwd: "/tmp".into(),
+            project_cwd: None,
             updated_at: "2026-12-15T09:00:00Z".into(),
             running: false,
             running_subagents: 0,
@@ -8734,6 +8790,7 @@ mod tests {
             session_id: "s1".into(),
             agent: AgentType::Claude,
             cwd: "/home/user/projects/shellgui".into(),
+            project_cwd: None,
             conversation_id: None,
             title: "Test".into(),
             status: SessionStatus::Running,
@@ -8883,6 +8940,7 @@ mod tests {
             session_id: "s1".into(),
             agent: AgentType::Claude,
             cwd: "/tmp".into(),
+            project_cwd: None,
             conversation_id: Some("c1".into()),
             title: "t".into(),
             status: SessionStatus::Running,
@@ -9056,6 +9114,7 @@ mod tests {
             session_id: "s1".into(),
             agent: AgentType::Claude,
             cwd: "/tmp".into(),
+            project_cwd: None,
             conversation_id: None,
             title: "Test".into(),
             status: SessionStatus::Running,
@@ -9489,6 +9548,7 @@ mod tests {
             session_id: "s1".into(),
             agent: AgentType::Claude,
             cwd: "/home/user/projects/shellgui".into(),
+            project_cwd: None,
             conversation_id: conversation_id.map(str::to_string),
             title: "Test".into(),
             status: SessionStatus::Running,
@@ -9768,6 +9828,7 @@ mod tests {
             session_id: "s1".into(),
             agent: AgentType::Agy,
             cwd: "/home/user/projects/shellgui".into(),
+            project_cwd: None,
             conversation_id: None,
             title: "Test".into(),
             status: SessionStatus::Running,
@@ -9855,6 +9916,7 @@ mod tests {
             session_id: "s1".into(),
             agent: AgentType::Agy,
             cwd: "/home/user/projects/shellgui".into(),
+            project_cwd: None,
             conversation_id: None,
             title: "Test".into(),
             status: SessionStatus::Running,
@@ -10483,6 +10545,7 @@ mod tests {
             session_id: "s1".into(),
             agent: AgentType::Claude,
             cwd: "/tmp".into(),
+            project_cwd: None,
             conversation_id: None,
             title: "Test".into(),
             status: SessionStatus::Idle,
@@ -11733,6 +11796,7 @@ mod tests {
             session_id: session_id.into(),
             agent: AgentType::Claude,
             cwd: "/tmp".into(),
+            project_cwd: None,
             conversation_id: Some("c1".into()),
             title: "Test".into(),
             status: SessionStatus::Running,
@@ -12000,6 +12064,7 @@ mod tests {
             session_id: "s1".into(),
             agent: AgentType::Claude,
             cwd: "/tmp".into(),
+            project_cwd: None,
             conversation_id: Some("c1".into()),
             title: "One".into(),
             status: SessionStatus::Running,
@@ -12043,6 +12108,7 @@ mod tests {
                 handoff_from_session_id: None,
                 agent: AgentType::Claude,
                 cwd: "/tmp".into(),
+                project_cwd: None,
                 conversation_id: Some("c1".into()),
                 status: SessionStatus::Running,
                 latest_seq: Some(1),
