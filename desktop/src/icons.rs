@@ -84,6 +84,15 @@ pub fn paint_close(p: &egui::Painter, r: Rect, color: Color32) {
     p.line_segment([pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)], stroke);
 }
 
+/// Vertical three dots (`⋮`) icon
+pub fn paint_more_vertical(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    let step = r.width().min(r.height()) * 0.34;
+    for dy in [-step, 0.0, step] {
+        p.circle_filled(pos2(c.x, c.y + dy), 1.6, color);
+    }
+}
+
 /// Refresh circular arrow icon
 pub fn paint_refresh(p: &egui::Painter, r: Rect, color: Color32) {
     let c = r.center();

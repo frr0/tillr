@@ -1116,7 +1116,7 @@ fn handle_dropped_files(app: &mut TillrApp, ctx: &egui::Context) {
 }
 
 fn draw_sidebar(app: &mut TillrApp, ui: &mut Ui) {
-    // Top header: tillr wordmark (wordmark) + Refresh icon + Hide Sidebar button
+    // Top header: tillr wordmark + Refresh, Settings and Hide Sidebar buttons
     ui.horizontal(|ui| {
         let brand_resp = icons::draw_wordmark(ui, 20.0).on_hover_text("Home");
         brand_resp
@@ -1143,6 +1143,31 @@ fn draw_sidebar(app: &mut TillrApp, ui: &mut Ui) {
             .clicked()
             {
                 app.toggle_sidebar();
+            }
+
+            let settings_open = app.show_right_sidebar;
+            let settings = icons::icon_button(
+                ui,
+                26.0,
+                if settings_open {
+                    theme::ACCENT_SOFT
+                } else {
+                    theme::BG_ELEVATED
+                },
+                "Settings",
+                icons::paint_settings,
+                if settings_open {
+                    theme::ACCENT
+                } else {
+                    theme::TEXT_MUTED
+                },
+                theme::TEXT_PRIMARY,
+            );
+            settings.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Settings")
+            });
+            if settings.clicked() {
+                app.toggle_right_sidebar();
             }
 
             if icons::icon_button(
@@ -2682,23 +2707,6 @@ fn agent_accent(agent: AgentType) -> Color32 {
     }
 }
 
-/// "Continue with another subscription" icon button: opens the two-step handoff modal.
-fn draw_handoff_button(app: &mut TillrApp, ui: &mut Ui) {
-    if icons::icon_button(
-        ui,
-        30.0,
-        theme::BG_ELEVATED,
-        "Out of credits? Continue this chat with another subscription",
-        icons::paint_swap,
-        theme::TEXT_MUTED,
-        theme::TEXT_PRIMARY,
-    )
-    .clicked()
-    {
-        app.open_handoff_modal();
-    }
-}
-
 /// Strips a trailing ` ({project})` suffix (case-insensitive) when `project` is
 /// already displayed right before `/`, avoiding headers like `General / New (General)`.
 fn header_session_title<'a>(project: &str, title: &'a str) -> &'a str {
@@ -2718,28 +2726,194 @@ fn header_session_title<'a>(project: &str, title: &'a str) -> &'a str {
     title
 }
 
-fn draw_terminal_toggle_button(app: &mut TillrApp, ui: &mut Ui) {
-    let active = app.show_terminal;
-    if icons::icon_button(
+const HEADER_MENU_W: f32 = 250.0;
+
+fn header_menu_id() -> egui::Id {
+    egui::Id::new("tillr_header_menu")
+}
+
+fn header_menu_row(
+    ui: &mut Ui,
+    label: &str,
+    shortcut: &str,
+    tooltip: &str,
+    paint: fn(&egui::Painter, egui::Rect, Color32),
+    accent: Option<(Color32, Color32)>,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(HEADER_MENU_W, 30.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let (fg, fill) = accent.unwrap_or((theme::TEXT_PRIMARY, Color32::TRANSPARENT));
+    let p = ui.painter();
+    p.rect_filled(
+        rect,
+        CornerRadius::same(theme::RADIUS_SM),
+        if resp.hovered() {
+            theme::BG_ELEVATED
+        } else {
+            fill
+        },
+    );
+    let cy = rect.center().y;
+    let icon = egui::Rect::from_center_size(pos2(rect.left() + 16.0, cy), Vec2::splat(16.0));
+    paint(p, icon, accent.map_or(theme::TEXT_MUTED, |(fg, _)| fg));
+    p.text(
+        pos2(rect.left() + 34.0, cy),
+        egui::Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(12.5),
+        fg,
+    );
+    p.text(
+        pos2(rect.right() - 8.0, cy),
+        egui::Align2::RIGHT_CENTER,
+        shortcut,
+        FontId::proportional(11.0),
+        theme::TEXT_DIM,
+    );
+    resp.on_hover_text(tooltip).clicked()
+}
+
+/// Session header overflow menu (`⋮`). Its open state lives in egui's popup memory, so the
+/// global Esc and prompt-focus handling stand aside while it is open.
+fn draw_header_menu(app: &mut TillrApp, ui: &mut Ui) {
+    let id = header_menu_id();
+    let open = ui.memory(|m| m.is_popup_open(id));
+    let trigger = icons::icon_button(
         ui,
         30.0,
-        if active {
+        if open {
             theme::ACCENT_SOFT
         } else {
             theme::BG_ELEVATED
         },
-        "Terminal in current folder (Alt+T)",
-        icons::paint_terminal,
-        if active {
+        "More actions",
+        icons::paint_more_vertical,
+        if open {
             theme::ACCENT
         } else {
             theme::TEXT_MUTED
         },
         theme::TEXT_PRIMARY,
-    )
-    .clicked()
-    {
-        app.toggle_terminal();
+    );
+    trigger
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "More actions"));
+    if trigger.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(id));
+    }
+    if !ui.memory(|m| m.is_popup_open(id)) {
+        return;
+    }
+
+    let mut close =
+        app.modal.is_some() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+    let has_session = app.active_session.is_some();
+    let has_messages = has_session && !app.messages.is_empty();
+    let area = egui::Area::new(id)
+        .order(egui::Order::Foreground)
+        .constrain(true)
+        .pivot(egui::Align2::RIGHT_TOP)
+        .fixed_pos(trigger.rect.right_bottom() + vec2(0.0, 4.0))
+        .show(ui.ctx(), |ui| {
+            egui::Frame::new()
+                .fill(theme::BG_SURFACE)
+                .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                .shadow(theme::modal_shadow())
+                .inner_margin(Margin::same(4))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    if has_messages {
+                        let copied = app.was_recently_copied("__full_conversation__");
+                        let clicked = if copied {
+                            ui.ctx()
+                                .request_repaint_after(std::time::Duration::from_millis(250));
+                            header_menu_row(
+                                ui,
+                                "Copied",
+                                "",
+                                "Copied chat",
+                                icons::paint_check,
+                                Some((theme::EMERALD_SOFT, Color32::from_rgb(20, 42, 34))),
+                            )
+                        } else {
+                            header_menu_row(
+                                ui,
+                                "Copy chat",
+                                "",
+                                "Copy entire conversation to clipboard",
+                                icons::paint_copy,
+                                None,
+                            )
+                        };
+                        if clicked {
+                            app.copy_full_conversation();
+                        }
+                    }
+                    if has_session
+                        && header_menu_row(
+                            ui,
+                            "New chat with handoff",
+                            "",
+                            "New chat with handoff: the agent writes a note, saved to Obsidian",
+                            icons::paint_layers,
+                            None,
+                        )
+                    {
+                        app.open_daemon_handoff_modal();
+                        close = true;
+                    }
+                    if has_messages
+                        && header_menu_row(
+                            ui,
+                            "Continue with…",
+                            "",
+                            "Out of credits? Continue this chat with another subscription",
+                            icons::paint_swap,
+                            None,
+                        )
+                    {
+                        app.open_handoff_modal();
+                        close = true;
+                    }
+                    if has_session
+                        && header_menu_row(
+                            ui,
+                            "New chat here",
+                            "Ctrl+Shift+N",
+                            "New chat here: same folder and agent (Ctrl+Shift+N / Alt+N)",
+                            icons::paint_plus,
+                            None,
+                        )
+                    {
+                        app.new_chat_here();
+                        close = true;
+                    }
+                    if header_menu_row(
+                        ui,
+                        "Terminal",
+                        "Alt+T",
+                        "Terminal in current folder (Alt+T)",
+                        icons::paint_terminal,
+                        app.show_terminal
+                            .then_some((theme::ACCENT, theme::ACCENT_SOFT)),
+                    ) {
+                        app.toggle_terminal();
+                        close = true;
+                    }
+                });
+        });
+
+    let clicked_outside = ui.input(|i| {
+        i.pointer.any_pressed()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|pos| !trigger.rect.contains(pos) && !area.response.rect.contains(pos))
+    });
+    if close || clicked_outside {
+        ui.memory_mut(|m| m.close_popup());
     }
 }
 
@@ -2793,133 +2967,11 @@ fn draw_session_header(app: &mut TillrApp, ui: &mut Ui) {
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-
-                if icons::icon_button(
-                    ui,
-                    30.0,
-                    if app.show_right_sidebar {
-                        theme::ACCENT_SOFT
-                    } else {
-                        theme::BG_ELEVATED
-                    },
-                    "Settings",
-                    icons::paint_settings,
-                    if app.show_right_sidebar {
-                        theme::ACCENT
-                    } else {
-                        theme::TEXT_MUTED
-                    },
-                    theme::TEXT_PRIMARY,
-                )
-                .clicked()
-                {
-                    app.toggle_right_sidebar();
-                }
-
-                draw_terminal_toggle_button(app, ui);
-
-                if icons::icon_button(
-                    ui,
-                    30.0,
-                    theme::BG_ELEVATED,
-                    "New chat here: same folder and agent (Ctrl+Shift+N / Alt+N)",
-                    icons::paint_plus,
-                    theme::TEXT_MUTED,
-                    theme::TEXT_PRIMARY,
-                )
-                .clicked()
-                {
-                    app.new_chat_here();
-                }
-
-                if !app.messages.is_empty() {
-                    draw_handoff_button(app, ui);
-                }
-                if app.active_session.is_some()
-                    && icons::icon_button(
-                        ui,
-                        30.0,
-                        theme::BG_ELEVATED,
-                        "New chat with handoff: the agent writes a note, saved to Obsidian",
-                        icons::paint_layers,
-                        theme::TEXT_MUTED,
-                        theme::TEXT_PRIMARY,
-                    )
-                    .clicked()
-                {
-                    app.open_daemon_handoff_modal();
-                }
-
-                if !app.messages.is_empty() {
-                    let copied_all = app.was_recently_copied("__full_conversation__");
-                    let tooltip = if copied_all {
-                        "Copied chat"
-                    } else {
-                        "Copy entire conversation to clipboard"
-                    };
-                    if icons::icon_button(
-                        ui,
-                        30.0,
-                        if copied_all {
-                            Color32::from_rgb(20, 42, 34)
-                        } else {
-                            theme::BG_ELEVATED
-                        },
-                        tooltip,
-                        if copied_all {
-                            icons::paint_check
-                        } else {
-                            icons::paint_copy
-                        },
-                        if copied_all {
-                            theme::EMERALD_SOFT
-                        } else {
-                            theme::TEXT_MUTED
-                        },
-                        if copied_all {
-                            theme::EMERALD_SOFT
-                        } else {
-                            theme::TEXT_PRIMARY
-                        },
-                    )
-                    .clicked()
-                    {
-                        app.copy_full_conversation();
-                    }
-                    if copied_all {
-                        ui.ctx()
-                            .request_repaint_after(std::time::Duration::from_millis(250));
-                    }
-                }
+                draw_header_menu(app, ui);
             });
         } else {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-
-                if icons::icon_button(
-                    ui,
-                    30.0,
-                    if app.show_right_sidebar {
-                        theme::ACCENT_SOFT
-                    } else {
-                        theme::BG_ELEVATED
-                    },
-                    "Settings",
-                    icons::paint_settings,
-                    if app.show_right_sidebar {
-                        theme::ACCENT
-                    } else {
-                        theme::TEXT_MUTED
-                    },
-                    theme::TEXT_PRIMARY,
-                )
-                .clicked()
-                {
-                    app.toggle_right_sidebar();
-                }
-
-                draw_terminal_toggle_button(app, ui);
+                draw_header_menu(app, ui);
             });
         }
     });
@@ -18007,6 +18059,173 @@ mod tests {
                 assert!(app.ext_settings.loading, "the engine list is fetched again");
             }
         }
+    }
+
+    /// One frame of keyboard handling, left sidebar and session header; returns the painted texts.
+    fn header_frame(
+        ctx: &egui::Context,
+        app: &mut super::TillrApp,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 700.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run(raw, |ctx| {
+            super::handle_keyboard(app, ctx);
+            egui::SidePanel::left("sidebar")
+                .exact_width(210.0)
+                .show(ctx, |ui| super::draw_sidebar(app, ui));
+            egui::CentralPanel::default().show(ctx, |ui| {
+                egui::TopBottomPanel::top("session_header")
+                    .exact_height(48.0)
+                    .show_inside(ui, |ui| super::draw_session_header(app, ui));
+            });
+        });
+        output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some((
+                    t.galley.text().to_string(),
+                    t.galley.rect.translate(t.pos.to_vec2()),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn header_click(ctx: &egui::Context, app: &mut super::TillrApp, pos: egui::Pos2) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        header_frame(ctx, app, vec![egui::Event::PointerMoved(pos)]);
+        header_frame(ctx, app, vec![button(true)]);
+        header_frame(ctx, app, vec![button(false)]);
+        header_frame(ctx, app, vec![]);
+    }
+
+    /// The `⋮` button is the rightmost 30px of the header.
+    const HEADER_MENU_TRIGGER: egui::Pos2 = egui::pos2(977.0, 32.0);
+
+    fn open_header_menu(
+        ctx: &egui::Context,
+        app: &mut super::TillrApp,
+    ) -> Vec<(String, egui::Rect)> {
+        header_frame(ctx, app, vec![]);
+        header_click(ctx, app, HEADER_MENU_TRIGGER);
+        header_frame(ctx, app, vec![])
+    }
+
+    fn header_menu_labels(texts: &[(String, egui::Rect)]) -> Vec<&str> {
+        [
+            "Copy chat",
+            "Copied",
+            "New chat with handoff",
+            "Continue with…",
+            "New chat here",
+            "Terminal",
+        ]
+        .into_iter()
+        .filter(|label| texts.iter().any(|(t, _)| t == label))
+        .collect()
+    }
+
+    fn user_message() -> crate::protocol::ChatMessage {
+        serde_json::from_value(serde_json::json!({
+            "id": "m1", "role": "user", "text": "fix bug", "createdAt": ""
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn header_menu_lists_the_actions_that_apply() {
+        for (session, messages, expected) in [
+            (false, false, vec!["Terminal"]),
+            (
+                true,
+                false,
+                vec!["New chat with handoff", "New chat here", "Terminal"],
+            ),
+            (
+                true,
+                true,
+                vec![
+                    "Copy chat",
+                    "New chat with handoff",
+                    "Continue with…",
+                    "New chat here",
+                    "Terminal",
+                ],
+            ),
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = make_alt_test_app();
+            if !session {
+                app.active_session = None;
+            }
+            app.messages = messages.then(user_message).into_iter().collect();
+            assert!(header_menu_labels(&header_frame(&ctx, &mut app, vec![])).is_empty());
+            let texts = open_header_menu(&ctx, &mut app);
+            assert_eq!(header_menu_labels(&texts), expected);
+            assert!(texts.iter().all(|(_, r)| r.right() <= 1000.0));
+        }
+    }
+
+    #[tokio::test]
+    async fn header_menu_item_runs_its_action_and_closes() {
+        let ctx = egui::Context::default();
+        let mut app = make_alt_test_app();
+        app.messages = vec![user_message()];
+        let texts = open_header_menu(&ctx, &mut app);
+        let row = texts.iter().find(|(t, _)| t == "Continue with…").unwrap().1;
+        header_click(&ctx, &mut app, row.center());
+        assert!(matches!(app.modal, Some(super::Modal::Handoff(_))));
+        assert!(!ctx.memory(|m| m.any_popup_open()));
+    }
+
+    #[tokio::test]
+    async fn header_menu_closes_on_escape_and_outside_click_only() {
+        let ctx = egui::Context::default();
+        let mut app = make_alt_test_app();
+        app.show_right_sidebar = true;
+        app.sidebar_search = "abc".into();
+        open_header_menu(&ctx, &mut app);
+        assert!(ctx.memory(|m| m.any_popup_open()));
+        header_frame(
+            &ctx,
+            &mut app,
+            vec![key_event(egui::Key::Escape, egui::Modifiers::NONE)],
+        );
+        assert!(!ctx.memory(|m| m.any_popup_open()));
+        assert!(app.show_right_sidebar);
+        assert_eq!(app.sidebar_search, "abc");
+
+        open_header_menu(&ctx, &mut app);
+        header_click(&ctx, &mut app, egui::pos2(600.0, 500.0));
+        assert!(!ctx.memory(|m| m.any_popup_open()));
+    }
+
+    #[tokio::test]
+    async fn sidebar_settings_button_toggles_the_right_sidebar() {
+        let ctx = egui::Context::default();
+        let mut app = make_alt_test_app();
+        header_frame(&ctx, &mut app, vec![]);
+        let show_sidebar = app.show_sidebar;
+        // Refresh, Settings, Close: 26px buttons, 6px apart, against the 210px sidebar's edge.
+        let pos = egui::pos2(210.0 - 8.0 - 13.0 - 32.0, 21.0);
+        header_click(&ctx, &mut app, pos);
+        assert!(app.show_right_sidebar);
+        header_click(&ctx, &mut app, pos);
+        assert!(!app.show_right_sidebar);
+        assert_eq!(app.show_sidebar, show_sidebar);
     }
 
     /// Headless harness for the question card: one frame per call, `width` x 700.
