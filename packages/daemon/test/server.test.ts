@@ -682,41 +682,60 @@ describe('daemon HTTP/WS server', () => {
     }
   });
 
-  it('accepts valid credentials while the same IP is rate-limited', async () => {
-    const adapter = new EchoAdapter();
-    const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter, codex: adapter });
-    const limitedApp = buildServer({
-      config: { host: '127.0.0.1', port: 0, authToken: token, projectsRoot: tmpDir },
-      sessionManager: sm,
-      maxAuthFailuresPerMin: 2,
-    });
-    await limitedApp.ready();
-    const get = (authorization?: string) =>
-      limitedApp.inject({ method: 'GET', url: '/api/health', headers: authorization ? { authorization } : {} });
-    try {
-      await get();
-      await get();
-      const blocked = await get('Bearer wrong');
-      expect(blocked.statusCode).toBe(429);
-      expect(blocked.headers['retry-after']).toBe('60');
-
-      expect((await get(`Bearer ${token}`)).statusCode).toBe(200);
-
-      const issued = await limitedApp.inject({
-        method: 'POST',
-        url: '/api/auth/ticket',
-        headers: { authorization: `Bearer ${token}` },
-        payload: { purpose: 'apk' },
+  describe('valid credentials from a rate-limited IP', () => {
+    const limited = async (authToken: string) => {
+      const adapter = new EchoAdapter();
+      const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter, codex: adapter });
+      const limitedApp = buildServer({
+        config: { host: '127.0.0.1', port: 0, authToken, projectsRoot: tmpDir },
+        sessionManager: sm,
+        maxAuthFailuresPerMin: 2,
       });
-      expect(issued.statusCode).toBe(201);
-      const apk = await limitedApp.inject({ method: 'GET', url: `/api/apk?ticket=${issued.json().ticket}` });
-      expect([401, 429]).not.toContain(apk.statusCode);
+      await limitedApp.ready();
+      const get = (bearer: string, url = '/api/health') =>
+        limitedApp.inject({ method: 'GET', url, headers: { authorization: `Bearer ${bearer}` } });
+      return { limitedApp, get };
+    };
 
-      // A success does not reset the limit for bad credentials.
-      expect((await get('Bearer wrong')).statusCode).toBe(429);
-    } finally {
-      await limitedApp.close();
-    }
+    it('accepts a generated token and tickets, and keeps limiting bad ones', async () => {
+      const strong = 'a1'.repeat(32);
+      const { limitedApp, get } = await limited(strong);
+      try {
+        const issued = await limitedApp.inject({
+          method: 'POST',
+          url: '/api/auth/ticket',
+          headers: { authorization: `Bearer ${strong}` },
+          payload: { purpose: 'apk' },
+        });
+        expect(issued.statusCode).toBe(201);
+
+        await get('wrong');
+        await get('wrong');
+        const blocked = await get('wrong');
+        expect(blocked.statusCode).toBe(429);
+        expect(blocked.headers['retry-after']).toBe('60');
+
+        expect((await get(strong)).statusCode).toBe(200);
+        // Past authentication: 404 only means that no APK has been built.
+        const apk = await limitedApp.inject({ method: 'GET', url: `/api/apk?ticket=${issued.json().ticket}` });
+        expect([200, 404]).toContain(apk.statusCode);
+        expect((await get('wrong')).statusCode).toBe(429);
+      } finally {
+        await limitedApp.close();
+      }
+    });
+
+    it('still blocks a short, guessable token before checking it', async () => {
+      const { limitedApp, get } = await limited('hunter2');
+      try {
+        expect((await get('hunter2')).statusCode).toBe(200);
+        await get('wrong');
+        await get('wrong');
+        expect((await get('hunter2')).statusCode).toBe(429);
+      } finally {
+        await limitedApp.close();
+      }
+    });
   });
 
   it('serves PC metrics on GET /api/system and updates energy settings on PATCH /api/system/energy', async () => {
