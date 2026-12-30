@@ -15,6 +15,8 @@ Mobile Android APK + Linux PC daemon to control `agy`, `claude` and `opencode` A
 
 The installers put `tillr`, `lazytillr`, `tillr-daemon` and `tillr-pty` in `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows, added to your user `PATH`). Plain `cargo install` is not supported: it builds from source and cannot ship the bundled daemon. Prereleases (`vX.Y.Z-beta.N`) are on the [releases page](https://github.com/frr0/tillr/releases); see `docs/RELEASING.md`.
 
+On Linux the first launch of `tillr` adds it to the app menu (`~/.local/share/applications/tillr.desktop`); set `TILLR_NO_DESKTOP_ENTRY=1` to opt out. When uninstalling, delete that file too.
+
 **Updating:** shell- and PowerShell-installer installs ship a `tillr-update` binary (run `tillr-update`), and `tillr-daemon update` runs it and restarts the background service if installed. `tillr-daemon update --check` only compares with the latest stable release (exit 0 up to date, 10 update available, 1 on error). npm installs update with `npm i -g tillr`.
 
 ## 1. Start the PC Daemon
