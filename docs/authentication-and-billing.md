@@ -18,4 +18,4 @@ The built-in **`native`** agent is the exception: the tillr daemon itself calls 
 - **Permission modes are your responsibility.** Modes such as `bypassPermissions`, `--dangerously-skip-permissions` and OpenCode's auto-approved tools let agents edit files and run commands without asking. Use them only in projects you trust.
 - **Rate limits stay in force.** The quota views (`/quota`) only read what the CLIs report. tillr does not bypass, pool or share provider limits across accounts.
 
-tillr is an independent project and is not affiliated with or endorsed by Anthropic, OpenAI or Google.
+tillr is an independent project and is not affiliated with or endorsed by Anthropic, OpenAI, Google or any other provider mentioned here.

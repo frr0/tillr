@@ -32,7 +32,7 @@ tillr runs the official agent CLIs on your own computer and gives them a shared 
 
 - **Many agents, one interface.** Claude Code, Codex, Antigravity, OpenCode and more, with the same chat view, project picker and model selection.
 - **Four clients.** Native desktop app, terminal UI, Android app and Chrome extension, all on the same daemon.
-- **Remote access on your terms.** Local only by default. Connect over Tailscale, your own reverse proxy, a private network or a Cloudflare tunnel.
+- **Remote access on your terms.** The apps start a local-only daemon. When you want more, connect over Tailscale, your own reverse proxy, a private network or a Cloudflare tunnel.
 - **Scheduled prompts.** Queue a message for later or run it on a schedule.
 - **Shared skills and MCP servers.** Configure them once and use them across the engines that support them.
 - **Browser tools.** Let a chat operate a single Chrome tab, with approval for new sites and sensitive actions.
@@ -83,7 +83,7 @@ brew install frr0/tillr/tillr   # macOS
 
 **Android:** download the signed APK from the [latest release](https://github.com/frr0/tillr/releases/latest), or add this repository to [Obtainium](https://github.com/ImranR98/Obtainium) to receive updates.
 
-See [Installation](docs/installation.md) for the macOS app bundle, supported architectures, updates and uninstalling.
+See [Installation](docs/installation.md) for the macOS app bundle, supported architectures and updates.
 
 ## Quick start
 
@@ -131,7 +131,7 @@ flowchart LR
 
 ## Security
 
-- The daemon requires a bearer token, generated on first run, and is local only until you set up remote access.
+- The daemon requires a bearer token, generated on first run. When the apps start it, it listens on this computer only; a daemon you run or install yourself also listens on your Tailscale address.
 - Some permission modes let agents edit files and run commands without asking. Use them only in projects you trust.
 - API keys are optional. If you save one, it is stored in `~/.config/tillr/config.json` with mode `0600`, and usage is billed by the provider.
 
@@ -141,7 +141,7 @@ Read [Authentication and billing](docs/authentication-and-billing.md) before rel
 
 | Guide | Contents |
 | --- | --- |
-| [Installation](docs/installation.md) | All install methods, updates, uninstalling |
+| [Installation](docs/installation.md) | All install methods, macOS app, updates |
 | [Daemon](docs/daemon.md) | Background service on Linux, macOS and Windows, configuration, migration |
 | [Remote access](docs/remote-access.md) | Tailscale, reverse proxy, private network, Cloudflare tunnels |
 | [Engines](docs/engines.md) | Per-agent setup, default models, token usage |
