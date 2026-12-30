@@ -1,11 +1,9 @@
-<p align="center">
-  <img src="desktop/assets/tillr-icon.svg" alt="tillr" width="220">
-</p>
-
-<h1 align="center">tillr</h1>
+<h1 align="center">
+  <img src="docs/images/logo.svg" alt="tillr" width="300">
+</h1>
 
 <p align="center">
-  <strong>One place to run your AI coding agents, from your desktop, your terminal or your phone.</strong>
+  <strong>Get the most out of the AI coding subscriptions you already pay for.</strong>
 </p>
 
 <p align="center">
@@ -17,6 +15,7 @@
 <p align="center">
   <a href="#install">Install</a> ·
   <a href="#quick-start">Quick start</a> ·
+  <a href="#quota-aware-scheduling">Scheduling</a> ·
   <a href="#supported-agents">Supported agents</a> ·
   <a href="#documentation">Documentation</a> ·
   <a href="#development">Development</a>
@@ -26,18 +25,55 @@
   <img src="docs/images/desktop.png" alt="tillr desktop client with the chat list and a Claude Code conversation" width="860">
 </p>
 
-tillr runs the official agent CLIs on your own computer and gives them a shared chat interface. A small local daemon manages the chats; the desktop app, the terminal client, the Android app and the Chrome side panel all connect to it, so you can start a task at your desk and follow it from your phone.
+tillr runs the official agent CLIs on your own computer and gives them one chat interface on desktop, terminal, Android and Chrome. It also schedules their work around your plan's 5-hour and weekly limits, so quota you have already paid for is used instead of expiring.
 
-## Features
+## Built for flat-rate plans
 
-- **Many agents, one interface.** Claude Code, Codex, Antigravity, OpenCode and more, with the same chat view, project picker and model selection.
-- **Four clients.** Native desktop app, terminal UI, Android app and Chrome extension, all on the same daemon.
-- **Remote access on your terms.** The apps start a local-only daemon. When you want more, connect over Tailscale, your own reverse proxy, a private network or a Cloudflare tunnel.
-- **Scheduled prompts.** Queue a message for later or run it on a schedule.
-- **Shared skills and MCP servers.** Configure them once and use them across the engines that support them.
-- **Browser tools.** Let a chat operate a single Chrome tab, with approval for new sites and sensitive actions.
-- **Local voice dictation.** Speech is transcribed on your machine with whisper.cpp (Linux).
-- **Your own sign-in.** Each CLI keeps its own login. tillr does not read or proxy OAuth tokens.
+tillr is designed around subscriptions in the $20/month range, where the limit is quota rather than a bill per token.
+
+- **No API key needed.** Every agent except the built-in native one runs through its official CLI, signed in with your own account. tillr never reads, copies or proxies OAuth tokens. API keys remain optional.
+- **Quota always in view.** See what is left of the 5-hour and weekly windows for Claude and Antigravity.
+- **Less waste.** Unattended work can run at night or just before a window resets, while a reserve stays free for you during the day.
+
+Providers decide what a plan covers, especially for automated use, and their rules change. Check [Authentication and billing](docs/authentication-and-billing.md) first.
+
+## Quota-aware scheduling
+
+<p align="center">
+  <img src="docs/images/schedule.png" alt="A quota-paced schedule waiting because the 5-hour quota is below the reserve for work hours" width="760">
+</p>
+<p align="center"><em>A schedule holding back during work hours, with the reason and the next wake-up.</em></p>
+
+| Trigger | Runs |
+| --- | --- |
+| One-shot | Once, at a date and time |
+| Recurring | At an interval or on a cron expression |
+| Quota reset | When a subscription has enough 5-hour and weekly quota again |
+| Quota paced | Whenever the planner finds quota to spare |
+
+With **quota paced** schedules you set the rules and tillr picks the moment:
+
+- **Reserve by time of day.** For example, keep 60% of the 5-hour quota during work hours and 40% at night.
+- **Weekly pacing.** Work is held back when the weekly quota is being used too fast.
+- **Expiring quota.** What is left of a 5-hour window can be spent shortly before it resets.
+- **Priority per subscription.** Give each quota bucket (Claude, Gemini or Claude through Antigravity) a priority, model and effort. tillr weighs them against the quota left and picks the best one.
+- **Limits.** Set the minimum and maximum duration and the number of concurrent runs.
+
+### Let it work through your issues
+
+Turn on the **GitHub issue worker** and each run picks the next eligible issue in a repository, optionally in its own git worktree:
+
+- Filter by label, keyword or issue number, oldest or newest first. To handle urgent work first, point a schedule at a label such as `P1`.
+- Issues that already have an open pull request are skipped by default.
+- If nothing is eligible, no agent is started and no quota is spent.
+
+## More features
+
+- **Skills and MCP servers without config files.** Browse public catalogs in the app, preview exactly what will be added, then install with one click. They are shared with every engine that supports them. [Details](docs/skills-and-mcp.md)
+- **Private voice dictation.** Speak your prompts: [whisper.cpp](https://github.com/ggml-org/whisper.cpp) transcribes them on your own machine (Linux). [Details](docs/voice-dictation.md)
+- **Remote access on your terms.** The apps start a local-only daemon. When you want more, connect over Tailscale, your own reverse proxy, a private network or a Cloudflare tunnel. [Details](docs/remote-access.md)
+- **Browser tools.** Let a chat operate a single Chrome tab, with approval for new sites and sensitive actions. [Details](docs/chrome-extension.md)
+- **Google Colab, optional.** Agents that can run shell commands can use Google's `colab` CLI to move heavy Python or GPU jobs off your computer. tillr has no built-in Colab support: install the CLI (`uv tool install google-colab-cli`) and sign in yourself.
 
 ## Clients
 
@@ -119,14 +155,34 @@ Features differ between engines; see [Engines](docs/engines.md) for setup and cu
 
 ```mermaid
 flowchart LR
-  A[Desktop] --> D
-  B[Terminal] --> D
-  C[Android] --> D
-  E[Chrome extension] --> D
-  D[tillr-daemon<br>on your computer] --> F[Agent CLIs]
-  D --> G[Native agent]
-  F --> H[Your projects]
-  G --> H
+  subgraph Clients
+    A[Desktop]
+    B[Terminal]
+    C[Android]
+    E[Chrome extension]
+  end
+  subgraph PC[Your computer]
+    D[tillr-daemon]
+    S[Scheduler<br>5h and weekly quota, priorities]
+    W[whisper.cpp<br>voice dictation]
+    F[Agent CLIs<br>your own sign-in]
+    N[Native agent]
+    K[Skills and MCP servers]
+    P[Your projects]
+  end
+  I[GitHub issues]
+  G[Google Colab<br>optional, via its CLI]
+  Clients --> D
+  D <--> S
+  D --> W
+  D --> F
+  D --> N
+  I --> S
+  K --> F
+  K --> N
+  F --> P
+  N --> P
+  F -.-> G
 ```
 
 ## Security
