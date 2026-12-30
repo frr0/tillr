@@ -9,6 +9,8 @@ mod config;
 mod connection;
 mod daemon_launcher;
 mod delegation;
+#[cfg(target_os = "linux")]
+mod desktop_entry;
 mod dictation;
 mod dictation_ui;
 mod effort;
@@ -94,6 +96,8 @@ fn main() -> Result<()> {
     if maybe_detach_from_terminal(args.foreground)? {
         return Ok(());
     }
+    #[cfg(target_os = "linux")]
+    desktop_entry::register();
     let launch_cwd = resolve_launch_cwd(args.path.as_deref());
     let projects_root = cfg.projects_root.clone();
     let client = DaemonClient::new(&cfg)?;
