@@ -1,6 +1,6 @@
 {
   "name": "@tillr/extension",
-  "version": "0.2.0",
+  "version": "0.3.0-beta.1",
   "license": "GPL-3.0-or-later",
   "private": true,
   "type": "module",
@@ -10,7 +10,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@tillr/shared": "0.2.0",
+    "@tillr/shared": "0.3.0-beta.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-markdown": "^10.1.0",
