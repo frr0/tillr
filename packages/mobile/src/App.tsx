@@ -70,6 +70,8 @@ interface ActiveChat {
   supervisor?: SessionSupervisorSettings;
   worktreeBranch?: string;
   projectCwd?: string;
+  /** The title is a placeholder: replace it once the chat list provides the real one. */
+  titleIsFallback?: boolean;
   /** First message to send automatically (handoff or first prompt from NewChatPage). */
   initialPrompt?: string;
   initialImages?: ImageAttachment[];
@@ -346,6 +348,7 @@ export function App() {
             agent: target.agent,
             cwd: session.cwd,
             title: matched?.title || fallbackTitle,
+            titleIsFallback: !matched?.title,
             initialMessages: history,
             initialSinceSeq: session.resumeFromSeq ?? 0,
             initialQueuedMessages: session.queuedMessages,
@@ -396,6 +399,27 @@ export function App() {
     },
     [],
   );
+
+  // A chat opened from a notification can load before the chat list: fill in what was missing.
+  useEffect(() => {
+    if (!activeChat?.conversationId) return;
+    const matched = conversations.find(
+      (conv) => conv.agent === activeChat.agent && conv.id === activeChat.conversationId,
+    );
+    if (!matched) return;
+    const title = activeChat.titleIsFallback && matched.title ? matched.title : undefined;
+    const projectCwd = activeChat.projectCwd ? undefined : matched.projectCwd;
+    if (!title && !projectCwd) return;
+    setActiveChat((cur) =>
+      cur === activeChat
+        ? {
+            ...cur,
+            ...(title ? { title, titleIsFallback: false } : {}),
+            ...(projectCwd ? { projectCwd } : {}),
+          }
+        : cur,
+    );
+  }, [activeChat, conversations]);
 
   useEffect(() => {
     if (!client || !pendingTapTarget) return;
@@ -632,6 +656,7 @@ export function App() {
       agent: chat.agent,
       cwd: session.cwd,
       title: chat.title,
+      titleIsFallback: chat.titleIsFallback,
       initialMessages: history,
       initialSinceSeq: session.resumeFromSeq ?? 0,
       initialQueuedMessages: session.queuedMessages,
