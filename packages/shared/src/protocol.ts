@@ -1122,14 +1122,43 @@ export type ScheduleAction =
       disableSkills?: boolean;
       billingMode?: NativeBillingMode;
       issueWorker?: ScheduleIssueWorkerConfig;
+      /** Ask the user before touching GitHub issues and PRs opened by someone else. */
+      requireApprovalForExternalGithub?: boolean;
     }
-  | { kind: 'follow_up'; sessionId: string; prompt: string }
+  | {
+      kind: 'follow_up';
+      sessionId: string;
+      prompt: string;
+      /** Ask the user before touching GitHub issues and PRs opened by someone else. */
+      requireApprovalForExternalGithub?: boolean;
+    }
   | { kind: 'shell'; cwd: string; command: string; timeoutMs?: number }
   | {
       kind: 'orch';
       cwd: string;
       maxIssues?: number;
     };
+
+/** A GitHub issue or PR opened by someone else, as shown in an approval request. */
+export interface ExternalGithubItem {
+  /** Stable lowercase id, `owner/repo#number`. */
+  key: string;
+  kind: 'issue' | 'pr';
+  number: number;
+  title: string;
+  /** GitHub login; absent when it could not be determined. */
+  author?: string;
+  url: string;
+}
+
+export interface PendingExternalApproval extends ExternalGithubItem {
+  requestedAt: string;
+}
+
+export interface DecideExternalApprovalRequest {
+  key: string;
+  decision: 'approve' | 'reject';
+}
 
 export type ScheduleMissedPolicy = 'skip' | 'run_now';
 
@@ -1255,6 +1284,8 @@ export interface ScheduleJob {
   lastRunId?: string;
   lastError?: string;
   quotaStatus?: ScheduleQuotaStatus;
+  /** Set while the schedule waits for the user to approve work on someone else's issue. */
+  pendingExternalApproval?: PendingExternalApproval;
   runCount: number;
 }
 
