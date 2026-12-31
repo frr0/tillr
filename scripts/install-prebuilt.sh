@@ -4,6 +4,7 @@
 # Usage: install-prebuilt.sh <desktop|tui>
 # Env:   TILLR_BIN_DIR       destination directory (default: ~/.local/bin)
 #        TILLR_POLL_SECONDS  delay between checks while CI is running (default: 15)
+#        TILLR_GRACE_SECONDS time for GitHub to register a run after a merge (default: 60)
 #        TILLR_WAIT_SECONDS  longest wait for CI (default: 900)
 set -euo pipefail
 
@@ -11,6 +12,7 @@ workflow=.github/workflows/main-binaries.yml
 bin_dir=${TILLR_BIN_DIR:-$HOME/.local/bin}
 poll=${TILLR_POLL_SECONDS:-15}
 max_wait=${TILLR_WAIT_SECONDS:-900}
+grace=${TILLR_GRACE_SECONDS:-60}
 
 case "${1:-}" in
   desktop) binary=tillr prefix=tillr-desktop ;;
@@ -80,7 +82,7 @@ while true; do
   active=$(active_runs) || give_up "cannot list the $workflow runs."
   run_id=$(find_run) || give_up "cannot query the GitHub artifacts."
   [ -z "$run_id" ] || break
-  [ "$active" -gt 0 ] || give_up "no artifact $artifact and no run in progress."
+  [ "$active" -gt 0 ] || [ "$SECONDS" -lt "$grace" ] || give_up "no artifact $artifact and no run in progress."
   [ "$SECONDS" -lt "$max_wait" ] || give_up "timed out after ${max_wait}s waiting for $artifact."
   echo "Waiting for CI to publish $artifact..."
   sleep "$poll"

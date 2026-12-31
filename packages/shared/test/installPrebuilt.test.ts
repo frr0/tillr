@@ -73,7 +73,7 @@ function fixture({ headRepo = 1, badChecksum = false, artifact = true, runPath =
   write('path/gh', FAKE_GH, 0o755);
   write('bin/lazytillr', 'old\n');
 
-  const install = () =>
+  const install = (env: Record<string, string> = {}) =>
     spawnSync(path.join(repo, 'scripts/install-prebuilt.sh'), ['tui'], {
       env: {
         ...process.env,
@@ -81,7 +81,9 @@ function fixture({ headRepo = 1, badChecksum = false, artifact = true, runPath =
         FAKE_DATA: data,
         TILLR_BIN_DIR: bin,
         TILLR_POLL_SECONDS: '0',
+        TILLR_GRACE_SECONDS: '0',
         TILLR_WAIT_SECONDS: '0',
+        ...env,
       },
       encoding: 'utf8',
       timeout: 20_000,
@@ -115,6 +117,12 @@ describe.skipIf(process.platform !== 'linux' || process.arch !== 'x64')('install
     expect(res.status).toBe(1);
     expect(res.stderr).toContain(message);
     expect(f.installed()).toBe('old\n');
+  });
+
+  it('keeps waiting while a run may not be registered yet', () => {
+    const res = fixture({ artifact: false }).install({ TILLR_GRACE_SECONDS: '60' });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('timed out');
   });
 
   it.each(['tui/main.rs', COMMANDS, 'tui/untracked.rs'])('refuses uncommitted changes in %s', (file) => {
