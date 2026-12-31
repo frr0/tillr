@@ -223,6 +223,7 @@ export function buildAction(
     effort,
     permissionMode,
     worktree,
+    requireApprovalForExternalGithub,
     prompt,
     followUpSessionId,
     shellCommand,
@@ -319,6 +320,7 @@ export function buildAction(
         ? { billingMode: hiddenActionFields.billingMode }
         : {}),
       ...(issueWorker !== undefined ? { issueWorker } : {}),
+      ...(requireApprovalForExternalGithub ? { requireApprovalForExternalGithub: true } : {}),
     };
   }
   if (actionTab === 'follow_up') {
@@ -328,6 +330,7 @@ export function buildAction(
       kind: 'follow_up',
       sessionId: followUpSessionId.trim(),
       prompt: prompt.trim(),
+      ...(requireApprovalForExternalGithub ? { requireApprovalForExternalGithub: true } : {}),
     };
   }
   if (!cwd.trim()) return issue('action', 'cwd', 'Choose or enter a working directory.');

@@ -28,6 +28,15 @@ export function isScheduleNotificationKind(kind?: NotificationKind): boolean {
   return kind === 'schedule_started' || kind === 'schedule_completed' || kind === 'schedule_failed';
 }
 
+/** A schedule asking for approval: a question that belongs to a schedule, not to a chat. */
+export function isExternalApprovalNotification(item: {
+  kind?: NotificationKind;
+  scheduleId?: string;
+  sessionId?: string;
+}): boolean {
+  return item.kind === 'question' && Boolean(item.scheduleId) && !item.sessionId;
+}
+
 export function notificationKindLabel(kind: NotificationKind): string {
   switch (kind) {
     case 'schedule_started':
@@ -63,8 +72,9 @@ export function notificationKindSuffix(kind: NotificationKind): string {
 }
 
 export function formatNotificationTitle(item: NotificationItem): string {
-  const suffix = notificationKindSuffix(item.kind);
-  if (isScheduleNotificationKind(item.kind)) {
+  const approval = isExternalApprovalNotification(item);
+  const suffix = approval ? ' (Approval needed)' : notificationKindSuffix(item.kind);
+  if (approval || isScheduleNotificationKind(item.kind)) {
     return `Schedule · ${item.projectName || item.agent.toUpperCase()}${suffix}`;
   }
   return `${item.agent.toUpperCase()} · ${item.projectName}${suffix}`;
@@ -72,6 +82,7 @@ export function formatNotificationTitle(item: NotificationItem): string {
 
 export function formatNotificationBody(item: NotificationItem): string {
   if (item.preview) return item.preview;
+  if (isExternalApprovalNotification(item)) return 'A schedule is waiting for your approval.';
   switch (item.kind) {
     case 'error':
       return 'Agent encountered an error.';
@@ -436,7 +447,9 @@ export async function showSyncedNotification(
             sessionId: item.sessionId,
             conversationId: item.conversationId,
             ...(item.scheduleId ? { scheduleId: item.scheduleId } : {}),
-            ...(isScheduleNotificationKind(item.kind) ? { kind: item.kind } : {}),
+            ...(isScheduleNotificationKind(item.kind) || isExternalApprovalNotification(item)
+              ? { kind: item.kind }
+              : {}),
             agent: item.agent,
             cwd: item.cwd,
             projectName: item.projectName,

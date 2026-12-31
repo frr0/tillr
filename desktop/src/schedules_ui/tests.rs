@@ -173,6 +173,7 @@ fn collect_texts(shape: &egui::Shape, clip: Rect, out: &mut Vec<(String, Rect, R
 fn sample_job(trigger: ScheduleTrigger, action: ScheduleAction) -> ScheduleJob {
     let now = Utc::now();
     ScheduleJob {
+        pending_external_approval: None,
         id: "j1".to_string(),
         name: "Nightly triage of every open pull request in the whole organisation".to_string(),
         trigger,
@@ -218,6 +219,7 @@ fn waiting_job() -> ScheduleJob {
             max_concurrent_global: None,
         },
         ScheduleAction::NewSession {
+            require_approval_for_external_github: None,
             cwd: "/repo/shellgui".to_string(),
             agent: AgentType::Claude,
             prompt: "go".to_string(),
@@ -1415,4 +1417,82 @@ fn closing_schedules_modal_clears_held_issues() {
     assert!(h.app.schedules.held_issues.is_empty());
     assert!(h.app.schedules.held_job_id.is_none());
     assert!(h.app.schedules.confirm_release_issue.is_none());
+}
+
+fn pending_job() -> ScheduleJob {
+    let mut job = waiting_job();
+    if let ScheduleAction::NewSession {
+        require_approval_for_external_github,
+        ..
+    } = &mut job.action
+    {
+        *require_approval_for_external_github = Some(true);
+    }
+    job.pending_external_approval = Some(Box::new(crate::schedules::PendingExternalApproval {
+        key: "issue:12".into(),
+        kind: "issue".into(),
+        number: 12,
+        title: "Crash on start".into(),
+        author: Some("octocat".into()),
+        url: "https://github.com/o/r/issues/12".into(),
+        requested_at: "2026-12-31T00:00:00Z".into(),
+    }));
+    job
+}
+
+fn open_pending_detail(h: &mut Harness) {
+    h.screen = vec2(900.0, 900.0);
+    h.add_job(pending_job());
+    let _guard = h._rt.enter();
+    h.app.open_schedule_detail("j1", DetailTab::Config);
+}
+
+#[test]
+fn external_approval_card_renders_and_sends_one_decision() {
+    for button in ["Approve", "Reject"] {
+        let mut h = Harness::new();
+        open_pending_detail(&mut h);
+        for text in [
+            "Approval needed",
+            "Issue #12: Crash on start",
+            "Opened by @octocat",
+            "https://github.com/o/r/issues/12",
+            "Others' GitHub items: ask first",
+        ] {
+            assert!(h.shows(text), "missing {text}");
+        }
+        let rt = h._rt.handle().clone();
+        let _guard = rt.enter();
+        h.click(button);
+        assert_eq!(h.app.schedules.approval_busy.as_deref(), Some("j1"));
+    }
+}
+
+#[test]
+fn external_approval_results_update_the_job_or_show_the_error() {
+    use crate::client::ExternalApprovalFailure;
+    use crate::schedules::ScheduleAppAction;
+
+    let mut h = Harness::new();
+    open_pending_detail(&mut h);
+    let rt = h._rt.handle().clone();
+    let _guard = rt.enter();
+    let decide = |h: &mut Harness, result| {
+        h.app.schedules.approval_busy = Some("j1".into());
+        h.app
+            .handle_schedule_action(ScheduleAppAction::ExternalApprovalDecided {
+                job_id: "j1".into(),
+                result,
+            });
+        assert!(h.app.schedules.approval_busy.is_none());
+    };
+
+    decide(&mut h, Err(ExternalApprovalFailure::NoLongerPending));
+    assert!(h.shows("This request is no longer pending."));
+
+    let mut updated = pending_job();
+    updated.pending_external_approval = None;
+    decide(&mut h, Ok(updated));
+    assert!(!h.shows("Approval needed"));
+    assert!(!h.shows("This request is no longer pending."));
 }

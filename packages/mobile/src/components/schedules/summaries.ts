@@ -69,6 +69,17 @@ export function actionLine({ action: a, isQuotaPaced, isSession, isOrch }: Sched
 
 export function optionsLine({ action: a, isSession, missedPolicy }: ScheduleForm): string {
   const missed = missedPolicy === 'run_now' ? 'run on startup' : 'skip missed';
-  if (!isSession) return missed === 'skip missed' ? 'Skip missed' : 'Run on startup';
-  return join([PERMISSION_LABELS[a.permissionMode] ?? a.permissionMode, a.worktree && 'worktree', missed]);
+  const askFirst =
+    a.requireApprovalForExternalGithub &&
+    (isSession || a.actionTab === 'follow_up') &&
+    "Others' GitHub items: ask first";
+  if (!isSession) {
+    return join([missed === 'skip missed' ? 'Skip missed' : 'Run on startup', askFirst]);
+  }
+  return join([
+    PERMISSION_LABELS[a.permissionMode] ?? a.permissionMode,
+    a.worktree && 'worktree',
+    missed,
+    askFirst,
+  ]);
 }

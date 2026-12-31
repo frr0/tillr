@@ -707,6 +707,26 @@ fn draw_issue_worker(ui: &mut Ui, f: &mut ScheduleForm, nav: &mut ScheduleNav) {
     }
 }
 
+pub(super) const EXTERNAL_APPROVAL_LABEL: &str =
+    "Ask before touching others' GitHub issues and PRs";
+pub(super) const EXTERNAL_APPROVAL_HINT: &str =
+    "Claude and native agents are also blocked at run time; other agents only get instructions.";
+pub(super) const ORCH_EXTERNAL_APPROVAL_NOTE: &str =
+    "Not supported by orch schedules: it can work on issues opened by anyone.";
+
+fn external_approval_toggle(ui: &mut Ui, f: &mut ScheduleForm) {
+    toggle_row(
+        ui,
+        EXTERNAL_APPROVAL_LABEL,
+        &mut f.require_approval_for_external_github,
+    );
+    ui.label(
+        RichText::new(EXTERNAL_APPROVAL_HINT)
+            .size(11.0)
+            .color(theme::TEXT_DIM),
+    );
+}
+
 fn draw_options_page(ui: &mut Ui, f: &mut ScheduleForm) {
     group(ui, "Schedule", true);
     row(ui, "Missed-run policy", |ui| {
@@ -725,8 +745,23 @@ fn draw_options_page(ui: &mut Ui, f: &mut ScheduleForm) {
             },
         );
     });
-    if f.action_kind != ActionKind::NewSession {
-        return;
+    match f.action_kind {
+        ActionKind::NewSession => {}
+        ActionKind::FollowUp => {
+            group(ui, "Session", false);
+            external_approval_toggle(ui, f);
+            return;
+        }
+        ActionKind::Orch => {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(ORCH_EXTERNAL_APPROVAL_NOTE)
+                    .size(11.0)
+                    .color(theme::TEXT_DIM),
+            );
+            return;
+        }
+        ActionKind::Shell => return,
     }
 
     group(ui, "Session", false);
@@ -764,6 +799,7 @@ fn draw_options_page(ui: &mut Ui, f: &mut ScheduleForm) {
         ui.add_space(4.0);
     }
     toggle_row(ui, "Use isolated git worktree", &mut f.worktree);
+    external_approval_toggle(ui, f);
     toggle_row(ui, "Safe mode", &mut f.safe_mode);
     toggle_row(ui, "Browser tools", &mut f.browser_tools);
     toggle_row(ui, "Disable skills", &mut f.disable_skills);

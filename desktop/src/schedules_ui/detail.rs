@@ -8,8 +8,8 @@ use super::widgets::{
 use super::{job_status_color, run_status_color};
 use crate::client::{HeldIssue, HeldIssueReason};
 use crate::schedules::{
-    OrchRunItem, OrchTone, QuotaPacedBucketDecision, ScheduleJob, ScheduleJobStatus,
-    ScheduleModalView, ScheduleRun, ScheduleRunStatus, format_action_summary,
+    OrchRunItem, OrchTone, QuotaPacedBucketDecision, ScheduleAction, ScheduleJob,
+    ScheduleJobStatus, ScheduleModalView, ScheduleRun, ScheduleRunStatus, format_action_summary,
     format_candidate_weekly, format_clock_time, format_duration_ms, format_pct_compact,
     format_relative_epoch_ms, format_relative_time_from_now, format_timestamp,
     format_trigger_summary, format_wakeup_reason, humanize_last_error, is_issue_worker_enabled,
@@ -61,6 +61,17 @@ pub(super) fn draw_detail_view(app: &mut TillrApp, ui: &mut Ui, job_id: &str, cl
         |ui| {
             ui.add_space(8.0);
             draw_summary_card(app, ui, &job, busy, &mut picked);
+
+            if job.pending_external_approval.is_some()
+                || app
+                    .schedules
+                    .approval_error
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == &job.id)
+            {
+                ui.add_space(8.0);
+                draw_external_approval(app, ui, &job);
+            }
 
             if let Some(err) = &job.last_error {
                 ui.add_space(8.0);
@@ -162,6 +173,14 @@ fn draw_summary_card(
             info_pill(ui, &format_trigger_summary(&job.trigger));
             info_pill(ui, &format_action_summary(&job.action));
         });
+        if asks_before_external_github(&job.action) {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("Others' GitHub items: ask first")
+                    .size(11.5)
+                    .color(theme::TEXT_MUTED),
+            );
+        }
         ui.add_space(10.0);
         let now = Utc::now();
         ui.columns(2, |cols| {
@@ -572,6 +591,100 @@ pub(super) fn run_details(run: &ScheduleRun) -> Vec<(String, Color32)> {
         parts.push(("timed out".to_string(), dim));
     }
     parts
+}
+
+fn asks_before_external_github(action: &ScheduleAction) -> bool {
+    matches!(
+        action,
+        ScheduleAction::NewSession {
+            require_approval_for_external_github: Some(true),
+            ..
+        } | ScheduleAction::FollowUp {
+            require_approval_for_external_github: Some(true),
+            ..
+        }
+    )
+}
+
+fn draw_external_approval(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
+    let mut open_url: Option<String> = None;
+    let mut decide: Option<(String, bool)> = None;
+    let mut dismiss_error = false;
+
+    if let Some((id, err)) = &app.schedules.approval_error
+        && id == &job.id
+        && dismissible_banner(ui, err, theme::RED)
+    {
+        dismiss_error = true;
+    }
+    if let Some(item) = &job.pending_external_approval {
+        let enabled = app.schedules.approval_busy.is_none() && !app.schedules.busy;
+        let noun = if item.kind == "pr" { "PR" } else { "Issue" };
+        let author = item.author.as_deref().map(crate::browse::clean);
+        card_frame(Margin::symmetric(12, 9)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                theme::status_dot(ui, theme::AMBER);
+                section_label(ui, "Approval needed");
+            });
+            ui.add_space(3.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!(
+                        "{noun} #{}: {}",
+                        item.number,
+                        crate::browse::clean(&item.title)
+                    ))
+                    .size(12.0)
+                    .strong()
+                    .color(theme::TEXT_PRIMARY),
+                )
+                .wrap(),
+            );
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new(match author.as_deref().filter(|a| !a.is_empty()) {
+                    Some(author) => format!("Opened by @{author}"),
+                    None => "Unknown author".to_string(),
+                })
+                .size(11.5)
+                .color(theme::TEXT_BODY),
+            );
+            if let Some(url) = web_url(Some(&item.url)) {
+                let link = ui.add(
+                    egui::Label::new(
+                        RichText::new(crate::browse::clean(url))
+                            .size(11.5)
+                            .color(theme::TEXT_ACCENT),
+                    )
+                    .wrap()
+                    .sense(Sense::click()),
+                );
+                if pointer_on_hover(ui, link).clicked() {
+                    open_url = Some(url.to_string());
+                }
+            }
+            ui.add_space(6.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if secondary_button(ui, "Approve", theme::TEXT_BODY, enabled).clicked() {
+                    decide = Some((item.key.clone(), true));
+                }
+                if secondary_button(ui, "Reject", theme::RED, enabled).clicked() {
+                    decide = Some((item.key.clone(), false));
+                }
+            });
+        });
+    }
+
+    if dismiss_error {
+        app.schedules.approval_error = None;
+    }
+    if let Some(url) = open_url {
+        app.open_link(url);
+    }
+    if let Some((key, approve)) = decide {
+        app.decide_external_approval(job.id.clone(), key, approve);
+    }
 }
 
 pub(super) fn held_issue_reason_style(item: &HeldIssue) -> (Color32, &'static str) {

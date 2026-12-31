@@ -38,6 +38,7 @@ import {
   isAppInForeground,
   isScheduleNotificationKind,
   notificationKindLabel,
+  isExternalApprovalNotification,
   registerNotificationTapListener,
   showSyncedNotification,
   startBackgroundNotificationService,
@@ -297,7 +298,10 @@ export function App() {
       setShowDrawer(false);
       closeSettings();
 
-      if (isScheduleNotificationKind(target.kind) && !target.sessionId && !target.conversationId) {
+      if (
+        isExternalApprovalNotification(target) ||
+        (isScheduleNotificationKind(target.kind) && !target.sessionId && !target.conversationId)
+      ) {
         setActiveChat(null);
         setShowSchedules(true);
         if (target.scheduleId) setSelectedScheduleId(target.scheduleId);
@@ -461,7 +465,10 @@ export function App() {
             client.markNotificationsRead({ ids: [item.id] }).catch(() => {});
           } else {
             setUnreadNotifications((prev) => [item, ...prev.filter((n) => n.id !== item.id)]);
-            if (inForeground && isScheduleNotificationKind(item.kind)) {
+            if (
+              inForeground &&
+              (isScheduleNotificationKind(item.kind) || isExternalApprovalNotification(item))
+            ) {
               setScheduleToast(item);
             }
             await showSyncedNotification(item, viewingSameChat);
@@ -836,14 +843,18 @@ export function App() {
           <div className="min-w-0 flex-1">
             <p
               className={`text-[11px] font-semibold text-body dot ${
-                scheduleToast.kind === 'schedule_failed'
+                isExternalApprovalNotification(scheduleToast)
+                  ? 'before:bg-warning'
+                  : scheduleToast.kind === 'schedule_failed'
                   ? 'before:bg-danger'
                   : scheduleToast.kind === 'schedule_completed'
                     ? 'before:bg-success'
                     : 'before:bg-(--text-color-muted)'
               }`}
             >
-              {notificationKindLabel(scheduleToast.kind)}
+              {isExternalApprovalNotification(scheduleToast)
+                ? 'Approval needed'
+                : notificationKindLabel(scheduleToast.kind)}
             </p>
             <p className="text-xs text-body truncate">{scheduleToast.preview}</p>
           </div>
@@ -906,6 +917,7 @@ export function App() {
           onLoadRuns={schedules.getScheduleRuns}
           onLoadHeldIssues={schedules.getScheduleHeldIssues}
           onReleaseHeldIssue={schedules.releaseScheduleHeldIssue}
+          onDecideExternalApproval={schedules.decideExternalApproval}
           onOpenSession={handleOpenScheduleSession}
         />
       ) : activeChat ? (

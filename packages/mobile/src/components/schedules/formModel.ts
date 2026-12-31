@@ -88,6 +88,7 @@ export interface ActionSnapshot {
   effort: EffortLevel | '';
   permissionMode: ClaudePermissionMode;
   worktree: boolean | undefined;
+  requireApprovalForExternalGithub: boolean;
   prompt: string;
   followUpSessionId: string;
   shellCommand: string;
@@ -237,6 +238,7 @@ export function actionSnapshotsEqual(a: ActionSnapshot, b: ActionSnapshot): bool
     a.effort === b.effort &&
     a.permissionMode === b.permissionMode &&
     a.worktree === b.worktree &&
+    a.requireApprovalForExternalGithub === b.requireApprovalForExternalGithub &&
     a.prompt.trim() === b.prompt.trim() &&
     a.followUpSessionId.trim() === b.followUpSessionId.trim() &&
     a.shellCommand.trim() === b.shellCommand.trim() &&
@@ -382,6 +384,9 @@ export function initialSnapshots(
     effort: '',
     permissionMode: 'auto',
     worktree: triggerSnap.triggerTab === 'quota_paced' && !editingJob ? true : undefined,
+    requireApprovalForExternalGithub:
+      (sourceAction?.kind === 'new_session' || sourceAction?.kind === 'follow_up') &&
+      sourceAction.requireApprovalForExternalGithub === true,
     prompt: '',
     followUpSessionId: '',
     shellCommand: '',

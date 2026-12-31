@@ -15,6 +15,81 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 
+const EXTERNAL_APPROVAL_LABEL: &str = "Ask before touching others' GitHub issues and PRs";
+const EXTERNAL_APPROVAL_HINT: &str =
+    "Claude and native agents are also blocked at run time; other agents only get instructions.";
+
+/// Untrusted GitHub text without control or invisible characters.
+fn plain_text(text: &str) -> String {
+    text.chars()
+        .filter(|&c| !crate::browse::is_hidden(c))
+        .collect()
+}
+
+/// The "ask first" line and the pending approval of a schedule, for the detail view.
+fn external_approval_lines(job: &ScheduleJob, busy: bool) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    let dim = Style::default().fg(theme::TEXT_DIM);
+    let body = Style::default().fg(theme::TEXT_BODY);
+    if matches!(
+        job.action,
+        ScheduleAction::NewSession {
+            require_approval_for_external_github: Some(true),
+            ..
+        } | ScheduleAction::FollowUp {
+            require_approval_for_external_github: Some(true),
+            ..
+        }
+    ) {
+        lines.push(Line::from(Span::styled(
+            "Others' GitHub items: ask first",
+            dim,
+        )));
+    }
+    let Some(item) = &job.pending_external_approval else {
+        return lines;
+    };
+    let noun = if item.kind == "pr" { "PR" } else { "Issue" };
+    lines.push(Line::from(vec![
+        Span::styled("● ", Style::default().fg(theme::AMBER)),
+        Span::styled(
+            "Approval needed",
+            Style::default()
+                .fg(theme::TEXT_PRIMARY)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ]));
+    lines.push(Line::from(Span::styled(
+        format!("{noun} #{}: {}", item.number, plain_text(&item.title)),
+        Style::default().fg(theme::TEXT_PRIMARY),
+    )));
+    let author = item.author.as_deref().map(plain_text);
+    lines.push(Line::from(Span::styled(
+        match author.filter(|a| !a.is_empty()) {
+            Some(author) => format!("Opened by @{author}"),
+            None => "Unknown author".to_string(),
+        },
+        body,
+    )));
+    let url = plain_text(item.url.trim());
+    let lower = url.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        lines.push(Line::from(Span::styled(
+            url,
+            Style::default().fg(theme::TEXT_ACCENT),
+        )));
+    }
+    lines.push(Line::from(Span::styled(
+        if busy {
+            "Sending…"
+        } else {
+            "[y] Approve   [n] Reject"
+        },
+        body,
+    )));
+    lines
+}
+
 fn modal_rect(area: Rect, max_w: u16, max_h: u16) -> Rect {
     let w = area
         .width
@@ -361,6 +436,17 @@ fn draw_form(
                 "Permission",
                 format!("‹ {} ›", modal.form.permission_mode.label()),
             ),
+            FormField::ExternalApproval => (
+                "GitHub approval",
+                format!(
+                    "{} {EXTERNAL_APPROVAL_LABEL}",
+                    if modal.form.require_approval_for_external_github {
+                        "[x]"
+                    } else {
+                        "[ ]"
+                    }
+                ),
+            ),
             FormField::SessionId => (
                 "Live session ID",
                 format!(
@@ -447,6 +533,12 @@ fn draw_form(
                 Span::styled(warn.to_string(), Style::default().fg(theme::TEXT_MUTED)),
             ]));
         }
+        if *field == FormField::ExternalApproval {
+            lines.push(Line::from(Span::styled(
+                format!("    {EXTERNAL_APPROVAL_HINT}"),
+                Style::default().fg(theme::TEXT_DIM),
+            )));
+        }
         if *field == FormField::SessionId {
             lines.push(Line::from(Span::styled(
                 format!("    {LIVE_SESSION_ONLY_HINT}"),
@@ -521,6 +613,10 @@ fn draw_history(
         ));
     }
     header.push(Line::from(title));
+    header.extend(
+        job.map(|j| external_approval_lines(j, state.approval_busy.is_some()))
+            .unwrap_or_default(),
+    );
     let why = job.map(why_waiting).unwrap_or_default();
     // The subtitle repeats status and reason, so the explanation below replaces it.
     let detail = job.map(|j| {
@@ -537,7 +633,12 @@ fn draw_history(
     )));
     header.extend(why);
     // The explanation never takes more than half of a short terminal.
-    let header_height = (header.len() as u16).min((area.height / 2).max(2));
+    let width = usize::from(area.width.max(1));
+    let header_rows: usize = header
+        .iter()
+        .map(|line| line.width().max(1).div_ceil(width))
+        .sum();
+    let header_height = (header_rows.min(u16::MAX as usize) as u16).min((area.height / 2).max(2));
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -548,7 +649,7 @@ fn draw_history(
             Constraint::Length(2),
         ])
         .split(area);
-    frame.render_widget(Paragraph::new(header), chunks[0]);
+    frame.render_widget(Paragraph::new(header).wrap(Wrap { trim: false }), chunks[0]);
 
     let runs = state
         .runs_by_job
@@ -648,11 +749,16 @@ fn draw_history(
         );
     }
 
+    let pending = job.is_some_and(|j| j.pending_external_approval.is_some());
     draw_status_footer(
         frame,
         chunks[3],
         modal,
-        "j/k Run  J/K/PgUp/PgDn Output  Enter Open session  e Edit  r Run now  R Refresh  Esc Back",
+        if pending {
+            "y Approve  n Reject  j/k Run  J/K Output  Enter Open  e Edit  r Run now  R Refresh  Esc Back"
+        } else {
+            "j/k Run  J/K/PgUp/PgDn Output  Enter Open session  e Edit  r Run now  R Refresh  Esc Back"
+        },
     );
 }
 
@@ -827,12 +933,14 @@ mod tests {
     fn sample_state() -> (SchedulesState, ScheduleDefaults) {
         let mut state = SchedulesState::default();
         state.jobs.push(ScheduleJob {
+            pending_external_approval: None,
             id: "job-123456".into(),
             name: "Nightly build".into(),
             trigger: ScheduleTrigger::Interval {
                 every_ms: 3_600_000,
             },
             action: ScheduleAction::NewSession {
+                require_approval_for_external_github: None,
                 cwd: "/repo".into(),
                 agent: ScheduleAgent::Known(AgentType::Claude),
                 prompt: "Check CI and report failures".into(),
@@ -943,5 +1051,44 @@ mod tests {
                 })
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn detail_shows_pending_approval_without_control_characters() {
+        let (mut state, defaults) = sample_state();
+        state.jobs[0].pending_external_approval =
+            Some(Box::new(crate::schedules::PendingExternalApproval {
+                key: "pr:12".into(),
+                kind: "pr".into(),
+                number: 12,
+                title: "Fix\u{1b}\u{202e} crash".into(),
+                author: None,
+                url: "javascript:alert(1)".into(),
+                requested_at: String::new(),
+            }));
+        let mut modal = SchedulesModalState::new_list(&defaults);
+        modal.view = ScheduleModalView::History {
+            job_id: "job-123456".into(),
+            selected_run: 0,
+            output_scroll: 0,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(100, 32)).unwrap();
+        terminal
+            .draw(|f| {
+                draw(f, &modal, &state);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let text: String = buf.content().iter().map(|c| c.symbol()).collect();
+        for expected in [
+            "Approval needed",
+            "PR #12: Fix crash",
+            "Unknown author",
+            "[y] Approve",
+            "y Approve  n Reject",
+        ] {
+            assert!(text.contains(expected), "missing {expected}");
+        }
+        assert!(!text.contains("javascript:"));
     }
 }

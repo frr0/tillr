@@ -28,9 +28,9 @@ export function contentHash(title: string | undefined, body: string | null | und
   return crypto.createHash('sha256').update(JSON.stringify([title ?? '', body ?? ''])).digest('hex');
 }
 
-/** Single-line text safe to show in an approval card or to quote in a prompt. */
+/** Single-line text without hidden or bidi characters, safe to show in an approval card or to quote in a prompt. */
 export function oneLine(text: string, max = 200): string {
-  const clean = text.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const clean = text.replace(/\p{Cc}+/gu, ' ').replace(/\p{Cf}+/gu, '').replace(/\s+/g, ' ').trim();
   return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
 }
 

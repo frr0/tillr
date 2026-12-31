@@ -1779,7 +1779,7 @@ impl TillrApp {
         let Some(ref s) = self.active_session else {
             return false;
         };
-        if s.session_id == item.session_id {
+        if !item.session_id.is_empty() && s.session_id == item.session_id {
             return true;
         }
         if let (Some(active_cid), Some(item_cid)) = (&s.conversation_id, &item.conversation_id) {
@@ -1793,7 +1793,7 @@ impl TillrApp {
             return;
         };
         let has_matching = self.unread_notifications.iter().any(|n| {
-            n.session_id == s.session_id
+            (!n.session_id.is_empty() && n.session_id == s.session_id)
                 || (s.conversation_id.is_some() && n.conversation_id == s.conversation_id)
         });
         if !has_matching {

@@ -1,8 +1,8 @@
 use crate::config::TuiConfig;
 use crate::protocol::*;
 use crate::schedules::{
-    CreateScheduleRequest, ScheduleJob, ScheduleListResponse, ScheduleRun, ScheduleRunsResponse,
-    ScheduleStreamEvent, UpdateScheduleRequest,
+    ApprovalFailure, CreateScheduleRequest, ScheduleJob, ScheduleListResponse, ScheduleRun,
+    ScheduleRunsResponse, ScheduleStreamEvent, UpdateScheduleRequest,
 };
 use anyhow::{Context, Result, anyhow};
 use futures_util::StreamExt;
@@ -918,6 +918,32 @@ impl DaemonClient {
         let url = self.api_url(&["api", "schedules", id, "resume"])?;
         let resp = self.http.post(url).send().await?;
         Self::parse_response(resp).await
+    }
+
+    /// Approves or rejects the pending external GitHub item of a schedule.
+    pub async fn decide_external_approval(
+        &self,
+        id: &str,
+        key: &str,
+        approve: bool,
+    ) -> std::result::Result<ScheduleJob, ApprovalFailure> {
+        let fail = |e: anyhow::Error| ApprovalFailure::Error(e.to_string());
+        let url = self
+            .api_url(&["api", "schedules", id, "external-approval"])
+            .map_err(fail)?;
+        let decision = if approve { "approve" } else { "reject" };
+        let resp = self
+            .http
+            .post(url)
+            .json(&serde_json::json!({ "key": key, "decision": decision }))
+            .send()
+            .await
+            .map_err(|e| fail(e.into()))?;
+        if resp.status().as_u16() == 409 {
+            let fresh = self.get_schedule(id).await.ok().map(Box::new);
+            return Err(ApprovalFailure::NoLongerPending { fresh });
+        }
+        Self::parse_response(resp).await.map_err(fail)
     }
 
     pub async fn run_schedule(&self, id: &str) -> Result<ScheduleRun> {

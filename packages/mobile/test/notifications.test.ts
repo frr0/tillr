@@ -1003,6 +1003,22 @@ describe('App notification tap routing', () => {
     });
     expect(await screen.findByRole('heading', { name: 'Schedules' })).toBeInTheDocument();
 
+    // An approval question of a schedule opens the schedules, not a chat
+    mocks.clientMethods.getConversation.mockClear();
+    await act(async () => {
+      onTap?.({
+        notificationId: 'n-approval',
+        scheduleId: 'job-99',
+        sessionId: '',
+        conversationId: 'conv-42',
+        kind: 'question',
+        agent: 'claude',
+        cwd: '/home/u/proj',
+      });
+    });
+    expect(screen.getByRole('heading', { name: 'Schedules' })).toBeInTheDocument();
+    expect(mocks.clientMethods.getConversation).not.toHaveBeenCalled();
+
     // Now tap a conversationId notification — SchedulesScreen must close and ChatScreen must open
     await act(async () => {
       onTap?.({

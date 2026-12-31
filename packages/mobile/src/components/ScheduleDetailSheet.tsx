@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type {
+  DecideExternalApprovalRequest,
   HeldIssue,
   ReleaseHeldIssueResponse,
   ScheduleJob,
@@ -14,8 +15,9 @@ import {
 } from 'lucide-react';
 import { QuotaText } from './QuotaText';
 import { CARD_RADIUS, CONTROL } from './shapes';
-import { SOLID_BUTTON } from './browseShared';
+import { SECONDARY_BUTTON, SOLID_BUTTON } from './browseShared';
 import { ActionsMenu } from './schedules/ActionsMenu';
+import { ExternalApprovalSection } from './schedules/ExternalApprovalSection';
 import { Collapsible } from './schedules/fields';
 import { FeedbackBanner } from './schedules/FeedbackBanner';
 import { FullPage } from './schedules/FullPage';
@@ -57,6 +59,10 @@ export interface ScheduleDetailSheetProps {
     issueNumber: number,
     confirmUnpublished?: boolean,
   ) => Promise<ReleaseHeldIssueResponse>;
+  onDecideExternalApproval?: (
+    id: string,
+    body: DecideExternalApprovalRequest,
+  ) => Promise<ScheduleJob>;
   onEdit: (job: ScheduleJob) => void;
   onPause: (id: string) => Promise<ScheduleJob>;
   onResume: (id: string) => Promise<ScheduleJob>;
@@ -102,6 +108,7 @@ export function ScheduleDetailSheet({
   onClose,
   onLoadRuns,
   onReleaseHeldIssue,
+  onDecideExternalApproval,
   onEdit,
   onPause,
   onResume,
@@ -185,6 +192,16 @@ export function ScheduleDetailSheet({
     >
       {feedback && <FeedbackBanner feedback={feedback} onDismiss={() => setFeedback(null)} />}
 
+      {job.pendingExternalApproval && (
+        <ExternalApprovalSection
+          key={`${job.id}-${job.pendingExternalApproval.key}`}
+          jobId={job.id}
+          pending={job.pendingExternalApproval}
+          onDecide={onDecideExternalApproval}
+          onFeedback={setFeedback}
+        />
+      )}
+
       {/* Status + meta */}
       <div className={`${CARD_RADIUS} bg-surface border border-default p-4 space-y-2.5 text-xs`}>
         <div className="flex items-center justify-between gap-2">
@@ -210,7 +227,8 @@ export function ScheduleDetailSheet({
           type="button"
           disabled={busy}
           onClick={() => void runAction(() => onRunNow(job.id), 'Failed to trigger schedule.')}
-          className={`${SOLID_BUTTON} w-full gap-1.5`}
+          // Only one primary action per view: Approve takes it while an approval is pending.
+          className={`${job.pendingExternalApproval ? SECONDARY_BUTTON : SOLID_BUTTON} w-full gap-1.5`}
         >
           <Zap className="w-3.5 h-3.5" />
           Run now
@@ -244,6 +262,10 @@ export function ScheduleDetailSheet({
                 {job.action.cwd} $ {job.action.command}
               </p>
             )}
+            {(job.action.kind === 'new_session' || job.action.kind === 'follow_up') &&
+              job.action.requireApprovalForExternalGithub && (
+                <p className="text-[11px] text-muted">Others' GitHub items: ask first</p>
+              )}
           </div>
         </div>
 
