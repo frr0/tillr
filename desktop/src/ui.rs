@@ -9847,22 +9847,16 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                                             ),
                                                         );
                                                     }
-                                                    let resp = ui.add(
-                                                        egui::Button::new(text)
-                                                            .corner_radius(CornerRadius::same(
-                                                                theme::RADIUS_FIELD,
-                                                            ))
-                                                            .fill(if is_cur {
-                                                                theme::ACCENT_SOFT
-                                                            } else {
-                                                                Color32::TRANSPARENT
-                                                            })
-                                                            .stroke(Stroke::NONE)
-                                                            .min_size(vec2(
-                                                                ui.available_width(),
-                                                                26.0,
-                                                            )),
-                                                    );
+                                                    let mut btn = egui::Button::new(text)
+                                                        .corner_radius(CornerRadius::same(
+                                                            theme::RADIUS_FIELD,
+                                                        ))
+                                                        .stroke(Stroke::NONE)
+                                                        .min_size(vec2(ui.available_width(), 26.0));
+                                                    if is_cur {
+                                                        btn = btn.fill(theme::ACCENT_SOFT);
+                                                    }
+                                                    let resp = ui.add(btn);
                                                     if resp.hovered() {
                                                         ui.ctx().set_cursor_icon(
                                                             egui::CursorIcon::PointingHand,
