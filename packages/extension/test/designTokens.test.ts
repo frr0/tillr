@@ -23,7 +23,7 @@ const FORBIDDEN: [string, RegExp][] = [
   ['hex colour', /#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})\b/g],
   ['rgb colour', /\b(?:rgba?|hsla?|oklch)\(/g],
   ['dark variant', /(?<![\w-])dark:[\w-]+/g],
-  ['radius', /(?<![\w.-])rounded(?!-(?:full|box|card)(?![\w-]))(?:-[\w[\]().]+)*(?![\w-])/g],
+  ['radius', /(?<![\w.-])rounded(?!-(?:full|field|box|card)(?![\w-]))(?:-[\w[\]().]+)*(?![\w-])/g],
   ['radius declaration', /(?<![\w-])border-radius\s*:/g],
 ];
 
@@ -63,6 +63,22 @@ describe('design tokens', () => {
     found.push(...forbidden('src/index.css', css.replace(LIGHT_BLOCK, '').replace(DARK_BLOCK, '')));
     expect(sources.length).toBeGreaterThan(20);
     expect(found).toEqual([]);
+  });
+
+  it('gives every field the shared field look', () => {
+    for (const [utility, radius] of [['field', 'rounded-field'], ['field-box', 'rounded-box']]) {
+      const rule = css.slice(css.indexOf(`@utility ${utility} {`)).split('}')[0];
+      for (const cls of [radius, 'bg-elevated', 'border-transparent', 'hover:border-strong', 'focus:border-accent', 'placeholder:text-dim']) {
+        expect(rule).toContain(cls);
+      }
+    }
+    for (const file of sources) {
+      const controls = read(file).match(/<(select|input(?![^>]*type="checkbox"))\b[\s\S]*?\/?>\n/g) ?? [];
+      for (const control of controls) {
+        const className = control.match(/className="([^"]*)"/)?.[1];
+        if (className) expect(className.split(' '), `${file}: ${control}`).toContain('field');
+      }
+    }
   });
 
   it('matches the token values in DESIGN.md', () => {

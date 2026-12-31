@@ -73,26 +73,46 @@ input[type='checkbox'] {
   accent-color: var(--color-accent);
 }
 
+/* Shared look of every single-line input and select. */
 @utility field {
-  @apply rounded-full border border-default bg-surface px-3 py-1 text-primary;
+  @apply rounded-field border border-transparent bg-elevated px-3 py-1 text-primary placeholder:text-dim hover:border-strong focus:border-accent focus:outline-none disabled:opacity-50;
 }
 
-/* Multi-line field: a pill would turn it into an oval. */
+/* Text areas: the same look with the box radius. */
 @utility field-box {
+  @apply rounded-box border border-transparent bg-elevated px-3 py-1 text-primary placeholder:text-dim hover:border-strong focus:border-accent focus:outline-none disabled:opacity-50;
+}
+
+/* The message box keeps its own look. */
+@utility composer-field {
   @apply rounded-box border border-default bg-surface px-3 py-1 text-primary;
+}
+
+/* Small status dot in front of neutral text; colour it with `before:bg-*`. */
+@utility dot {
+  &::before {
+    content: '';
+    display: inline-block;
+    width: 0.4375rem;
+    height: 0.4375rem;
+    flex: none;
+    margin-right: 0.5rem;
+    @apply rounded-full;
+    vertical-align: 0.05em;
+  }
 }
 
 @utility btn {
   @apply cursor-pointer rounded-full border border-default px-2 py-1 text-body enabled:hover:bg-elevated disabled:cursor-default disabled:opacity-50;
 }
 
-/* Option buttons whose label can wrap. */
+/* Selectable rows, whose label can wrap. */
 @utility btn-option {
-  @apply cursor-pointer rounded-box border border-default px-3 py-1 text-body enabled:hover:bg-elevated disabled:cursor-default disabled:opacity-50;
+  @apply cursor-pointer rounded-field px-3 py-1 text-body outline-accent enabled:hover:bg-elevated enabled:active:bg-elevated focus-visible:outline-2 disabled:cursor-default disabled:opacity-50;
 }
 
 @utility btn-option-selected {
-  @apply cursor-pointer rounded-box border border-strong bg-accent-soft px-3 py-1 text-primary disabled:cursor-default disabled:opacity-50;
+  @apply cursor-pointer rounded-field bg-accent-soft px-3 py-1 text-primary outline-accent focus-visible:outline-2 disabled:cursor-default disabled:opacity-50;
 }
 
 @utility btn-primary {
@@ -113,7 +133,7 @@ input[type='checkbox'] {
 }
 
 @utility banner {
-  @apply bg-warning/10 px-2 py-1 text-xs text-warning;
+  @apply border-b border-default bg-surface px-2 py-1 text-xs text-body;
 }
 
 .markdown {

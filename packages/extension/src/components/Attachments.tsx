@@ -15,7 +15,7 @@ export function AttachmentChips({
       {attachments.map((a) => (
         <li
           key={a.id}
-          className={`flex max-w-full items-center gap-1 border border-default p-1 ${a.kind === 'quote' ? 'self-center rounded-full pl-2' : 'rounded-box'}`}
+          className={`flex max-w-full items-center gap-1 p-1 ${a.kind === 'quote' ? 'self-center rounded-full bg-elevated pl-2 text-muted' : 'rounded-box border border-default'}`}
         >
           {a.kind === 'quote' ? (
             <span className="truncate">❝ {snippet(a.text)}</span>

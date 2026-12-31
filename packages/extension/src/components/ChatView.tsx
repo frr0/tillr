@@ -159,14 +159,14 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
 
       {isReadOnlyAgent(agent) && (
         <p className="border-b border-default px-2 py-1 text-xs">
-          <span className="mr-1 rounded-full bg-accent-soft px-1.5 py-0.5 font-medium text-primary">Read-only</span>
+          <span className="mr-1 rounded-full bg-elevated px-1.5 py-0.5 font-medium text-muted">Read-only</span>
           {agent} cannot change files or run commands, and has no browser tools.
         </p>
       )}
 
-      {connection === 'offline' && <p role="alert" className="banner">Daemon offline. Reconnecting…</p>}
+      {connection === 'offline' && <p role="alert" className="banner dot before:bg-warning">Daemon offline. Reconnecting…</p>}
       {connection === 'unauthorized' && (
-        <p role="alert" className="banner">The daemon rejected the token. Disconnect in settings and pair again.</p>
+        <p role="alert" className="banner dot before:bg-danger">The daemon rejected the token. Disconnect in settings and pair again.</p>
       )}
 
       <main className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
@@ -180,7 +180,7 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
           </button>
         ))}
         {state.running && <p className="text-xs text-dim">Working…</p>}
-        {state.interrupted && <p className="text-xs text-warning">The last turn was interrupted.</p>}
+        {state.interrupted && <p className="text-xs text-body dot before:bg-warning">The last turn was interrupted.</p>}
         {state.error && <p role="alert" className="text-xs text-danger">{state.error}</p>}
         {phase === 'gone' && (
           <p role="alert" className="text-xs">This session is gone. Start a new chat or pick one from the list.</p>
@@ -246,7 +246,7 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
 
       <form className="flex items-end gap-2 border-t border-default p-2" onSubmit={(e) => void submit(e)}>
         <textarea
-          className="field-box min-w-0 flex-1 resize-none"
+          className="composer-field min-w-0 flex-1 resize-none"
           rows={2}
           aria-label="Message"
           placeholder="Message"
