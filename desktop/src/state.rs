@@ -459,6 +459,8 @@ pub struct CommandsModal {
     pub for_launch: bool,
 }
 
+const CURRENT_CHAT_MODEL_LABEL: &str = "Current chat model";
+
 /// How the next chat gets its context.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandoffContextMode {
@@ -4580,7 +4582,8 @@ impl TillrApp {
             source: session.agent,
             session_id: session.session_id,
             cwd: session.cwd,
-            mode: if context.is_empty() {
+            // Never fall back to a summary note while one is already in flight.
+            mode: if context.is_empty() && self.handoff_busy.is_none() {
                 HandoffContextMode::Summary
             } else {
                 mode
@@ -4602,6 +4605,51 @@ impl TillrApp {
             modal.focus_request = false;
         }
         self.modal = Some(Modal::Handoff(Box::new(modal)));
+    }
+
+    /// Whether the modal's context mode can be used right now.
+    pub fn handoff_mode_available(&self, handoff: &HandoffModal, mode: HandoffContextMode) -> bool {
+        match mode {
+            HandoffContextMode::Summary => self.handoff_busy.is_none(),
+            HandoffContextMode::Quick => handoff.can_carry_over(),
+        }
+    }
+
+    /// Model label of the handoff modal, matching what confirming would send.
+    pub fn handoff_model_label(&self, handoff: &HandoffModal, target: AgentType) -> String {
+        if !self.handoff_keeps_session_model(handoff) {
+            return handoff.model_label(&self.launch_opts, target);
+        }
+        let Some(value) = self
+            .active_session
+            .as_ref()
+            .and_then(|s| s.model.as_deref())
+        else {
+            return CURRENT_CHAT_MODEL_LABEL.to_string();
+        };
+        let name = handoff
+            .models
+            .iter()
+            .find(|m| m.value == value)
+            .map(|m| m.label.as_str())
+            .or_else(|| {
+                (self.launch_opts.model_for(target) == Some(value))
+                    .then(|| self.launch_opts.model_label_for(target))
+                    .flatten()
+            })
+            .unwrap_or(value);
+        format!("{CURRENT_CHAT_MODEL_LABEL} ({name})")
+    }
+
+    /// A summary note to the current agent with no model picked sends no model, so the daemon
+    /// keeps the one of this chat.
+    pub fn handoff_keeps_session_model(&self, handoff: &HandoffModal) -> bool {
+        handoff.mode == HandoffContextMode::Summary
+            && !matches!(handoff.model_choice, Some(Some(_)))
+            && self
+                .active_session
+                .as_ref()
+                .is_some_and(|s| handoff.target == Some(s.agent))
     }
 
     /// Reopens the modal in quick carry-over after a failed summary note, with the same agent,
@@ -4635,11 +4683,12 @@ impl TillrApp {
             self.status_text = "Preparing handoff note…".to_string();
             return;
         }
+        let keeps_session_model = self.handoff_keeps_session_model(handoff);
         self.remember_handoff_model(handoff, target);
         let model = match &handoff.model_choice {
             Some(Some(opt)) => Some(opt.value.clone()),
+            _ if keeps_session_model => None,
             Some(None) => None,
-            None if target == session.agent => None,
             None => self.launch_opts.model_for(target).map(str::to_string),
         };
         let next_request = handoff.next_request.trim();

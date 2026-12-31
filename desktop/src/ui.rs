@@ -2636,7 +2636,7 @@ fn draw_handoff_banner(app: &mut TillrApp, ui: &mut Ui) {
                 if busy {
                     ui.add(egui::Spinner::new().size(14.0));
                 }
-                let label = RichText::new(text).size(12.0).color(color);
+                let label = RichText::new(&text).size(12.0).color(color);
                 if busy {
                     ui.label(label);
                     return;
@@ -2695,7 +2695,8 @@ fn draw_handoff_banner(app: &mut TillrApp, ui: &mut Ui) {
                     }
                     // The message takes what the buttons leave; long errors are elided.
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.add(egui::Label::new(label).truncate());
+                        ui.add(egui::Label::new(label).truncate())
+                            .on_hover_text(&text);
                     });
                 });
             });
@@ -7985,9 +7986,8 @@ fn draw_handoff_agents(ui: &mut Ui, current: Option<AgentType>) -> Option<AgentT
     picked
 }
 
-/// The two ways of passing context on; quick carry-over is off when there is nothing to send.
-fn draw_handoff_context_options(ui: &mut Ui, handoff: &mut HandoffModal) {
-    let can_carry_over = handoff.can_carry_over();
+/// The two ways of passing context on; each is off while it cannot be used.
+fn draw_handoff_context_options(app: &TillrApp, ui: &mut Ui, handoff: &mut HandoffModal) {
     for (mode, label, hint) in [
         (
             HandoffContextMode::Summary,
@@ -8000,7 +8000,7 @@ fn draw_handoff_context_options(ui: &mut Ui, handoff: &mut HandoffModal) {
             "Last request and reply, no extra tokens",
         ),
     ] {
-        let enabled = mode == HandoffContextMode::Summary || can_carry_over;
+        let enabled = app.handoff_mode_available(handoff, mode);
         ui.add_enabled_ui(enabled, |ui| {
             ui.horizontal(|ui| {
                 if ui.radio(handoff.mode == mode, label).clicked() {
@@ -9672,14 +9672,9 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
 
                             let target = handoff.target.unwrap_or(handoff.source);
                             ui.add_enabled_ui(handoff.target.is_some(), |ui| {
-                                ui.label(
-                                    RichText::new("Model")
-                                        .size(11.0)
-                                        .strong()
-                                        .color(theme::TEXT_MUTED),
-                                );
-                                ui.add_space(5.0);
-                                let model_label = handoff.model_label(&app.launch_opts, target);
+                                draw_handoff_field_label(ui, "Model");
+                                let model_label = app.handoff_model_label(&handoff, target);
+                                let keeps_session_model = app.handoff_keeps_session_model(&handoff);
                                 let toggle = draw_select_button(
                                     ui,
                                     &model_label,
@@ -9719,6 +9714,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                     ui.add_space(4.0);
                                     let needle = handoff.model_filter.trim().to_lowercase();
                                     let current_value = match &handoff.model_choice {
+                                        _ if keeps_session_model => None,
                                         Some(Some(opt)) => Some(opt.value.clone()),
                                         Some(None) => None,
                                         None => {
@@ -9764,7 +9760,12 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                                     for row in rows {
                                                         let (label, is_cur) = match row {
                                                             None => (
-                                                                DEFAULT_MODEL_LABEL.to_string(),
+                                                                // What picking this row sends.
+                                                                if keeps_session_model {
+                                                                    model_label.clone()
+                                                                } else {
+                                                                    DEFAULT_MODEL_LABEL.to_string()
+                                                                },
                                                                 current_value.is_none(),
                                                             ),
                                                             Some(m) => (
@@ -9782,7 +9783,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                                                 theme::TEXT_PRIMARY,
                                                             ),
                                                         );
-                                                        if row.is_none() {
+                                                        if row.is_none() && !keeps_session_model {
                                                             let desc = default_model_description(
                                                                 handoff.default_model.as_ref(),
                                                             );
@@ -9827,7 +9828,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                             ui.add_space(12.0);
 
                             draw_handoff_field_label(ui, "Context");
-                            draw_handoff_context_options(ui, &mut handoff);
+                            draw_handoff_context_options(app, ui, &mut handoff);
                             ui.add_space(12.0);
 
                             draw_handoff_field_label(ui, "What to do next (optional)");
@@ -9854,7 +9855,8 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let btn = ui.add_enabled(
-                                handoff.target.is_some(),
+                                handoff.target.is_some()
+                                    && app.handoff_mode_available(&handoff, handoff.mode),
                                 egui::Button::new(
                                     RichText::new("Continue")
                                         .size(12.5)
