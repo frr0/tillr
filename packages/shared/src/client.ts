@@ -22,6 +22,7 @@ import type {
   CreateSessionRequest,
   CreateSessionResponse,
   CreateTerminalRequest,
+  DecideExternalApprovalRequest,
   EnqueueMessageResponse,
   ExtensionsResponse,
   ExtensionsCatalog,
@@ -851,6 +852,13 @@ export class TillrClient {
   resumeSchedule(id: string): Promise<ScheduleJob> {
     return this.request<ScheduleJob>(`/api/schedules/${encodeURIComponent(id)}/resume`, {
       method: 'POST',
+    });
+  }
+
+  decideExternalApproval(id: string, body: DecideExternalApprovalRequest): Promise<ScheduleJob> {
+    return this.request<ScheduleJob>(`/api/schedules/${encodeURIComponent(id)}/external-approval`, {
+      method: 'POST',
+      body: JSON.stringify(body),
     });
   }
 

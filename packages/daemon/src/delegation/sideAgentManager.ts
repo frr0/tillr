@@ -35,6 +35,8 @@ interface SideRecord {
 }
 
 export interface SideAgentManagerOptions {
+  /** Rules prepended to the task, because side agents have no runtime gate (GitHub approvals). */
+  getTaskGuardrail?: (parentSessionId: string) => Promise<string | undefined>;
   adapters: Record<AgentType, AgentAdapter>;
   sessions: SessionManager;
   tillrMcp?: ChildMcpHost;
@@ -124,12 +126,14 @@ export class SideAgentManager {
       const branch = `helm/side-${id}`;
       const snapshot = await this.checkpoints.createSnapshotWorktree(parent.cwd, path.join(this.root, `side-${id}`), branch);
       if (snapshot) record.worktree = { ...snapshot, branch };
+      const guardrail = await this.options.getTaskGuardrail?.(sessionId);
       checkAbort();
       // Read again: permissions may have been tightened while the worktree was being created.
       const current = sessions.getSideParent(sessionId);
       if (!current) throw new SessionNotFoundError(sessionId);
       const transcript = buildSideTranscript(events, current.running);
-      const side = this.launch(record, current, buildSidePrompt(transcript, text, Boolean(snapshot)), text, images);
+      const sidePrompt = buildSidePrompt(transcript, text, Boolean(snapshot));
+      const side = this.launch(record, current, guardrail ? `${guardrail}\n\n${sidePrompt}` : sidePrompt, text, images);
       return { outcome: 'started', side, queue: sessions.getQueue(sessionId) };
     } catch (error) {
       await this.abandon(record);

@@ -80,8 +80,10 @@ function claudeHookSettings(tillrHookUrl: string): Record<string, unknown> {
   return {
     hooks: {
       PreToolUse: [
-        // Every tool except AskUserQuestion: a quick policy decision.
-        { matcher: '^(?!AskUserQuestion$).*', hooks: [hook(30)] },
+        // Each tool matches exactly one entry. Most only need a quick policy decision.
+        { matcher: '^(?!(AskUserQuestion|Bash)$|mcp__).*', hooks: [hook(30)] },
+        // The GitHub guard may wait for a human answer (TILLR_MCP_TIMEOUT_MS per item) after its gh lookups.
+        { matcher: '^(Bash$|mcp__)', hooks: [hook(3600)] },
         // AskUserQuestion blocks on a human answer, so the timeout must cover up to 4 questions x TILLR_MCP_TIMEOUT_MS.
         { matcher: 'AskUserQuestion', hooks: [hook(3600)] },
       ],

@@ -70,6 +70,8 @@ export interface DelegationManagerOptions {
   updateSubagent: (sessionId: string, id: string, subagent: SubagentInfo | null) => void;
   /** What parallel side agents resolved in the parent chat, prepended to the task. */
   getSideContext?: (sessionId: string) => Promise<string>;
+  /** Rules the child must get in its task because it has no runtime gate (GitHub approvals). */
+  getTaskGuardrail?: (parentSessionId: string) => Promise<string | undefined>;
   /** A parallel "Send now" agy process is running or starting. */
   isAgySideBusy?: () => boolean;
   timeoutMs?: number;
@@ -184,6 +186,9 @@ export class DelegationManager {
 
       // Running siblings get nothing live: no adapter can inject input mid-turn.
       const sideContext = (await this.options.getSideContext?.(parentSessionId).catch(() => '')) ?? '';
+      // Not caught: a gated chat must not delegate without its rules.
+      const guardrail = await this.options.getTaskGuardrail?.(parentSessionId);
+      const prompt = [guardrail, sideContext, task].filter(Boolean).join('\n\n');
 
       this.options.emit(parentSessionId, {
         type: 'delegation_started', delegationId, agent, task, branch, worktreePath: createdPath, startedAt: info.startedAt,
@@ -338,7 +343,7 @@ export class DelegationManager {
         if (signal.aborted) onAbort();
         else signal.addEventListener('abort', onAbort, { once: true });
         try {
-          if (!record.settled) process.sendUserMessage(sideContext ? `${sideContext}\n\n${task}` : task);
+          if (!record.settled) process.sendUserMessage(prompt);
         } catch (error) {
           void finish('failed', (error as Error).message);
         }

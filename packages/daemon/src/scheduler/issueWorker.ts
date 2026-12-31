@@ -1,18 +1,32 @@
-import { execFile } from 'node:child_process';
-import type { ScheduleAction, ScheduleIssueWorkerConfig } from '@tillr/shared';
+import type { ExternalGithubItem, ScheduleAction, ScheduleIssueWorkerConfig } from '@tillr/shared';
+import {
+  authorLogin,
+  buildExternalGithubGuardrail,
+  contentHash,
+  createGithubIdentity,
+  DEFAULT_GH_TIMEOUT_MS,
+  defaultGhRunner,
+  FileExternalDecisionStore,
+  isOwnAuthor,
+  itemKey,
+  oneLine,
+  parseItemUrl,
+  type ExternalDecisionStore,
+  type GhRunner,
+  type GithubIdentity,
+} from '../githubGuard/index.js';
 import type { QuotaPacedPreflightHook } from './scheduler.js';
 
 export const DEFAULT_NO_ISSUE_RETRY_MS = 60 * 60 * 1000;
 export const NO_ELIGIBLE_ISSUES_CODE = 'no_eligible_issues';
 export const MAX_ISSUE_BODY_CHARS = 16_000;
 export const GH_REPO_REGEX = /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+$/;
-const DEFAULT_GH_TIMEOUT_MS = 30_000;
-const MAX_GH_BUFFER_BYTES = 4 * 1024 * 1024;
+export const EXTERNAL_APPROVAL_CODE = 'external_approval_required';
 const MAX_GH_ERROR_RETRY_MS = 5 * 60 * 1000;
 const MAX_GH_ERROR_CHARS = 240;
 
-const ISSUE_LIST_FIELDS = 'number,title,body,url,labels,assignees,milestone,createdAt';
-const PR_LIST_FIELDS = 'number,title,body,headRefName,closingIssuesReferences';
+const ISSUE_LIST_FIELDS = 'number,title,body,url,labels,assignees,milestone,createdAt,author';
+const PR_LIST_FIELDS = 'number,title,body,headRefName,closingIssuesReferences,author,url';
 
 const PR_TITLE_ISSUE_RE = /(?:^|[^\w])#(\d+)\b/g;
 const PR_BODY_ISSUE_RE =
@@ -45,6 +59,7 @@ export interface GhOpenIssue {
   assignees?: GhIssueAssignee[];
   milestone?: GhIssueMilestone | null;
   createdAt: string;
+  author?: GhIssueAssignee | null;
 }
 
 export interface GhOpenPr {
@@ -53,9 +68,11 @@ export interface GhOpenPr {
   body?: string | null;
   headRefName?: string | null;
   closingIssuesReferences?: Array<{ number: number }> | null;
+  author?: GhIssueAssignee | null;
+  url?: string;
 }
 
-export type GhRunner = (args: string[], cwd: string, timeoutMs: number) => Promise<string>;
+export type { GhRunner };
 
 export interface IssueSelectionResult {
   selected: GhOpenIssue | null;
@@ -73,7 +90,8 @@ export type IssueSkipReason =
   | 'labels'
   | 'keywords'
   | 'assignee'
-  | 'milestone';
+  | 'milestone'
+  | 'rejected';
 
 const SKIP_REASON_LABELS: Record<IssueSkipReason, string> = {
   excluded: 'excluded by number',
@@ -83,6 +101,7 @@ const SKIP_REASON_LABELS: Record<IssueSkipReason, string> = {
   keywords: 'with an excluded keyword',
   assignee: 'not matching assignee',
   milestone: 'not matching milestone',
+  rejected: 'rejected by you',
 };
 
 /** Human-readable breakdown such as "2 with an open PR, 1 not matching labels". */
@@ -324,28 +343,6 @@ export function buildIssueWorkerPrompt(
   return lines.join('\n');
 }
 
-function defaultGhRunner(args: string[], cwd: string, timeoutMs: number): Promise<string> {
-  return new Promise((resolve, reject) => {
-    execFile(
-      'gh',
-      args,
-      {
-        cwd,
-        timeout: timeoutMs,
-        maxBuffer: MAX_GH_BUFFER_BYTES,
-      },
-      (err, stdout, stderr) => {
-        if (err) {
-          const detail = stderr?.trim() || err.message || 'gh command failed';
-          reject(new Error(detail));
-          return;
-        }
-        resolve(stdout);
-      },
-    );
-  });
-}
-
 function sanitizeErrorMessage(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
   const cleaned = raw.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -358,8 +355,12 @@ function sanitizeErrorMessage(err: unknown): string {
 export function createIssueWorkerPreflight(options?: {
   runGh?: GhRunner;
   timeoutMs?: number;
+  identity?: GithubIdentity;
+  decisions?: ExternalDecisionStore;
 }): QuotaPacedPreflightHook {
   const runGh = options?.runGh ?? defaultGhRunner;
+  const identity = options?.identity ?? createGithubIdentity();
+  const decisions = options?.decisions ?? new FileExternalDecisionStore();
   const timeoutMs = options?.timeoutMs ?? DEFAULT_GH_TIMEOUT_MS;
 
   return async ({ job, inFlightIssueNumbers }) => {
@@ -369,6 +370,7 @@ export function createIssueWorkerPreflight(options?: {
 
     const action = job.action;
     const config = action.issueWorker;
+    const gated = action.requireApprovalForExternalGithub === true;
     const noIssueRetryMs = config.noIssueRetryMs ?? DEFAULT_NO_ISSUE_RETRY_MS;
     const errorRetryMs = Math.min(noIssueRetryMs, MAX_GH_ERROR_RETRY_MS);
 
@@ -405,7 +407,7 @@ export function createIssueWorkerPreflight(options?: {
       }
       issues = parsedIssues as GhOpenIssue[];
 
-      if (config.skipWithOpenPr !== false) {
+      if (gated || config.skipWithOpenPr !== false) {
         const prArgs = [
           'pr',
           'list',
@@ -432,19 +434,75 @@ export function createIssueWorkerPreflight(options?: {
       };
     }
 
-    const selection = selectNextIssue(issues, openPrs, config, inFlightIssueNumbers);
+    const login = gated ? await identity.login(action.cwd) : null;
+    const trusted: GhOpenIssue[] = [];
+    const undecided: GhOpenIssue[] = [];
+    let rejected = 0;
+    let unidentified = 0;
+    for (const issue of issues) {
+      if (!gated || isOwnAuthor(issue.author, login)) {
+        trusted.push(issue);
+        continue;
+      }
+      const repo = parseItemUrl(issue.url)?.repo ?? config.repo;
+      if (!repo) {
+        unidentified++;
+        continue;
+      }
+      const stored = decisions.get(itemKey(repo, issue.number));
+      if (stored?.decision === 'rejected') rejected++;
+      else if (stored?.decision === 'approved' && stored.contentHash === contentHash(issue.title, issue.body)) {
+        trusted.push(issue);
+      } else undecided.push(issue);
+    }
+
+    const selection = selectNextIssue(trusted, openPrs, config, inFlightIssueNumbers);
     if (!selection.selected) {
+      const external = selectNextIssue(undecided, openPrs, config, inFlightIssueNumbers);
+      if (external.selected) {
+        const issue = external.selected;
+        const repo = (parseItemUrl(issue.url)?.repo ?? config.repo)!;
+        const author = authorLogin(issue.author);
+        const pendingApproval = {
+          key: itemKey(repo, issue.number),
+          kind: 'issue' as const,
+          number: issue.number,
+          title: oneLine(issue.title ?? ''),
+          ...(author ? { author } : {}),
+          url: issue.url || `https://github.com/${repo}/issues/${issue.number}`,
+          contentHash: contentHash(issue.title, issue.body),
+        };
+        return {
+          ok: false,
+          code: EXTERNAL_APPROVAL_CODE,
+          reason: `Waiting for your approval: issue #${issue.number} "${pendingApproval.title}" by ${author ? `@${author}` : 'an unknown author'}`,
+          nextWakeupMs: noIssueRetryMs,
+          pendingApproval,
+        };
+      }
+      const skipReasons = { ...selection.skipReasons };
+      for (const [reason, count] of Object.entries(external.skipReasons) as [IssueSkipReason, number][]) {
+        skipReasons[reason] = (skipReasons[reason] ?? 0) + count;
+      }
+      if (rejected > 0) skipReasons.rejected = rejected;
+      const skipped = selection.skippedCount + external.skippedCount + rejected + unidentified;
       return {
         ok: false,
-        reason: `No eligible open issues (checked ${selection.totalOpen}, skipped ${selection.skippedCount})`,
+        reason: `No eligible open issues (checked ${issues.length}, skipped ${skipped})`,
         code: NO_ELIGIBLE_ISSUES_CODE,
-        detail: formatSkipReasons(selection.skipReasons) || undefined,
+        detail: formatSkipReasons(skipReasons) || undefined,
         nextWakeupMs: noIssueRetryMs,
       };
     }
 
     const selected = selection.selected;
-    const prompt = buildIssueWorkerPrompt(selected, action.prompt, config);
+    let prompt = buildIssueWorkerPrompt(selected, action.prompt, config);
+    if (gated) {
+      if (!isOwnAuthor(selected.author, login)) {
+        prompt += `\n\nThe user approved working on issue #${selected.number}.`;
+      }
+      prompt += `\n\n${buildExternalGithubGuardrail(login, externalLinkedPrs(selected.number, openPrs, login, config.repo))}`;
+    }
     const worktree = action.worktree ?? true;
 
     return {
@@ -453,6 +511,34 @@ export function createIssueWorkerPreflight(options?: {
       worktree,
       issueNumber: selected.number,
       issueTitle: selected.title,
+      ...(gated ? { guardrailApplied: true } : {}),
     };
   };
+
+  /** Open PRs linked to the issue, opened by someone else and not approved. */
+  function externalLinkedPrs(
+    issueNumber: number,
+    prs: GhOpenPr[],
+    login: string | null,
+    configRepo: string | undefined,
+  ): ExternalGithubItem[] {
+    const out: ExternalGithubItem[] = [];
+    for (const pr of prs) {
+      if (!extractLinkedIssueNumbersFromPrs([pr]).has(issueNumber) || isOwnAuthor(pr.author, login)) continue;
+      const repo = parseItemUrl(pr.url)?.repo ?? configRepo;
+      const key = repo ? itemKey(repo, pr.number) : `#${pr.number}`;
+      const stored = repo ? decisions.get(key) : undefined;
+      if (stored?.decision === 'approved' && stored.contentHash === contentHash(pr.title ?? '', pr.body)) continue;
+      const author = authorLogin(pr.author);
+      out.push({
+        key,
+        kind: 'pr',
+        number: pr.number,
+        title: oneLine(pr.title ?? ''),
+        ...(author ? { author } : {}),
+        url: pr.url ?? '',
+      });
+    }
+    return out;
+  }
 }

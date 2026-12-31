@@ -581,11 +581,21 @@ describe('ClaudeAdapter helm MCP injection', () => {
     expect(settings).toEqual({
       hooks: {
         PreToolUse: [{
-          matcher: '^(?!AskUserQuestion$).*',
+          matcher: '^(?!(AskUserQuestion|Bash)$|mcp__).*',
           hooks: [{
             type: 'http',
             url: safeTillrMcp.hookUrl,
             timeout: 30,
+            onFailure: 'block',
+            headers: { Authorization: 'Bearer $TILLR_HOOK_TOKEN' },
+            allowedEnvVars: ['TILLR_HOOK_TOKEN'],
+          }],
+        }, {
+          matcher: '^(Bash$|mcp__)',
+          hooks: [{
+            type: 'http',
+            url: safeTillrMcp.hookUrl,
+            timeout: 3600,
             onFailure: 'block',
             headers: { Authorization: 'Bearer $TILLR_HOOK_TOKEN' },
             allowedEnvVars: ['TILLR_HOOK_TOKEN'],

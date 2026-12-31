@@ -47,6 +47,7 @@ export interface HandoffSessionInfo {
   effort?: EffortLevel;
   billingMode?: NativeBillingMode;
   requireApprovals?: boolean;
+  requireApprovalForExternalGithub?: boolean;
 }
 
 export interface HandoffManagerSessions {
@@ -421,6 +422,7 @@ export class HandoffManager {
         cwd: info.projectCwd || info.cwd,
         handoffFromSessionId: sessionId,
         ...(info.requireApprovals ? { requireApprovals: true } : {}),
+        ...(info.requireApprovalForExternalGithub ? { requireApprovalForExternalGithub: true } : {}),
         ...(model ? { model } : {}),
         ...(effort ? { effort } : {}),
         ...(billingMode && agent === 'native' ? { billingMode } : {}),

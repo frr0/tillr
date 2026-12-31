@@ -151,7 +151,8 @@ describe('extensions service', () => {
       allowedEnvVars: ['TILLR_HOOK_TOKEN'],
     };
     expect(withHook.hooks.PreToolUse).toEqual([
-      { matcher: '^(?!AskUserQuestion$).*', hooks: [{ ...hookBase, timeout: 30 }] },
+      { matcher: '^(?!(AskUserQuestion|Bash)$|mcp__).*', hooks: [{ ...hookBase, timeout: 30 }] },
+      { matcher: '^(Bash$|mcp__)', hooks: [{ ...hookBase, timeout: 3600 }] },
       { matcher: 'AskUserQuestion', hooks: [{ ...hookBase, timeout: 3600 }] },
     ]);
     expect(withHook.httpHookAllowedEnvVars).toEqual(['TILLR_HOOK_TOKEN']);

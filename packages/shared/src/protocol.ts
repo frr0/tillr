@@ -577,6 +577,8 @@ export interface CreateSessionRequest {
    * that cannot ask for approval run in plan mode. Sticky, and inherited by handoffs and delegations.
    */
   requireApprovals?: boolean;
+  /** Gate GitHub issues and PRs opened by someone else. Sticky: false never clears it. */
+  requireApprovalForExternalGithub?: boolean;
   /**
    * Turn the Browser grant on for a new chat. Ignored when `conversationId` is set (an existing chat
    * keeps its own grant) and for engines that cannot ask for approval. Never inherited.

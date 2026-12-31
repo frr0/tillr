@@ -39,6 +39,8 @@ export interface PersistedScheduleState {
   jobs: ScheduleJob[];
   runs: Record<string, ScheduleRun[]>;
   quotaWaitMeta: Record<string, QuotaWaitMeta>;
+  /** Job id -> content hash of its pending external approval. */
+  externalApprovalHashes?: Record<string, string>;
   quotaPacedBackoff?: Record<string, QuotaPacedBackoffState>;
   activeOrchRuns?: Record<string, ActiveOrchRunRecord>;
 }
@@ -78,6 +80,7 @@ export function emptyScheduleState(): PersistedScheduleState {
     jobs: [],
     runs: Object.create(null) as Record<string, ScheduleRun[]>,
     quotaWaitMeta: Object.create(null) as Record<string, QuotaWaitMeta>,
+    externalApprovalHashes: Object.create(null) as Record<string, string>,
     quotaPacedBackoff: Object.create(null) as Record<string, QuotaPacedBackoffState>,
     activeOrchRuns: Object.create(null) as Record<string, ActiveOrchRunRecord>,
   };
@@ -222,7 +225,21 @@ export class ScheduleStore {
           };
         }
       }
-      return { version: 1, jobs, runs, quotaWaitMeta, quotaPacedBackoff, activeOrchRuns };
+      const externalApprovalHashes = Object.create(null) as Record<string, string>;
+      if (isPlainRecord(parsed.externalApprovalHashes)) {
+        for (const [jobId, hash] of Object.entries(parsed.externalApprovalHashes)) {
+          if (isSafeRecordKey(jobId) && typeof hash === 'string') externalApprovalHashes[jobId] = hash;
+        }
+      }
+      return {
+        version: 1,
+        jobs,
+        runs,
+        quotaWaitMeta,
+        externalApprovalHashes,
+        quotaPacedBackoff,
+        activeOrchRuns,
+      };
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code !== 'ENOENT') {
@@ -250,6 +267,9 @@ export class ScheduleStore {
         jobs: state.jobs,
         runs: state.runs,
         quotaWaitMeta: state.quotaWaitMeta,
+        ...(state.externalApprovalHashes && Object.keys(state.externalApprovalHashes).length > 0
+          ? { externalApprovalHashes: state.externalApprovalHashes }
+          : {}),
         ...(hasBackoff ? { quotaPacedBackoff: state.quotaPacedBackoff } : {}),
         ...(hasActiveOrch ? { activeOrchRuns: state.activeOrchRuns } : {}),
       };
