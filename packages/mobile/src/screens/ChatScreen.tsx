@@ -53,7 +53,11 @@ import {
   handoffSuggestionText,
   lastReplyHitUsageLimit,
 } from '../handoff';
-import { HandoffSheet } from '../components/HandoffSheet';
+import {
+  HandoffSheet,
+  type HandoffContextMode,
+  type HandoffSheetInitial,
+} from '../components/HandoffSheet';
 import { AgentIcon } from '../components/AgentIcon';
 import { agentMeta } from '../agents';
 import { TillrWordmark } from '../components/TillrLogo';
@@ -369,7 +373,18 @@ export function ChatScreen({
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [handoffBusy, setHandoffBusy] = useState(false);
-  const [handoffDaemonMode, setHandoffDaemonMode] = useState(false);
+  const [handoffSeed, setHandoffSeed] = useState<{
+    seq: number;
+    initial: HandoffSheetInitial;
+    context: string;
+  } | null>(null);
+  /** Last daemon handoff that failed; offered again as quick carry-over next to its error. */
+  const [handoffRetry, setHandoffRetry] = useState<{
+    error: string;
+    agent: AgentType;
+    model?: string;
+    nextRequest: string;
+  } | null>(null);
   const [handoffSuggestion, setHandoffSuggestion] = useState<{
     reason: 'context' | 'agent';
     contextPct?: number;
@@ -381,6 +396,7 @@ export function ChatScreen({
     agent: AgentType;
     model?: string;
     billingMode?: NativeBillingMode;
+    nextRequest: string;
   } | null>(null);
   const onHandoffCompletedRef = useRef(onHandoffCompleted);
   onHandoffCompletedRef.current = onHandoffCompleted;
@@ -740,6 +756,8 @@ export function ChatScreen({
           return;
         }
         if (ev.type === 'handoff_failed') {
+          const attempt = handoffWaitingRef.current ? daemonHandoffTargetRef.current : null;
+          if (attempt) setHandoffRetry({ ...attempt, error: ev.error });
           handoffWaitingRef.current = false;
           setHandoffBusy(false);
           setHandoffOpen(false);
@@ -1077,22 +1095,29 @@ export function ChatScreen({
     void sendNowRef.current(initialPrompt ?? '', initialImages);
   }, [initialPrompt, initialImages, onInitialPromptConsumed]);
 
-  const [handoffContext, setHandoffContext] = useState('');
-  const openDaemonHandoff = () => {
+  const openHandoffSheet = (initial: HandoffSheetInitial) => {
     if (handoffBusy) return;
+    const context = onHandoff ? buildHandoffContext(messages) : '';
+    const summaryAvailable = Boolean(onHandoffCompleted);
+    if (!summaryAvailable && !context) return;
+    // Fall back to the other way of carrying context over when the requested one cannot be used.
+    const mode: HandoffContextMode =
+      initial.mode === 'summary'
+        ? summaryAvailable ? 'summary' : 'quick'
+        : context ? 'quick' : 'summary';
     setErrorBanner(null);
-    setHandoffDaemonMode(true);
+    setHandoffRetry(null);
+    setHandoffSeed((previous) => ({
+      seq: (previous?.seq ?? 0) + 1,
+      initial: { ...initial, mode },
+      context,
+    }));
     setHandoffOpen(true);
   };
-  const openHandoff = () => {
-    if (!onHandoff || handoffBusy) return;
-    const context = buildHandoffContext(messages);
-    if (!context) return;
-    setErrorBanner(null);
-    setHandoffContext(context);
-    setHandoffDaemonMode(false);
-    setHandoffOpen(true);
-  };
+  /** Explicit "Handoff…" entry points: same agent, summary note. */
+  const openHandoff = () => openHandoffSheet({ agent, mode: 'summary' });
+  /** "Switch subscription" entry points: pick the agent, no extra tokens. */
+  const openQuickHandoff = () => openHandoffSheet({ agent: null, mode: 'quick' });
   // Native sessions bill per mode: list models for the same mode the new session will use.
   const handoffBillingRef = useRef<NativeBillingMode | undefined>(undefined);
   const listHandoffModels = useCallback(
@@ -1106,10 +1131,11 @@ export function ChatScreen({
     },
     [client],
   );
-  const confirmDaemonHandoff = async (target: AgentType, _nextRequest: string, model?: string) => {
+  const confirmDaemonHandoff = async (target: AgentType, nextRequest: string, model?: string) => {
     if (handoffBusy) return;
     const billingMode = target === 'native' ? handoffBillingRef.current : undefined;
-    daemonHandoffTargetRef.current = { agent: target, model, billingMode };
+    const attempt = { agent: target, model, billingMode, nextRequest };
+    daemonHandoffTargetRef.current = attempt;
     handoffWaitingRef.current = true;
     setHandoffBusy(true);
     setErrorBanner(null);
@@ -1119,23 +1145,26 @@ export function ChatScreen({
         ...(model ? { model } : {}),
         ...(initialEffort ? { effort: initialEffort } : {}),
         ...(billingMode ? { billingMode } : {}),
+        ...(nextRequest.trim() ? { nextRequest: nextRequest.trim() } : {}),
       });
       // Stays busy ("Preparing handoff note…") until handoff_completed / handoff_failed arrives.
     } catch (err) {
+      const error = (err as Error).message || 'Failed to start handoff';
       handoffWaitingRef.current = false;
       setHandoffBusy(false);
       setHandoffOpen(false);
-      setErrorBanner((err as Error).message || 'Failed to start handoff');
+      setHandoffRetry({ ...attempt, error });
+      setErrorBanner(error);
     }
   };
-  const confirmHandoff = async (target: AgentType, nextRequest: string, model?: string) => {
-    if (!onHandoff || handoffBusy) return;
+  const confirmQuickHandoff = async (target: AgentType, nextRequest: string, model?: string) => {
+    if (!onHandoff || !handoffSeed || handoffBusy) return;
     setHandoffBusy(true);
     setErrorBanner(null);
     try {
       await onHandoff(
         target,
-        buildHandoffPrompt(agent, cwd ?? projectName, handoffContext, nextRequest),
+        buildHandoffPrompt(agent, cwd ?? projectName, handoffSeed.context, nextRequest),
         model,
         target === 'native' ? handoffBillingRef.current : undefined,
       );
@@ -1147,6 +1176,16 @@ export function ChatScreen({
       setHandoffBusy(false);
     }
   };
+  const confirmHandoff = (
+    target: AgentType,
+    mode: HandoffContextMode,
+    nextRequest: string,
+    model?: string,
+  ) => (mode === 'summary' ? confirmDaemonHandoff : confirmQuickHandoff)(target, nextRequest, model);
+  const retryAsQuick =
+    handoffRetry && handoffRetry.error === errorBanner && onHandoff && buildHandoffContext(messages)
+      ? handoffRetry
+      : null;
   const [startingHere, setStartingHere] = useState(false);
   const startNewChatHere = async () => {
     if (!onNewChatHere || startingHere) return;
@@ -1177,6 +1216,7 @@ export function ChatScreen({
     action();
   };
   const hasHandoffRow = Boolean(onHandoff) && messages.length > 0;
+  const showHandoffItem = Boolean(onHandoffCompleted) || hasHandoffRow;
   const worktree = Boolean(cwd) && isWorktree({ cwd: cwd!, projectCwd });
   const childToolsByParent = useMemo(() => collectChildTools(messages), [messages]);
   const hasRunningSubagents = subagents.some((a) => a.status === 'running');
@@ -1370,7 +1410,7 @@ export function ChatScreen({
       return;
     }
     const actions: Record<TillrAction, () => void> = {
-      sub: () => openHandoff(),
+      sub: openQuickHandoff,
       help: () => setShowHelp(true),
       queue: () => setShowQueue(true),
       model: () => requestSheet('models'),
@@ -1380,7 +1420,7 @@ export function ChatScreen({
       'new-in': () => (onNewChat ? onNewChat() : onBack()),
       chats: () => onOpenDrawer?.(),
       handoff: openHandoff,
-      'handoff-note': openDaemonHandoff,
+      'handoff-note': openHandoff,
       copy: () => void copyChat(),
       cancel: () => void handleStop(),
       quota: () => setShowUsage(true),
@@ -1503,6 +1543,22 @@ export function ChatScreen({
       {errorBanner && (
         <div className="mx-3 mt-2 rounded-box bg-surface text-body text-xs py-2 px-4 border border-default dot before:bg-danger">
           {errorBanner}
+          {retryAsQuick && (
+            <button
+              type="button"
+              onClick={() =>
+                openHandoffSheet({
+                  agent: retryAsQuick.agent,
+                  model: retryAsQuick.model,
+                  nextRequest: retryAsQuick.nextRequest,
+                  mode: 'quick',
+                })
+              }
+              className="mt-2 block rounded-full border border-default px-3 py-1.5 text-xs font-medium text-body hover:bg-elevated active:scale-95 transition-all"
+            >
+              Use quick carry-over
+            </button>
+          )}
         </div>
       )}
 
@@ -1643,7 +1699,7 @@ export function ChatScreen({
           </span>
           <button
             type="button"
-            onClick={openDaemonHandoff}
+            onClick={openHandoff}
             disabled={handoffBusy}
             className="shrink-0 rounded-full bg-accent text-on-accent text-xs font-medium px-3 py-1.5 active:scale-95 disabled:opacity-60 transition-all"
           >
@@ -1705,7 +1761,7 @@ export function ChatScreen({
           </span>
           <button
             type="button"
-            onClick={openHandoff}
+            onClick={openQuickHandoff}
             disabled={handoffBusy}
             className="shrink-0 rounded-full bg-accent text-on-accent text-xs font-medium px-3 py-1.5 active:scale-95 disabled:opacity-60 transition-all"
           >
@@ -1828,7 +1884,7 @@ export function ChatScreen({
             disabled={running}
             onError={setErrorBanner}
             openRequest={settingsRequest}
-            onChangeSubscription={hasHandoffRow ? openHandoff : undefined}
+            onChangeSubscription={hasHandoffRow ? openQuickHandoff : undefined}
           />
         }
       />
@@ -1888,11 +1944,38 @@ export function ChatScreen({
       </BottomSheet>
 
       <BottomSheet open={showMenu} onClose={() => setShowMenu(false)} title="Chat options">
-        <div className="-mx-5 -my-4 divide-y divide-default">
+        <div className="-mx-5 -my-4">
           {hasChatQuota(agent, quota) && (
             <button type="button" onClick={fromMenu(() => setShowUsage(true))} className={menuRowClass}>
               <ChatQuotaSummary agent={agent} data={quota} />
             </button>
+          )}
+          {showHandoffItem && (
+            <button
+              type="button"
+              onClick={fromMenu(openHandoff)}
+              disabled={handoffBusy}
+              title="Continue this chat in a new one"
+              className={menuRowClass}
+            >
+              <ArrowRightLeft className="w-5 h-5 text-muted shrink-0" />
+              <span>Handoff…</span>
+            </button>
+          )}
+          {onNewChatHere && (
+            <button
+              type="button"
+              onClick={fromMenu(() => void startNewChatHere())}
+              disabled={startingHere}
+              title={`New chat in ${projectName}`}
+              className={menuRowClass}
+            >
+              <Plus className="w-5 h-5 text-muted shrink-0" />
+              <span>New chat here</span>
+            </button>
+          )}
+          {(hasChatQuota(agent, quota) || showHandoffItem || onNewChatHere) && (
+            <div role="separator" className="my-1 border-t border-default" />
           )}
           {messages.length > 0 && (
             <button type="button" onClick={() => void copyChat()} className={menuRowClass}>
@@ -1906,30 +1989,6 @@ export function ChatScreen({
               </span>
             </button>
           )}
-          {onHandoffCompleted && (
-            <button
-              type="button"
-              onClick={fromMenu(openDaemonHandoff)}
-              disabled={handoffBusy}
-              title="Summarize this chat into a note and continue in a fresh chat"
-              className={menuRowClass}
-            >
-              <ArrowRightLeft className="w-5 h-5 text-muted shrink-0" />
-              <span>New chat with handoff</span>
-            </button>
-          )}
-          {hasHandoffRow && (
-            <button
-              type="button"
-              onClick={fromMenu(openHandoff)}
-              disabled={handoffBusy}
-              title="Out of credits? Continue with another subscription"
-              className={menuRowClass}
-            >
-              <ArrowRightLeft className="w-5 h-5 text-muted shrink-0" />
-              <span>Continue with…</span>
-            </button>
-          )}
           <button
             type="button"
             onClick={fromMenu(() => requestSheet('options'))}
@@ -1939,18 +1998,6 @@ export function ChatScreen({
             <SlidersHorizontal className="w-5 h-5 text-muted shrink-0" />
             <span>Options</span>
           </button>
-          {onNewChatHere && (
-            <button
-              type="button"
-              onClick={fromMenu(() => void startNewChatHere())}
-              disabled={startingHere}
-              title={`New chat in ${projectName}`}
-              className={menuRowClass}
-            >
-              <Plus className="w-5 h-5 text-muted shrink-0" />
-              <span>New chat here</span>
-            </button>
-          )}
           {cwd && (
             <button type="button" onClick={fromMenu(() => setShowTerminal(true))} className={menuRowClass}>
               <Terminal className="w-5 h-5 text-muted shrink-0" />
@@ -1986,18 +2033,22 @@ export function ChatScreen({
         />
       )}
 
-      <HandoffSheet
-        open={handoffOpen}
-        onClose={() => {
-          if (!handoffBusy) setHandoffOpen(false);
-        }}
-        agent={agent}
-        context={handoffContext}
-        busy={handoffBusy}
-        onConfirm={handoffDaemonMode ? confirmDaemonHandoff : confirmHandoff}
-        onListModels={listHandoffModels}
-        daemonMode={handoffDaemonMode}
-      />
+      {handoffSeed && (
+        <HandoffSheet
+          key={handoffSeed.seq}
+          open={handoffOpen}
+          onClose={() => {
+            if (!handoffBusy) setHandoffOpen(false);
+          }}
+          initial={handoffSeed.initial}
+          context={handoffSeed.context}
+          summaryAvailable={Boolean(onHandoffCompleted)}
+          quickAvailable={handoffSeed.context !== ''}
+          busy={handoffBusy}
+          onConfirm={confirmHandoff}
+          onListModels={listHandoffModels}
+        />
+      )}
 
       {showTerminal && cwd && (
         <QuickTerminalSheet

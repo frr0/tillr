@@ -7,7 +7,6 @@ import { SessionsScreen } from '../src/screens/SessionsScreen';
 import { QUICK_COMMANDS } from '../src/slashCommands';
 import { ChatQuotaPill } from '../src/components/QuotaStrip';
 import { agentMeta } from '../src/agents';
-import { handoffTargets } from '../src/handoff';
 import { extractTapTarget } from '../src/notifications';
 
 const projects = [{ name: 'app1', path: '/home/user/projects/app1' }];
@@ -115,15 +114,10 @@ describe('opencode agent', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it('accepts opencode in notification taps and offers every other harness for handoff', () => {
+  it('accepts opencode in notification taps', () => {
     expect(extractTapTarget({ agent: 'opencode', cwd: '/repo' })).toEqual({
       agent: 'opencode',
       cwd: '/repo',
     });
-    expect(handoffTargets('opencode')).toEqual(['agy', 'claude', 'codex', 'copilot', 'kimi', 'grok', 'mistral', 'native']);
-    expect(handoffTargets('claude')).toEqual(['agy', 'opencode', 'codex', 'copilot', 'kimi', 'grok', 'mistral', 'native']);
-    expect(handoffTargets('agy')).toEqual(['claude', 'opencode', 'codex', 'copilot', 'kimi', 'grok', 'mistral', 'native']);
-    expect(handoffTargets('codex')).toEqual(['agy', 'claude', 'opencode', 'copilot', 'kimi', 'grok', 'mistral', 'native']);
-    expect(handoffTargets('native')).toEqual(['agy', 'claude', 'opencode', 'codex', 'copilot', 'kimi', 'grok', 'mistral']);
   });
 });

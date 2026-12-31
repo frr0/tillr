@@ -66,18 +66,31 @@ describe('ChatScreen overflow menu', () => {
     expect(screen.queryByRole('button', { name: 'New chat here' })).not.toBeInTheDocument();
   });
 
-  it('lists Usage, Copy chat, Continue with, Options, New chat here, Terminal in order', () => {
+  it('lists Usage, Handoff, New chat here, a divider, Copy chat, Options, Terminal in order', () => {
     renderChat({ onHandoff: vi.fn(), onNewChatHere: vi.fn(), quota });
     openMenu();
     const names = rowNames();
     expect(names[0]).toMatch(/^Usage/);
-    expect(names.slice(1)).toEqual(['Copy chat', 'Continue with…', 'Options', 'New chat here', 'Terminal']);
+    expect(names.slice(1)).toEqual(['Handoff…', 'New chat here', 'Copy chat', 'Options', 'Terminal']);
+    const divider = screen.getByRole('separator');
+    expect(divider.previousElementSibling).toHaveTextContent('New chat here');
+    expect(divider.nextElementSibling).toHaveTextContent('Copy chat');
   });
 
   it('hides rows whose conditions are not met', () => {
     renderChat({ initialMessages: [], agent: 'opencode', quota });
     openMenu();
     expect(rowNames()).toEqual(['Options', 'Terminal']);
+  });
+
+  it('shows Handoff when only the daemon handoff is available, and no divider with nothing above', () => {
+    const view = renderChat({ initialMessages: [], onHandoffCompleted: vi.fn() });
+    openMenu();
+    expect(rowNames()).toEqual(['Handoff…', 'Options', 'Terminal']);
+    view.unmount();
+    renderChat({ initialMessages: [] });
+    openMenu();
+    expect(screen.queryByRole('separator')).not.toBeInTheDocument();
   });
 
   it('shows the usage percentages and opens the details sheet', () => {

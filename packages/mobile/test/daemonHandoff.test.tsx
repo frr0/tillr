@@ -77,11 +77,12 @@ describe('daemon handoff', () => {
     await waitFor(() => expect(client.connectStream).toHaveBeenCalled());
     emit({ type: 'handoff_suggested', reason: 'agent' });
     fireEvent.click(screen.getByRole('button', { name: 'Continue in new chat' }));
-    // Current engine is preselected on the model step; go back and pick another one.
-    expect(screen.getByRole('heading', { name: 'Continue with Claude Code' })).toBeInTheDocument();
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Back' }));
-    fireEvent.click(screen.getByRole('button', { name: /^Antigravity,/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Continue with Antigravity' }));
+    // Current engine is preselected, with the summary note.
+    expect(screen.getByRole('radio', { name: /^Claude Code,/ })).toBeChecked();
+    expect(screen.getByRole('radio', { name: 'Summary note' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: 'Quick carry-over' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('radio', { name: /^Antigravity,/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
     await waitFor(() =>
       expect(handoffSession).toHaveBeenCalledWith('s1', { agent: 'agy', effort: 'high' }),
     );
@@ -122,12 +123,91 @@ describe('daemon handoff', () => {
     renderChat(client);
     await waitFor(() => expect(client.connectStream).toHaveBeenCalled());
     fireEvent.click(screen.getByRole('button', { name: 'More options' }));
-    fireEvent.click(screen.getByRole('button', { name: 'New chat with handoff' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Continue with Claude Code' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Handoff…' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
     await screen.findByText('Preparing handoff note…');
     emit({ type: 'handoff_failed', error: 'note too long' });
     expect(await screen.findByText('note too long')).toBeInTheDocument();
     expect(screen.queryByText('Preparing handoff note…')).not.toBeInTheDocument();
+    // Quick carry-over is not available without a client handoff.
+    expect(screen.queryByRole('button', { name: 'Use quick carry-over' })).not.toBeInTheDocument();
+  });
+
+  it('sends a trimmed next request with the summary note, and omits a blank one', async () => {
+    const { client, handoffSession, emit } = mockClient();
+    renderChat(client);
+    await waitFor(() => expect(client.connectStream).toHaveBeenCalled());
+    const submit = (text: string) => {
+      fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Handoff…' }));
+      fireEvent.change(screen.getByLabelText('What to do next (optional)'), { target: { value: text } });
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    };
+    submit('  add docs  ');
+    await waitFor(() =>
+      expect(handoffSession).toHaveBeenLastCalledWith('s1', { agent: 'claude', nextRequest: 'add docs' }),
+    );
+    emit({ type: 'handoff_failed', error: 'nope' });
+    submit('   ');
+    await waitFor(() => expect(handoffSession).toHaveBeenCalledTimes(2));
+    expect(handoffSession).toHaveBeenLastCalledWith('s1', { agent: 'claude' });
+  });
+
+  it.each(['request error', 'handoff_failed event'])(
+    'offers quick carry-over after a %s, keeping agent, model and next request',
+    async (failure) => {
+      const { client, handoffSession, emit } = mockClient();
+      vi.mocked(client.listModels).mockResolvedValue({
+        agent: 'codex',
+        models: [{ value: 'm-pro', label: 'Model Pro', group: 'g' }],
+      } as never);
+      if (failure === 'request error') handoffSession.mockRejectedValue(new Error('broke'));
+      const onHandoff = vi.fn().mockResolvedValue(undefined);
+      renderChat(client, vi.fn(), { onHandoff });
+      await waitFor(() => expect(client.connectStream).toHaveBeenCalled());
+
+      fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Handoff…' }));
+      fireEvent.click(screen.getByRole('radio', { name: /^Codex,/ }));
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Model: Default' }));
+      fireEvent.click(await screen.findByText('Model Pro'));
+      fireEvent.change(screen.getByLabelText('What to do next (optional)'), { target: { value: 'ship it' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+      if (failure !== 'request error') emit({ type: 'handoff_failed', error: 'broke' });
+
+      const retry = await screen.findByRole('button', { name: 'Use quick carry-over' });
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(onHandoff).not.toHaveBeenCalled();
+      fireEvent.click(retry);
+      expect(screen.getByRole('radio', { name: /^Codex,/ })).toBeChecked();
+      expect(screen.getByRole('radio', { name: 'Quick carry-over' })).toBeChecked();
+      expect(await screen.findByRole('button', { name: 'Model: Model Pro' })).toBeInTheDocument();
+      expect(screen.getByLabelText('What to do next (optional)')).toHaveValue('ship it');
+      expect(onHandoff).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+      await waitFor(() => expect(onHandoff).toHaveBeenCalledTimes(1));
+      expect(onHandoff.mock.calls[0][0]).toBe('codex');
+      expect(onHandoff.mock.calls[0][2]).toBe('m-pro');
+      expect(onHandoff.mock.calls[0][1].endsWith('ship it')).toBe(true);
+    },
+  );
+
+  it('does not offer quick carry-over for a failure this client did not start', async () => {
+    const { client, emit } = mockClient();
+    renderChat(client, vi.fn(), { onHandoff: vi.fn() });
+    await waitFor(() => expect(client.connectStream).toHaveBeenCalled());
+    emit({ type: 'handoff_failed', error: 'elsewhere' });
+    expect(screen.getByText('elsewhere')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Use quick carry-over' })).not.toBeInTheDocument();
+  });
+
+  it('disables quick carry-over when there is nothing to carry', () => {
+    const { client } = mockClient();
+    renderChat(client, vi.fn(), { onHandoff: vi.fn(), initialMessages: [] });
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Handoff…' }));
+    expect(screen.getByRole('radio', { name: 'Summary note' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: 'Quick carry-over' })).toBeDisabled();
   });
 
   it('shows the saved-note notice passed by the app', () => {

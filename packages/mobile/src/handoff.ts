@@ -1,10 +1,4 @@
 import { looksLikeUsageLimit, type AgentType, type ChatMessage } from '@tillr/shared';
-import { AGENT_ORDER } from './agents';
-
-/** Every harness except the current one, in display order (agy, claude, opencode, codex, copilot, kimi, grok, mistral, native). */
-export function handoffTargets(agent: AgentType): AgentType[] {
-  return AGENT_ORDER.filter((candidate) => candidate !== agent);
-}
 
 export { looksLikeUsageLimit };
 
@@ -71,10 +65,16 @@ export function parseHandoffContext(context: string): HandoffSections | null {
 /**
  * Compact context for a handoff: only the last user request and the last meaningful
  * assistant reply (usage-limit errors skipped). The repo state (git) carries the rest.
+ * The daemon's handoff-note turn is not part of the conversation, so it is left out.
  */
 export function buildHandoffContext(messages: ChatMessage[]): string {
+  let noteTurn = false;
+  const conversation = messages.filter((m) => {
+    if (m.role === 'user') noteTurn = m.source === 'handoff';
+    return !noteTurn;
+  });
   const texts = (role: ChatMessage['role']) =>
-    messages
+    conversation
       .filter((m) => m.role === role)
       .map((m) => m.text.trim())
       .filter(Boolean)

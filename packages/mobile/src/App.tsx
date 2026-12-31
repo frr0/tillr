@@ -560,6 +560,8 @@ export function App() {
     const created = await client.createSession({
       agent: target,
       cwd: activeChat.cwd,
+      // Lets the daemon carry the source session's approval restrictions over.
+      handoffFromSessionId: activeChat.sessionId,
       ...(model ? { model } : {}),
       ...(target === 'native' && billingMode ? { billingMode } : {}),
     });
