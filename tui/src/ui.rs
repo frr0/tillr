@@ -3717,6 +3717,25 @@ mod tests {
     }
 
     #[test]
+    fn help_does_not_list_the_hidden_handoff_alias() {
+        let mut term = Terminal::new(TestBackend::new(200, 200)).unwrap();
+        let mut scroll = 0;
+        term.draw(|f| {
+            draw_help_modal(f, true, &mut scroll);
+        })
+        .unwrap();
+        let text: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(text.contains("/handoff"), "{text}");
+        assert!(!text.contains("handoff-note"), "{text}");
+    }
+
+    #[test]
     fn chats_popup_height_is_capped_and_shows_filter_and_empty_state() {
         use crate::popup::{Popup, PopupItem};
         let items: Vec<PopupItem> = (0..40)

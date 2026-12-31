@@ -18399,13 +18399,74 @@ mod tests {
         const HINT: &str = "A handoff note is already being prepared";
         let mut app = make_alt_test_app();
         app.messages = vec![user_message()];
-        app.handoff_busy = Some("other".into());
         app.open_handoff_modal(Mode::Quick);
         assert!(!modal_texts(&mut app).iter().any(|t| t == HINT));
+        app.modal = None;
+        app.handoff_busy = Some("other".into());
+        app.open_handoff_modal(Mode::Quick);
+        assert!(modal_texts(&mut app).iter().any(|t| t == HINT));
         app.modal = None;
         app.messages.clear();
         app.open_handoff_modal(Mode::Quick);
         assert!(modal_texts(&mut app).iter().any(|t| t == HINT));
+    }
+
+    #[tokio::test]
+    async fn handoff_lists_the_launch_default_model_while_keeping_the_chat_one() {
+        use super::HandoffContextMode as Mode;
+        let mut app = make_alt_test_app();
+        app.messages = vec![user_message()];
+        app.open_handoff_modal(Mode::Summary);
+        let launch = super::ModelOption {
+            value: "launch".into(),
+            label: "Launch model".into(),
+            description: None,
+            group: Default::default(),
+            efforts: None,
+        };
+        let Some(super::Modal::Handoff(ref mut m)) = app.modal else {
+            panic!("expected handoff modal");
+        };
+        m.default_model = Some(crate::protocol::DefaultModelInfo {
+            description: "Currently Opus".into(),
+            equivalent_value: Some("launch".into()),
+        });
+        m.models = vec![launch.clone()];
+        m.model_open = true;
+        let lists =
+            |app: &mut super::TillrApp| modal_texts(app).iter().any(|t| t == "Launch model");
+        assert!(lists(&mut app));
+        // Quick carry-over: the default row is the launch default, so its twin stays hidden.
+        let Some(super::Modal::Handoff(ref mut m)) = app.modal else {
+            panic!("expected handoff modal");
+        };
+        m.mode = Mode::Quick;
+        assert!(!lists(&mut app));
+        // Once picked, it stays selected and labelled across modes.
+        let Some(super::Modal::Handoff(ref mut m)) = app.modal else {
+            panic!("expected handoff modal");
+        };
+        m.pick_model(Some(launch));
+        for mode in [Mode::Summary, Mode::Quick] {
+            let Some(super::Modal::Handoff(ref mut m)) = app.modal else {
+                panic!("expected handoff modal");
+            };
+            m.mode = mode;
+            m.model_open = false;
+            assert!(lists(&mut app));
+        }
+    }
+
+    #[tokio::test]
+    async fn help_does_not_list_the_hidden_handoff_alias() {
+        let mut app = make_alt_test_app();
+        app.modal = Some(super::Modal::Help);
+        let texts = modal_texts(&mut app);
+        assert!(!texts.is_empty());
+        assert!(
+            !texts.iter().any(|t| t.contains("handoff-note")),
+            "{texts:?}"
+        );
     }
 
     fn modal_texts(app: &mut super::TillrApp) -> Vec<String> {

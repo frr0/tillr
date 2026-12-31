@@ -1103,4 +1103,38 @@ mod tests {
             assert!(text(&m.view(area)).contains("already being prepared"));
         }
     }
+
+    #[test]
+    fn the_launch_default_model_is_listed_while_keeping_the_chat_one() {
+        let mut m = modal_with("ctx");
+        m.set_target(AgentType::Claude);
+        m.default_model = Some(DefaultModelInfo {
+            description: "Currently Opus".into(),
+            equivalent_value: Some("opus".into()),
+        });
+        m.set_models(Ok(vec![ModelOption {
+            value: "opus".into(),
+            label: "Opus".into(),
+            description: None,
+            group: String::new(),
+            efforts: None,
+        }]));
+        let values =
+            |m: &HandoffModal| -> Vec<String> { m.model_rows().into_iter().map(|r| r.0).collect() };
+        m.set_mode(HandoffContext::Note);
+        assert_eq!(values(&m), ["", "opus"]);
+        m.set_mode(HandoffContext::Quick);
+        assert_eq!(values(&m), [""]);
+
+        m.set_mode(HandoffContext::Note);
+        m.open_list();
+        m.selected = 1;
+        m.pick_selected();
+        for mode in [HandoffContext::Quick, HandoffContext::Note] {
+            m.set_mode(mode);
+            assert_eq!(m.model.as_deref(), Some("opus"));
+            assert_eq!(m.shown_model_label(), "Opus");
+            assert_eq!(values(&m), ["", "opus"]);
+        }
+    }
 }

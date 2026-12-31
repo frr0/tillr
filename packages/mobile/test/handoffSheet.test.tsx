@@ -74,4 +74,45 @@ describe('HandoffSheet model label', () => {
     expect(await screen.findByText('Currently Opus')).toBeInTheDocument();
     expect(screen.queryByText(/Current chat model/)).not.toBeInTheDocument();
   });
+
+  const withTwin = {
+    models: models.models,
+    defaultModel: { description: 'Currently Chat Model', equivalentValue: 'chat-model' },
+  };
+
+  it('lists the launch default model only while the default row keeps the chat model', async () => {
+    const onConfirm = vi.fn();
+    render(
+      <HandoffSheet
+        open
+        onClose={vi.fn()}
+        initial={{ agent: 'claude', mode: 'summary' }}
+        summaryAvailable
+        quickAvailable
+        onConfirm={onConfirm}
+        onListModels={vi.fn().mockResolvedValue(withTwin)}
+        currentAgent="claude"
+        currentModel="other-model"
+      />,
+    );
+    const open = async (label: string) => fireEvent.click(await control(label));
+    const twin = () => screen.queryByRole('radio', { name: /^Chat Model/ });
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Quick carry-over' }));
+    await open(DEFAULT_MODEL_TITLE);
+    await screen.findByRole('radio', { name: /Other Model/ });
+    expect(twin()).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Summary note' }));
+    await open('Current chat model (Other Model)');
+    fireEvent.click(await screen.findByRole('radio', { name: /^Chat Model/ }));
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Quick carry-over' }));
+    await open('Chat Model');
+    expect(twin()).toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    expect(onConfirm).toHaveBeenCalledWith('claude', 'quick', '', 'chat-model');
+  });
 });
