@@ -349,6 +349,22 @@ pub struct ScheduleQuotaStatus {
     pub decision: Option<QuotaDecisionSummary>,
 }
 
+/// One quota bucket considered by the scheduler.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaCandidate {
+    #[serde(default)]
+    pub bucket: String,
+    #[serde(default)]
+    pub eligible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub five_hour_remaining: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weekly_remaining: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// The subset of the daemon's quota-paced decision that the TUI shows.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -357,6 +373,32 @@ pub struct QuotaDecisionSummary {
     pub selected_bucket: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_wakeup_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidates: Vec<QuotaCandidate>,
+}
+
+/// Optional run details reported by newer daemons.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunTelemetry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_bucket: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computed_max_duration_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<QuotaDecisionSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_number: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap_up_sent_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timed_out: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -377,6 +419,8 @@ pub struct ScheduleRun {
     pub output: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(flatten)]
+    pub telemetry: Box<RunTelemetry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -693,6 +737,124 @@ fn last_decision_reason(job: &ScheduleJob) -> Option<&str> {
         .and_then(|d| d.reason.as_deref())
         .or(qs.reason.as_deref())
         .or(qs.note.as_deref())
+}
+
+/// "29/12 18:07 → 18:30"; the end repeats the date only when it falls on another day.
+pub fn format_run_range(start: &str, end: Option<&str>) -> String {
+    let from = format_timestamp(Some(start));
+    let Some(end) = end else { return from };
+    let to = format_timestamp(Some(end));
+    match (from.split_once(' '), to.split_once(' ')) {
+        (Some((day, _)), Some((end_day, time))) if day == end_day => format!("{from} → {time}"),
+        _ => format!("{from} → {to}"),
+    }
+}
+
+/// Splits "No eligible open issues (checked 6, skipped 6)" into a title and a detail.
+pub fn split_decision_reason(reason: &str) -> (&str, Option<String>) {
+    if let Some(body) = reason.trim().strip_suffix(')')
+        && let Some((title, detail)) = body.rsplit_once('(')
+        && !title.trim().is_empty()
+        && !detail.contains(')')
+    {
+        let mut chars = detail.chars();
+        let detail = chars
+            .next()
+            .map(|c| c.to_uppercase().chain(chars).collect());
+        return (title.trim_end(), detail);
+    }
+    (reason, None)
+}
+
+/// "next check in 55m (16:33)".
+pub fn format_next_check(iso: &str, now: DateTime<Utc>) -> String {
+    let Ok(at) = DateTime::parse_from_rfc3339(iso) else {
+        return format!("next check {iso}");
+    };
+    let at = at.with_timezone(&Utc);
+    let minutes = ((at - now).num_seconds() as f64 / 60.0).round() as i64;
+    let full = format_timestamp(Some(iso));
+    let clock = match full.split_once(' ') {
+        Some((_, time)) if minutes.abs() < 24 * 60 => time.to_string(),
+        _ => full.clone(),
+    };
+    let abs = minutes.abs();
+    let span = match abs {
+        0..60 => format!("{abs}m"),
+        60..1440 if abs % 60 == 0 => format!("{}h", abs / 60),
+        60..1440 => format!("{}h {}m", abs / 60, abs % 60),
+        _ => format!("{}d", abs / 1440),
+    };
+    let relative = match minutes {
+        0 => "in <1m".to_string(),
+        m if m > 0 => format!("in {span}"),
+        _ => format!("{span} ago"),
+    };
+    format!("next check {relative} ({clock})")
+}
+
+/// "5h 42%", "week 80%": the known quotas, in that order.
+pub fn quota_parts(five_hour: Option<f64>, weekly: Option<f64>) -> Vec<String> {
+    let five = five_hour.map(|v| format!("5h {}%", v.round()));
+    let week = weekly.map(|v| format!("week {}%", v.round()));
+    five.into_iter().chain(week).collect()
+}
+
+/// The number after `label` in the daemon's summary, e.g. "wk " in "claude (5h 62%, wk 91%)".
+fn summary_pct(summary: &str, label: &str) -> Option<f64> {
+    let rest = &summary[summary.find(label)? + label.len()..];
+    rest.split_once('%')?.0.parse().ok()
+}
+
+/// Whether `summary` has the daemon's own compact shape, e.g. "claude (#4, cap 45m)".
+fn is_daemon_summary(summary: &str) -> bool {
+    let body = summary.strip_prefix("manual: ").unwrap_or(summary);
+    let (bucket, rest) = body.split_once(' ').unwrap_or((body, ""));
+    bucket.chars().all(|c| c.is_ascii_lowercase() || c == ':')
+        && (rest.is_empty() || (rest.starts_with('(') && rest.ends_with(')')))
+}
+
+/// Agent, quotas and cap of a run as one line, each shown once. The second value is the
+/// daemon's decision summary when it says something the line does not.
+pub fn describe_run_usage(
+    run: &ScheduleRun,
+    fallback_agent: Option<&str>,
+) -> (String, Option<String>) {
+    let t = &run.telemetry;
+    let bucket = t.selected_bucket.as_deref().or_else(|| {
+        t.decision
+            .as_ref()
+            .and_then(|d| d.selected_bucket.as_deref())
+    });
+    let candidate = t.decision.as_ref().and_then(|d| {
+        d.candidates
+            .iter()
+            .find(|c| Some(c.bucket.as_str()) == bucket)
+    });
+    let summary = t
+        .decision_summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let five = candidate
+        .and_then(|c| c.five_hour_remaining)
+        .or_else(|| summary.and_then(|s| summary_pct(s, "5h ")));
+    let week = candidate
+        .and_then(|c| c.weekly_remaining)
+        .or_else(|| summary.and_then(|s| summary_pct(s, "wk ")));
+    let mut parts: Vec<String> = bucket
+        .or(fallback_agent)
+        .map(str::to_string)
+        .into_iter()
+        .collect();
+    parts.extend(quota_parts(five, week));
+    if let Some(cap) = t.computed_max_duration_ms {
+        parts.push(format!("cap {}m", (cap / 60_000.0).round()));
+    }
+    let extra = summary
+        .filter(|s| !is_daemon_summary(s))
+        .map(str::to_string);
+    (parts.join(" · "), extra)
 }
 
 pub fn format_schedule_subtitle(job: &ScheduleJob, now: DateTime<Utc>) -> String {
@@ -3484,6 +3646,7 @@ mod tests {
             exit_code: Some(0),
             output: Some("ok".into()),
             error: None,
+            telemetry: Default::default(),
         };
         let rjson = serde_json::to_string(&run).unwrap();
         let rdec: ScheduleRun = serde_json::from_str(&rjson).unwrap();
@@ -3938,6 +4101,7 @@ mod tests {
             exit_code: Some(0),
             output: Some("done".into()),
             error: None,
+            telemetry: Default::default(),
         });
         state.upsert_run(ScheduleRun {
             id: "r1".into(),
@@ -3950,6 +4114,7 @@ mod tests {
             exit_code: None,
             output: None,
             error: None,
+            telemetry: Default::default(),
         });
         assert_eq!(
             state.runs_by_job["j1"][0].status,
@@ -4221,5 +4386,26 @@ mod tests {
             let effect = modal.handle_key(key(KeyCode::Char('r')), &mut state, &d);
             assert_eq!(effect, Effect::RunNow("job-1".into()));
         }
+    }
+
+    #[test]
+    fn run_usage_shows_agent_quotas_and_cap_once() {
+        let run: ScheduleRun = serde_json::from_value(serde_json::json!({
+            "id": "r", "jobId": "j", "status": "completed", "triggeredAt": "2026-12-29T18:07:00Z",
+            "triggerReason": "quota_paced", "computedMaxDurationMs": 2_700_000,
+            "selectedBucket": "claude", "decisionSummary": "claude (#406, 5h 62%, wk 91%, cap 45m)"
+        }))
+        .unwrap();
+        assert_eq!(
+            describe_run_usage(&run, None),
+            ("claude · 5h 62% · week 91% · cap 45m".to_string(), None)
+        );
+        assert_eq!(
+            split_decision_reason("No eligible open issues (checked 6, skipped 6)"),
+            (
+                "No eligible open issues",
+                Some("Checked 6, skipped 6".to_string())
+            )
+        );
     }
 }
