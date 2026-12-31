@@ -207,8 +207,8 @@ describe('SetupScreen', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Close settings' }));
     expect(onClose).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole('button', { name: 'Close settings' }).className).toContain('rounded-md');
-    expect(screen.getByRole('button', { name: 'Close settings' }).className).not.toContain('rounded-full');
+    expect(screen.getByRole('button', { name: 'Close settings' }).className).toContain('rounded-full');
+    expect(screen.getByRole('button', { name: 'Close settings' }).className).not.toMatch(/rounded-(box|card)/);
   });
 
   it('starts directly on Connection for first-time onboarding when onClose is omitted', () => {
@@ -249,26 +249,27 @@ describe('SetupScreen', () => {
     expect(screen.queryByRole('button', { name: 'Aggiorna' })).not.toBeInTheDocument();
 
     for (const [row, forbiddenClass] of [
-      [agyRow, 'text-sky-300'],
-      [claudeRow, 'text-[#e8967a]'],
-      [opencodeRow, 'text-emerald-300'],
-      [codexRow, 'text-[#10A37F]'],
+      [agyRow, 'text-agent-agy'],
+      [claudeRow, 'text-agent-claude'],
+      [opencodeRow, 'text-agent-opencode'],
+      [codexRow, 'text-agent-codex'],
     ] as const) {
       const iconBox = row.querySelector('svg')?.parentElement;
-      expect(iconBox?.className).toContain('text-zinc-200');
+      expect(iconBox?.className).toContain('text-body');
       expect(iconBox?.className).not.toContain(forbiddenClass);
     }
 
     await waitFor(() =>
       expect(agyRow).toHaveTextContent('Google Antigravity · Gemini subscription · Ultra'),
     );
-    expect(agyRow.innerHTML).not.toContain('rounded-full');
+    // The round icon square is the only pill inside a collapsed row.
+    expect(agyRow.querySelectorAll('.rounded-full')).toHaveLength(1);
     expect(screen.queryByText('Gemini 3 Pro')).not.toBeInTheDocument();
     expect(screen.queryByTestId('provider-card-agy')).not.toBeInTheDocument();
 
     fireEvent.click(agyRow);
     const agyCard = screen.getByTestId('provider-card-agy');
-    expect(agyCard.className).not.toContain('bg-surface-card');
+    expect(agyCard.className).not.toMatch(/(?:^|\s)bg-surface(?:\s|$)/);
     expect(screen.getByRole('button', { name: 'Back to subscriptions' })).toHaveTextContent(
       'Antigravity',
     );
@@ -504,7 +505,7 @@ describe('SetupScreen', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'System' }));
     const card = await screen.findByTestId('system-status-card');
-    expect(card.className).not.toContain('bg-[#17171a]');
+    expect(card.className).not.toMatch(/(?:^|\s)bg-surface(?:\s|$)/);
     await waitFor(() => {
       expect(card).toHaveTextContent('17.5 W');
       expect(card).toHaveTextContent('€0.06');
@@ -653,8 +654,8 @@ describe('SetupScreen', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remote access' }));
     expect(screen.getByRole('button', { name: 'Test & Connect' })).toBeInTheDocument();
     expect(screen.getByText('Tailscale Agent Client').className).not.toContain('rounded-full');
-    expect(screen.getByRole('spinbutton').className).toContain('rounded-md');
-    expect(screen.getByRole('spinbutton').className).not.toContain('rounded-full');
+    expect(screen.getByRole('spinbutton').className.split(' ')).toContain('field');
+    expect(screen.getByRole('spinbutton').className).not.toMatch(/rounded-(full|box|card)/);
     fireEvent.click(screen.getByRole('button', { name: 'Back to settings' }));
 
     fireEvent.click(screen.getByRole('button', { name: 'Notifications' }));
@@ -664,7 +665,7 @@ describe('SetupScreen', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'App' }));
     const versionInfo = screen.getByTestId('version-info');
-    expect(versionInfo.className).not.toContain('bg-surface-card');
+    expect(versionInfo.className).not.toMatch(/(?:^|\s)bg-surface(?:\s|$)/);
     expect(versionInfo).toHaveTextContent(/App v\d+\.\d+\.\d+/);
     expect(screen.getByRole('button', { name: 'Download Latest APK' })).toBeInTheDocument();
     await waitFor(() => {
@@ -713,7 +714,7 @@ describe('Models list', () => {
     const card = screen.getByTestId('provider-card-native');
     fireEvent.click(await within(card).findByRole('button', { name: 'Models' }));
     const list = await within(card).findByTestId('models-list-native');
-    expect(list.className).not.toContain('bg-[#0a0a0b]');
+    expect(list.className).not.toMatch(/(?:^|\s)bg-base(?:\s|$)/);
     const item = within(list).getByText('GPT-4o');
     expect(item).not.toHaveAttribute('aria-current');
     fireEvent.change(within(card).getByLabelText('Native API model'), {

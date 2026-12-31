@@ -40,8 +40,11 @@ import type {
   HandoffRequest,
   HandoffResponse,
   HealthResponse,
+  HeldIssuesResponse,
   ProjectInfo,
   ProviderKeysResponse,
+  ReleaseHeldIssueRequest,
+  ReleaseHeldIssueResponse,
   SetProjectPinnedRequest,
   ImageAttachment,
   MarkNotificationsReadRequest,
@@ -2269,6 +2272,52 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       return handleScheduleError(err, reply);
     }
   });
+
+  app.get(
+    '/api/schedules/:id/held-issues',
+    async (request, reply): Promise<HeldIssuesResponse | void> => {
+      const { id } = request.params as { id: string };
+      const result = await schedulerService.getHeldIssues(id);
+      if (!result) {
+        return reply.code(404).send({ error: `Schedule "${id}" not found` });
+      }
+      return result;
+    },
+  );
+
+  app.post(
+    '/api/schedules/:id/held-issues/:issueNumber/release',
+    async (request, reply): Promise<ReleaseHeldIssueResponse | void> => {
+      const { id, issueNumber: rawIssueNumber } = request.params as {
+        id: string;
+        issueNumber: string;
+      };
+      if (!/^[1-9]\d*$/.test(rawIssueNumber)) {
+        return reply.code(400).send({ error: 'Issue number must be a positive integer' });
+      }
+      const issueNumber = Number(rawIssueNumber);
+      if (!Number.isSafeInteger(issueNumber)) {
+        return reply.code(400).send({ error: 'Issue number must be a positive integer' });
+      }
+      const body = request.body;
+      let confirmUnpublished: boolean | undefined;
+      if (body !== undefined && body !== null) {
+        if (typeof body !== 'object' || Array.isArray(body)) {
+          return reply.code(400).send({ error: 'Request body must be an object' });
+        }
+        const rawConfirm = (body as ReleaseHeldIssueRequest).confirmUnpublished;
+        if (rawConfirm !== undefined && typeof rawConfirm !== 'boolean') {
+          return reply.code(400).send({ error: 'confirmUnpublished must be a boolean' });
+        }
+        confirmUnpublished = rawConfirm;
+      }
+      try {
+        return await schedulerService.releaseHeldIssue(id, issueNumber, { confirmUnpublished });
+      } catch (err) {
+        return handleScheduleError(err, reply);
+      }
+    },
+  );
 
   app.register(async (wsApp) => {
     const MAX_SCHEDULE_WS_BUFFERED_BYTES = 1024 * 1024;

@@ -1,0 +1,210 @@
+# Release binaries and debug APK of main, installed with scripts/install-prebuilt.sh.
+# Never add a pull_request trigger: the installer trusts the artifacts of this workflow.
+name: Main binaries
+
+on:
+  push:
+    branches: [main]
+    # Must cover the inputs listed in scripts/prebuilt-key.sh.
+    paths:
+      - desktop/**
+      - tui/**
+      - packages/shared/src/commands.json
+      - packages/shared/**
+      - packages/mobile/**
+      - package.json
+      - package-lock.json
+      - tsconfig.base.json
+      - scripts/prebuilt-key.sh
+      - .github/workflows/main-binaries.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# No concurrency group: every commit keeps its own run.
+jobs:
+  # Same inputs as scripts/prebuilt-key.sh, so that each push builds only what it changed.
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      desktop: ${{ steps.f.outputs.desktop }}
+      tui: ${{ steps.f.outputs.tui }}
+      apk: ${{ steps.f.outputs.apk }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: f
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # Build everything on manual runs, or when the previous head is unknown
+          # (new branch or force push).
+          all=false
+          if [ "$EVENT" != push ] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            all=true
+            files=
+          else
+            files=$(git diff --name-only --no-renames "$BEFORE" "$GITHUB_SHA")
+            echo "$files"
+          fi
+          common='^(scripts/prebuilt-key\.sh|\.github/workflows/main-binaries\.yml)$'
+          grep -Eq "$common" <<<"$files" && all=true
+          flag() { # name, regex
+            if [ "$all" = true ] || grep -Eq "$2" <<<"$files"; then
+              echo "$1=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "$1=false" >> "$GITHUB_OUTPUT"
+            fi
+          }
+          flag desktop '^(desktop/|packages/shared/src/commands\.json$)'
+          flag tui '^(tui/|packages/shared/src/commands\.json$)'
+          flag apk '^(packages/(mobile|shared)/|(package|package-lock|tsconfig\.base)\.json$)'
+
+  desktop:
+    name: desktop (release build)
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    runs-on: ubuntu-22.04 # older glibc, so the binary also runs on older systems
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+      - run: cargo build --release --locked --bin tillr --manifest-path desktop/Cargo.toml
+      - name: Stage binary and checksum
+        id: stage
+        run: |
+          key=$(scripts/prebuilt-key.sh desktop)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          mkdir dist
+          cp desktop/target/release/tillr dist/
+          (cd dist && sha256sum tillr > tillr.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tillr-desktop-linux-x86_64-${{ steps.stage.outputs.key }}
+          path: |
+            dist/tillr
+            dist/tillr.sha256
+          retention-days: 30
+          if-no-files-found: error
+          overwrite: true
+
+  tui:
+    name: tui (release build)
+    needs: changes
+    if: needs.changes.outputs.tui == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tui
+      - run: cargo build --release --locked --manifest-path tui/Cargo.toml
+      - name: Stage binary and checksum
+        id: stage
+        run: |
+          key=$(scripts/prebuilt-key.sh tui)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          mkdir dist
+          cp tui/target/release/lazytillr dist/
+          (cd dist && sha256sum lazytillr > lazytillr.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lazytillr-linux-x86_64-${{ steps.stage.outputs.key }}
+          path: |
+            dist/lazytillr
+            dist/lazytillr.sha256
+          retention-days: 30
+          if-no-files-found: error
+          overwrite: true
+
+  apk:
+    name: apk (debug build)
+    needs: changes
+    if: needs.changes.outputs.apk == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    environment: main-debug # limited to main; holds the debug keystore
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - run: npm ci
+      # Gradle's default debug signing picks up ~/.android/debug.keystore, which
+      # is outside every cached and uploaded path.
+      - name: Decode debug keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::Missing secret ANDROID_DEBUG_KEYSTORE_BASE64 in the 'main-debug' environment"
+            exit 1
+          fi
+          umask 077
+          mkdir -p "$HOME/.android"
+          rm -f "$HOME/.android/debug.keystore"
+          printf %s "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$HOME/.android/debug.keystore"
+      - name: Build debug APK
+        # These variables can move the directory Gradle reads the keystore from.
+        run: env -u ANDROID_SDK_HOME -u ANDROID_PREFS_ROOT ANDROID_USER_HOME="$HOME/.android" npm run build:apk
+      - name: Remove debug keystore
+        if: always()
+        run: rm -f "$HOME/.android/debug.keystore"
+      - name: Verify the signing certificate
+        env:
+          EXPECTED: 6ec07df44a7a3941674c08bafa1d2e871ef95f7a1a1c6113c940162a6fd25545
+        run: |
+          apksigner=$(printf '%s\n' "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
+          certs=$("$apksigner" verify --print-certs packages/mobile/android/app/build/outputs/apk/debug/app-debug.apk)
+          digest=$(sed -n 's/^.*certificate SHA-256 digest: //p' <<<"$certs" | sort -u)
+          if [ "$digest" != "$EXPECTED" ]; then
+            echo "::error::Unexpected signing certificate: ${digest:-none}"
+            exit 1
+          fi
+      - name: Stage APK and checksum
+        id: stage
+        run: |
+          key=$(scripts/prebuilt-key.sh apk)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          mkdir dist
+          cp packages/mobile/android/app/build/outputs/apk/debug/app-debug.apk dist/tillr-debug.apk
+          (cd dist && sha256sum tillr-debug.apk > tillr-debug.apk.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tillr-debug-apk-${{ steps.stage.outputs.key }}
+          path: |
+            dist/tillr-debug.apk
+            dist/tillr-debug.apk.sha256
+          retention-days: 30
+          if-no-files-found: error
+          overwrite: true

@@ -400,10 +400,14 @@ export function ChatSettingsBar({
       }
     }
     if (levels.length === 0) return;
+    applyEffort(cycleEffort(effortRef.current, levels));
+  };
+
+  const applyEffort = (next: EffortLevel | undefined) => {
     setSheetError(null);
     onError(null);
     choiceRef.current += 1;
-    setLocalEffort(cycleEffort(effortRef.current, levels));
+    setLocalEffort(next);
     if (effortQueuedRef.current) return;
     effortQueuedRef.current = true;
     void enqueue(sendEffort);
@@ -515,9 +519,9 @@ export function ChatSettingsBar({
           role="img"
           aria-label={`Project: ${projectName}${worktree ? ' (worktree)' : ''}`}
           title={worktree ? `${projectName} (worktree)` : projectName}
-          className={`${CHIP} shrink-0 text-zinc-300`}
+          className={`${CHIP} shrink-0 text-body`}
         >
-          <Folder className="w-3.5 h-3.5 text-amber-300/80 shrink-0" />
+          <Folder className="w-3.5 h-3.5 text-muted shrink-0" />
           {/* Very narrow phones have no room for it; the label above still says it. */}
           {worktree && <WorktreeBadge className="hidden min-[400px]:inline" />}
         </span>
@@ -528,17 +532,17 @@ export function ChatSettingsBar({
           onClick={onChangeSubscription}
           aria-label={`Subscription: ${agentMeta(agent).label}`}
           title={`${agentSubscription(agent)} — change subscription`}
-          className="h-9 inline-flex items-center gap-0.5 px-2 rounded-full text-zinc-100 hover:bg-white/[0.06] transition-all active:scale-95 shrink-0"
+          className="h-9 inline-flex items-center gap-0.5 px-2 rounded-full text-primary hover:bg-elevated transition-all active:scale-95 shrink-0"
         >
           <AgentIcon agent={agent} className={`w-3.5 h-3.5 ${agentMeta(agent).text}`} />
-          <ChevronDown className="w-3 h-3 shrink-0 text-zinc-500" />
+          <ChevronDown className="w-3 h-3 shrink-0 text-dim" />
         </button>
       ) : (
         <span
           role="img"
           aria-label={`Agent: ${agent}`}
           title={agentMeta(agent).label}
-          className="w-8 h-9 inline-flex items-center justify-center shrink-0 rounded-full text-zinc-100"
+          className="w-8 h-9 inline-flex items-center justify-center shrink-0 rounded-full text-primary"
         >
           <AgentIcon agent={agent} className={`w-3.5 h-3.5 ${agentMeta(agent).text}`} />
         </span>
@@ -551,12 +555,12 @@ export function ChatSettingsBar({
         aria-label={`Model: ${modelLabel}`}
         className={`${CHIP} min-w-0 shrink max-w-[10.5rem] overflow-hidden disabled:opacity-50 ${
           model
-            ? 'text-[#f4f4f5] hover:text-white'
-            : 'text-zinc-400 hover:text-zinc-100'
+            ? 'text-primary hover:text-primary'
+            : 'text-muted hover:text-primary'
         }`}
       >
         <span className="truncate">{modelLabel}</span>
-        <ChevronDown className="w-3 h-3 shrink-0 text-zinc-500" />
+        <ChevronDown className="w-3 h-3 shrink-0 text-dim" />
       </button>
 
       {efforts.length > 0 && (!model || available) && (
@@ -582,8 +586,8 @@ export function ChatSettingsBar({
         subtitle={available?.plan ?? `Available to your ${agent} account`}
         bodyClassName="space-y-3"
       >
-        {listError && <p className="text-xs text-red-400">{listError}</p>}
-        {!available && !listError && <p className="text-xs text-zinc-500">Loading models...</p>}
+        {listError && <p className="text-xs text-danger">{listError}</p>}
+        {!available && !listError && <p className="text-xs text-dim">Loading models...</p>}
 
         <button
           type="button"
@@ -593,22 +597,22 @@ export function ChatSettingsBar({
             closeSheet();
             void save({ model: null });
           }}
-          className="w-full flex items-center gap-2.5 rounded-xl bg-[#0a0a0b] border border-white/[0.06] px-4 py-3 text-left text-sm text-zinc-200 hover:bg-white/[0.03] disabled:opacity-50"
+          className="row w-full flex items-center gap-2.5 px-4 py-3 text-left text-sm text-body disabled:opacity-50"
         >
           <span className="flex-1 min-w-0">
             <span className="block truncate font-medium">{DEFAULT_MODEL_TITLE}</span>
-            <span className="block truncate text-xs text-zinc-500">
+            <span className="block truncate text-xs text-dim">
               {defaultModelDescription(available)}
             </span>
           </span>
-          {!model && <Check className="w-4 h-4 text-accent shrink-0" />}
+          {!model && <Check className="w-4 h-4 text-primary shrink-0" />}
         </button>
         {groups.map((group) => (
           <section key={group}>
-            <h3 className="mb-1.5 px-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+            <h3 className="mb-1.5 px-1 text-[11px] font-semibold uppercase tracking-wider text-muted">
               {group}
             </h3>
-            <div className="rounded-xl overflow-hidden bg-[#0a0a0b] border border-white/[0.06] divide-y divide-white/[0.04]">
+            <div className="rounded-box border border-default p-1 space-y-0.5">
               {shownModels
                 .filter((m) => m.group === group)
                 .map((m) => (
@@ -621,15 +625,15 @@ export function ChatSettingsBar({
                       setActiveSheet(null);
                       void save({ model: m.value });
                     }}
-                    className="w-full flex items-center gap-2.5 px-4 py-3 text-left text-sm text-zinc-200 hover:bg-white/[0.03] disabled:opacity-50"
+                    className="row w-full flex items-center gap-2.5 px-3 py-3 text-left text-sm text-body disabled:opacity-50"
                   >
                     <span className="flex-1 min-w-0">
                       <span className="block truncate font-medium">{m.label}</span>
                       {m.description && (
-                        <span className="block truncate text-xs text-zinc-500">{m.description}</span>
+                        <span className="block truncate text-xs text-dim">{m.description}</span>
                       )}
                     </span>
-                    {m.value === model && <Check className="w-4 h-4 text-accent shrink-0" />}
+                    {m.value === model && <Check className="w-4 h-4 text-primary shrink-0" />}
                   </button>
                 ))}
             </div>
@@ -648,7 +652,7 @@ export function ChatSettingsBar({
         onApplyPreset={applyPreset}
         effort={effort}
         efforts={efforts}
-        onCycleEffort={() => void changeEffort()}
+        onSelectEffort={applyEffort}
         effortLocked={false}
         disableSkills={disableSkills}
         onToggleSkills={() => void save({ disableSkills: !disableSkills })}
@@ -679,7 +683,7 @@ export function ChatSettingsBar({
                   role="img"
                   aria-label={`Billing: ${nativeBillingLabel(initialBillingMode)}`}
                   title="Billing mode is fixed at creation"
-                  className="h-9 inline-flex items-center rounded-full px-3 text-[11px] font-medium text-zinc-300 bg-white/[0.06]"
+                  className="h-9 inline-flex items-center rounded-full px-3 text-[11px] font-medium text-body bg-elevated"
                 >
                   {nativeBillingLabel(initialBillingMode)}
                 </span>

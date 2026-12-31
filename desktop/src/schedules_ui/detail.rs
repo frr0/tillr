@@ -2,19 +2,21 @@
 
 use super::list::{JobAction, actions_menu, run_action};
 use super::widgets::{
-    card_frame, dismissible_banner, header_icon_button, info_pill, notice_banner,
-    paint_accent_card, pointer_on_hover, primary_button, scroll_body, secondary_button,
-    status_badge,
+    card_frame, dismissible_banner, header_icon_button, info_pill, neutral_box, notice_banner,
+    pointer_on_hover, primary_button, scroll_body, secondary_button, status_badge,
 };
 use super::{job_status_color, run_status_color};
+use crate::client::{HeldIssue, HeldIssueReason};
 use crate::schedules::{
-    OrchRunItem, OrchTone, ScheduleJob, ScheduleJobStatus, ScheduleModalView, ScheduleRun,
-    ScheduleRunStatus, format_action_summary, format_candidate_weekly, format_clock_time,
-    format_duration_ms, format_pct_compact, format_relative_time_from_now, format_timestamp,
-    format_trigger_summary, format_wakeup_reason, humanize_last_error, orch_outcome_style, web_url,
+    OrchRunItem, OrchTone, QuotaPacedBucketDecision, ScheduleJob, ScheduleJobStatus,
+    ScheduleModalView, ScheduleRun, ScheduleRunStatus, format_action_summary,
+    format_candidate_weekly, format_clock_time, format_duration_ms, format_pct_compact,
+    format_relative_epoch_ms, format_relative_time_from_now, format_timestamp,
+    format_trigger_summary, format_wakeup_reason, humanize_last_error, is_issue_worker_enabled,
+    orch_outcome_style, web_url,
 };
 use crate::state::TillrApp;
-use crate::ui::{SETTINGS_RADIUS, draw_collapsible_header, ext_separator, settings_back_button};
+use crate::ui::{draw_collapsible_header, ext_separator, settings_back_button};
 use crate::{icons, theme};
 use chrono::Utc;
 use egui::{Align, Color32, Layout, Margin, RichText, ScrollArea, Sense, Stroke, Ui, vec2};
@@ -83,6 +85,14 @@ pub(super) fn draw_detail_view(app: &mut TillrApp, ui: &mut Ui, job_id: &str, cl
                 }
             }
 
+            if is_issue_worker_enabled(&job.action)
+                && app.schedules.held_job_id.as_deref() == Some(job.id.as_str())
+                && (!app.schedules.held_issues.is_empty() || app.schedules.held_error.is_some())
+            {
+                ui.add_space(12.0);
+                draw_held_issues(app, ui, &job);
+            }
+
             ui.add_space(12.0);
             draw_runs(app, ui, &job);
         },
@@ -149,8 +159,8 @@ fn draw_summary_card(
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            info_pill(ui, &format_trigger_summary(&job.trigger), theme::SKY);
-            info_pill(ui, &format_action_summary(&job.action), theme::TEXT_MUTED);
+            info_pill(ui, &format_trigger_summary(&job.trigger));
+            info_pill(ui, &format_action_summary(&job.action));
         });
         ui.add_space(10.0);
         let now = Utc::now();
@@ -200,7 +210,7 @@ pub(super) fn draw_feedback(app: &mut TillrApp, ui: &mut Ui) {
     }
     if let Some(note) = app.schedules.notice.clone() {
         ui.add_space(8.0);
-        if dismissible_banner(ui, &note, theme::EMERALD_SOFT) {
+        if dismissible_banner(ui, &note, theme::EMERALD) {
             app.schedules.notice = None;
         }
     }
@@ -212,7 +222,7 @@ fn draw_last_error(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob, err: &str
     let accent = if job.status == ScheduleJobStatus::Failed {
         theme::RED
     } else {
-        theme::AMBER_SOFT
+        theme::AMBER
     };
     let failed_session = app.schedules.runs_by_job.get(&job.id).and_then(|runs| {
         runs.iter()
@@ -229,12 +239,18 @@ fn draw_last_error(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob, err: &str
         None => "Last run failed".to_string(),
     };
     let mut open = false;
-    paint_accent_card(ui, accent, 0.05, 0.24, Margin::symmetric(12, 8), |ui| {
+    neutral_box(ui, Margin::symmetric(12, 8), |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(title).size(11.5).strong().color(accent));
+            theme::status_dot(ui, accent);
+            ui.label(
+                RichText::new(title)
+                    .size(11.5)
+                    .strong()
+                    .color(theme::TEXT_PRIMARY),
+            );
             if failed_session.is_some() {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    open = secondary_button(ui, "Open session", theme::SKY, true).clicked();
+                    open = secondary_button(ui, "Open session", theme::TEXT_BODY, true).clicked();
                 });
             }
         });
@@ -265,9 +281,9 @@ pub(super) fn draw_decision_banner(ui: &mut Ui, job: &ScheduleJob) {
     let accent = if job.status == ScheduleJobStatus::WaitingQuota {
         theme::AMBER
     } else if decision.is_some_and(|d| d.should_run) {
-        theme::EMERALD_SOFT
+        theme::EMERALD
     } else {
-        theme::SKY
+        theme::TEXT_MUTED
     };
 
     let reason = qs
@@ -288,21 +304,28 @@ pub(super) fn draw_decision_banner(ui: &mut Ui, job: &ScheduleJob) {
         .or_else(|| qs.and_then(|q| q.next_check_at.as_deref()))
         .or(job.next_run_at.as_deref());
 
-    paint_accent_card(ui, accent, 0.05, 0.24, Margin::symmetric(12, 8), |ui| {
+    neutral_box(ui, Margin::symmetric(12, 8), |ui| {
         ui.spacing_mut().interact_size.y = 18.0;
         ui.spacing_mut().item_spacing.y = 3.0;
         // Top row: headline leading the banner (no duplicate status pill from the header).
-        let headline = reason.unwrap_or(job.status.label());
-        ui.label(
-            RichText::new(headline)
-                .size(12.5)
-                .strong()
-                .color(theme::TEXT_PRIMARY),
-        );
+        let (headline, counts) = split_check_counts(reason.unwrap_or(job.status.label()));
+        ui.horizontal(|ui| {
+            theme::status_dot(ui, accent);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(headline)
+                        .size(12.5)
+                        .strong()
+                        .color(theme::TEXT_PRIMARY),
+                )
+                .wrap(),
+            );
+        });
 
         let has_meta = decision.is_some_and(|d| {
             d.active_window_name.is_some() || d.reserve_floor_five_hour_pct.is_some()
-        }) || wakeup.is_some();
+        }) || wakeup.is_some()
+            || counts.is_some();
         if has_meta {
             ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
@@ -312,30 +335,32 @@ pub(super) fn draw_decision_banner(ui: &mut Ui, job: &ScheduleJob) {
                         .and_then(|d| d.reserve_floor_five_hour_pct)
                         .map(|f| format!(" · floor {}%", format_pct_compact(f)))
                         .unwrap_or_default();
-                    info_pill(ui, &format!("{win}{floor_part}"), theme::SKY);
+                    info_pill(ui, &format!("{win}{floor_part}"));
                 } else if let Some(floor) = decision.and_then(|d| d.reserve_floor_five_hour_pct) {
-                    info_pill(
-                        ui,
-                        &format!("Floor {}%", format_pct_compact(floor)),
-                        theme::SKY,
-                    );
+                    info_pill(ui, &format!("Floor {}%", format_pct_compact(floor)));
                 }
-                if let Some(at) = wakeup {
+                let next = wakeup.and_then(|at| {
                     let rel = format_relative_time_from_now(at, now);
-                    if !rel.is_empty() {
-                        let clock = format_clock_time(at)
-                            .map(|c| format!(" ({c})"))
-                            .unwrap_or_default();
-                        let why = decision
-                            .and_then(|d| d.next_wakeup_reason.as_deref())
-                            .map(|r| format!(" · {}", format_wakeup_reason(r)))
-                            .unwrap_or_default();
-                        ui.label(
-                            RichText::new(format!("Next wake-up: {rel}{clock}{why}"))
-                                .size(11.0)
-                                .color(theme::TEXT_MUTED),
-                        );
+                    if rel.is_empty() {
+                        return None;
                     }
+                    let clock = format_clock_time(at)
+                        .map(|c| format!(" ({c})"))
+                        .unwrap_or_default();
+                    let why = decision
+                        .and_then(|d| d.next_wakeup_reason.as_deref())
+                        .map(|r| format!(" · {}", format_wakeup_reason(r)))
+                        .unwrap_or_default();
+                    Some(format!("next check {rel}{clock}{why}"))
+                });
+                let line = match (counts, next) {
+                    (Some(counts), Some(next)) => Some(format!("{counts} · {next}")),
+                    (Some(counts), None) => Some(counts),
+                    (None, Some(next)) => Some(next.replacen('n', "N", 1)),
+                    (None, None) => None,
+                };
+                if let Some(line) = line {
+                    ui.label(RichText::new(line).size(11.0).color(theme::TEXT_MUTED));
                 }
             });
         }
@@ -357,7 +382,7 @@ pub(super) fn draw_decision_banner(ui: &mut Ui, job: &ScheduleJob) {
                     fixed_col(ui, 114.0, 18.0, |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         let dot_color = if c.eligible {
-                            theme::EMERALD_SOFT
+                            theme::EMERALD
                         } else {
                             theme::TEXT_DIM
                         };
@@ -376,66 +401,8 @@ pub(super) fn draw_decision_banner(ui: &mut Ui, job: &ScheduleJob) {
                         );
                     });
 
-                    // Column 2: aligned 5h percentage
-                    fixed_col(ui, 56.0, 18.0, |ui| {
-                        if let Some(five_h) = c.five_hour_remaining {
-                            ui.label(
-                                RichText::new(format!("5h {}%", format_pct_compact(five_h)))
-                                    .monospace()
-                                    .size(10.5)
-                                    .color(theme::TEXT_BODY),
-                            );
-                        } else {
-                            ui.label(
-                                RichText::new("5h —")
-                                    .monospace()
-                                    .size(10.5)
-                                    .color(theme::TEXT_DIM),
-                            );
-                        }
-                    });
-
-                    // Column 3: weekly budget, state / skip reason + optional expiring pill (wraps within card).
-                    let rem_w = ui.available_width().max(60.0);
-                    ui.allocate_ui_with_layout(
-                        vec2(rem_w, 18.0),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            ui.set_max_width(rem_w);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                if let Some(weekly) = format_candidate_weekly(c, Utc::now()) {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(weekly)
-                                                .monospace()
-                                                .size(10.5)
-                                                .color(theme::TEXT_MUTED),
-                                        )
-                                        .wrap(),
-                                    );
-                                }
-                                if c.expiring_surplus == Some(true) {
-                                    info_pill(ui, "expiring", theme::AMBER_SOFT);
-                                }
-                                let state = if c.eligible {
-                                    "eligible"
-                                } else {
-                                    c.reason.as_deref().unwrap_or("skipped")
-                                };
-                                ui.add(
-                                    egui::Label::new(RichText::new(state).size(11.0).color(
-                                        if c.eligible {
-                                            theme::EMERALD_SOFT
-                                        } else {
-                                            theme::TEXT_MUTED
-                                        },
-                                    ))
-                                    .wrap(),
-                                );
-                            });
-                        },
-                    );
+                    // The rest of the line wraps within the box.
+                    ui.add(egui::Label::new(dotted_line(candidate_line(c))).wrap());
                 });
             }
         }
@@ -444,8 +411,8 @@ pub(super) fn draw_decision_banner(ui: &mut Ui, job: &ScheduleJob) {
 
 fn orch_tone_color(tone: OrchTone) -> Color32 {
     match tone {
-        OrchTone::Green => theme::EMERALD_SOFT,
-        OrchTone::Amber => theme::AMBER_SOFT,
+        OrchTone::Green => theme::EMERALD,
+        OrchTone::Amber => theme::AMBER,
         OrchTone::Neutral => theme::TEXT_MUTED,
         OrchTone::Red => theme::RED,
     }
@@ -488,6 +455,332 @@ fn draw_orch_item(ui: &mut Ui, item: &OrchRunItem, clicked: &mut Option<String>)
             ui.label(RichText::new(reason).size(11.0).color(theme::TEXT_MUTED));
         }
     });
+}
+
+/// `29/12 18:07 → 18:30`; the end repeats the date only when it differs.
+fn run_time_range(start: &str, end: Option<&str>) -> String {
+    let start = format_timestamp(Some(start));
+    let Some(end) = end else {
+        return start;
+    };
+    let end = format_timestamp(Some(end));
+    let end = match (start.split_once(' '), end.split_once(' ')) {
+        (Some((from, _)), Some((to, time))) if from == to => time.to_string(),
+        _ => end,
+    };
+    format!("{start} → {end}")
+}
+
+/// Parts joined by dim " · " separators, each in its own colour.
+fn dotted_line(parts: Vec<(String, Color32)>) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let font = egui::FontId::proportional(11.0);
+    for (idx, (text, color)) in parts.into_iter().enumerate() {
+        if idx > 0 {
+            let format = egui::TextFormat::simple(font.clone(), theme::TEXT_DIM);
+            job.append(" · ", 0.0, format);
+        }
+        job.append(&text, 0.0, egui::TextFormat::simple(font.clone(), color));
+    }
+    job
+}
+
+/// Splits "No eligible open issues (checked 6, skipped 6)" into the headline and
+/// "Checked 6, skipped 6".
+fn split_check_counts(reason: &str) -> (String, Option<String>) {
+    let parsed = reason.split_once(" (checked ").and_then(|(head, rest)| {
+        let (counts, tail) = rest.split_once(')')?;
+        Some((format!("{head}{tail}"), format!("Checked {counts}")))
+    });
+    match parsed {
+        Some((headline, counts)) => (headline, Some(counts)),
+        None => (reason.to_string(), None),
+    }
+}
+
+/// One paced candidate: quotas, weekly reset and pace, then why it can or cannot run.
+fn candidate_line(c: &QuotaPacedBucketDecision) -> Vec<(String, Color32)> {
+    let five = match c.five_hour_remaining {
+        Some(v) => format!("5h {}%", format_pct_compact(v)),
+        None => "5h —".to_string(),
+    };
+    let mut parts = vec![(five, theme::quota_color(c.five_hour_remaining))];
+    if let Some(weekly) = format_candidate_weekly(c, Utc::now()) {
+        for part in weekly.split(" · ") {
+            let color = if part.starts_with("week ") {
+                theme::quota_color(c.weekly_remaining)
+            } else {
+                theme::TEXT_DIM
+            };
+            parts.push((part.to_string(), color));
+        }
+    }
+    if c.expiring_surplus == Some(true) {
+        parts.push(("expiring".to_string(), theme::TEXT_DIM));
+    }
+    let state = if c.eligible {
+        "eligible"
+    } else {
+        c.reason.as_deref().unwrap_or("skipped")
+    };
+    parts.push((state.to_string(), theme::TEXT_DIM));
+    parts
+}
+
+/// The dim line of a run: agent, quotas, cap and whatever else is not shown elsewhere.
+pub(super) fn run_details(run: &ScheduleRun) -> Vec<(String, Color32)> {
+    let dim = theme::TEXT_DIM;
+    let mut parts = Vec::new();
+    let decision = run.decision.as_deref();
+    let bucket = run
+        .selected_bucket
+        .as_deref()
+        .or_else(|| decision.and_then(|d| d.selected_bucket.as_deref()));
+    if let Some(bucket) = bucket {
+        parts.push((bucket.to_string(), dim));
+    }
+    if let Some(c) = decision.and_then(|d| {
+        d.candidates
+            .iter()
+            .find(|c| Some(c.bucket.as_str()) == bucket)
+    }) {
+        for (label, pct) in [("5h", c.five_hour_remaining), ("week", c.weekly_remaining)] {
+            if let Some(v) = pct {
+                parts.push((
+                    format!("{label} {}%", format_pct_compact(v)),
+                    theme::quota_color(pct),
+                ));
+            }
+        }
+    }
+    if let Some(cap_ms) = run.computed_max_duration_ms {
+        parts.push((format!("cap {}", format_duration_ms(cap_ms)), dim));
+    }
+    if let Some(window) = decision.and_then(|d| d.active_window_name.as_deref()) {
+        parts.push((window.to_string(), dim));
+    }
+    if run.trigger_reason != "quota_paced" {
+        parts.push((format!("reason: {}", run.trigger_reason), dim));
+    }
+    if let Some(code) = run.exit_code.filter(|&c| c != 0) {
+        parts.push((format!("exit {code}"), dim));
+    }
+    if run.wrap_up_sent_at.is_some() {
+        parts.push(("wrap-up sent".to_string(), dim));
+    }
+    if run.timed_out == Some(true) {
+        parts.push(("timed out".to_string(), dim));
+    }
+    parts
+}
+
+pub(super) fn held_issue_reason_style(item: &HeldIssue) -> (Color32, &'static str) {
+    match item.reason {
+        HeldIssueReason::InProgress => (theme::EMERALD, "Run in progress"),
+        HeldIssueReason::CompletedWorktree if item.has_unpublished_work => (
+            theme::AMBER,
+            "Completed run — worktree has uncommitted or unpushed changes",
+        ),
+        HeldIssueReason::CompletedWorktree => (theme::AMBER, "Worktree still on disk"),
+        HeldIssueReason::UnpublishedWork if item.run_status == ScheduleRunStatus::Cancelled => (
+            theme::RED,
+            "Cancelled run — worktree has uncommitted or unpushed changes",
+        ),
+        HeldIssueReason::UnpublishedWork => (
+            theme::RED,
+            "Failed run — worktree has uncommitted or unpushed changes",
+        ),
+        HeldIssueReason::LiveChat => (theme::AMBER, "Completed run — chat is still active"),
+    }
+}
+
+fn held_issue_meta(item: &HeldIssue, current_job_id: &str, now: chrono::DateTime<Utc>) -> String {
+    let ts = match (item.run_status, item.finished_at) {
+        (ScheduleRunStatus::Completed, Some(fin)) => {
+            let rel = format_relative_epoch_ms(fin, now);
+            if rel.is_empty() {
+                "Completed".to_string()
+            } else {
+                format!("Completed {rel}")
+            }
+        }
+        (ScheduleRunStatus::Failed, Some(fin)) => {
+            let rel = format_relative_epoch_ms(fin, now);
+            if rel.is_empty() {
+                "Failed".to_string()
+            } else {
+                format!("Failed {rel}")
+            }
+        }
+        (ScheduleRunStatus::Cancelled, Some(fin)) => {
+            let rel = format_relative_epoch_ms(fin, now);
+            if rel.is_empty() {
+                "Cancelled".to_string()
+            } else {
+                format!("Cancelled {rel}")
+            }
+        }
+        _ => {
+            let rel = format_relative_epoch_ms(item.started_at, now);
+            if rel.is_empty() {
+                "Started".to_string()
+            } else {
+                format!("Started {rel}")
+            }
+        }
+    };
+    if item.job_id != current_job_id {
+        format!("{ts} · via {}", item.job_name)
+    } else {
+        ts
+    }
+}
+
+fn draw_held_issues(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
+    let items: Vec<HeldIssue> = app.schedules.held_issues.clone();
+    let held_error = app.schedules.held_error.clone();
+    let confirm_issue = app.schedules.confirm_release_issue;
+    let releasing_issue = app.schedules.releasing_issue;
+    let now = Utc::now();
+
+    let mut open_session: Option<String> = None;
+    let mut request_confirm: Option<u64> = None;
+    let mut cancel_confirm = false;
+    let mut release_now: Option<(u64, bool)> = None;
+    let mut dismiss_error = false;
+
+    section_label(ui, &format!("Held issues ({})", items.len()));
+    if let Some(err) = &held_error {
+        ui.add_space(4.0);
+        if dismissible_banner(ui, err, theme::RED) {
+            dismiss_error = true;
+        }
+    }
+    if !items.is_empty() {
+        ui.add_space(6.0);
+    }
+
+    for item in items {
+        let is_releasing_any = releasing_issue.is_some();
+        let release_enabled = item.releasable && !is_releasing_any;
+        let title = match item.issue_title.as_deref().filter(|t| !t.trim().is_empty()) {
+            Some(title) => format!("#{} {}", item.issue_number, title.trim()),
+            None => format!("#{}", item.issue_number),
+        };
+        let (dot_color, reason_text) = held_issue_reason_style(&item);
+        let meta = held_issue_meta(&item, &job.id, now);
+        let confirming = confirm_issue == Some(item.issue_number);
+
+        card_frame(Margin::symmetric(12, 9)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let release_resp =
+                        secondary_button(ui, "Release", theme::TEXT_BODY, release_enabled);
+                    if !item.releasable {
+                        release_resp
+                            .on_disabled_hover_text("Cannot release while a run is in progress");
+                    } else if release_resp.clicked() {
+                        if item.has_unpublished_work {
+                            request_confirm = Some(item.issue_number);
+                        } else {
+                            release_now = Some((item.issue_number, false));
+                        }
+                    }
+                    if let Some(sid) = &item.session_id
+                        && secondary_button(ui, "Open chat", theme::TEXT_BODY, true).clicked()
+                    {
+                        open_session = Some(sid.clone());
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(title)
+                                    .size(12.0)
+                                    .strong()
+                                    .color(theme::TEXT_PRIMARY),
+                            )
+                            .wrap(),
+                        );
+                    });
+                });
+            });
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                theme::status_dot(ui, dot_color);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(reason_text)
+                            .size(11.5)
+                            .color(theme::TEXT_BODY),
+                    )
+                    .wrap(),
+                );
+            });
+            ui.add_space(2.0);
+            ui.add(
+                egui::Label::new(RichText::new(meta).size(11.0).color(theme::TEXT_DIM)).wrap(),
+            );
+            if confirming {
+                ui.add_space(6.0);
+                egui::Frame::new()
+                    .fill(theme::BG_ELEVATED)
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                    .corner_radius(egui::CornerRadius::same(theme::RADIUS_FIELD))
+                    .inner_margin(Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            theme::status_dot(ui, theme::AMBER);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "This worktree has uncommitted or unpushed changes. Releasing #{} lets another run pick it up; the existing worktree and branch will not be deleted.",
+                                        item.issue_number
+                                    ))
+                                    .size(11.5)
+                                    .color(theme::TEXT_BODY),
+                                )
+                                .wrap(),
+                            );
+                        });
+                        ui.add_space(6.0);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if secondary_button(
+                                ui,
+                                "Release anyway",
+                                theme::RED,
+                                !is_releasing_any,
+                            )
+                            .clicked()
+                            {
+                                release_now = Some((item.issue_number, true));
+                            }
+                            if secondary_button(ui, "Cancel", theme::TEXT_BODY, !is_releasing_any)
+                                .clicked()
+                            {
+                                cancel_confirm = true;
+                            }
+                        });
+                    });
+            }
+        });
+        ui.add_space(8.0);
+    }
+
+    if dismiss_error {
+        app.schedules.held_error = None;
+    }
+    if cancel_confirm {
+        app.schedules.confirm_release_issue = None;
+    } else if let Some(issue_number) = request_confirm {
+        app.schedules.confirm_release_issue = Some(issue_number);
+    } else if let Some((issue_number, confirm_unpublished)) = release_now {
+        app.release_schedule_held_issue(job.id.clone(), issue_number, confirm_unpublished);
+    }
+    if let Some(sid) = open_session {
+        app.open_schedule_run_session(sid, Some(job));
+    }
 }
 
 fn draw_runs(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
@@ -537,96 +830,47 @@ fn draw_runs(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
                 if let Some(outcome) = run.orch_outcome.as_deref() {
                     orch_badge(ui, outcome);
                 }
-                ui.label(
-                    RichText::new(format!(
-                        "Triggered {}",
-                        format_timestamp(Some(&run.triggered_at))
-                    ))
-                    .size(11.5)
-                    .color(theme::TEXT_PRIMARY),
-                );
-                if let Some(done) = &run.completed_at {
-                    ui.label(
-                        RichText::new(format!("→ {}", format_timestamp(Some(done))))
-                            .size(11.0)
-                            .color(theme::TEXT_MUTED),
-                    );
-                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if let Some(sid) = &run.session_id
-                        && secondary_button(ui, "Open session", theme::SKY, true).clicked()
+                        && secondary_button(ui, "Open session", theme::TEXT_BODY, true).clicked()
                     {
                         open_session = Some(sid.clone());
                     }
-                });
-            });
-            ui.add_space(3.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(
-                    RichText::new(format!("Reason: {}", run.trigger_reason))
-                        .size(11.0)
-                        .color(theme::TEXT_MUTED),
-                );
-                if let Some(code) = run.exit_code {
-                    // orch exits non-zero when there is simply nothing to do.
-                    let benign = matches!(
-                        run.orch_outcome.as_deref(),
-                        Some("deferred_locked" | "no_ready_issues")
-                    );
-                    ui.label(RichText::new(format!("· exit {code}")).size(11.0).color(
-                        if code == 0 {
-                            theme::EMERALD_SOFT
-                        } else if benign {
-                            theme::TEXT_MUTED
-                        } else {
-                            theme::RED
-                        },
-                    ));
-                }
-            });
-            let has_telemetry = run.selected_bucket.is_some()
-                || run.issue_number.is_some()
-                || run.computed_max_duration_ms.is_some()
-                || run.wrap_up_sent_at.is_some()
-                || run.timed_out == Some(true);
-            if has_telemetry {
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    if let Some(bucket) = run.selected_bucket.as_deref() {
-                        info_pill(ui, bucket, theme::SKY);
-                    }
-                    if let Some(num) = run.issue_number {
-                        let label =
-                            match run.issue_title.as_deref().filter(|t| !t.trim().is_empty()) {
-                                Some(title) => format!("#{num} {title}"),
-                                None => format!("#{num}"),
-                            };
-                        info_pill(ui, &label, theme::EMERALD_SOFT);
-                    }
-                    if let Some(cap_ms) = run.computed_max_duration_ms {
-                        info_pill(
-                            ui,
-                            &format!("cap {}", format_duration_ms(cap_ms)),
-                            theme::TEXT_MUTED,
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        let time = run_time_range(&run.triggered_at, run.completed_at.as_deref());
+                        ui.add(
+                            egui::Label::new(RichText::new(time).size(11.0).color(theme::TEXT_DIM))
+                                .truncate(),
                         );
-                    }
-                    if run.wrap_up_sent_at.is_some() {
-                        info_pill(ui, "Wrap-up sent", theme::AMBER_SOFT);
-                    }
-                    if run.timed_out == Some(true) {
-                        info_pill(ui, "Timed out", theme::RED);
-                    }
+                    });
                 });
+            });
+            if let Some(num) = run.issue_number {
+                ui.add_space(3.0);
+                let title = match run.issue_title.as_deref().filter(|t| !t.trim().is_empty()) {
+                    Some(title) => format!("#{num} {title}"),
+                    None => format!("#{num}"),
+                };
+                ui.add(
+                    egui::Label::new(RichText::new(title).size(11.5).color(theme::TEXT_PRIMARY))
+                        .wrap(),
+                );
             }
-            if let Some(summary) = run
-                .decision_summary
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
+            let details = run_details(&run);
+            if !details.is_empty() {
+                ui.add_space(2.0);
+                ui.add(egui::Label::new(dotted_line(details)).wrap());
+            }
+            // The daemon builds the summary from the decision, so it only adds
+            // something when the run carries no decision to read from.
+            if run.decision.is_none()
+                && let Some(summary) = run
+                    .decision_summary
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
             {
                 ui.add_space(3.0);
-                ui.label(RichText::new(summary).size(11.0).color(theme::TEXT_BODY));
+                ui.label(RichText::new(summary).size(11.0).color(theme::TEXT_DIM));
             }
             for item in run.orch_items.iter().flatten() {
                 ui.add_space(3.0);
@@ -637,7 +881,7 @@ fn draw_runs(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
                 ui.label(
                     RichText::new(humanize_last_error(err))
                         .size(11.0)
-                        .color(theme::RED),
+                        .color(theme::TEXT_MUTED),
                 );
             }
             if let Some(out) = run.output.as_deref().filter(|s| !s.is_empty()) {
@@ -645,7 +889,7 @@ fn draw_runs(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
                 egui::Frame::new()
                     .fill(theme::BG_CODE)
                     .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .corner_radius(SETTINGS_RADIUS)
+                    .corner_radius(egui::CornerRadius::same(theme::RADIUS_BOX))
                     .inner_margin(Margin::same(8))
                     .show(ui, |ui| {
                         ScrollArea::vertical()
@@ -671,6 +915,9 @@ fn draw_runs(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
     }
     if refresh {
         app.fetch_schedule_runs(job.id.clone());
+        if is_issue_worker_enabled(&job.action) {
+            app.fetch_schedule_held_issues(job.id.clone());
+        }
     }
     if let Some(sid) = open_session {
         app.open_schedule_run_session(sid, Some(job));

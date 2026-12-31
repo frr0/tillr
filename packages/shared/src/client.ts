@@ -26,6 +26,7 @@ import type {
   ExtensionsResponse,
   ExtensionsCatalog,
   HealthResponse,
+  HeldIssuesResponse,
   ImageAttachment,
   InterruptSendResponse,
   SendSideResponse,
@@ -42,6 +43,8 @@ import type {
   ProviderKeysResponse,
   ManagedMcpConfig,
   QuotaResponse,
+  ReleaseHeldIssueRequest,
+  ReleaseHeldIssueResponse,
   RemoveQueuedResponse,
   ResolveMcpRequestBody,
   ListCheckpointsResponse,
@@ -859,6 +862,26 @@ export class TillrClient {
 
   getScheduleRuns(id: string): Promise<ScheduleRunsResponse> {
     return this.request<ScheduleRunsResponse>(`/api/schedules/${encodeURIComponent(id)}/runs`);
+  }
+
+  getScheduleHeldIssues(id: string): Promise<HeldIssuesResponse> {
+    return this.request<HeldIssuesResponse>(
+      `/api/schedules/${encodeURIComponent(id)}/held-issues`,
+    );
+  }
+
+  releaseScheduleHeldIssue(
+    id: string,
+    issueNumber: number,
+    opts?: ReleaseHeldIssueRequest,
+  ): Promise<ReleaseHeldIssueResponse> {
+    return this.request<ReleaseHeldIssueResponse>(
+      `/api/schedules/${encodeURIComponent(id)}/held-issues/${encodeURIComponent(String(issueNumber))}/release`,
+      {
+        method: 'POST',
+        body: JSON.stringify(opts ?? {}),
+      },
+    );
   }
 
   connectSchedulesStream(handlers: ScheduleStreamHandlers): { close: () => void } {

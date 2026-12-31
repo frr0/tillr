@@ -141,19 +141,17 @@ function RecurringFields({ form }: { form: ScheduleForm }) {
   const cronError = form.errorFor('cron');
   return (
     <Group title="Repeat">
-      <div className="grid grid-cols-2 gap-1.5">
-        {(['interval', 'cron'] as const).map((mode) => (
-          <button
-            key={mode}
-            type="button"
-            aria-pressed={t.recurringMode === mode}
-            onClick={() => patchTrigger({ recurringMode: mode })}
-            className={tabClass(t.recurringMode === mode)}
-          >
-            {mode === 'interval' ? 'Interval' : 'Cron'}
-          </button>
-        ))}
-      </div>
+      <Field id="schedule-repeat-mode" label="Mode">
+        <select
+          id="schedule-repeat-mode"
+          value={t.recurringMode}
+          onChange={(e) => patchTrigger({ recurringMode: e.target.value as typeof t.recurringMode })}
+          className={INPUT_CLASS}
+        >
+          <option value="interval">Interval</option>
+          <option value="cron">Cron</option>
+        </select>
+      </Field>
 
       {t.recurringMode === 'interval' ? (
         <>
@@ -235,7 +233,7 @@ function PacedFields({ form }: { form: ScheduleForm }) {
   return (
     <>
       {form.isOrch ? (
-        <p className="border-t border-white/[0.06] pt-4 text-[11px] text-zinc-400">
+        <p className="border-t border-default pt-4 text-[11px] text-muted">
           Orch uses the worker configured in the repository. Quota pacing only decides when to start
           it.
         </p>
@@ -283,7 +281,7 @@ function BucketFields({ form }: { form: ScheduleForm }) {
       <div
         role="group"
         aria-label="Buckets"
-        className="divide-y divide-white/[0.05]"
+        className="divide-y divide-default"
         {...invalidProps('paced-buckets', groupError)}
       >
         {form.trigger.pacedBuckets.map((entry) => {
@@ -401,7 +399,7 @@ function WindowFields({ form }: { form: ScheduleForm }) {
           No time windows configured. Use Preset: Day/Night or add a custom window.
         </p>
       ) : (
-        <ul className="divide-y divide-white/[0.05]">
+        <ul className="divide-y divide-default">
           {t.pacedWindows.map((w, idx) => (
             <li key={w.id}>
               <button
@@ -410,16 +408,16 @@ function WindowFields({ form }: { form: ScheduleForm }) {
                 onClick={() => setExpanded((prev) => ({ ...prev, [w.id]: !prev[w.id] }))}
                 className="flex min-h-11 w-full items-center justify-between gap-3 text-left"
               >
-                <span className="min-w-0 truncate text-sm text-zinc-200">
+                <span className="min-w-0 truncate text-sm text-body">
                   {w.name.trim() || `Window ${idx + 1}`}
-                  <span className="ml-2 text-xs text-zinc-500 tabular-nums">
+                  <span className="ml-2 text-xs text-dim tabular-nums">
                     {w.startTime}–{w.endTime} · ≥{w.minFiveHourPct}%
                   </span>
                 </span>
                 {expanded[w.id] ? (
-                  <ChevronDown className="w-4 h-4 shrink-0 text-zinc-500" />
+                  <ChevronDown className="w-4 h-4 shrink-0 text-dim" />
                 ) : (
-                  <ChevronRight className="w-4 h-4 shrink-0 text-zinc-500" />
+                  <ChevronRight className="w-4 h-4 shrink-0 text-dim" />
                 )}
               </button>
               {expanded[w.id] && <WindowEditor form={form} window={w} index={idx} />}
@@ -518,7 +516,7 @@ function WindowEditor({
         type="button"
         aria-label={`Remove window ${w.name.trim() || n}`}
         onClick={() => form.removePacedWindow(w.id)}
-        className={`inline-flex items-center gap-1.5 ${CONTROL} px-3 text-xs text-red-300 hover:bg-red-500/10`}
+        className={`inline-flex items-center gap-1.5 ${CONTROL} px-3 text-xs text-danger hover:bg-danger/10`}
       >
         <Trash2 className="w-3.5 h-3.5" />
         Remove window

@@ -1,5 +1,10 @@
 import { useEffect, useState } from 'react';
-import type { ScheduleJob, ScheduleRun } from '@tillr/shared';
+import type {
+  HeldIssue,
+  ReleaseHeldIssueResponse,
+  ScheduleJob,
+  ScheduleRun,
+} from '@tillr/shared';
 import {
   ChevronDown,
   ChevronRight,
@@ -7,12 +12,14 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { PRIMARY_BUTTON } from './browseShared';
+import { QuotaText } from './QuotaText';
 import { CARD_RADIUS, CONTROL } from './shapes';
+import { SOLID_BUTTON } from './browseShared';
 import { ActionsMenu } from './schedules/ActionsMenu';
 import { Collapsible } from './schedules/fields';
 import { FeedbackBanner } from './schedules/FeedbackBanner';
 import { FullPage } from './schedules/FullPage';
+import { HeldIssuesSection } from './schedules/HeldIssuesSection';
 import {
   canTogglePauseSchedule,
   describeActionFailure,
@@ -22,12 +29,15 @@ import {
   formatTriggerSummary,
   formatCandidateWeekly,
   formatWakeupReason,
+  describeRunUsage,
+  formatNextCheck,
+  formatRunRange,
+  splitDecisionReason,
   humanizeLastError,
   isHttpUrl,
   isIssueWorkerActionEnabled,
   orchOutcomeInfo,
-  orchToneClass,
-  scheduleStatusBadgeClass,
+  orchToneDotClass,
   scheduleStatusDotClass,
   scheduleStatusLabel,
   type ActionFeedback,
@@ -38,8 +48,15 @@ export interface ScheduleDetailSheetProps {
   job: ScheduleJob | null;
   runs: ScheduleRun[];
   loadingRuns?: boolean;
+  heldIssues?: HeldIssue[];
+  heldError?: string | null;
   onClose: () => void;
   onLoadRuns: (id: string) => Promise<ScheduleRun[]>;
+  onReleaseHeldIssue?: (
+    jobId: string,
+    issueNumber: number,
+    confirmUnpublished?: boolean,
+  ) => Promise<ReleaseHeldIssueResponse>;
   onEdit: (job: ScheduleJob) => void;
   onPause: (id: string) => Promise<ScheduleJob>;
   onResume: (id: string) => Promise<ScheduleJob>;
@@ -53,7 +70,7 @@ function OrchBadge({ outcome }: { outcome: string }) {
   return (
     <span
       data-tone={tone}
-      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${orchToneClass(tone)}`}
+      className={`inline-flex items-center text-[11px] text-body dot ${orchToneDotClass(tone)}`}
     >
       {label}
     </span>
@@ -68,7 +85,7 @@ function OrchLink({ url, label }: { url?: string; label: string }) {
       href={url}
       target="_blank"
       rel="noopener noreferrer"
-      className="inline-flex min-h-11 min-w-11 items-center justify-center font-medium text-amber-400 underline"
+      className="inline-flex min-h-11 min-w-11 items-center justify-center font-medium text-accent underline"
     >
       {label}
     </a>
@@ -80,8 +97,11 @@ export function ScheduleDetailSheet({
   job,
   runs,
   loadingRuns = false,
+  heldIssues = [],
+  heldError = null,
   onClose,
   onLoadRuns,
+  onReleaseHeldIssue,
   onEdit,
   onPause,
   onResume,
@@ -125,8 +145,8 @@ export function ScheduleDetailSheet({
       header={
         <>
           <div className="min-w-0">
-            <h2 className="text-lg font-semibold text-[#f4f4f5] break-words">{job.name}</h2>
-            <p className="text-xs text-zinc-400 truncate">{formatTriggerSummary(job.trigger)}</p>
+            <h2 className="text-lg font-semibold text-primary break-words">{job.name}</h2>
+            <p className="text-xs text-muted truncate">{formatTriggerSummary(job.trigger)}</p>
           </div>
           <div className="flex shrink-0 items-center gap-1">
             <ActionsMenu
@@ -155,7 +175,7 @@ export function ScheduleDetailSheet({
               type="button"
               onClick={onClose}
               aria-label="Close"
-              className={`inline-flex items-center justify-center ${CONTROL} text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100`}
+              className={`inline-flex items-center justify-center ${CONTROL} text-muted hover:bg-elevated hover:text-primary`}
             >
               <X className="w-5 h-5" />
             </button>
@@ -166,25 +186,23 @@ export function ScheduleDetailSheet({
       {feedback && <FeedbackBanner feedback={feedback} onDismiss={() => setFeedback(null)} />}
 
       {/* Status + meta */}
-      <div className={`${CARD_RADIUS} bg-surface-card border border-white/[0.06] p-4 space-y-2.5 text-xs`}>
+      <div className={`${CARD_RADIUS} bg-surface border border-default p-4 space-y-2.5 text-xs`}>
         <div className="flex items-center justify-between gap-2">
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${scheduleStatusBadgeClass(job.status)}`}
-          >
+          <span className="inline-flex items-center gap-2 text-xs font-medium text-primary">
             <span className={`w-1.5 h-1.5 rounded-full ${scheduleStatusDotClass(job.status)}`} />
             {scheduleStatusLabel(job.status)}
           </span>
-          <span className="text-zinc-500 tabular-nums">{job.runCount} runs</span>
+          <span className="text-dim tabular-nums">{job.runCount} runs</span>
         </div>
 
         <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px]">
           <div>
-            <dt className="text-zinc-500">Next run</dt>
-            <dd className="text-zinc-200">{formatTimestamp(job.nextRunAt)}</dd>
+            <dt className="text-dim">Next run</dt>
+            <dd className="text-body">{formatTimestamp(job.nextRunAt)}</dd>
           </div>
           <div>
-            <dt className="text-zinc-500">Last run</dt>
-            <dd className="text-zinc-200">{formatTimestamp(job.lastRunAt)}</dd>
+            <dt className="text-dim">Last run</dt>
+            <dd className="text-body">{formatTimestamp(job.lastRunAt)}</dd>
           </div>
         </dl>
 
@@ -192,37 +210,37 @@ export function ScheduleDetailSheet({
           type="button"
           disabled={busy}
           onClick={() => void runAction(() => onRunNow(job.id), 'Failed to trigger schedule.')}
-          className={`${PRIMARY_BUTTON} w-full gap-1.5`}
+          className={`${SOLID_BUTTON} w-full gap-1.5`}
         >
           <Zap className="w-3.5 h-3.5" />
           Run now
         </button>
 
-        <div className="border-t border-white/[0.06] pt-2.5">
-          <div className="space-y-1 text-zinc-300">
+        <div className="border-t border-default pt-2.5">
+          <div className="space-y-1 text-body">
             <div className="flex flex-wrap items-center gap-1.5">
-              <p className="font-medium text-zinc-100">{formatActionSummary(job.action)}</p>
+              <p className="font-medium text-primary">{formatActionSummary(job.action)}</p>
               {isIssueWorkerActionEnabled(job.action) && (
-                <span className="inline-flex items-center rounded-full border border-indigo-500/30 bg-indigo-500/15 px-2 py-0.5 text-[10px] font-medium text-indigo-300">
+                <span className="inline-flex items-center rounded-full bg-elevated px-2 py-0.5 text-[10px] font-medium text-muted">
                   Issue worker
                 </span>
               )}
             </div>
             {job.action.kind === 'new_session' && job.action.prompt && (
-              <p className="text-zinc-400 whitespace-pre-wrap break-words line-clamp-4">
+              <p className="text-muted whitespace-pre-wrap break-words line-clamp-4">
                 {job.action.prompt}
               </p>
             )}
             {job.action.kind === 'follow_up' && (
-              <p className="text-zinc-400 whitespace-pre-wrap break-words line-clamp-4">
+              <p className="text-muted whitespace-pre-wrap break-words line-clamp-4">
                 {job.action.prompt}
               </p>
             )}
             {job.action.kind === 'orch' && (
-              <p className="font-mono text-[11px] text-zinc-400 break-all">{job.action.cwd}</p>
+              <p className="font-mono text-[11px] text-muted break-all">{job.action.cwd}</p>
             )}
             {job.action.kind === 'shell' && (
-              <p className="font-mono text-[11px] text-zinc-400 break-all">
+              <p className="font-mono text-[11px] text-muted break-all">
                 {job.action.cwd} $ {job.action.command}
               </p>
             )}
@@ -231,18 +249,22 @@ export function ScheduleDetailSheet({
 
         <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px]">
           <div>
-            <dt className="text-zinc-500">Missed-run policy</dt>
-            <dd className="text-zinc-200">
+            <dt className="text-dim">Missed-run policy</dt>
+            <dd className="text-body">
               {job.missedPolicy === 'run_now' ? 'Run on startup' : 'Skip missed'}
             </dd>
           </div>
           {job.quotaStatus && !job.quotaStatus.decision && (
             <div>
-              <dt className="text-zinc-500">Quota status</dt>
-              <dd className="text-zinc-200">
-                {typeof job.quotaStatus.remainingFiveHourPct === 'number'
-                  ? `${Math.round(job.quotaStatus.remainingFiveHourPct)}% 5h`
-                  : 'Checking'}
+              <dt className="text-dim">Quota status</dt>
+              <dd className="text-body">
+                <QuotaText
+                  text={
+                    typeof job.quotaStatus.remainingFiveHourPct === 'number'
+                      ? `${Math.round(job.quotaStatus.remainingFiveHourPct)}% 5h`
+                      : 'Checking'
+                  }
+                />
                 {job.quotaStatus.resetsAt
                   ? ` · resets ${formatTimestamp(job.quotaStatus.resetsAt)}`
                   : ''}
@@ -252,20 +274,18 @@ export function ScheduleDetailSheet({
         </dl>
 
         {job.quotaStatus?.note && (
-          <p className="text-[11px] text-amber-300/90 pt-1">{job.quotaStatus.note}</p>
+          <p className="text-[11px] text-body pt-1 dot before:bg-warning">{job.quotaStatus.note}</p>
         )}
         {job.lastError && (
           <div
-            className={`mt-1 rounded-md border px-2.5 py-2 space-y-1 ${
-              job.status === 'failed'
-                ? 'border-red-500/20 bg-red-500/10 text-red-300'
-                : 'border-amber-500/20 bg-amber-500/10 text-amber-200'
-            }`}
+            className="mt-1 rounded-box border border-default px-2.5 py-2 space-y-1"
           >
-            <p className="text-[11px] font-medium">
+            <p
+              className={`text-[11px] font-medium text-primary dot ${job.status === 'failed' ? 'before:bg-danger' : 'before:bg-warning'}`}
+            >
               Last run failed{job.lastRunAt ? ` · ${formatTimestamp(job.lastRunAt)}` : ''}
             </p>
-            <p className="text-[11px] opacity-90 break-words">
+            <p className="text-[11px] text-muted break-words">
               {humanizeLastError(job.lastError)}
             </p>
             {(() => {
@@ -274,7 +294,7 @@ export function ScheduleDetailSheet({
                 <button
                   type="button"
                   onClick={() => onOpenSession(failedRun.sessionId!, job)}
-                  className="inline-flex items-center gap-1 text-[11px] text-sky-300 hover:text-sky-200"
+                  className="inline-flex items-center gap-1 text-[11px] text-accent hover:underline"
                 >
                   <ExternalLink className="w-3 h-3" />
                   Open failed session
@@ -293,126 +313,89 @@ export function ScheduleDetailSheet({
         if (!decision && !reason) return null;
         const wakeupAt = job.nextRunAt ?? decision?.nextWakeupAt ?? qs?.nextCheckAt;
         const wakeupReason = formatWakeupReason(decision?.nextWakeupReason);
+        const split = reason ? splitDecisionReason(reason) : undefined;
+        const detail = [
+          split?.detail,
+          wakeupAt ? formatNextCheck(wakeupAt) : undefined,
+          wakeupReason || undefined,
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        const plan = [
+          decision?.activeWindowName || decision?.reserveFloorFiveHourPct !== undefined
+            ? `${decision.activeWindowName ?? 'Default'}${
+                decision.reserveFloorFiveHourPct !== undefined
+                  ? ` · ${Math.round(decision.reserveFloorFiveHourPct)}% 5h floor`
+                  : ''
+              }`
+            : undefined,
+          decision?.selectedBucket ? `selected ${decision.selectedBucket}` : undefined,
+          typeof decision?.computedMaxDurationMs === 'number'
+            ? `cap ${formatDurationMinutes(decision.computedMaxDurationMs)}`
+            : undefined,
+        ]
+          .filter(Boolean)
+          .join(' · ');
         return (
-          <Collapsible
-            key={job.id}
-            label="Scheduler decision"
-            title="Why waiting / Scheduler decision"
-            defaultOpen
-          >
-            <div className="flex justify-end">
-              <span
-                className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${
-                  decision?.shouldRun
-                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                    : scheduleStatusBadgeClass(job.status)
-                }`}
-              >
-                {decision
-                  ? decision.shouldRun
-                    ? 'Eligible to run'
-                    : 'Waiting'
-                  : scheduleStatusLabel(job.status)}
-              </span>
+          <Collapsible key={job.id} label="Scheduler decision" title="Why waiting" defaultOpen>
+            <div className="space-y-0.5 text-xs">
+              {decision?.shouldRun && (
+                <p className="text-body dot before:bg-success">Eligible to run</p>
+              )}
+              {split && <p className="text-primary break-words">{split.title}</p>}
+              {detail && <p className="text-[11px] text-dim break-words">{detail}</p>}
+              {plan && <p className="text-[11px] text-dim break-words">{plan}</p>}
             </div>
 
-            {reason && (
-              <p className="text-xs text-zinc-200 leading-snug break-words">{reason}</p>
-            )}
-
-            <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 pt-1.5 border-t border-white/[0.06] text-[11px]">
-              {(decision?.activeWindowName || decision?.reserveFloorFiveHourPct !== undefined) && (
-                <div>
-                  <dt className="text-zinc-500">Active window</dt>
-                  <dd className="text-zinc-200">
-                    {decision?.activeWindowName ?? 'Default'}
-                    {decision?.reserveFloorFiveHourPct !== undefined
-                      ? ` · ${Math.round(decision.reserveFloorFiveHourPct)}% 5h floor`
-                      : ''}
-                  </dd>
-                </div>
-              )}
-              {(wakeupAt || wakeupReason) && (
-                <div>
-                  <dt className="text-zinc-500">Next wake-up</dt>
-                  <dd className="text-zinc-200">
-                    {wakeupAt ? formatTimestamp(wakeupAt) : '—'}
-                    {wakeupReason ? ` (${wakeupReason})` : ''}
-                  </dd>
-                </div>
-              )}
-              {decision?.selectedBucket && (
-                <div>
-                  <dt className="text-zinc-500">Selected bucket</dt>
-                  <dd className="font-mono text-zinc-200">{decision.selectedBucket}</dd>
-                </div>
-              )}
-              {typeof decision?.computedMaxDurationMs === 'number' && (
-                <div>
-                  <dt className="text-zinc-500">Computed cap</dt>
-                  <dd className="text-zinc-200">
-                    {formatDurationMinutes(decision.computedMaxDurationMs)}
-                  </dd>
-                </div>
-              )}
-            </dl>
-
             {decision && decision.candidates.length > 0 && (
-              <div className="space-y-1.5 pt-2 border-t border-white/[0.06]">
-                <p className="text-[11px] font-medium text-zinc-400">Candidates</p>
-                <div className="divide-y divide-white/[0.05]">
-                  {decision.candidates.map((cand) => (
-                    <div
-                      key={cand.bucket}
-                      className="py-2 space-y-1 text-[11px]"
-                    >
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <span className="font-mono font-medium text-zinc-100">{cand.bucket}</span>
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          {cand.expiringSurplus && (
-                            <span className="inline-flex items-center rounded-full border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">
-                              expiring
-                            </span>
-                          )}
-                          {(cand.eligible || !cand.reason) && (
-                            <span
-                              className={`inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${
-                                cand.eligible
-                                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                                  : 'bg-white/[0.05] text-zinc-400 border-white/[0.1]'
-                              }`}
-                            >
-                              {cand.eligible ? 'Eligible' : 'Ineligible'}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-zinc-400 tabular-nums">
-                        {typeof cand.fiveHourRemaining === 'number' && (
-                          <span>5h {Math.round(cand.fiveHourRemaining)}%</span>
-                        )}
-                        {formatCandidateWeekly(cand) && (
-                          <span className="break-words">{formatCandidateWeekly(cand)}</span>
-                        )}
-                      </div>
-                      {cand.reason && (
-                        <p className="text-zinc-500 break-words">{cand.reason}</p>
-                      )}
+              <ul aria-label="Candidates" className="border-t border-default pt-1.5">
+                {decision.candidates.map((cand) => (
+                  <li key={cand.bucket} className="py-1 text-[11px]">
+                    <div className="flex items-baseline justify-between gap-2 flex-wrap">
+                      <span className="text-xs text-body">{cand.bucket}</span>
+                      <span className="text-dim tabular-nums text-right">
+                        <QuotaText
+                          text={[
+                          typeof cand.fiveHourRemaining === 'number'
+                            ? `5h ${Math.round(cand.fiveHourRemaining)}%`
+                            : undefined,
+                          formatCandidateWeekly(cand) || undefined,
+                          cand.expiringSurplus ? 'expiring' : undefined,
+                          cand.eligible ? 'eligible' : cand.reason ? undefined : 'ineligible',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                        />
+                      </span>
                     </div>
-                  ))}
-                </div>
-              </div>
+                    {cand.reason && <p className="text-dim break-words">{cand.reason}</p>}
+                  </li>
+                ))}
+              </ul>
             )}
           </Collapsible>
         );
       })()}
 
+      {/* Held issues (issue-worker jobs only) */}
+      {isIssueWorkerActionEnabled(job.action) && (heldIssues.length > 0 || Boolean(heldError)) && (
+        <HeldIssuesSection
+          key={`held-${job.id}`}
+          job={job}
+          heldIssues={heldIssues}
+          heldError={heldError}
+          onOpenSession={onOpenSession}
+          onReleaseHeldIssue={onReleaseHeldIssue}
+          onFeedback={setFeedback}
+        />
+      )}
+
       {/* Run History */}
       <Collapsible key={`runs-${job.id}`} title="Run history" defaultOpen>
         {loadingRuns && runs.length === 0 ? (
-          <p className="text-xs text-zinc-500 py-3">Loading runs...</p>
+          <p className="text-xs text-dim py-3">Loading runs...</p>
         ) : runs.length === 0 ? (
-          <p className="text-xs text-zinc-500 py-3">No runs recorded yet.</p>
+          <p className="text-xs text-dim py-3">No runs recorded yet.</p>
         ) : (
           <div className="space-y-2">
             {runs.map((run) => {
@@ -421,63 +404,64 @@ export function ScheduleDetailSheet({
               // A skipped orch run exits non-zero when locked: not a failure.
               const benignExit =
                 run.orchOutcome === 'deferred_locked' || run.orchOutcome === 'no_ready_issues';
+              const { usage, summary } = describeRunUsage(
+                run,
+                job.action.kind === 'new_session' ? job.action.agent : undefined,
+              );
               return (
                 <div
                   key={run.id}
-                  className={`${CARD_RADIUS} bg-surface-card border border-white/[0.06] p-3 space-y-2 text-xs`}
+                  className={`${CARD_RADIUS} bg-surface border border-default p-3 space-y-2 text-xs`}
                 >
                   <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <span
-                      className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium ${scheduleStatusBadgeClass(run.status)}`}
-                    >
-                      <span className={`w-1.5 h-1.5 rounded-full ${scheduleStatusDotClass(run.status)}`} />
-                      {scheduleStatusLabel(run.status)}
-                    </span>
-                    <span className="text-[11px] text-zinc-500">{run.triggerReason}</span>
-                  </div>
-
-                  <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-zinc-400">
-                    <span>Triggered: {formatTimestamp(run.triggeredAt)}</span>
-                    {run.completedAt && <span>Completed: {formatTimestamp(run.completedAt)}</span>}
-                  </div>
-
-                  {(run.selectedBucket ||
-                    run.issueNumber !== undefined ||
-                    typeof run.computedMaxDurationMs === 'number' ||
-                    run.wrapUpSentAt ||
-                    run.timedOut) && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {run.selectedBucket && (
-                        <span className="inline-flex items-center rounded-full border border-sky-500/30 bg-sky-500/15 px-2 py-0.5 text-[10px] font-mono text-sky-300">
-                          {run.selectedBucket}
-                        </span>
-                      )}
-                      {run.issueNumber !== undefined && (
-                        <span className="inline-flex items-center rounded-full border border-indigo-500/30 bg-indigo-500/15 px-2 py-0.5 text-[10px] font-medium text-indigo-300 max-w-full truncate">
-                          #{run.issueNumber}
-                          {run.issueTitle ? ` ${run.issueTitle}` : ''}
-                        </span>
-                      )}
-                      {typeof run.computedMaxDurationMs === 'number' && (
-                        <span className="inline-flex items-center rounded-full border border-white/[0.12] bg-white/[0.05] px-2 py-0.5 text-[10px] tabular-nums text-zinc-300">
-                          cap {formatDurationMinutes(run.computedMaxDurationMs)}
-                        </span>
-                      )}
-                      {run.wrapUpSentAt && (
-                        <span className="inline-flex items-center rounded-full border border-amber-500/30 bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-300">
-                          Wrap-up sent
-                        </span>
-                      )}
-                      {run.timedOut && (
-                        <span className="inline-flex items-center rounded-full border border-red-500/30 bg-red-500/15 px-2 py-0.5 text-[10px] font-medium text-red-300">
-                          Timed out
-                        </span>
-                      )}
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="inline-flex items-center gap-1.5 text-primary">
+                        <span className={`w-1.5 h-1.5 rounded-full ${scheduleStatusDotClass(run.status)}`} />
+                        {scheduleStatusLabel(run.status)}
+                      </span>
+                      <span className="text-[11px] text-dim tabular-nums">
+                        {formatRunRange(run.triggeredAt, run.completedAt)}
+                      </span>
                     </div>
-                  )}
+                    {run.sessionId && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenSession(run.sessionId!, job)}
+                        className={`inline-flex items-center gap-1.5 ${CONTROL} border border-default hover:bg-elevated px-3 text-xs font-medium text-body transition-colors`}
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Open session
+                      </button>
+                    )}
+                  </div>
 
-                  {run.decisionSummary && (
-                    <p className="text-[11px] text-zinc-400 break-words">{run.decisionSummary}</p>
+                  <div className="space-y-0.5">
+                    {run.issueNumber !== undefined && (
+                      <p className="text-body break-words">
+                        #{run.issueNumber}
+                        {run.issueTitle ? ` ${run.issueTitle}` : ''}
+                      </p>
+                    )}
+                    {usage && (
+                      <p className="text-[11px] text-dim tabular-nums">
+                        <QuotaText text={usage} />
+                      </p>
+                    )}
+                    {summary && (
+                      <p className="text-[11px] text-dim break-words">
+                        <QuotaText text={summary} />
+                      </p>
+                    )}
+                    {run.triggerReason && run.triggerReason !== 'quota_paced' && (
+                      <p className="text-[11px] text-dim">Reason: {run.triggerReason}</p>
+                    )}
+                  </div>
+
+                  {(run.wrapUpSentAt || run.timedOut) && (
+                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-body">
+                      {run.wrapUpSentAt && <span className="dot before:bg-warning">Wrap-up sent</span>}
+                      {run.timedOut && <span className="dot before:bg-danger">Timed out</span>}
+                    </div>
                   )}
 
                   {run.orchOutcome && (
@@ -491,18 +475,18 @@ export function ScheduleDetailSheet({
                       {run.orchItems.map((item, idx) => (
                         <li
                           key={`${item.issueNumber}-${idx}`}
-                          className="flex flex-wrap items-center gap-x-1.5 text-[11px] text-zinc-300"
+                          className="flex flex-wrap items-center gap-x-1.5 text-[11px] text-body"
                         >
                           <OrchLink url={item.issueUrl} label={`#${item.issueNumber}`} />
                           {item.prNumber !== undefined && (
                             <>
-                              <span className="text-zinc-600">→</span>
+                              <span className="text-dim">→</span>
                               <OrchLink url={item.prUrl} label={`PR #${item.prNumber}`} />
                             </>
                           )}
                           <OrchBadge outcome={item.outcome} />
                           {item.reason && (
-                            <span className="min-w-0 text-zinc-400 break-words">{item.reason}</span>
+                            <span className="min-w-0 text-muted break-words">{item.reason}</span>
                           )}
                         </li>
                       ))}
@@ -510,29 +494,18 @@ export function ScheduleDetailSheet({
                   )}
 
                   {run.error && (
-                    <p className="text-[11px] text-red-300 break-words">{humanizeLastError(run.error)}</p>
+                    <p className="text-[11px] text-muted break-words">{humanizeLastError(run.error)}</p>
                   )}
 
                   <div className="flex flex-wrap items-center gap-2">
-                    {run.sessionId && (
-                      <button
-                        type="button"
-                        onClick={() => onOpenSession(run.sessionId!, job)}
-                        className={`inline-flex items-center gap-1.5 ${CONTROL} bg-white/[0.07] hover:bg-white/[0.12] px-3 text-xs font-medium text-zinc-100 transition-colors`}
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        Open Session
-                      </button>
-                    )}
-
                     {typeof run.exitCode === 'number' && (
                       <span
-                        className={`inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-mono font-medium border ${
+                        className={`text-[11px] text-dim font-mono dot ${
                           run.exitCode === 0
-                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                            ? 'before:bg-success'
                             : benignExit
-                              ? orchToneClass('neutral')
-                              : 'bg-red-500/15 text-red-300 border-red-500/30'
+                              ? orchToneDotClass('neutral')
+                              : 'before:bg-danger'
                         }`}
                       >
                         exit {run.exitCode}
@@ -546,7 +519,7 @@ export function ScheduleDetailSheet({
                         onClick={() =>
                           setExpandedOutputs((prev) => ({ ...prev, [run.id]: !prev[run.id] }))
                         }
-                        className={`inline-flex items-center gap-1 ${CONTROL} bg-white/[0.05] hover:bg-white/[0.09] px-2.5 text-[11px] font-medium text-zinc-300 transition-colors`}
+                        className={`inline-flex items-center gap-1 ${CONTROL} bg-elevated hover:bg-accent-soft px-2.5 text-[11px] font-medium text-body transition-colors`}
                       >
                         {expanded ? (
                           <ChevronDown className="w-3.5 h-3.5" />
@@ -559,7 +532,7 @@ export function ScheduleDetailSheet({
                   </div>
 
                   {hasOutput && expanded && (
-                    <pre className="max-h-56 overflow-auto rounded-lg bg-[#070708] border border-white/[0.08] p-2.5 text-[11px] leading-relaxed font-mono text-zinc-200 whitespace-pre-wrap break-words">
+                    <pre className="max-h-56 overflow-auto rounded-box bg-code border border-default p-2.5 text-[11px] leading-relaxed font-mono text-body whitespace-pre-wrap break-words">
                       {run.output}
                     </pre>
                   )}

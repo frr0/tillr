@@ -17,7 +17,7 @@ use crate::state::TillrApp;
 use crate::{icons, theme};
 use chrono::Utc;
 use egui::{Color32, CornerRadius, Key, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
-use widgets::{apply_modal_style, tinted_fill};
+use widgets::apply_modal_style;
 
 fn paint_clock(p: &egui::Painter, r: Rect, color: Color32) {
     let c = r.center();
@@ -31,9 +31,9 @@ fn paint_clock(p: &egui::Painter, r: Rect, color: Color32) {
 fn job_status_color(status: ScheduleJobStatus) -> Color32 {
     match status {
         ScheduleJobStatus::Running => theme::EMERALD,
-        ScheduleJobStatus::Scheduled => theme::SKY,
+        ScheduleJobStatus::Scheduled => theme::TEXT_MUTED,
         ScheduleJobStatus::WaitingQuota => theme::AMBER,
-        ScheduleJobStatus::Completed => theme::EMERALD_SOFT,
+        ScheduleJobStatus::Completed => theme::EMERALD,
         ScheduleJobStatus::Failed => theme::RED,
         ScheduleJobStatus::Paused => theme::TEXT_MUTED,
         ScheduleJobStatus::Cancelled => theme::TEXT_DIM,
@@ -43,7 +43,7 @@ fn job_status_color(status: ScheduleJobStatus) -> Color32 {
 fn run_status_color(status: ScheduleRunStatus) -> Color32 {
     match status {
         ScheduleRunStatus::Running => theme::EMERALD,
-        ScheduleRunStatus::Completed => theme::EMERALD_SOFT,
+        ScheduleRunStatus::Completed => theme::EMERALD,
         ScheduleRunStatus::Failed => theme::RED,
         ScheduleRunStatus::Cancelled => theme::TEXT_DIM,
     }
@@ -66,8 +66,11 @@ pub(crate) fn draw_sidebar_section(app: &mut TillrApp, ui: &mut Ui) {
         let header_w = (ui.available_width() - 26.0).max(60.0);
         let (rect, resp) = ui.allocate_exact_size(vec2(header_w, 24.0), Sense::click());
         if resp.hovered() {
-            ui.painter()
-                .rect_filled(rect, CornerRadius::same(8), theme::BG_SURFACE);
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::same(theme::RADIUS_FIELD),
+                theme::BG_ELEVATED,
+            );
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         let p = ui.painter();
@@ -122,8 +125,11 @@ pub(crate) fn draw_sidebar_section(app: &mut TillrApp, ui: &mut Ui) {
                 let (rect, resp) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
                 if resp.hovered() {
-                    ui.painter()
-                        .rect_filled(rect, CornerRadius::same(8), theme::BG_SURFACE);
+                    ui.painter().rect_filled(
+                        rect,
+                        CornerRadius::same(theme::RADIUS_FIELD),
+                        theme::BG_ELEVATED,
+                    );
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
                 if ui.is_rect_visible(rect) {
@@ -205,7 +211,7 @@ pub(crate) fn draw_composer_clock_button(app: &mut TillrApp, ui: &mut Ui) {
     let p = ui.painter();
     p.rect_filled(
         rect,
-        CornerRadius::same(theme::RADIUS_MD),
+        CornerRadius::same(theme::RADIUS_PILL),
         if resp.hovered() {
             theme::BORDER
         } else {
@@ -214,7 +220,7 @@ pub(crate) fn draw_composer_clock_button(app: &mut TillrApp, ui: &mut Ui) {
     );
     p.rect_stroke(
         rect,
-        CornerRadius::same(theme::RADIUS_MD),
+        CornerRadius::same(theme::RADIUS_PILL),
         Stroke::new(1.0_f32, theme::BORDER_STRONG),
         StrokeKind::Inside,
     );
@@ -232,6 +238,15 @@ pub(crate) fn draw_composer_clock_button(app: &mut TillrApp, ui: &mut Ui) {
     }
 }
 
+/// Neutral chip text led by a status dot.
+fn chip_with_dot(text: &str, color: Color32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let font = egui::FontId::proportional(11.5);
+    job.append("● ", 0.0, egui::TextFormat::simple(font.clone(), color));
+    job.append(text, 0.0, egui::TextFormat::simple(font, theme::TEXT_MUTED));
+    job
+}
+
 /// Chip shown above the composer when the active agent/model quota is depleted (0% remaining).
 pub(crate) fn draw_depleted_quota_chip(app: &mut TillrApp, ui: &mut Ui) {
     let Some(info) = app.active_composer_depleted_quota() else {
@@ -247,15 +262,10 @@ pub(crate) fn draw_depleted_quota_chip(app: &mut TillrApp, ui: &mut Ui) {
     ui.horizontal(|ui| {
         let resp = ui
             .add(
-                egui::Button::new(
-                    RichText::new(format!("⏱ {text}"))
-                        .size(11.5)
-                        .strong()
-                        .color(theme::AMBER_SOFT),
-                )
-                .fill(tinted_fill(theme::AMBER, 0.12))
-                .stroke(Stroke::new(1.0_f32, tinted_fill(theme::AMBER, 0.36)))
-                .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+                egui::Button::new(chip_with_dot(&text, theme::AMBER))
+                    .fill(theme::BG_ELEVATED)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
             )
             .on_hover_text(format!(
                 "Schedule with quota reset trigger for {}",
@@ -286,6 +296,7 @@ const MODAL_FRAME_PAD: f32 = 40.0;
 fn leave_form(app: &mut TillrApp) {
     app.schedules.invalidate_submit();
     app.schedules.confirm_delete_id = None;
+    app.schedules.confirm_release_issue = None;
     app.schedules.form_warning = None;
     app.schedules.form_error = None;
     app.schedules.notice = None;
@@ -297,6 +308,7 @@ fn leave_form(app: &mut TillrApp) {
         app.schedules.form = ScheduleForm::from_job(job);
         app.schedules.nav = Default::default();
     } else {
+        app.schedules.clear_held_issues();
         app.schedules.nav = Default::default();
         app.schedules.view = ScheduleModalView::Manager;
     }
@@ -320,6 +332,10 @@ fn handle_escape(app: &mut TillrApp, ctx: &egui::Context) -> bool {
         ScheduleModalView::Create => true,
         ScheduleModalView::Detail { .. } => app.schedules.nav.editing,
     };
+    if !in_form && app.schedules.confirm_release_issue.is_some() {
+        app.schedules.confirm_release_issue = None;
+        return false;
+    }
     if in_form && app.schedules.nav.page != FormPage::Root {
         app.schedules.nav.page = FormPage::Root;
     } else {
@@ -366,6 +382,8 @@ pub(crate) fn draw_modal(app: &mut TillrApp, ctx: &egui::Context, backdrop_click
     if close {
         ctx.memory_mut(|m| m.close_popup());
         app.schedules.confirm_delete_id = None;
+        app.schedules.confirm_release_issue = None;
+        app.schedules.clear_held_issues();
         app.schedules.invalidate_submit();
         app.modal = None;
     }

@@ -62,16 +62,16 @@ export function PairingScreen({
 
   return (
     <form className="flex flex-col gap-3 p-4" onSubmit={(e) => void submit(e)}>
-      <h1 className="text-base font-semibold">Pair with your tillr daemon</h1>
+      <h1 className="text-base font-semibold text-primary">Pair with your tillr daemon</h1>
       {/* The URI carries the token, so it is masked like the token itself. */}
       {field('uri', 'Pairing URI', 'password')}
-      <p className="text-center text-xs text-zinc-500">or</p>
+      <p className="text-center text-xs text-dim">or</p>
       {field('host', 'Host', 'text', '100.x.y.z or https://host')}
       {field('port', 'Port', 'text', isHttpsInput(form.host) ? '443' : '7890')}
       {field('token', 'Token', 'password')}
       {needsConsent && (
-        <div className="flex flex-col gap-2 text-xs text-amber-500">
-          <p>
+        <div className="flex flex-col gap-2 text-xs text-body">
+          <p className="dot before:bg-warning">
             Unencrypted connection: anyone on this network could read your token and chats. Use it only on a
             network you trust, or connect over HTTPS.
           </p>
@@ -81,7 +81,7 @@ export function PairingScreen({
           </label>
         </div>
       )}
-      {error && <p role="alert" className="text-xs text-red-500">{error}</p>}
+      {error && <p role="alert" className="text-xs text-danger">{error}</p>}
       <button type="submit" className="btn-primary" disabled={busy || (needsConsent && !consent)}>
         {busy ? 'Connecting…' : 'Connect'}
       </button>

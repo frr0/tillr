@@ -147,11 +147,11 @@ describe('HandoffSettingsCard', () => {
     const client = { getHandoffConfig, putHandoffConfig } as unknown as TillrClient;
     render(<HandoffSettingsCard config={null} client={client} />);
     expect(await screen.findByTestId('handoff-vault-path')).toHaveTextContent('/vault');
-    expect(screen.getByTestId('handoff-settings-card').className).not.toContain('bg-surface-card');
+    expect(screen.getByTestId('handoff-settings-card').className).not.toMatch(/(?:^|\s)bg-surface(?:\s|$)/);
     expect(screen.getByLabelText('Context threshold (%)')).toHaveValue(70);
     const saveBtn = screen.getByRole('button', { name: 'Save' });
-    expect(saveBtn.className).toContain('rounded-md');
-    expect(saveBtn.className).not.toContain('rounded-full');
+    expect(saveBtn.className).toContain('rounded-full');
+    expect(saveBtn.className).not.toMatch(/rounded-(box|card)/);
 
     fireEvent.click(screen.getByRole('radio', { name: 'Auto' }));
     await waitFor(() => expect(putHandoffConfig).toHaveBeenCalledWith({ mode: 'auto' }));

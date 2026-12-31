@@ -2,7 +2,7 @@
 
 use super::detail::draw_feedback;
 use super::widgets::{
-    header_icon_button, primary_button, scroll_body, secondary_button, status_badge,
+    header_icon_button, pointer_on_hover, primary_button, scroll_body, status_badge,
     underline_tab_button,
 };
 use super::{job_status_color, paint_clock};
@@ -12,7 +12,7 @@ use crate::schedules::{
     format_schedule_subtitle, format_trigger_summary, humanize_last_error,
 };
 use crate::state::TillrApp;
-use crate::ui::{SETTINGS_CARD_RADIUS, ext_separator};
+use crate::ui::{SETTINGS_CONTROL_HEIGHT, ext_separator};
 use crate::{icons, theme};
 use chrono::Utc;
 use egui::{Align, Layout, Margin, RichText, ScrollArea, Sense, Stroke, Ui, vec2};
@@ -123,13 +123,21 @@ pub(super) fn actions_menu(
         .fixed_pos(button.rect.right_bottom() + vec2(0.0, 4.0))
         .show(ui.ctx(), |ui| {
             crate::ui::modal_frame()
+                .corner_radius(egui::CornerRadius::same(theme::RADIUS_BOX))
                 .inner_margin(Margin::same(4))
                 .show(ui, |ui| {
                     super::widgets::apply_modal_style(ui);
+                    theme::apply_row_style(ui);
                     ui.set_width(180.0);
                     ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
-                        let item = |ui: &mut Ui, label: &str, color, enabled| {
-                            secondary_button(ui, label, color, enabled).clicked()
+                        // Menu rows: no outline, field radius.
+                        let item = |ui: &mut Ui, label: &str, color, enabled: bool| {
+                            let color = if enabled { color } else { theme::TEXT_DIM };
+                            let text = RichText::new(label).size(11.5).color(color);
+                            let row = egui::Button::new(text)
+                                .min_size(vec2(0.0, SETTINGS_CONTROL_HEIGHT + 4.0));
+                            let resp = ui.add_enabled(enabled, row);
+                            pointer_on_hover(ui, resp).clicked()
                         };
                         if confirming {
                             ui.label(
@@ -145,15 +153,15 @@ pub(super) fn actions_menu(
                             }
                             return;
                         }
-                        if include_run && item(ui, "Run now", theme::EMERALD_SOFT, !busy) {
+                        if include_run && item(ui, "Run now", theme::TEXT_BODY, !busy) {
                             picked = Some(JobAction::Run);
                         }
                         if job.status == ScheduleJobStatus::Paused {
-                            if item(ui, "Resume", theme::SKY, !busy) {
+                            if item(ui, "Resume", theme::TEXT_BODY, !busy) {
                                 picked = Some(JobAction::Resume);
                             }
                         } else if job.status.is_active()
-                            && item(ui, "Pause", theme::AMBER_SOFT, !busy)
+                            && item(ui, "Pause", theme::TEXT_BODY, !busy)
                         {
                             picked = Some(JobAction::Pause);
                         }
@@ -224,7 +232,7 @@ fn draw_job_card(
                 theme::BORDER
             },
         ))
-        .corner_radius(SETTINGS_CARD_RADIUS)
+        .corner_radius(egui::CornerRadius::same(theme::RADIUS_BOX))
         .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());

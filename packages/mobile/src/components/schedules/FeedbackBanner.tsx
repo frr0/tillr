@@ -15,13 +15,9 @@ export function FeedbackBanner({
   return (
     <div
       role={isError ? 'alert' : 'status'}
-      className={`flex items-start gap-2 rounded-md border px-3.5 py-2.5 text-sm ${
-        isError
-          ? 'bg-red-500/10 border-red-500/20 text-red-300'
-          : 'bg-amber-500/10 border-amber-500/20 text-amber-200'
-      } ${className}`}
+      className={`flex items-start gap-2 rounded-box border border-default bg-surface px-3.5 py-2.5 text-sm text-body ${className}`}
     >
-      <span className="min-w-0 flex-1 break-words">{feedback.message}</span>
+      <span className={`min-w-0 flex-1 break-words dot ${isError ? 'before:bg-danger' : 'before:bg-warning'}`}>{feedback.message}</span>
       <button
         type="button"
         aria-label="Dismiss notice"

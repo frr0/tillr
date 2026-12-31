@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import type {
   CreateScheduleRequest,
+  HeldIssue,
+  ReleaseHeldIssueResponse,
   ScheduleJob,
   ScheduleRun,
   UpdateScheduleRequest,
@@ -11,6 +13,7 @@ import { isActiveScheduleStatus } from '../schedules/scheduleFormat';
 export interface UseSchedulesResult {
   jobs: ScheduleJob[];
   runsByJob: Record<string, ScheduleRun[]>;
+  runUpdatedSeq: number;
   loading: boolean;
   error: string | null;
   streamStatus: StreamConnectionStatus | 'idle';
@@ -22,6 +25,12 @@ export interface UseSchedulesResult {
   resumeSchedule: (id: string) => Promise<ScheduleJob>;
   runScheduleNow: (id: string) => Promise<ScheduleRun>;
   getScheduleRuns: (id: string) => Promise<ScheduleRun[]>;
+  getScheduleHeldIssues: (id: string) => Promise<HeldIssue[]>;
+  releaseScheduleHeldIssue: (
+    id: string,
+    issueNumber: number,
+    confirmUnpublished?: boolean,
+  ) => Promise<ReleaseHeldIssueResponse>;
 }
 
 function upsertJob(list: ScheduleJob[], job: ScheduleJob): ScheduleJob[] {
@@ -71,6 +80,7 @@ export function sortJobs(jobs: ScheduleJob[]): ScheduleJob[] {
 export function useSchedules(client: TillrClient | null): UseSchedulesResult {
   const [jobs, setJobs] = useState<ScheduleJob[]>([]);
   const [runsByJob, setRunsByJob] = useState<Record<string, ScheduleRun[]>>({});
+  const [runUpdatedSeq, setRunUpdatedSeq] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [streamStatus, setStreamStatus] = useState<StreamConnectionStatus | 'idle'>('idle');
@@ -122,6 +132,7 @@ export function useSchedules(client: TillrClient | null): UseSchedulesResult {
             ...prev,
             [ev.run.jobId]: upsertRun(prev[ev.run.jobId] ?? [], ev.run),
           }));
+          setRunUpdatedSeq((prev) => prev + 1);
         }
       },
     });
@@ -213,9 +224,35 @@ export function useSchedules(client: TillrClient | null): UseSchedulesResult {
     [client],
   );
 
+  const getScheduleHeldIssues = useCallback(
+    async (id: string): Promise<HeldIssue[]> => {
+      if (!client) throw new Error('Not connected');
+      const res = await client.getScheduleHeldIssues(id);
+      return res.heldIssues;
+    },
+    [client],
+  );
+
+  const releaseScheduleHeldIssue = useCallback(
+    async (
+      id: string,
+      issueNumber: number,
+      confirmUnpublished?: boolean,
+    ): Promise<ReleaseHeldIssueResponse> => {
+      if (!client) throw new Error('Not connected');
+      return client.releaseScheduleHeldIssue(
+        id,
+        issueNumber,
+        confirmUnpublished ? { confirmUnpublished: true } : undefined,
+      );
+    },
+    [client],
+  );
+
   return {
     jobs,
     runsByJob,
+    runUpdatedSeq,
     loading,
     error,
     streamStatus,
@@ -227,5 +264,7 @@ export function useSchedules(client: TillrClient | null): UseSchedulesResult {
     resumeSchedule,
     runScheduleNow,
     getScheduleRuns,
+    getScheduleHeldIssues,
+    releaseScheduleHeldIssue,
   };
 }

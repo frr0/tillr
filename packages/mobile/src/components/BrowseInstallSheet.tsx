@@ -1,8 +1,8 @@
 import { useId, useState, type ReactNode } from 'react';
 import type { BrowseKind, BrowsePreview, BrowsePreviewVariable } from '@tillr/shared';
 import { BottomSheet } from './BottomSheet';
-import { isHttps, KIND_NOUN, openHttps, PRIMARY_BUTTON, SECONDARY_BUTTON } from './browseShared';
-import { CONTROL, CONTROL_RADIUS, FIELD } from './shapes';
+import { isHttps, KIND_NOUN, openHttps, PRIMARY_BUTTON, SECONDARY_BUTTON, SOLID_BUTTON } from './browseShared';
+import { BOX_RADIUS, CONTROL, FIELD } from './shapes';
 
 const WRAP = 'min-w-0 [overflow-wrap:anywhere]';
 const MAX_VALUE_LENGTH = 4096;
@@ -44,7 +44,7 @@ function formatSize(bytes: number): string {
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section aria-label={title} className="min-w-0 space-y-1">
-      <h3 className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">{title}</h3>
+      <h3 className="text-[11px] font-semibold uppercase tracking-wide text-dim">{title}</h3>
       {children}
     </section>
   );
@@ -75,11 +75,11 @@ function VariableField({
   return (
     <div className="space-y-1">
       <label htmlFor={inputId} className={`block ${WRAP}`}>
-        <span className="font-mono text-[#f4f4f5]">{variable.name}</span>
-        {variable.required && <span className="ml-2 text-amber-300">required</span>}
-        {variable.secret && <span className="ml-2 text-amber-300">secret</span>}
+        <span className="font-mono text-primary">{variable.name}</span>
+        {variable.required && <span className="ml-2 text-muted">required</span>}
+        {variable.secret && <span className="ml-2 text-muted">secret</span>}
       </label>
-      {variable.description && <p className={`text-zinc-400 ${WRAP}`}>{variable.description}</p>}
+      {variable.description && <p className={`text-muted ${WRAP}`}>{variable.description}</p>}
       {hasChoices ? (
         <select
           id={inputId}
@@ -118,7 +118,7 @@ function VariableField({
               aria-label={revealed ? `Hide ${variable.name}` : `Show ${variable.name}`}
               aria-pressed={revealed}
               onClick={onToggleReveal}
-              className={`shrink-0 ${CONTROL} border border-white/[0.1] px-3 text-xs text-zinc-300 hover:bg-white/[0.08] disabled:opacity-50`}
+              className={`shrink-0 ${CONTROL} border border-default px-3 text-xs text-body hover:bg-elevated disabled:opacity-50`}
             >
               {revealed ? 'Hide' : 'Show'}
             </button>
@@ -148,25 +148,25 @@ function PreviewDetails({
   const { source, files, commands, variables, warnings } = preview;
   const total = files.reduce((sum, f) => sum + f.size, 0);
   return (
-    <div className="space-y-4 text-xs text-zinc-300">
-      <p className={`text-sm font-semibold text-[#f4f4f5] ${WRAP}`}>{preview.name}</p>
-      {preview.summary && <p className={`text-zinc-400 ${WRAP}`}>{preview.summary}</p>}
+    <div className="space-y-4 text-xs text-body">
+      <p className={`text-sm font-semibold text-primary ${WRAP}`}>{preview.name}</p>
+      {preview.summary && <p className={`text-muted ${WRAP}`}>{preview.summary}</p>}
       {preview.blocked && (
-        <p role="alert" className={`${CONTROL_RADIUS} border border-red-400/30 bg-red-400/10 p-3 text-red-300 ${WRAP}`}>
+        <p role="alert" className={`${BOX_RADIUS} border border-default p-3 text-body dot before:bg-danger ${WRAP}`}>
           {preview.blocked}
         </p>
       )}
       {warnings.length > 0 && (
-        <ul aria-label="Warnings" className={`space-y-1 ${CONTROL_RADIUS} border border-amber-300/30 bg-amber-300/10 p-3`}>
+        <ul aria-label="Warnings" className={`space-y-1 ${BOX_RADIUS} border border-default p-3`}>
           {warnings.map((w, i) => (
-            <li key={i} className={`text-amber-200 ${WRAP}`}>
+            <li key={i} className={`text-body dot before:bg-warning ${WRAP}`}>
               {w}
             </li>
           ))}
         </ul>
       )}
       {preview.kind === 'skill' && (
-        <p className="font-medium text-amber-300">
+        <p className="font-medium text-body dot before:bg-warning">
           Skills are instructions your agents will follow. Install only what you trust.
         </p>
       )}
@@ -179,7 +179,7 @@ function PreviewDetails({
             View source
           </button>
         ) : (
-          <p className={`text-zinc-500 ${WRAP}`}>{source.url}</p>
+          <p className={`text-dim ${WRAP}`}>{source.url}</p>
         )}
       </Section>
       {preview.destination && (
@@ -192,7 +192,7 @@ function PreviewDetails({
           <p>Nothing runs by itself</p>
         ) : (
           commands.map((c, i) => (
-            <pre key={i} className={`whitespace-pre-wrap ${CONTROL_RADIUS} bg-[#0a0a0b] p-2 font-mono ${WRAP}`}>
+            <pre key={i} className={`whitespace-pre-wrap ${BOX_RADIUS} bg-base p-2 font-mono ${WRAP}`}>
               {c}
             </pre>
           ))
@@ -203,12 +203,12 @@ function PreviewDetails({
           {files.length} {files.length === 1 ? 'file' : 'files'}, {formatSize(total)}
         </p>
         {files.length > 0 && (
-          <ul tabIndex={0} aria-label="File list" className={`max-h-40 overflow-y-auto ${CONTROL_RADIUS} bg-[#0a0a0b] p-2`}>
+          <ul tabIndex={0} aria-label="File list" className={`max-h-40 overflow-y-auto ${BOX_RADIUS} bg-base p-2`}>
             {files.map((f) => (
               <li key={f.path} className="flex items-start gap-2 py-0.5">
                 <span className={`flex-1 font-mono ${WRAP}`}>{f.path}</span>
-                {f.executable && <span className="shrink-0 text-amber-300">executable</span>}
-                <span className="shrink-0 text-zinc-500">{formatSize(f.size)}</span>
+                {f.executable && <span className="shrink-0 text-muted">executable</span>}
+                <span className="shrink-0 text-dim">{formatSize(f.size)}</span>
               </li>
             ))}
           </ul>
@@ -233,11 +233,11 @@ function PreviewDetails({
                   />
                 ) : (
                   <>
-                    <span className="font-mono text-[#f4f4f5]">{v.name}</span>
-                    {v.required && <span className="ml-2 text-amber-300">required</span>}
-                    {v.secret && <span className="ml-2 text-amber-300">secret</span>}
-                    {v.default !== undefined && <p className={`font-mono text-zinc-400 ${WRAP}`}>{v.default}</p>}
-                    {v.description && <p className="text-zinc-400">{v.description}</p>}
+                    <span className="font-mono text-primary">{v.name}</span>
+                    {v.required && <span className="ml-2 text-muted">required</span>}
+                    {v.secret && <span className="ml-2 text-muted">secret</span>}
+                    {v.default !== undefined && <p className={`font-mono text-muted ${WRAP}`}>{v.default}</p>}
+                    {v.description && <p className="text-muted">{v.description}</p>}
                   </>
                 )}
               </li>
@@ -293,7 +293,7 @@ export function BrowseInstallSheet({
       footer={
         <div className="space-y-2">
           {previewId && missingRequired.length > 0 && (
-            <p className={`text-right text-[11px] text-amber-300 ${WRAP}`}>
+            <p className={`text-right text-[11px] text-body dot before:bg-warning ${WRAP}`}>
               Fill required: {missingRequired.map((v) => v.name).join(', ')}
             </p>
           )}
@@ -319,7 +319,7 @@ export function BrowseInstallSheet({
                   onInstall(previewId, collectValues(preview, values));
                 }}
                 disabled={installing || !canInstall}
-                className={PRIMARY_BUTTON}
+                className={SOLID_BUTTON}
               >
                 {installing ? 'Installing…' : 'Install'}
               </button>
@@ -329,7 +329,7 @@ export function BrowseInstallSheet({
       }
     >
       {error && (
-        <p role="alert" className={`text-xs text-red-400 ${WRAP}`}>
+        <p role="alert" className={`text-xs text-danger ${WRAP}`}>
           {error}
         </p>
       )}
@@ -344,7 +344,7 @@ export function BrowseInstallSheet({
         />
       )}
       {preview && !previewId && !preview.blocked && (
-        <p role="alert" className="mt-4 text-xs text-red-400">
+        <p role="alert" className="mt-4 text-xs text-danger">
           This item cannot be installed.
         </p>
       )}

@@ -20,7 +20,7 @@ export interface ComposerDraft {
 // 44px tap targets.
 const ROUND_BUTTON =
   'shrink-0 w-11 h-11 rounded-full flex items-center justify-center disabled:opacity-40 transition-colors';
-const GHOST_BUTTON = `${ROUND_BUTTON} text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]`;
+const GHOST_BUTTON = `${ROUND_BUTTON} text-muted hover:text-primary hover:bg-elevated`;
 
 interface ComposerProps {
   /** Enables voice dictation. */
@@ -322,17 +322,17 @@ export function Composer({
   };
 
   return (
-    <div className="bg-[#0a0a0b]/95 backdrop-blur-md px-3 pt-1 pb-3 safe-bottom space-y-2">
+    <div className="bg-base/95 backdrop-blur-md px-3 pt-1 pb-3 safe-bottom space-y-2">
       {queuedMessages.length > 0 && (
-        <div className="rounded-[24px] bg-[#141417] border border-white/[0.08] px-3.5 py-2 space-y-1.5">
+        <div className="rounded-box bg-surface border border-default px-3.5 py-2 space-y-1.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold text-amber-300">
+            <span className="text-[11px] font-semibold text-body dot before:bg-warning">
               Queued ({queuedMessages.length})
             </span>
           </div>
           <div className="space-y-1">
             {queuedMessages.map((q, idx) => (
-              <div key={q.id} className="flex items-center justify-between gap-2 text-xs text-zinc-300">
+              <div key={q.id} className="flex items-center justify-between gap-2 text-xs text-body">
                 <span className="min-w-0 truncate">
                   {idx + 1}. {q.text || `[${q.images?.length ?? 0} image(s)]`}
                 </span>
@@ -342,7 +342,7 @@ export function Composer({
                     type="button"
                     disabled={q.id.startsWith('pending-')}
                     onClick={() => onQueuedSendSide(q.id)}
-                    className="h-8 inline-flex items-center gap-1 rounded-full bg-zinc-200/15 border border-white/[0.2] px-2.5 text-[11px] font-semibold text-zinc-200 whitespace-nowrap active:scale-95 disabled:opacity-50 transition-all"
+                    className="h-8 inline-flex items-center gap-1 rounded-full bg-accent-soft border border-strong px-2.5 text-[11px] font-semibold text-body whitespace-nowrap active:scale-95 disabled:opacity-50 transition-all"
                   >
                     <Zap aria-hidden="true" className="w-3 h-3" />
                     Send now
@@ -360,7 +360,7 @@ export function Composer({
                     type="button"
                     aria-label="Remove queued message"
                     onClick={() => onRemoveQueued(q.id)}
-                    className="w-8 h-8 rounded-full flex items-center justify-center text-zinc-500 hover:text-red-400 hover:bg-white/[0.06] shrink-0"
+                    className="w-8 h-8 rounded-full flex items-center justify-center text-dim hover:text-danger hover:bg-elevated shrink-0"
                   >
                     <X className="w-3 h-3" />
                   </button>
@@ -377,7 +377,7 @@ export function Composer({
           {images.map((img, idx) => (
             <div
               key={`${img.name}-${idx}`}
-              className="relative w-16 h-16 rounded-[20px] overflow-hidden border border-white/10 shrink-0 bg-[#17171a]"
+              className="relative w-16 h-16 rounded-box overflow-hidden border border-default shrink-0 bg-surface"
             >
               <img
                 src={`data:${img.mimeType};base64,${img.dataBase64}`}
@@ -388,7 +388,7 @@ export function Composer({
                 type="button"
                 aria-label="Remove image"
                 onClick={() => setImages((prev) => prev.filter((_, i) => i !== idx))}
-                className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/75 text-white flex items-center justify-center"
+                className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/75 text-primary flex items-center justify-center"
               >
                 <X className="w-3 h-3" />
               </button>
@@ -401,7 +401,7 @@ export function Composer({
         <div
           role="listbox"
           aria-label="Slash commands"
-          className="max-h-56 overflow-y-auto rounded-[20px] bg-[#141417] border border-white/[0.08] py-1 shadow-lg shadow-black/40"
+          className="max-h-56 overflow-y-auto rounded-box bg-surface border border-default p-1 shadow-lg shadow-black/40"
         >
           {slashEntries.map((entry, idx) => (
             <button
@@ -411,20 +411,18 @@ export function Composer({
               aria-selected={idx === activeSlash}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => runSlash(entry)}
-              className={`w-full flex items-baseline gap-2 px-3.5 py-2 text-left ${
-                idx === activeSlash ? 'bg-white/[0.08]' : 'hover:bg-white/[0.04]'
-              }`}
+              className={"row w-full flex items-baseline gap-2 px-2.5 py-2 text-left"}
             >
-              <span className="font-mono text-sm font-semibold text-emerald-300 shrink-0">
+              <span className="font-mono text-sm font-semibold text-primary shrink-0">
                 {entry.label}
               </span>
-              <span className="min-w-0 truncate text-xs text-zinc-400">{entry.description}</span>
+              <span className="min-w-0 truncate text-xs text-muted">{entry.description}</span>
             </button>
           ))}
         </div>
       )}
 
-      <div className="rounded-[29px] bg-[#17171a] border border-white/[0.08] focus-within:border-white/[0.2] p-2 shadow-lg shadow-black/30 transition-colors">
+      <div className="rounded-card bg-surface border border-default focus-within:border-strong p-2 transition-colors">
         <div className="flex items-center gap-0.5">
           <input
             ref={fileInputRef}
@@ -457,10 +455,10 @@ export function Composer({
           )}
 
           {voiceBusy && (
-            <div className="flex-1 min-w-0 flex items-center gap-2 px-1 text-[15px] text-zinc-300">
+            <div className="flex-1 min-w-0 flex items-center gap-2 px-1 text-[15px] text-body">
               {voice.phase === 'recording' ? (
                 <>
-                  <span aria-hidden="true" className="w-2.5 h-2.5 shrink-0 rounded-full bg-red-500 animate-pulse" />
+                  <span aria-hidden="true" className="w-2.5 h-2.5 shrink-0 rounded-full bg-danger animate-pulse" />
                   <span aria-label="Recording time" className="shrink-0 tabular-nums">
                     {Math.floor(voice.elapsed / 60)}:{String(voice.elapsed % 60).padStart(2, '0')}
                   </span>
@@ -468,7 +466,7 @@ export function Composer({
                     {voice.levels.map((level, i) => (
                       <span
                         key={i}
-                        className="w-[3px] shrink-0 rounded-full bg-zinc-400"
+                        className="w-[3px] shrink-0 rounded-full bg-(--text-color-muted)"
                         style={{ height: `${Math.max(12, level * 100)}%` }}
                       />
                     ))}
@@ -536,7 +534,7 @@ export function Composer({
             }}
             placeholder={running ? 'Queue message...' : 'Message agent...'}
             // Hidden rather than unmounted, so the caret and selection survive dictation.
-            className={`${voiceBusy ? 'hidden' : ''} flex-1 min-w-0 bg-transparent resize-none text-[15px] leading-snug text-[#f4f4f5] placeholder:text-zinc-500 placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis max-[340px]:placeholder:text-xs focus:outline-none max-h-40 py-2`}
+            className={`${voiceBusy ? 'hidden' : ''} flex-1 min-w-0 bg-transparent resize-none text-[15px] leading-snug text-primary placeholder:text-dim placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis max-[340px]:placeholder:text-xs focus:outline-none max-h-40 py-2`}
           />
 
           {!voiceBusy && voiceApi && (
@@ -585,7 +583,7 @@ export function Composer({
                   onClick={() => void voice.stop('manual')}
                   aria-label="Stop and queue"
                   title="Stop and queue"
-                  className={`${ROUND_BUTTON} border border-white/[0.12] text-zinc-100 hover:bg-white/[0.06] active:scale-95`}
+                  className={`${ROUND_BUTTON} border border-default text-primary hover:bg-elevated active:scale-95`}
                 >
                   <ArrowUp className="w-5 h-5 stroke-[2.25]" />
                 </button>
@@ -595,7 +593,7 @@ export function Composer({
                   onClick={() => void voice.stop('manual')}
                   aria-label="Stop and send"
                   title="Stop and send"
-                  className="shrink-0 w-11 h-11 rounded-full bg-zinc-100 hover:bg-white active:scale-95 disabled:bg-zinc-800 disabled:text-zinc-600 flex items-center justify-center text-[#0a0a0b] transition-all"
+                  className="shrink-0 w-11 h-11 rounded-full bg-accent hover:bg-accent-hover active:scale-95 disabled:bg-elevated disabled:text-dim flex items-center justify-center text-on-accent transition-all"
                 >
                   <ArrowUp className="w-5 h-5 stroke-[2.25]" />
                 </button>
@@ -606,7 +604,7 @@ export function Composer({
                 onClick={() => void voice.stop('manual')}
                 disabled={voice.phase !== 'recording'}
                 aria-label="Stop recording"
-                className={`${ROUND_BUTTON} bg-zinc-100 hover:bg-white text-[#0a0a0b] active:scale-95`}
+                className={`${ROUND_BUTTON} bg-accent hover:bg-accent-hover text-on-accent active:scale-95`}
               >
                 <Square className="w-3.5 h-3.5 fill-current" />
               </button>
@@ -618,7 +616,7 @@ export function Composer({
                 if (!voice.justEnded()) onStop();
               }}
               aria-label="Stop"
-              className={`${ROUND_BUTTON} bg-red-500/90 hover:bg-red-500 active:scale-95 text-white`}
+              className={`${ROUND_BUTTON} bg-danger/90 hover:bg-danger active:scale-95 text-primary`}
             >
               <Square className="w-3.5 h-3.5 fill-current" />
             </button>
@@ -628,7 +626,7 @@ export function Composer({
               onClick={submit}
               disabled={!canSend}
               aria-label="Send"
-              className="shrink-0 w-11 h-11 rounded-full bg-zinc-100 hover:bg-white active:scale-95 disabled:bg-zinc-800 disabled:text-zinc-600 flex items-center justify-center text-[#0a0a0b] transition-all"
+              className="shrink-0 w-11 h-11 rounded-full bg-accent hover:bg-accent-hover active:scale-95 disabled:bg-elevated disabled:text-dim flex items-center justify-center text-on-accent transition-all"
             >
               <ArrowUp className="w-5 h-5 stroke-[2.25]" />
             </button>
@@ -640,8 +638,8 @@ export function Composer({
           </span>
         )}
         {voice.error && (
-          <div role="alert" className="flex items-center gap-1 pl-2 pt-1 text-xs text-amber-200">
-            <p className="flex-1 min-w-0 break-words">{voice.error}</p>
+          <div role="alert" className="flex items-center gap-1 pl-2 pt-1 text-xs text-body">
+            <p className="flex-1 min-w-0 break-words dot before:bg-warning">{voice.error}</p>
             <button type="button" onClick={voice.dismissError} aria-label="Dismiss" className={GHOST_BUTTON}>
               <X className="w-4 h-4" />
             </button>
@@ -653,7 +651,7 @@ export function Composer({
               type="button"
               onClick={submit}
               aria-label="Queue message"
-              className="h-10 inline-flex items-center gap-1.5 rounded-full border border-white/[0.12] px-4 text-sm font-medium text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all"
+              className="h-10 inline-flex items-center gap-1.5 rounded-full border border-default px-4 text-sm font-medium text-primary hover:bg-elevated active:scale-95 transition-all"
             >
               <ArrowUp aria-hidden="true" className="w-4 h-4" />
               Queue
@@ -663,7 +661,7 @@ export function Composer({
                 type="button"
                 onClick={() => submitVia(onSendSide)}
                 title="Run in a parallel agent without stopping the current turn"
-                className="h-10 inline-flex items-center gap-1.5 rounded-full bg-zinc-100 hover:bg-white px-4 text-sm font-semibold text-[#0a0a0b] whitespace-nowrap active:scale-95 transition-all"
+                className="h-10 inline-flex items-center gap-1.5 rounded-full bg-accent hover:bg-accent-hover px-4 text-sm font-semibold text-on-accent whitespace-nowrap active:scale-95 transition-all"
               >
                 <Zap aria-hidden="true" className="w-4 h-4" />
                 Send now
@@ -677,7 +675,7 @@ export function Composer({
             <button
               type="button"
               onClick={() => quotaDepletedAction.onClick(text.trim())}
-              className="min-h-8 inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 px-3 py-1 text-[11px] font-medium text-amber-200 transition-colors"
+              className="min-h-8 inline-flex items-center gap-1.5 rounded-full border border-default hover:bg-elevated px-3 py-1 text-[11px] font-medium text-body [&>svg]:text-warning transition-colors"
             >
               <Clock className="w-3 h-3 shrink-0" />
               <span>{quotaDepletedAction.label}</span>

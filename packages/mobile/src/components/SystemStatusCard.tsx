@@ -33,10 +33,10 @@ function formatKwh(kwh: number): string {
 }
 
 function tempColor(c: number | null): string {
-  if (c === null) return 'text-zinc-500';
-  if (c >= 80) return 'text-red-400';
-  if (c >= 65) return 'text-amber-400';
-  return 'text-emerald-300';
+  if (c === null) return 'text-dim';
+  if (c >= 80) return 'text-danger';
+  if (c >= 65) return 'text-warning';
+  return 'text-success';
 }
 
 export function SystemStatusCard({ config }: SystemStatusCardProps) {
@@ -139,11 +139,11 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
           {metrics ? (
-            <p className="text-xs font-mono text-zinc-400 truncate">
+            <p className="text-xs font-mono text-muted truncate">
               {metrics.hostname} · up {formatDuration(metrics.uptimeSeconds)}
             </p>
           ) : (
-            <p className="text-xs font-mono text-zinc-500">
+            <p className="text-xs font-mono text-dim">
               {error ? 'PC status unavailable' : 'Reading PC sensors...'}
             </p>
           )}
@@ -153,14 +153,14 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
           onClick={() => void fetchMetrics()}
           disabled={loading}
           aria-label="Refresh PC status"
-          className={`${COMPACT_BUTTON} shrink-0 border-white/[0.08] hover:bg-white/[0.06] font-medium text-zinc-300`}
+          className={`${COMPACT_BUTTON} shrink-0 border-default hover:bg-elevated font-medium text-body`}
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
         </button>
       </div>
 
       {error && (
-        <p role="alert" className="text-xs text-red-400">
+        <p role="alert" className="text-xs text-danger">
           {error}
         </p>
       )}
@@ -169,47 +169,47 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
         <>
           <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-3 text-xs">
-              <span className="text-zinc-400 shrink-0">Power</span>
+              <span className="text-muted shrink-0">Power</span>
               <span className="font-mono text-right truncate">
-                <span className="font-semibold text-[#f4f4f5]">
+                <span className="font-semibold text-primary">
                   {metrics.power.currentWatts.toFixed(1)} W
                 </span>
-                <span className="ml-1.5 text-zinc-500">{powerSourceLabel}</span>
+                <span className="ml-1.5 text-dim">{powerSourceLabel}</span>
               </span>
             </div>
 
             <div className="flex items-center justify-between gap-3 text-xs">
-              <span className="text-zinc-400 shrink-0">Today</span>
+              <span className="text-muted shrink-0">Today</span>
               <span className="font-mono text-right truncate">
-                <span className="font-semibold text-[#f4f4f5]">
+                <span className="font-semibold text-primary">
                   {formatEur(metrics.energy.todayCostEur)}
                 </span>
-                <span className="ml-1.5 text-zinc-500">
+                <span className="ml-1.5 text-dim">
                   {formatKwh(metrics.energy.todayKwh)} · {formatDuration(metrics.energy.todaySeconds)}
                 </span>
               </span>
             </div>
 
             <div className="flex items-center justify-between gap-3 text-xs">
-              <span className="text-zinc-400 shrink-0">This month</span>
+              <span className="text-muted shrink-0">This month</span>
               <span className="font-mono text-right truncate">
-                <span className="font-semibold text-[#f4f4f5]">
+                <span className="font-semibold text-primary">
                   {formatEur(metrics.energy.monthCostEur)}
                 </span>
-                <span className="ml-1.5 text-zinc-500">
+                <span className="ml-1.5 text-dim">
                   {formatKwh(metrics.energy.monthKwh)} · {formatDuration(metrics.energy.monthSeconds)}
                 </span>
               </span>
             </div>
 
             <div className="flex items-center justify-between gap-3 text-xs">
-              <span className="text-zinc-400 shrink-0">Projection</span>
+              <span className="text-muted shrink-0">Projection</span>
               <span className="font-mono text-right flex flex-wrap items-center justify-end gap-x-1.5">
-                <span className="font-semibold text-[#f4f4f5]">
+                <span className="font-semibold text-primary">
                   {formatEur(metrics.energy.projectedDayCostEur)}/d ·{' '}
                   {formatEur(metrics.energy.projectedMonthCostEur)}/mo
                 </span>
-                <span className="text-zinc-500">{metrics.energy.pricePerKwh} €/kWh ·</span>
+                <span className="text-dim">{metrics.energy.pricePerKwh} €/kWh ·</span>
                 <button
                   type="button"
                   aria-label="Rate settings"
@@ -221,7 +221,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
                     }
                     setShowSettings((v) => !v);
                   }}
-                  className="underline text-zinc-300 hover:text-white transition-colors"
+                  className="underline text-body hover:text-primary transition-colors"
                 >
                   Rate
                 </button>
@@ -232,11 +232,11 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
           {showSettings && (
             <form
               onSubmit={handleSaveSettings}
-              className="border-t border-white/[0.06] pt-3 space-y-3"
+              className="border-t border-default pt-3 space-y-3"
             >
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-[11px] text-zinc-400 mb-1">Rate (€/kWh)</label>
+                  <label className="block text-[11px] text-muted mb-1">Rate (€/kWh)</label>
                   <input
                     type="text"
                     inputMode="decimal"
@@ -246,7 +246,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-zinc-400 mb-1">System overhead (W)</label>
+                  <label className="block text-[11px] text-muted mb-1">System overhead (W)</label>
                   <input
                     type="text"
                     inputMode="decimal"
@@ -262,7 +262,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
                     type="button"
                     disabled={saving}
                     onClick={() => void handleReset('today')}
-                    className={`${COMPACT_BUTTON} gap-1 bg-white/[0.06] hover:bg-white/[0.1] border-white/[0.08] text-zinc-300`}
+                    className={`${COMPACT_BUTTON} gap-1 bg-elevated hover:bg-accent-soft border-default text-body`}
                   >
                     <RotateCcw className="w-3 h-3" />
                     Reset today
@@ -271,7 +271,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
                     type="button"
                     disabled={saving}
                     onClick={() => void handleReset('month')}
-                    className={`${COMPACT_BUTTON} gap-1 bg-white/[0.06] hover:bg-white/[0.1] border-white/[0.08] text-zinc-300`}
+                    className={`${COMPACT_BUTTON} gap-1 bg-elevated hover:bg-accent-soft border-default text-body`}
                   >
                     <RotateCcw className="w-3 h-3" />
                     Reset month
@@ -280,7 +280,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
                 <button
                   type="submit"
                   disabled={saving}
-                  className={`${COMPACT_BUTTON} border-transparent bg-zinc-100 hover:bg-white font-semibold text-[#0a0a0b]`}
+                  className={`${COMPACT_BUTTON} border-transparent bg-accent hover:bg-accent-hover font-semibold text-on-accent`}
                 >
                   {saving ? 'Saving...' : 'Save'}
                 </button>
@@ -288,17 +288,17 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
             </form>
           )}
 
-          <div className="border-t border-white/[0.06] pt-4 space-y-3.5">
+          <div className="border-t border-default pt-4 space-y-3.5">
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-3 text-xs">
-                <span className="text-zinc-400">CPU</span>
+                <span className="text-muted">CPU</span>
                 <span className="font-mono">
-                  <span className="font-semibold text-[#f4f4f5]">
+                  <span className="font-semibold text-primary">
                     {metrics.cpu.usagePercent !== null
                       ? `${metrics.cpu.usagePercent.toFixed(0)}%`
                       : '—'}
                   </span>
-                  <span className="ml-1.5 text-zinc-500">
+                  <span className="ml-1.5 text-dim">
                     {metrics.cpu.cores} core · load {metrics.cpu.loadAvg[0].toFixed(2)}
                   </span>
                 </span>
@@ -313,10 +313,10 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
                     ? Math.round(metrics.cpu.usagePercent)
                     : undefined
                 }
-                className="h-1.5 w-full rounded bg-white/[0.08] overflow-hidden"
+                className="h-1.5 w-full rounded-full bg-elevated overflow-hidden"
               >
                 <div
-                  className="h-full rounded bg-zinc-200 transition-all"
+                  className="h-full rounded-full bg-accent transition-all"
                   style={{ width: `${Math.min(100, Math.max(0, metrics.cpu.usagePercent ?? 0))}%` }}
                 />
               </div>
@@ -324,12 +324,12 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
 
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-3 text-xs">
-                <span className="text-zinc-400">RAM</span>
+                <span className="text-muted">RAM</span>
                 <span className="font-mono">
-                  <span className="font-semibold text-[#f4f4f5]">
+                  <span className="font-semibold text-primary">
                     {metrics.memory.usedPercent.toFixed(0)}%
                   </span>
-                  <span className="ml-1.5 text-zinc-500">
+                  <span className="ml-1.5 text-dim">
                     {formatGiB(metrics.memory.usedBytes)} / {formatGiB(metrics.memory.totalBytes)}
                   </span>
                 </span>
@@ -340,10 +340,10 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
                 aria-valuemin={0}
                 aria-valuemax={100}
                 aria-valuenow={Math.round(metrics.memory.usedPercent)}
-                className="h-1.5 w-full rounded bg-white/[0.08] overflow-hidden"
+                className="h-1.5 w-full rounded-full bg-elevated overflow-hidden"
               >
                 <div
-                  className="h-full rounded bg-sky-400 transition-all"
+                  className="h-full rounded-full bg-accent transition-all"
                   style={{ width: `${Math.min(100, Math.max(0, metrics.memory.usedPercent))}%` }}
                 />
               </div>
@@ -351,11 +351,11 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
 
             {(tempEntries.length > 0 || metrics.fanRpm !== null) && (
               <div className="flex items-center justify-between gap-3 text-xs">
-                <span className="text-zinc-400 shrink-0">Temp / Fan</span>
+                <span className="text-muted shrink-0">Temp / Fan</span>
                 <span className="font-mono flex flex-wrap items-center justify-end gap-x-1.5">
                   {tempEntries.map((item, idx) => (
                     <span key={item.name} className="inline-flex items-center gap-1.5">
-                      {idx > 0 && <span className="text-zinc-600">·</span>}
+                      {idx > 0 && <span className="text-dim">·</span>}
                       <span className={tempColor(item.value)}>
                         {item.name} {item.value.toFixed(0)}°
                       </span>
@@ -363,8 +363,8 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
                   ))}
                   {metrics.fanRpm !== null && (
                     <>
-                      {tempEntries.length > 0 && <span className="text-zinc-600">·</span>}
-                      <span className="text-zinc-400">{metrics.fanRpm} RPM</span>
+                      {tempEntries.length > 0 && <span className="text-dim">·</span>}
+                      <span className="text-muted">{metrics.fanRpm} RPM</span>
                     </>
                   )}
                 </span>
@@ -372,23 +372,23 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
             )}
 
             <div className="flex items-center justify-between gap-3 text-xs">
-              <span className="text-zinc-400 shrink-0">Power supply</span>
+              <span className="text-muted shrink-0">Power supply</span>
               {metrics.battery.present ? (
                 <span className="font-mono text-right truncate">
-                  <span className="font-semibold text-[#f4f4f5]">
+                  <span className="font-semibold text-primary">
                     {metrics.battery.capacityPercent !== null
                       ? `${metrics.battery.capacityPercent}%`
                       : '—'}
                   </span>
                   {metrics.battery.status && (
-                    <span className="ml-1.5 text-zinc-400">{metrics.battery.status}</span>
+                    <span className="ml-1.5 text-muted">{metrics.battery.status}</span>
                   )}
-                  <span className="ml-1.5 text-zinc-500">
+                  <span className="ml-1.5 text-dim">
                     · {metrics.battery.acOnline ? 'AC connected' : 'On battery'}
                   </span>
                 </span>
               ) : (
-                <span className="font-mono text-zinc-300">AC direct</span>
+                <span className="font-mono text-body">AC direct</span>
               )}
             </div>
           </div>

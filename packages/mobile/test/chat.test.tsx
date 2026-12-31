@@ -580,7 +580,7 @@ describe('ChatScreen', () => {
     // Cancelled turn emits status_change: idle without turn_complete or tool_result
     mock.emit({ seq: 3, timestamp: '2026-12-19T10:00:02Z', event: { type: 'status_change', status: 'idle' } });
     expect(container.querySelector('.animate-spin')).toBeNull();
-    expect(container.querySelector('.text-emerald-400')).not.toBeNull();
+    expect(container.querySelector('.text-success')).not.toBeNull();
   });
 
   it('settles orphan running tool spinners on earlier assistant messages when turn_complete arrives after a user message', () => {
@@ -608,7 +608,7 @@ describe('ChatScreen', () => {
 
     mock.emit({ seq: 4, timestamp: '2026-12-19T10:00:03Z', event: { type: 'turn_complete', conversationId: 'c-1' } });
     expect(container.querySelector('.animate-spin')).toBeNull();
-    expect(container.querySelector('.text-emerald-400')).not.toBeNull();
+    expect(container.querySelector('.text-success')).not.toBeNull();
   });
 
   it('settles orphan running tool spinners as error on error event', () => {
@@ -635,7 +635,7 @@ describe('ChatScreen', () => {
 
     mock.emit({ seq: 3, timestamp: '2026-12-19T10:00:02Z', event: { type: 'error', message: 'Process crashed' } });
     expect(container.querySelector('.animate-spin')).toBeNull();
-    expect(container.querySelector('.text-red-400')).not.toBeNull();
+    expect(container.querySelector('.text-danger')).not.toBeNull();
   });
 
   it('settles orphan running tool spinners when daemon restarts (session lost)', () => {
@@ -662,7 +662,7 @@ describe('ChatScreen', () => {
 
     mock.triggerSessionLost();
     expect(container.querySelector('.animate-spin')).toBeNull();
-    expect(container.querySelector('.text-emerald-400')).not.toBeNull();
+    expect(container.querySelector('.text-success')).not.toBeNull();
   });
 
   it('attaches late tool_result to an earlier assistant message without creating an empty bubble', () => {

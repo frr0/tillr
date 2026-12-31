@@ -62,12 +62,12 @@ pub(crate) fn draw_catalog(app: &mut TillrApp, ui: &mut Ui) {
         app.select_browse_kind(k);
     }
     ui.add_space(6.0);
-    let search = ui.add(
+    let search = ui.add(theme::Field(
         settings_field(TextEdit::singleline(&mut app.ext_settings.browse.query))
             .hint_text("Search")
             .char_limit(200)
             .desired_width(f32::INFINITY),
-    );
+    ));
     if search.changed() {
         app.browse_query_changed();
         ui.ctx().request_repaint();
@@ -406,17 +406,20 @@ fn draw_preview(
                     } else {
                         clean(val)
                     };
-                    egui::ComboBox::from_id_salt(("browse_var", idx, &var.name))
-                        .selected_text(selected_label)
-                        .width(ui.available_width().min(360.0))
-                        .show_ui(ui, |ui| {
-                            if !var.required {
-                                ui.selectable_value(val, String::new(), "(none)");
-                            }
-                            for choice in &var.choices {
-                                ui.selectable_value(val, choice.clone(), clean(choice));
-                            }
-                        });
+                    theme::with_field_style(ui, |ui| {
+                        egui::ComboBox::from_id_salt(("browse_var", idx, &var.name))
+                            .selected_text(selected_label)
+                            .width(ui.available_width().min(360.0))
+                            .show_ui(ui, |ui| {
+                                theme::apply_row_style(ui);
+                                if !var.required {
+                                    ui.selectable_value(val, String::new(), "(none)");
+                                }
+                                for choice in &var.choices {
+                                    ui.selectable_value(val, choice.clone(), clean(choice));
+                                }
+                            })
+                    });
                 } else {
                     let revealed = var.secret && var_reveal.contains(&var.name);
                     ui.horizontal(|ui| {
@@ -429,7 +432,7 @@ fn draw_preview(
                         if let Some(hint) = secret_hint_text(var, revealed) {
                             edit = edit.hint_text(hint);
                         }
-                        ui.add(edit);
+                        ui.add(theme::Field(edit));
                         if var.secret {
                             let label = if revealed { "Hide" } else { "Show" };
                             if ext_small_button(ui, label, false).clicked() {

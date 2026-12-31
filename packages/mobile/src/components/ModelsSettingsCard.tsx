@@ -15,6 +15,7 @@ import { TillrClient, type ConnectionConfig } from '../api/client';
 import { ChoiceList } from './ChoiceList';
 import { AgentIcon } from './AgentIcon';
 import { CARD_RADIUS, COMPACT_BUTTON, CONTROL, FIELD } from './shapes';
+import { quotaBarColor, quotaTextColor } from '../quota';
 
 interface ModelsSettingsCardProps {
   config: ConnectionConfig | null;
@@ -56,20 +57,6 @@ function mapKeys(keys: ProviderKeyInfo[]): Partial<Record<AgentType, ProviderKey
   return next;
 }
 
-function quotaTextColor(pct: number | null): string {
-  if (pct === null) return 'text-zinc-500';
-  if (pct < 20) return 'text-red-400';
-  if (pct < 50) return 'text-amber-300';
-  return 'text-emerald-300';
-}
-
-function quotaBarColor(pct: number | null): string {
-  if (pct === null) return 'bg-white/[0.08]';
-  if (pct < 20) return 'bg-red-400';
-  if (pct < 50) return 'bg-amber-400';
-  return 'bg-emerald-400';
-}
-
 function pctLabel(pct: number | null): string {
   return pct === null ? '--' : `${Math.round(pct)}%`;
 }
@@ -87,8 +74,8 @@ function QuotaBarRow({
     <div className="space-y-1.5">
       <div className="flex items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-1.5 min-w-0">
-          <span className="text-zinc-400">{label}</span>
-          {resets && <span className="text-[11px] text-zinc-500 truncate">({resets})</span>}
+          <span className="text-muted">{label}</span>
+          {resets && <span className="text-[11px] text-dim truncate">({resets})</span>}
         </div>
         <span className={`font-mono font-semibold shrink-0 ${quotaTextColor(pct)}`}>
           {pctLabel(pct)}
@@ -100,11 +87,11 @@ function QuotaBarRow({
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={pct === null ? undefined : Math.round(pct)}
-        className="h-1.5 w-full rounded bg-white/[0.08] overflow-hidden"
+        className="h-1.5 w-full rounded-full bg-elevated overflow-hidden"
       >
         {pct !== null && pct > 0 && (
           <div
-            className={`h-full rounded transition-all ${quotaBarColor(pct)}`}
+            className={`h-full rounded-full transition-all ${quotaBarColor(pct)}`}
             style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
           />
         )}
@@ -122,14 +109,14 @@ function QuotaSummaryRow({ data }: { data: AgentQuota }) {
 
   if (!hasPrimary && !hasSecondary) {
     return data.error ? (
-      <p className="text-xs text-zinc-500 border-t border-white/[0.06] pt-4">
+      <p className="text-xs text-dim border-t border-default pt-4">
         Quota unavailable
       </p>
     ) : null;
   }
 
   return (
-    <div className="border-t border-white/[0.06] pt-4 space-y-3">
+    <div className="border-t border-default pt-4 space-y-3">
       {hasPrimary && (
         <div className="space-y-2.5">
           <QuotaBarRow label="5h" pct={data.fiveHourRemaining} resets={data.fiveHourResets} />
@@ -138,7 +125,7 @@ function QuotaSummaryRow({ data }: { data: AgentQuota }) {
       )}
       {hasSecondary && data.secondary && (
         <div className="space-y-2.5 pt-1">
-          <p className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">
+          <p className="text-[11px] font-medium uppercase tracking-wide text-dim">
             {data.secondary.label}
           </p>
           <QuotaBarRow
@@ -500,13 +487,13 @@ export function ModelsSettingsCard({
             <button
               type="button"
               onClick={() => setRefreshTick((t) => t + 1)}
-              className={`${COMPACT_BUTTON} border-white/[0.08] font-medium text-zinc-300 hover:bg-white/[0.06] hover:text-[#f4f4f5]`}
+              className={`${COMPACT_BUTTON} border-default font-medium text-body hover:bg-elevated hover:text-primary`}
             >
               Refresh
             </button>
           </div>
         ) : (
-          <p className="text-xs text-zinc-500 px-1">
+          <p className="text-xs text-dim px-1">
             Connect to your daemon to view live quota and available models.
           </p>
         ))}
@@ -518,25 +505,25 @@ export function ModelsSettingsCard({
             type="button"
             data-testid={`provider-row-${agent}`}
             onClick={() => selectAgent(agent)}
-            className={`w-full flex items-center justify-between gap-3 ${CARD_RADIUS} bg-surface-card hover:bg-[#222226] border border-white/[0.06] px-4 py-3.5 text-left active:scale-[0.99] transition-all`}
+            className={`w-full flex items-center justify-between gap-3 ${CARD_RADIUS} bg-surface hover:bg-elevated border border-default px-4 py-3.5 text-left active:scale-[0.99] transition-all`}
           >
             <span className="flex items-center gap-3 min-w-0">
-              <span className="w-9 h-9 rounded-lg bg-white/[0.05] border border-white/[0.06] flex items-center justify-center shrink-0 text-zinc-200">
+              <span className="w-9 h-9 rounded-full bg-elevated border border-default flex items-center justify-center shrink-0 text-body">
                 <AgentIcon agent={agent} className="w-4 h-4" />
               </span>
               <span className="min-w-0">
-                <span className="block text-sm font-semibold text-[#f4f4f5] truncate">
+                <span className="block text-sm font-semibold text-primary truncate">
                   {AGENT_META[agent].label}
                 </span>
-                <span className="block text-xs text-zinc-400 truncate">
+                <span className="block text-xs text-muted truncate">
                   {AGENT_SUBSCRIPTION[agent]}
                   {modelsByAgent[agent]?.plan && (
-                    <span className="text-zinc-500"> · {modelsByAgent[agent]?.plan}</span>
+                    <span className="text-dim"> · {modelsByAgent[agent]?.plan}</span>
                   )}
                 </span>
               </span>
             </span>
-            <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" />
+            <ChevronRight className="w-4 h-4 text-dim shrink-0" />
           </button>
         ))}
 
@@ -579,14 +566,14 @@ export function ModelsSettingsCard({
             className="space-y-4"
           >
             <div className="flex items-start gap-3">
-              <div className="w-9 h-9 rounded-lg bg-white/[0.05] flex items-center justify-center shrink-0 text-zinc-200">
+              <div className="w-9 h-9 rounded-full bg-elevated flex items-center justify-center shrink-0 text-body">
                 <AgentIcon agent={agent} className="w-4 h-4" />
               </div>
               <div className="min-w-0 flex-1">
-                <h2 className="text-sm font-semibold text-[#f4f4f5] truncate">{meta.label}</h2>
-                <p className="text-xs text-zinc-400 truncate">
+                <h2 className="text-sm font-semibold text-primary truncate">{meta.label}</h2>
+                <p className="text-xs text-muted truncate">
                   {subscription}
-                  {state?.plan && <span className="text-zinc-500"> · {state.plan}</span>}
+                  {state?.plan && <span className="text-dim"> · {state.plan}</span>}
                 </p>
               </div>
             </div>
@@ -596,10 +583,10 @@ export function ModelsSettingsCard({
             {isConnected && isNative && (
               <div
                 data-testid="native-config-top"
-                className="space-y-3 border-t border-white/[0.06] pt-4"
+                className="space-y-3 border-t border-default pt-4"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] font-medium text-zinc-500 uppercase tracking-wide">
+                  <span className="text-[11px] font-medium text-dim uppercase tracking-wide">
                     Default billing
                   </span>
                   <div className="w-full">
@@ -617,9 +604,9 @@ export function ModelsSettingsCard({
                 </div>
 
                 <div className="space-y-2 pt-1">
-                  <p className="text-[11px] font-medium text-zinc-400">API key mode</p>
+                  <p className="text-[11px] font-medium text-muted">API key mode</p>
                   <label className="block space-y-1">
-                    <span className="block text-[11px] text-zinc-500">Base URL</span>
+                    <span className="block text-[11px] text-dim">Base URL</span>
                     <input
                       type="text"
                       aria-label="Native API base URL"
@@ -639,14 +626,14 @@ export function ModelsSettingsCard({
             {isConnected && (
               <div
                 data-testid={`provider-key-section-${agent}`}
-                className="space-y-2 border-t border-white/[0.06] pt-4"
+                className="space-y-2 border-t border-default pt-4"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-medium text-zinc-500 uppercase tracking-wide">
+                  <span className="text-[11px] font-medium text-dim uppercase tracking-wide">
                     API Key
                   </span>
                   {keyInfo?.envVar && (
-                    <span className="text-[11px] font-mono text-zinc-500 truncate">
+                    <span className="text-[11px] font-mono text-dim truncate">
                       {keyInfo.envVar}
                     </span>
                   )}
@@ -656,13 +643,13 @@ export function ModelsSettingsCard({
                   <div className="min-w-0">
                     <p
                       data-testid={`provider-key-status-${agent}`}
-                      className="text-xs font-mono text-zinc-300 truncate"
+                      className="text-xs font-mono text-body truncate"
                     >
                       {keyStatusText}
                     </p>
                     <p
                       data-testid={`provider-key-hint-${agent}`}
-                      className="text-xs text-zinc-500 leading-snug mt-0.5"
+                      className="text-xs text-dim leading-snug mt-0.5"
                     >
                       {keyHintText}
                     </p>
@@ -674,7 +661,7 @@ export function ModelsSettingsCard({
                         type="button"
                         onClick={() => openEditor(agent)}
                         disabled={isSaving}
-                        className={`${COMPACT_BUTTON} border-transparent bg-white/[0.06] hover:bg-white/[0.1] text-zinc-200`}
+                        className={`${COMPACT_BUTTON} border-transparent bg-elevated hover:bg-accent-soft text-body`}
                       >
                         {keyInfo?.configured ? 'Edit' : 'Add API key'}
                       </button>
@@ -683,7 +670,7 @@ export function ModelsSettingsCard({
                           type="button"
                           onClick={() => void removeKey(agent)}
                           disabled={isSaving}
-                          className={`${COMPACT_BUTTON} border-transparent bg-red-500/15 hover:bg-red-500/25 text-red-300`}
+                          className={`${COMPACT_BUTTON} border-transparent bg-danger/15 hover:bg-danger/25 text-danger`}
                         >
                           Remove
                         </button>
@@ -713,7 +700,7 @@ export function ModelsSettingsCard({
                       <button
                         type="submit"
                         disabled={isSaving || !keyDraft.trim()}
-                        className={`${CONTROL} px-3 text-xs font-medium bg-zinc-100 hover:bg-white text-[#0a0a0b] transition-colors disabled:opacity-50`}
+                        className={`${CONTROL} px-3 text-xs font-medium bg-accent hover:bg-accent-hover text-on-accent transition-colors disabled:opacity-50`}
                       >
                         Save
                       </button>
@@ -721,7 +708,7 @@ export function ModelsSettingsCard({
                         type="button"
                         onClick={() => cancelEditor(agent)}
                         disabled={isSaving}
-                        className={`${CONTROL} px-3 text-xs bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300 transition-colors disabled:opacity-50`}
+                        className={`${CONTROL} px-3 text-xs bg-elevated hover:bg-accent-soft text-body transition-colors disabled:opacity-50`}
                       >
                         Cancel
                       </button>
@@ -730,7 +717,7 @@ export function ModelsSettingsCard({
                 )}
 
                 {keyError && (
-                  <p role="alert" className="text-xs text-red-400">
+                  <p role="alert" className="text-xs text-danger">
                     {keyError}
                   </p>
                 )}
@@ -740,11 +727,11 @@ export function ModelsSettingsCard({
             {isConnected && isNative && (
               <div
                 data-testid="native-config-local"
-                className="space-y-2 border-t border-white/[0.06] pt-4"
+                className="space-y-2 border-t border-default pt-4"
               >
-                <p className="text-[11px] font-medium text-zinc-400">Local mode</p>
+                <p className="text-[11px] font-medium text-muted">Local mode</p>
                 <label className="block space-y-1">
-                  <span className="block text-[11px] text-zinc-500">Base URL</span>
+                  <span className="block text-[11px] text-dim">Base URL</span>
                   <input
                     type="text"
                     aria-label="Native local base URL"
@@ -762,13 +749,13 @@ export function ModelsSettingsCard({
 
             <div
               data-testid={`models-section-${agent}`}
-              className="space-y-2 border-t border-white/[0.06] pt-4"
+              className="space-y-2 border-t border-default pt-4"
             >
               <button
                 type="button"
                 aria-expanded={modelsOpen}
                 onClick={() => setModelsOpen((open) => !open)}
-                className="w-full flex items-center justify-between gap-2 text-[11px] font-medium text-zinc-500 uppercase tracking-wide hover:text-zinc-300 transition-colors"
+                className="w-full flex items-center justify-between gap-2 text-[11px] font-medium text-dim uppercase tracking-wide hover:text-body transition-colors"
               >
                 <span>Models</span>
                 {modelsOpen ? (
@@ -782,7 +769,7 @@ export function ModelsSettingsCard({
                   {isConnected && isNative && (
                     <div data-testid="native-config-models" className="space-y-2">
                       <label className="block space-y-1">
-                        <span className="block text-[11px] text-zinc-500">Model (API key)</span>
+                        <span className="block text-[11px] text-dim">Model (API key)</span>
                         <input
                           type="text"
                           aria-label="Native API model"
@@ -796,7 +783,7 @@ export function ModelsSettingsCard({
                         />
                       </label>
                       <label className="block space-y-1">
-                        <span className="block text-[11px] text-zinc-500">Model (Local)</span>
+                        <span className="block text-[11px] text-dim">Model (Local)</span>
                         <input
                           type="text"
                           aria-label="Native local model"
@@ -812,9 +799,9 @@ export function ModelsSettingsCard({
                     </div>
                   )}
                   {!isConnected ? (
-                    <p className="text-xs text-zinc-500">Offline</p>
+                    <p className="text-xs text-dim">Offline</p>
                   ) : state?.loading ? (
-                    <p className="text-xs text-zinc-500">Loading models...</p>
+                    <p className="text-xs text-dim">Loading models...</p>
                   ) : state?.models && state.models.length > 0 ? (
                     <div
                       data-testid={`models-list-${agent}`}
@@ -829,14 +816,14 @@ export function ModelsSettingsCard({
                         return (
                           <span key={model.value} className="inline-flex items-center">
                             {idx > 0 && (
-                              <span aria-hidden="true" className="text-zinc-600 mx-1.5">
+                              <span aria-hidden="true" className="text-dim mx-1.5">
                                 ·
                               </span>
                             )}
                             <span
                               title={model.description || model.value}
                               aria-current={selected ? 'true' : undefined}
-                              className={selected ? 'text-[#f4f4f5] font-medium' : 'text-zinc-400'}
+                              className={selected ? 'text-primary font-medium' : 'text-muted'}
                             >
                               {model.label}
                             </span>
@@ -845,7 +832,7 @@ export function ModelsSettingsCard({
                       })}
                     </div>
                   ) : (
-                    <p className="text-xs text-zinc-500">
+                    <p className="text-xs text-dim">
                       {state?.error ? 'Unavailable offline' : 'No models available'}
                     </p>
                   )}
@@ -856,20 +843,20 @@ export function ModelsSettingsCard({
             {isConnected && isNative && (
               <div
                 data-testid="native-config-footer"
-                className="space-y-2 border-t border-white/[0.06] pt-3"
+                className="space-y-2 border-t border-default pt-3"
               >
                 <div className="flex justify-end">
                   <button
                     type="button"
                     onClick={() => void saveNativeConfig()}
                     disabled={nativeControlsDisabled}
-                    className={`${COMPACT_BUTTON} border-transparent font-medium bg-zinc-100 hover:bg-white text-[#0a0a0b]`}
+                    className={`${COMPACT_BUTTON} border-transparent font-medium bg-accent hover:bg-accent-hover text-on-accent`}
                   >
                     Save
                   </button>
                 </div>
                 {nativeError && (
-                  <p role="alert" className="text-xs text-red-400">
+                  <p role="alert" className="text-xs text-danger">
                     {nativeError}
                   </p>
                 )}

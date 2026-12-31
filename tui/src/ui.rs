@@ -24,7 +24,7 @@ use crate::selection::{ChatText, soft_marker, wrap_markers};
 use crate::theme;
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
-    // Paint deep obsidian canvas background (#0a0a0b) across the entire viewport
+    // Paint deep obsidian canvas background across the entire viewport
     let bg = Block::default().style(Style::default().bg(theme::BG_BASE).fg(theme::TEXT_BODY));
     frame.render_widget(bg, frame.area());
 
@@ -2000,7 +2000,7 @@ fn draw_new_chat_modal(frame: &mut Frame, app: &App, m: &crate::app::NewChatModa
                     ),
                     Span::styled(
                         format!("({})", p.path),
-                        Style::default().fg(theme::TEXT_DIM),
+                        Style::default().fg(theme::TEXT_MUTED),
                     ),
                 ]))
             })
@@ -2023,7 +2023,7 @@ fn draw_new_chat_modal(frame: &mut Frame, app: &App, m: &crate::app::NewChatModa
         )
         .highlight_style(
             Style::default()
-                .bg(theme::BG_SURFACE)
+                .bg(theme::ACCENT_SOFT)
                 .add_modifier(Modifier::BOLD),
         );
     frame.render_stateful_widget(list, chunks[3], &mut state);
@@ -2085,14 +2085,14 @@ fn draw_model_picker_modal(
             if opt.value.is_empty() {
                 let second = Span::styled(
                     format!("     {muted}"),
-                    Style::default().fg(theme::TEXT_DIM),
+                    Style::default().fg(theme::TEXT_MUTED),
                 );
                 return ListItem::new(vec![Line::from(spans), Line::from(second)]);
             }
             if !muted.is_empty() {
                 spans.push(Span::styled(
                     format!(" · {muted}"),
-                    Style::default().fg(theme::TEXT_DIM),
+                    Style::default().fg(theme::TEXT_MUTED),
                 ));
             }
             ListItem::new(Line::from(spans))
@@ -2104,7 +2104,7 @@ fn draw_model_picker_modal(
     }
     let list = List::new(items)
         .block(block)
-        .highlight_style(Style::default().bg(theme::BG_SURFACE));
+        .highlight_style(Style::default().bg(theme::ACCENT_SOFT));
     frame.render_stateful_widget(list, area, &mut state);
     area
 }
@@ -2140,7 +2140,7 @@ fn draw_slash_autocomplete(frame: &mut Frame, app: &App, chat: Rect, composer: R
             let style = if is_sel {
                 Style::default()
                     .fg(theme::TEXT_BODY)
-                    .bg(theme::BG_SURFACE)
+                    .bg(theme::ACCENT_SOFT)
                     .add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(theme::TEXT_BODY)
@@ -2233,7 +2233,7 @@ fn draw_popup_modal(frame: &mut Frame, popup: &crate::popup::Popup) -> Rect {
         let style = if is_sel {
             Style::default()
                 .fg(theme::TEXT_BODY)
-                .bg(theme::BG_SURFACE)
+                .bg(theme::ACCENT_SOFT)
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(theme::TEXT_BODY)
@@ -2265,7 +2265,9 @@ fn draw_popup_modal(frame: &mut Frame, popup: &crate::popup::Popup) -> Rect {
             spans.push(Span::styled(name.to_string(), style));
             spans.push(Span::styled(
                 format!(" · {desc}"),
-                style.fg(theme::TEXT_DIM).remove_modifier(Modifier::BOLD),
+                style
+                    .fg(theme::row_dim(is_sel))
+                    .remove_modifier(Modifier::BOLD),
             ));
         } else {
             spans.push(Span::styled(label, style));
@@ -2566,7 +2568,7 @@ fn activity_panel_lines(
         }
         header_spans.push(Span::styled(header_hint, dim));
     }
-    let header = Line::from(with_bg(header_spans, theme::BG_SURFACE, width));
+    let header = Line::from(with_bg(header_spans, theme::BG_ELEVATED, width));
     if max_height == 1 {
         return vec![header];
     }
@@ -3218,7 +3220,7 @@ fn draw_handoff_model_list(frame: &mut Frame, m: &crate::handoff::HandoffModal, 
         let style = if i == sel {
             Style::default()
                 .fg(theme::TEXT_PRIMARY)
-                .bg(theme::BG_SURFACE)
+                .bg(theme::ACCENT_SOFT)
         } else {
             Style::default().fg(theme::TEXT_MUTED)
         };
@@ -5106,12 +5108,12 @@ mod tests {
     }
 
     #[test]
-    fn popups_use_the_darker_popup_background() {
+    fn popups_use_the_popup_background() {
         use crate::popup::{Popup, PopupItem};
         let popup = Popup::new("Chats", vec![PopupItem::action("A", "a")]);
         let (area, buf) = render_popup(&popup);
         // Selected row is lighter than the popup body.
-        assert_eq!(buf[(area.x + 2, area.y + 1)].bg, theme::BG_SURFACE);
+        assert_eq!(buf[(area.x + 2, area.y + 1)].bg, theme::ACCENT_SOFT);
         assert_eq!(buf[(area.x + 30, area.y + 2)].bg, theme::BG_POPUP);
     }
 

@@ -52,9 +52,9 @@ function SupervisorMessage({ message }: { message: ChatMessage }) {
   const label = message.source === 'handoff' ? '📝 Handoff' : message.source === 'side_report' ? '⚡ Parallel results' : '🛡 Supervisor';
   return (
     <div className="flex justify-start" data-testid="supervisor-message">
-      <div className="max-w-[92%] w-full rounded-2xl border border-white/[0.06] bg-[#111113] px-3.5 py-2.5 text-xs text-zinc-400">
+      <div className="max-w-[92%] w-full rounded-card border border-default bg-surface px-3.5 py-2.5 text-xs text-muted">
         <div className="flex items-start gap-2">
-          <span className="shrink-0 font-medium text-zinc-300">{label}</span>
+          <span className="shrink-0 font-medium text-body">{label}</span>
           <span className={`min-w-0 flex-1 ${expanded ? 'whitespace-pre-wrap break-words' : 'truncate'}`}>
             <Linkify text={expanded ? message.text : firstLine} />
           </span>
@@ -64,7 +64,7 @@ function SupervisorMessage({ message }: { message: ChatMessage }) {
               aria-expanded={expanded}
               aria-label={expanded ? 'Collapse supervisor message' : 'Expand supervisor message'}
               onClick={() => setExpanded((open) => !open)}
-              className="shrink-0 text-zinc-500 hover:text-zinc-200"
+              className="shrink-0 text-dim hover:text-body"
             >
               {expanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
             </button>
@@ -166,16 +166,16 @@ function CodeBlock({ className, children }: { className?: string; children?: Rea
   };
 
   return (
-    <div className="my-2.5 rounded-[24px] overflow-hidden border border-zinc-800 bg-[#070708]">
-      <div className="flex items-center justify-between px-4 py-1.5 bg-[#111113] border-b border-zinc-800 text-[11px] text-zinc-400">
+    <div className="my-2.5 rounded-box overflow-hidden border border-default bg-code">
+      <div className="flex items-center justify-between px-4 py-1.5 bg-code-header border-b border-default text-[11px] text-muted">
         <span className="font-mono">{lang ?? 'code'}</span>
         <button
           type="button"
           onClick={handleCopy}
           aria-label="Copy code"
-          className="inline-flex items-center gap-1 text-zinc-300 hover:text-white py-0.5 px-2.5 rounded-full hover:bg-white/[0.06]"
+          className="inline-flex items-center gap-1 text-body hover:text-primary py-0.5 px-2.5 rounded-full hover:bg-elevated"
         >
-          {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+          {copied ? <Check className="w-3.5 h-3.5 text-success" /> : <Copy className="w-3.5 h-3.5" />}
           <span>{copied ? 'Copied' : 'Copy'}</span>
         </button>
       </div>
@@ -194,7 +194,7 @@ export function MarkdownBlock({
   onOpenLink?: (href: string) => void;
 }) {
   return (
-    <div className="max-w-none break-words space-y-2 [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:text-base [&_h2]:font-semibold [&_h3]:text-sm [&_h3]:font-semibold [&_p]:my-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:my-1.5 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:my-1.5 [&_li]:my-0.5 [&_blockquote]:border-l-2 [&_blockquote]:border-zinc-700 [&_blockquote]:pl-3 [&_blockquote]:text-zinc-400 [&_table]:w-full [&_table]:border-collapse [&_th]:border [&_th]:border-zinc-800 [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_td]:border [&_td]:border-zinc-800 [&_td]:px-2 [&_td]:py-1 [&_a]:text-amber-400 [&_a]:underline [&_a]:cursor-pointer">
+    <div className="max-w-none break-words space-y-2 [&_h1]:text-accent [&_h2]:text-accent [&_h3]:text-accent [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:text-base [&_h2]:font-semibold [&_h3]:text-sm [&_h3]:font-semibold [&_p]:my-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:my-1.5 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:my-1.5 [&_li]:my-0.5 [&_blockquote]:border-l-2 [&_blockquote]:border-default [&_blockquote]:pl-3 [&_blockquote]:text-muted [&_table]:w-full [&_table]:border-collapse [&_th]:border [&_th]:border-default [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_td]:border [&_td]:border-default [&_td]:px-2 [&_td]:py-1 [&_a]:text-accent [&_a]:underline [&_a]:cursor-pointer">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         urlTransform={safeUrlTransform}
@@ -207,7 +207,7 @@ export function MarkdownBlock({
               return (
                 <a
                   href={href}
-                  className="text-amber-400 underline cursor-pointer"
+                  className="text-accent underline cursor-pointer"
                   onClick={(e) => {
                     e.preventDefault();
                     onOpenLink?.(href);
@@ -224,7 +224,7 @@ export function MarkdownBlock({
                   href={href}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-amber-400 underline cursor-pointer"
+                  className="text-accent underline cursor-pointer"
                   {...rest}
                 >
                   {children}
@@ -234,7 +234,7 @@ export function MarkdownBlock({
             return (
               <a
                 href={href}
-                className="text-amber-400 underline cursor-pointer"
+                className="text-accent underline cursor-pointer"
                 {...rest}
               >
                 {children}
@@ -251,7 +251,7 @@ export function MarkdownBlock({
             }
             return (
               <code
-                className="rounded-full bg-zinc-800/90 px-2 py-0.5 text-[13px] font-mono text-amber-200"
+                className="rounded-full bg-elevated px-2 py-0.5 text-[13px] font-mono text-primary"
                 {...rest}
               >
                 {children}
@@ -394,7 +394,7 @@ export function MessageBubble({
 
     return (
       <div className="flex flex-col items-end">
-        <div className="max-w-[85%] space-y-2 rounded-[26px] bg-[#222226] border border-white/[0.06] text-[#f4f4f5] px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap break-words shadow-xs">
+        <div className="max-w-[85%] space-y-2 rounded-card bg-elevated border border-default text-primary px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap break-words">
           {message.images && message.images.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
               {message.images.map((img, i) => (
@@ -402,7 +402,7 @@ export function MessageBubble({
                   key={`${img.name}-${i}`}
                   src={`data:${img.mimeType};base64,${img.dataBase64}`}
                   alt={img.name}
-                  className="max-h-48 rounded-[20px] object-cover border border-white/10"
+                  className="max-h-48 rounded-box object-cover border border-default"
                 />
               ))}
             </div>
@@ -412,8 +412,8 @@ export function MessageBubble({
         {hasActions && (
           <div ref={messageMenuRef} className="relative mt-1 flex items-center gap-1.5">
             {copiedReply && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/50 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
-                <Check className="w-3 h-3 text-emerald-400" />
+              <span className="inline-flex items-center gap-1 rounded-full bg-elevated px-2 py-0.5 text-[11px] font-medium text-muted">
+                <Check className="w-3 h-3 text-success" />
                 <span>Copied</span>
               </span>
             )}
@@ -428,14 +428,14 @@ export function MessageBubble({
                 }
                 setShowMessageMenu((open) => !open);
               }}
-              className="w-7 h-7 inline-flex items-center justify-center rounded-full border border-white/[0.08] bg-[#141417] text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition-colors active:scale-95"
+              className="w-7 h-7 inline-flex items-center justify-center rounded-full border border-default bg-surface text-muted hover:text-primary hover:bg-elevated transition-colors active:scale-95"
             >
               <MoreHorizontal className="w-3.5 h-3.5" />
             </button>
             {showMessageMenu && (
               <div
                 role="menu"
-                className={`absolute right-0 ${menuPlacement === 'top' ? 'bottom-8' : 'top-8'} z-30 min-w-44 rounded-xl border border-white/[0.1] bg-[#1b1b1e] p-1 shadow-xl`}
+                className={`absolute right-0 ${menuPlacement === 'top' ? 'bottom-8' : 'top-8'} z-30 min-w-44 rounded-box border border-default bg-surface p-1 shadow-xl`}
               >
                 {canCopy && (
                   <button
@@ -445,9 +445,9 @@ export function MessageBubble({
                       setShowMessageMenu(false);
                       void handleCopyReply();
                     }}
-                    className="w-full flex items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-zinc-100 hover:bg-white/[0.06]"
+                    className="row w-full flex items-center gap-2 px-3 py-2 text-left text-xs text-primary"
                   >
-                    <Copy className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
+                    <Copy className="w-3.5 h-3.5 shrink-0 text-muted" />
                     <span>Copy</span>
                   </button>
                 )}
@@ -460,13 +460,13 @@ export function MessageBubble({
                       setShowMessageMenu(false);
                       onRewind(checkpoint);
                     }}
-                    className="w-full flex items-start gap-2 rounded-lg px-3 py-2 text-left text-xs text-zinc-100 hover:bg-white/[0.06] disabled:opacity-40"
+                    className="w-full flex items-start gap-2 rounded-box px-3 py-2 text-left text-xs text-primary hover:bg-elevated disabled:opacity-40"
                   >
-                    <RotateCcw className="w-3.5 h-3.5 shrink-0 mt-0.5 text-zinc-400" />
+                    <RotateCcw className="w-3.5 h-3.5 shrink-0 mt-0.5 text-muted" />
                     <span className="block">
                       <span className="block">Rewind to here</span>
                       {checkpoint.filesChanged && (
-                        <span className="block mt-0.5 text-[10px] text-zinc-500">
+                        <span className="block mt-0.5 text-[10px] text-dim">
                           {checkpoint.filesChanged.length}{' '}
                           {checkpoint.filesChanged.length === 1 ? 'file' : 'files'} changed
                         </span>
@@ -496,22 +496,22 @@ export function MessageBubble({
   if (!hasVisibleContent) return null;
 
   return (
-    <div className="space-y-2.5 text-[15px] leading-relaxed text-[#e4e4e7]">
+    <div className="space-y-2.5 text-[15px] leading-relaxed text-body">
       {message.thinking && (
         <div
-          className={`${showThinking ? 'rounded-[24px]' : 'rounded-full'} overflow-hidden bg-[#111113] border border-zinc-800/70 text-xs`}
+          className={`${showThinking ? 'rounded-card' : 'rounded-full'} overflow-hidden bg-subtle border border-default text-xs`}
         >
           <button
             type="button"
             onClick={() => setShowThinking((v) => !v)}
-            className="w-full flex items-center gap-2 px-3 py-2 text-zinc-400 hover:text-zinc-200"
+            className="w-full flex items-center gap-2 px-3 py-2 text-muted hover:text-body"
           >
             {showThinking ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-            <Brain className="w-3.5 h-3.5 text-zinc-500" />
+            <Brain className="w-3.5 h-3.5 text-dim" />
             <span>Thinking</span>
           </button>
           {showThinking && (
-            <div className="px-3 pb-2.5 text-zinc-400 whitespace-pre-wrap border-t border-zinc-800/60 pt-2">
+            <div className="px-3 pb-2.5 text-muted whitespace-pre-wrap border-t border-default pt-2">
               <Linkify text={message.thinking} />
             </div>
           )}
@@ -562,12 +562,12 @@ export function MessageBubble({
             aria-label="Copy response"
             className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors active:scale-95 ${
               copiedReply
-                ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
-                : 'bg-[#141417] border-white/[0.08] text-zinc-400 hover:text-zinc-100'
+                ? 'bg-elevated border-default text-primary'
+                : 'bg-surface border-default text-muted hover:text-primary'
             }`}
           >
             {copiedReply ? (
-              <Check className="w-3 h-3 text-emerald-400" />
+              <Check className="w-3 h-3 text-success" />
             ) : (
               <Copy className="w-3 h-3" />
             )}
@@ -576,7 +576,7 @@ export function MessageBubble({
         </div>
       )}
 
-      {message.usage && <div className="text-[10.5px] text-zinc-500">{message.usage}</div>}
+      {message.usage && <div className="text-[10.5px] text-dim">{message.usage}</div>}
 
       {message.questionOptions && message.questionOptions.length > 0 && onSelectOption && (
         <div className="flex flex-wrap gap-2 pt-1">
@@ -585,7 +585,7 @@ export function MessageBubble({
               key={opt.value}
               type="button"
               onClick={() => onSelectOption(opt.value)}
-              className="rounded-full bg-amber-600/15 hover:bg-amber-600/25 border border-amber-500/40 px-3.5 py-2 text-xs font-medium text-amber-200 transition-colors"
+              className="rounded-full border border-default hover:bg-elevated px-3.5 py-2 text-xs font-medium text-body transition-colors dot before:bg-warning"
             >
               {opt.label}
             </button>

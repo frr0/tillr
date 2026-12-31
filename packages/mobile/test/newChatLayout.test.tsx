@@ -172,7 +172,7 @@ describe('Composer footer', () => {
     const { rerender } = render(<Composer running={false} onSend={() => {}} onStop={() => {}} />);
     const inputRow = screen.getByPlaceholderText('Message agent...').parentElement!;
     const card = inputRow.parentElement!;
-    expect(card.className).toContain('rounded-[29px]');
+    expect(card.className).toContain('rounded-card');
     expect(card.className).toContain('p-2');
     expect(card.children).toHaveLength(1);
     expect(inputRow).toContainElement(screen.getByRole('button', { name: 'Attach image' }));
@@ -282,7 +282,7 @@ describe('ChatsDrawer compact rows', () => {
     const rowA = screen.getByRole('button', { name: /Title a/ });
     const iconA = rowA.querySelector('[data-testid="chat-row-agent-icon"]');
     expect(iconA).toHaveAttribute('data-agent', 'claude');
-    expect(iconA?.className).toContain('text-[#e8967a]');
+    expect(iconA?.className).toContain('text-agent-claude');
     expect(iconA?.querySelector('svg')).not.toBeNull();
     expect(rowA).not.toHaveTextContent('Z');
     expect(rowA.title).toContain('zeta');

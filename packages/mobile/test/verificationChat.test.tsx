@@ -47,7 +47,7 @@ describe('ChatScreen verification events', () => {
     await emit(v('running', 0));
     expect(screen.getByText(/Verifying/)).toBeInTheDocument();
     await emit(v('failed', 0, [fail]));
-    expect(screen.getByText('✖ Verification failed')).toBeInTheDocument();
+    expect(screen.getByText('Verification failed')).toBeInTheDocument();
     await emit({ type: 'user_message', text: 'Verification failed (attempt 1/3):\n$ npm test (exit 1)\nboom\nFix it', source: 'supervisor' });
     expect(screen.getByText('↻ Sent to the agent (attempt 1/3)')).toBeInTheDocument();
     expect(screen.getByTestId('supervisor-message')).toHaveTextContent('🛡 Supervisor');

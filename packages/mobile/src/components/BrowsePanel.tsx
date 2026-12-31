@@ -244,7 +244,7 @@ export function BrowsePanel({
           className={`w-full ${FIELD}`}
         />
         {source && (
-          <p className={`text-[11px] text-zinc-500 ${WRAP}`}>
+          <p className={`text-[11px] text-dim ${WRAP}`}>
             Source:{' '}
             {isHttps(source.url) ? (
               <button type="button" onClick={() => openHttps(source.url)} className="min-h-11 underline">
@@ -256,35 +256,35 @@ export function BrowsePanel({
           </p>
         )}
         {shown?.res.stale && (
-          <p className="text-xs text-amber-300/80">The catalog could not be refreshed; this is an older copy.</p>
+          <p className="text-xs text-body dot before:bg-warning">The catalog could not be refreshed; this is an older copy.</p>
         )}
         {notice && (
-          <p role="status" className={`text-xs text-emerald-300 ${WRAP}`}>
+          <p role="status" className={`text-xs text-body dot before:bg-success ${WRAP}`}>
             {notice}
           </p>
         )}
         {unsupported && (
-          <p className="text-xs text-amber-300/80">
+          <p className="text-xs text-body dot before:bg-warning">
             This daemon cannot browse {kind === 'mcp' ? 'MCP servers' : 'skills'} yet.
           </p>
         )}
         {shown && shown.items.length === 0 && !loading && (
-          <p className="text-xs text-zinc-500">No {KIND_NOUN[kind]}s found.</p>
+          <p className="text-xs text-dim">No {KIND_NOUN[kind]}s found.</p>
         )}
         {shown && shown.items.length > 0 && (
-          <ul aria-label="Catalog" className="divide-y divide-white/[0.06]">
+          <ul aria-label="Catalog" className="divide-y divide-default">
             {shown.items.map((item) => {
               const isInstalled = item.installed || installed.has(`${kind}:${item.id}`);
               const link = isHttps(item.url);
               return (
                 <li key={item.id} data-testid={`browse-${item.id}`} className="min-w-0 space-y-1 py-3">
-                  <p className={`text-sm text-[#f4f4f5] ${WRAP}`}>{item.name}</p>
-                  {item.category && <p className={`text-[11px] text-zinc-500 ${WRAP}`}>{item.category}</p>}
-                  {item.summary && <p className={`text-[11px] text-zinc-400 ${WRAP}`}>{item.summary}</p>}
-                  {item.repo && <p className={`text-[11px] font-mono text-zinc-500 ${WRAP}`}>{item.repo}</p>}
+                  <p className={`text-sm text-primary ${WRAP}`}>{item.name}</p>
+                  {item.category && <p className={`text-[11px] text-dim ${WRAP}`}>{item.category}</p>}
+                  {item.summary && <p className={`text-[11px] text-muted ${WRAP}`}>{item.summary}</p>}
+                  {item.repo && <p className={`text-[11px] font-mono text-dim ${WRAP}`}>{item.repo}</p>}
                   <div className="flex flex-wrap items-center gap-3">
                     {isInstalled ? (
-                      <span className="text-xs text-emerald-300">Installed</span>
+                      <span className="text-xs text-body dot before:bg-success">Installed</span>
                     ) : item.installable ? (
                       <>
                         <button
@@ -326,10 +326,10 @@ export function BrowsePanel({
             })}
           </ul>
         )}
-        {loading && <p className="text-xs text-zinc-500">Loading…</p>}
+        {loading && <p className="text-xs text-dim">Loading…</p>}
         {error && (
           <div className="space-y-2">
-            <p role="alert" className={`text-xs text-red-400 ${WRAP}`}>
+            <p role="alert" className={`text-xs text-danger ${WRAP}`}>
               {error.text}
             </p>
             <button

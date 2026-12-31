@@ -773,7 +773,7 @@ pub fn draw_terminal_drawer(
                                 )
                                 .fill(Color32::TRANSPARENT)
                                 .stroke(Stroke::NONE)
-                                .corner_radius(CornerRadius::same(6)),
+                                .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
                             )
                             .on_hover_text(hint);
                         if btn.hovered() {
@@ -986,7 +986,7 @@ pub fn draw_terminal_drawer(
                     egui::Align2::LEFT_BOTTOM,
                     "[process exited — press Enter to restart]",
                     font.clone(),
-                    theme::AMBER_SOFT,
+                    theme::AMBER,
                 );
                 if out.contains(&b'\r') {
                     term.restart();

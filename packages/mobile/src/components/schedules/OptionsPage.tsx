@@ -39,9 +39,9 @@ export function OptionsPage({ form }: { form: ScheduleForm }) {
             {a.permissionMode === 'auto' && (
               <div
                 role="status"
-                className="flex items-start gap-2 rounded-md bg-amber-500/10 border border-amber-500/30 px-3 py-2 text-[11px] leading-snug text-amber-200"
+                className="flex items-start gap-2 rounded-box bg-surface border border-default px-3 py-2 text-[11px] leading-snug text-body"
               >
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-300" />
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-warning" />
                 <span>
                   Unattended scheduled runs in auto mode may block waiting for approval when an action
                   needs confirmation. Use bypass only for trusted prompts, or plan for read-only runs.

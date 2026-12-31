@@ -43,7 +43,7 @@ export function ProjectFolderList({
         value={cwd}
         onChange={(e) => onSelect(e.target.value)}
         placeholder="/path/to/project"
-        className="w-full rounded-xl bg-[#0a0a0b] border border-white/[0.08] px-3.5 py-3 text-sm text-zinc-100"
+        className="w-full field px-3.5 py-3 text-sm"
       />
     );
   }
@@ -78,10 +78,10 @@ export function ProjectFolderList({
     return (
       <div
         key={project.path}
-        className={`flex items-center text-sm transition-colors ${
+        className={`flex items-center rounded-field text-sm transition-colors ${
           selected
-            ? 'bg-white/[0.1] text-[#f4f4f5] font-medium'
-            : 'text-zinc-300 hover:bg-white/[0.03]'
+            ? 'bg-accent-soft text-primary font-medium'
+            : 'text-body hover:bg-elevated'
         }`}
       >
         <button
@@ -89,12 +89,12 @@ export function ProjectFolderList({
           onClick={() => onSelect(project.path)}
           className="min-w-0 flex-1 flex items-center gap-2.5 px-3.5 py-3 text-left"
         >
-          <Icon className={`w-4 h-4 shrink-0 ${selected ? 'text-zinc-300' : 'text-zinc-500'}`} />
+          <Icon className={`w-4 h-4 shrink-0 ${selected ? 'text-body' : 'text-muted'}`} />
           <span className="truncate flex-1">
             {project.name}
-            {isGeneral && <span className="ml-2 text-[11px] text-zinc-500">No project</span>}
+            {isGeneral && <span className="ml-2 text-[11px] text-muted">No project</span>}
           </span>
-          {selected && <Check className="w-4 h-4 text-zinc-300 shrink-0" />}
+          {selected && <Check className="w-4 h-4 text-primary shrink-0" />}
         </button>
         {onTogglePin && !isGeneral && (
           <button
@@ -103,7 +103,7 @@ export function ProjectFolderList({
             disabled={pinningPath !== null}
             aria-label={`${project.pinned ? 'Unpin' : 'Pin'} project ${project.name}`}
             className={`w-11 h-11 flex items-center justify-center shrink-0 disabled:opacity-50 ${
-              project.pinned ? 'text-zinc-300' : 'text-zinc-600 hover:text-zinc-300'
+              project.pinned ? 'text-body' : 'text-muted hover:text-body'
             }`}
           >
             <Pin className={`w-4 h-4 ${project.pinned ? 'fill-current' : ''}`} />
@@ -116,18 +116,18 @@ export function ProjectFolderList({
   return (
     <>
       <div className="relative">
-        <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <Search className="w-4 h-4 text-dim absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
         <input
           type="text"
           value={query}
           onChange={(e) => onQueryChange(e.target.value)}
           placeholder="Search project folder..."
-          className="w-full rounded-full bg-[#0a0a0b] border border-white/[0.08] pl-10 pr-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-white/[0.2]"
+          className="w-full field pl-10 pr-3.5 py-2.5 text-sm"
         />
       </div>
-      {pinError && <p className="text-xs text-red-400">{pinError}</p>}
+      {pinError && <p className="text-xs text-danger">{pinError}</p>}
       <div
-        className={`overflow-y-auto bg-[#0a0a0b] border border-white/[0.06] divide-y divide-white/[0.04] ${listClassName}`}
+        className={`overflow-y-auto border border-default p-1 space-y-0.5 ${listClassName}`}
       >
         {showGeneral && generalDir && renderRow({ name: 'General', path: generalDir }, true)}
         {sections.map((section) => (
@@ -135,9 +135,9 @@ export function ProjectFolderList({
             key={section.title}
             role="group"
             aria-label={section.title}
-            className="divide-y divide-white/[0.04]"
+            className="space-y-0.5"
           >
-            <div className="px-3.5 pt-2.5 pb-1 text-[11px] font-medium text-zinc-500">
+            <div className="px-3.5 pt-2.5 pb-1 text-[11px] font-medium text-dim">
               {section.title}
             </div>
             {section.items.map((p) => renderRow(p))}
@@ -145,13 +145,13 @@ export function ProjectFolderList({
         ))}
         {!showGeneral && sections.length === 0 && (
           <div className="px-3.5 py-4 text-center space-y-2">
-            <p className="text-xs text-zinc-500">No matching folders</p>
+            <p className="text-xs text-dim">No matching folders</p>
             {onCreateFolder && query.trim() && (
               <button
                 type="button"
                 disabled={creatingFolder}
                 onClick={() => onCreateFolder(query.trim())}
-                className="inline-flex items-center gap-1.5 rounded-full bg-zinc-200/15 border border-white/[0.2] px-3 py-1.5 text-xs font-medium text-zinc-200"
+                className="inline-flex items-center gap-1.5 rounded-full bg-elevated px-3 py-1.5 text-xs font-medium text-muted"
               >
                 <FolderPlus className="w-3.5 h-3.5" />
                 Create &quot;{query.trim()}&quot;

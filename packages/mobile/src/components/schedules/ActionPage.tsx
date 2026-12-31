@@ -1,13 +1,14 @@
 import type { AgentType, EffortLevel, ProjectInfo } from '@tillr/shared';
 import { DEFAULT_MODEL_TITLE, defaultModelDescription } from '@tillr/shared';
 import { AGENT_ORDER, agentMeta } from '../../agents';
-import { CONTROL, tabClass } from '../shapes';
+import { BOX_RADIUS, CONTROL, tabClass } from '../shapes';
 import {
   Collapsible,
   Field,
   Group,
   HINT_CLASS,
   INPUT_CLASS,
+  TEXTAREA_CLASS,
   invalidProps,
   LABEL_CLASS,
   OptionList,
@@ -83,7 +84,7 @@ function OrchFields({ form, projects }: ActionPageProps) {
           >
             −
           </button>
-          <output aria-label="Max issues value" className="min-w-10 text-center text-sm tabular-nums text-zinc-100">
+          <output aria-label="Max issues value" className="min-w-10 text-center text-sm tabular-nums text-primary">
             {maxIssues}
           </output>
           <button
@@ -121,7 +122,7 @@ function SessionFields({ form, projects }: ActionPageProps) {
         />
 
         {form.isQuotaPaced ? (
-          <p className="text-[11px] text-zinc-400 italic">Agent is chosen dynamically by the quota planner</p>
+          <p className="text-[11px] text-muted italic">Agent is chosen dynamically by the quota planner</p>
         ) : (
           <>
             <Field id="schedule-agent" label="Agent">
@@ -163,7 +164,7 @@ function SessionFields({ form, projects }: ActionPageProps) {
                 className={INPUT_CLASS}
               />
               {!a.model.trim() && (
-                <p className="text-xs text-zinc-500">{defaultModelDescription(form.modelsByAgent[a.agent])}</p>
+                <p className="text-xs text-dim">{defaultModelDescription(form.modelsByAgent[a.agent])}</p>
               )}
               {modelOptions.length > 0 && (
                 <datalist id="schedule-model-options">
@@ -211,7 +212,7 @@ function SessionFields({ form, projects }: ActionPageProps) {
                 ? 'Optional extra guidance appended to the picked issue prompt...'
                 : 'Check open pull requests and summarize failing checks...'
             }
-            className={`${INPUT_CLASS} py-2 resize-y`}
+            className={`${TEXTAREA_CLASS} py-2 resize-y`}
             {...invalidProps('schedule-prompt', promptError)}
           />
         </Field>
@@ -313,14 +314,14 @@ function FollowUpFields({ form, activeSessionId, activeSessionTitle }: ActionPag
             type="button"
             aria-pressed={usingActive}
             onClick={() => patchAction({ followUpSessionId: activeSessionId })}
-            className={`flex w-full items-center justify-between gap-2 ${CONTROL} border px-3 text-left text-xs ${
+            className={`flex w-full items-center justify-between gap-2 min-h-11 min-w-11 rounded-field border px-3 text-left text-xs ${
               usingActive
-                ? 'border-white/[0.22] bg-white/[0.1] text-[#f4f4f5]'
-                : 'border-white/[0.1] text-zinc-400 hover:bg-white/[0.04]'
+                ? 'border-strong bg-accent-soft text-primary'
+                : 'border-default text-muted hover:bg-elevated'
             }`}
           >
             <span className="truncate">Use current session: {activeSessionTitle || activeSessionId}</span>
-            <span className="text-[10px] font-mono text-zinc-500 shrink-0">{activeSessionId.slice(0, 12)}</span>
+            <span className="text-[10px] font-mono text-dim shrink-0">{activeSessionId.slice(0, 12)}</span>
           </button>
         )}
       </Field>
@@ -332,7 +333,7 @@ function FollowUpFields({ form, activeSessionId, activeSessionTitle }: ActionPag
           value={a.prompt}
           onChange={(e) => patchAction({ prompt: e.target.value })}
           placeholder="Continue from where we left off..."
-          className={`${INPUT_CLASS} py-2 resize-y`}
+          className={`${TEXTAREA_CLASS} py-2 resize-y`}
           {...invalidProps('schedule-followup-prompt', promptError)}
         />
       </Field>

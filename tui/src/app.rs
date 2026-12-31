@@ -9353,15 +9353,25 @@ fn options_popup_with(
                 .with_value(mode),
         );
     }
+    // A selection that is neither the global default nor empty.
+    let mcp_custom = s.enabled_mcps.as_deref().is_some_and(|l| !l.is_empty());
     let mcp_value = match s.enabled_mcps.as_deref() {
         None => "default".to_string(),
         Some([]) => "none".to_string(),
-        Some(l) => format!("{} selected", l.len()),
+        Some(l) if mcps.is_empty() => format!("{} selected · custom", l.len()),
+        Some(l) => format!(
+            "{} of {} · custom",
+            mcps.iter().filter(|m| l.contains(&m.id)).count(),
+            mcps.len()
+        ),
     };
-    let mut mcp_children = vec![
-        PopupItem::action("Global default", "mcp:default"),
-        PopupItem::action("None", "mcp:none"),
-    ];
+    // Off is "none"; on covers both the global default and a per-chat selection.
+    let mcp_on = s.enabled_mcps.as_deref() != Some(&[][..]);
+    let mut mcp_children = vec![toggle_item("MCP servers", "mcp-enabled", mcp_on)];
+    if mcp_custom {
+        // One step back to the default, without switching everything off first.
+        mcp_children.push(PopupItem::action("Reset to default", "mcp:default"));
+    }
     mcp_children.extend(mcps.iter().map(|m| {
         let on = match s.enabled_mcps.as_deref() {
             Some(list) => list.contains(&m.id),
@@ -9422,8 +9432,8 @@ fn options_request(
         "skills" => r.disable_skills = Some(!on),
         "safe" if generic => r.safe_mode = Some(on),
         "chrome" if s.agent == AgentType::Claude => r.chrome = Some(on),
+        "mcp-enabled" => r.enabled_mcps = Some((!on).then(Vec::new)),
         "mcp:default" => r.enabled_mcps = Some(None),
-        "mcp:none" => r.enabled_mcps = Some(Some(Vec::new())),
         _ => {
             if let Some(e) = id.strip_prefix("effort:") {
                 let level = [
@@ -12948,8 +12958,35 @@ mod tests {
         s.enabled_mcps = Some(vec!["a".into()]);
         let r = options_request(&s, &mcps, &LOW, "mcp-server:a", false).unwrap();
         assert_eq!(r.enabled_mcps, Some(Some(vec![])));
+        let r = options_request(&s, &mcps, &LOW, "mcp-enabled", true).unwrap();
+        assert_eq!(r.enabled_mcps, Some(None));
+        let r = options_request(&s, &mcps, &LOW, "mcp-enabled", false).unwrap();
+        assert_eq!(r.enabled_mcps, Some(Some(vec![])));
         let r = options_request(&s, &mcps, &LOW, "mcp:default", true).unwrap();
         assert_eq!(r.enabled_mcps, Some(None));
+
+        // "Reset to default" is offered only while the selection is custom.
+        for (selection, custom) in [
+            (None, false),
+            (Some(vec![]), false),
+            (Some(vec!["a".into()]), true),
+        ] {
+            s.enabled_mcps = selection;
+            let popup = options_popup(&s, &LOW, &mcps);
+            let row = popup
+                .items()
+                .iter()
+                .find(|i| i.label == "MCP servers")
+                .unwrap();
+            let ItemKind::Submenu(children) = &row.kind else {
+                panic!("MCP servers is a submenu");
+            };
+            assert_eq!(
+                children.iter().any(|i| i.label == "Reset to default"),
+                custom
+            );
+            assert_eq!(row.value.as_deref().unwrap().ends_with("· custom"), custom);
+        }
     }
 
     /// `label · description` of each row.

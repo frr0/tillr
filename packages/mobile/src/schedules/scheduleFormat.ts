@@ -2,6 +2,7 @@ import {
   KNOWN_QUOTA_BUCKETS,
   type AgentQuota,
   type AgentType,
+  type HeldIssue,
   type OrchRunOutcome,
   type QuotaBucketId,
   type QuotaPacedDecision,
@@ -10,7 +11,8 @@ import {
   type ScheduleAction,
   type ScheduleJob,
   type ScheduleJobStatus,
-  type ScheduleRunStatus,
+  type ScheduleRun,
+  ScheduleRunStatus,
   type ScheduleTrigger,
 } from '@tillr/shared';
 import { agentMeta } from '../agents';
@@ -61,38 +63,19 @@ export function scheduleStatusLabel(status: ScheduleJobStatus | ScheduleRunStatu
 export function scheduleStatusDotClass(status: ScheduleJobStatus | ScheduleRunStatus): string {
   switch (status) {
     case 'running':
-      return 'bg-emerald-400 animate-pulse';
+      return 'bg-success animate-pulse';
     case 'scheduled':
-      return 'bg-sky-400';
+      return 'bg-(--text-color-muted)';
     case 'waiting_quota':
-      return 'bg-amber-400';
+      return 'bg-warning';
     case 'completed':
-      return 'bg-emerald-500';
+      return 'bg-success';
     case 'failed':
-      return 'bg-red-400';
+      return 'bg-danger';
     case 'paused':
-      return 'bg-zinc-500';
+      return 'bg-(--text-color-dim)';
     case 'cancelled':
-      return 'bg-zinc-600';
-  }
-}
-
-export function scheduleStatusBadgeClass(status: ScheduleJobStatus | ScheduleRunStatus): string {
-  switch (status) {
-    case 'running':
-      return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
-    case 'scheduled':
-      return 'bg-sky-500/15 text-sky-300 border-sky-500/30';
-    case 'waiting_quota':
-      return 'bg-amber-500/15 text-amber-300 border-amber-500/30';
-    case 'completed':
-      return 'bg-emerald-500/12 text-emerald-300 border-emerald-500/25';
-    case 'failed':
-      return 'bg-red-500/15 text-red-300 border-red-500/30';
-    case 'paused':
-      return 'bg-white/[0.06] text-zinc-300 border-white/[0.12]';
-    case 'cancelled':
-      return 'bg-white/[0.04] text-zinc-500 border-white/[0.08]';
+      return 'bg-(--border-color-strong)';
   }
 }
 
@@ -124,6 +107,71 @@ export function isIssueWorkerActionEnabled(action: ScheduleAction): boolean {
 }
 
 export const NO_ELIGIBLE_ISSUES_CODE = 'no_eligible_issues';
+export const UNPUBLISHED_WORK_CONFIRM_CODE = 'unpublished_work_confirmation_required';
+
+export function isUnpublishedWorkConfirmError(err: unknown): boolean {
+  const e = err as { code?: string } | undefined;
+  return e?.code === UNPUBLISHED_WORK_CONFIRM_CODE;
+}
+
+export function formatHeldIssueReason(
+  item: Pick<HeldIssue, 'reason' | 'hasUnpublishedWork'> & { runStatus?: HeldIssue['runStatus'] },
+): string {
+  switch (item.reason) {
+    case 'in_progress':
+      return 'Run in progress';
+    case 'completed_worktree':
+      return item.hasUnpublishedWork
+        ? 'Completed run — worktree has uncommitted or unpushed changes'
+        : 'Worktree still on disk';
+    case 'unpublished_work':
+      return item.runStatus === 'cancelled'
+        ? 'Cancelled run — worktree has uncommitted or unpushed changes'
+        : 'Failed run — worktree has uncommitted or unpushed changes';
+    case 'live_chat':
+      return 'Completed run — chat is still active';
+  }
+}
+
+export function heldIssueDotClass(
+  item: Pick<HeldIssue, 'reason' | 'hasUnpublishedWork'>,
+): string {
+  switch (item.reason) {
+    case 'in_progress':
+      return 'before:bg-success';
+    case 'unpublished_work':
+      return 'before:bg-danger';
+    case 'completed_worktree':
+      return 'before:bg-warning';
+    case 'live_chat':
+      return 'before:bg-warning';
+  }
+}
+
+export function formatHeldIssueMeta(
+  item: Pick<HeldIssue, 'reason' | 'runStatus' | 'startedAt' | 'finishedAt' | 'jobId' | 'jobName'>,
+  currentJobId: string,
+  now = Date.now(),
+): string {
+  const isRunning = item.reason === 'in_progress' || item.runStatus === 'running';
+  const verb = isRunning
+    ? 'Started'
+    : item.runStatus === 'failed'
+      ? 'Failed'
+      : item.runStatus === 'cancelled'
+        ? 'Cancelled'
+        : 'Completed';
+  const ts = isRunning ? item.startedAt : (item.finishedAt ?? item.startedAt);
+  const rel =
+    typeof ts === 'number' && Number.isFinite(ts)
+      ? formatRelativeTimeFromNow(new Date(ts).toISOString(), now)
+      : '';
+  const parts: string[] = [rel ? `${verb} ${rel}` : verb];
+  if (item.jobId !== currentJobId && item.jobName) {
+    parts.push(`via ${item.jobName}`);
+  }
+  return parts.join(' · ');
+}
 
 /** Rewrites daemon-internal failure strings into plain language; unknown text passes through. */
 export function humanizeLastError(raw: string): string {
@@ -225,7 +273,7 @@ export function formatCandidateWeekly(
 ): string {
   const parts: string[] = [];
   if (typeof cand.weeklyRemaining === 'number') {
-    parts.push(`w ${Math.round(cand.weeklyRemaining)}%`);
+    parts.push(`week ${Math.round(cand.weeklyRemaining)}%`);
   }
   const leftMs = cand.weeklyResetsAt ? Date.parse(cand.weeklyResetsAt) - now : NaN;
   if (leftMs > 0) {
@@ -549,16 +597,17 @@ export function orchOutcomeInfo(outcome: string): { label: string; tone: OrchTon
   return { label: text ? text[0].toUpperCase() + text.slice(1) : 'Unknown', tone: 'neutral' };
 }
 
-export function orchToneClass(tone: OrchTone): string {
+/** Colour of the small status dot in front of an orch outcome; the text stays neutral. */
+export function orchToneDotClass(tone: OrchTone): string {
   switch (tone) {
     case 'green':
-      return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
+      return 'before:bg-success';
     case 'amber':
-      return 'bg-amber-500/15 text-amber-300 border-amber-500/30';
+      return 'before:bg-warning';
     case 'red':
-      return 'bg-red-500/15 text-red-300 border-red-500/30';
+      return 'before:bg-danger';
     case 'neutral':
-      return 'bg-white/[0.05] text-zinc-300 border-white/[0.12]';
+      return 'before:bg-(--text-color-muted)';
   }
 }
 
@@ -570,4 +619,61 @@ export function isHttpUrl(url: string | undefined): url is string {
   } catch {
     return false;
   }
+}
+
+const clockTime = (d: Date) =>
+  `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+
+/** "29/12 18:07 → 18:30"; the end repeats the date only when it falls on another day. */
+export function formatRunRange(start: string, end?: string): string {
+  const from = formatTimestamp(start);
+  if (!end) return from;
+  const to = new Date(end);
+  if (Number.isNaN(to.getTime())) return from;
+  const sameDay = new Date(start).toDateString() === to.toDateString();
+  return `${from} → ${sameDay ? clockTime(to) : formatTimestamp(end)}`;
+}
+
+/** "next check in 55m (16:33)". */
+export function formatNextCheck(iso: string, now = Date.now()): string {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return `next check ${iso}`;
+  const near = Math.abs(at.getTime() - now) < 86_400_000;
+  return `next check ${formatRelativeTimeFromNow(iso, now)} (${near ? clockTime(at) : formatTimestamp(iso)})`;
+}
+
+/** Splits "No eligible open issues (checked 6, skipped 6)" into a title and a detail. */
+export function splitDecisionReason(reason: string): { title: string; detail?: string } {
+  const match = /^(.*\S)\s*\(([^()]+)\)$/.exec(reason.trim());
+  if (!match) return { title: reason };
+  return { title: match[1], detail: match[2][0].toUpperCase() + match[2].slice(1) };
+}
+
+/** The daemon's compact decision summary, e.g. "claude (#4, 5h 62%, wk 91%, cap 45m)". */
+const DAEMON_SUMMARY = /^(manual: )?[a-z]+(:[a-z]+)?( \([^()]*\))?$/;
+
+/**
+ * Agent, quotas and cap of a run as one line, each shown once. `summary` is returned only when
+ * the daemon's decision summary says something the line does not.
+ */
+export function describeRunUsage(
+  run: ScheduleRun,
+  fallbackAgent?: string,
+): { usage: string; summary?: string } {
+  const bucket = run.selectedBucket ?? run.decision?.selectedBucket;
+  const candidate = run.decision?.candidates.find((c) => c.bucket === bucket);
+  const text = run.decisionSummary?.trim();
+  const fiveHour = candidate?.fiveHourRemaining ?? text?.match(/\b5h (\d+)%/)?.[1];
+  const weekly = candidate?.weeklyRemaining ?? text?.match(/\bwk (\d+)%/)?.[1];
+  const cap = run.computedMaxDurationMs;
+  const usage = [
+    bucket ?? fallbackAgent,
+    fiveHour !== undefined ? `5h ${Math.round(Number(fiveHour))}%` : undefined,
+    weekly !== undefined ? `week ${Math.round(Number(weekly))}%` : undefined,
+    typeof cap === 'number' ? `cap ${formatDurationMinutes(cap)}` : undefined,
+    run.decision?.activeWindowName,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  return { usage, summary: text && !DAEMON_SUMMARY.test(text) ? text : undefined };
 }

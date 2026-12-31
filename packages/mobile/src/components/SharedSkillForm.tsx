@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { TillrClient, type ConnectionConfig } from '../api/client';
-import { PRIMARY_BUTTON, SECONDARY_BUTTON } from './browseShared';
+import { SOLID_BUTTON, SECONDARY_BUTTON } from './browseShared';
 import { useReveal } from './useReveal';
-import { CARD_RADIUS, FIELD } from './shapes';
+import { CARD_RADIUS, FIELD, FIELD_BOX } from './shapes';
 
 const INPUT = `w-full ${FIELD} py-2 font-mono`;
-const LABEL = 'block text-xs font-medium text-zinc-400 mb-1.5';
+const TEXTAREA = `w-full ${FIELD_BOX} py-2 font-mono`;
+const LABEL = 'block text-xs font-medium text-muted mb-1.5';
 
 /** Creates a skill in the shared folder; the typed text is kept when the daemon refuses it. */
 export function SharedSkillForm({
@@ -57,10 +58,10 @@ export function SharedSkillForm({
         e.preventDefault();
         void save();
       }}
-      className={`space-y-4 ${CARD_RADIUS} bg-surface-card border border-white/[0.06] p-4`}
+      className={`space-y-4 ${CARD_RADIUS} bg-surface border border-default p-4`}
     >
-      <h2 className="text-sm font-semibold text-[#f4f4f5]">Add skill</h2>
-      <p className="text-xs text-zinc-400">Saved in the shared folder, for every engine.</p>
+      <h2 className="text-sm font-semibold text-primary">Add skill</h2>
+      <p className="text-xs text-muted">Saved in the shared folder, for every engine.</p>
       <label className="block">
         <span className={LABEL}>Name</span>
         <input
@@ -90,11 +91,11 @@ export function SharedSkillForm({
           onChange={(e) => setInstructions(e.target.value)}
           required
           rows={6}
-          className={INPUT}
+          className={TEXTAREA}
         />
       </label>
       {error && (
-        <p role="alert" className="text-[11px] text-red-400">
+        <p role="alert" className="text-[11px] text-danger">
           {error}
         </p>
       )}
@@ -110,7 +111,7 @@ export function SharedSkillForm({
         <button
           type="submit"
           disabled={saving}
-          className={PRIMARY_BUTTON}
+          className={SOLID_BUTTON}
         >
           Save
         </button>

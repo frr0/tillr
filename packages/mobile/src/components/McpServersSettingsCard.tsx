@@ -17,7 +17,7 @@ import {
   type McpLocation,
   type McpScope,
 } from '../mcpServers';
-import { PRIMARY_BUTTON, SECONDARY_BUTTON } from './browseShared';
+import { SOLID_BUTTON, SECONDARY_BUTTON } from './browseShared';
 import { useReveal } from './useReveal';
 import { CARD_RADIUS, COMPACT_BUTTON, CONTROL, FIELD } from './shapes';
 
@@ -42,8 +42,8 @@ const SCOPES: ReadonlyArray<{ value: McpScope; label: string }> = [
 ];
 
 const INPUT = `w-full ${FIELD} font-mono`;
-const LABEL = 'block text-xs font-medium text-zinc-400 mb-1.5';
-const GHOST_BTN = `${COMPACT_BUTTON} border-transparent bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300`;
+const LABEL = 'block text-xs font-medium text-muted mb-1.5';
+const GHOST_BTN = `${COMPACT_BUTTON} border-transparent bg-elevated hover:bg-accent-soft text-body`;
 
 function toPairs(rec?: Record<string, string>): Pair[] {
   return Object.entries(rec ?? {}).map(([key, value]) => ({ key, value }));
@@ -173,7 +173,7 @@ function PairEditor({
               onClick={() => onChange(pairs.filter((_, j) => j !== i))}
               aria-label={`Remove ${label} ${i + 1}`}
               disabled={disabled}
-              className={`${CONTROL} inline-flex items-center justify-center text-zinc-400 hover:text-zinc-100 shrink-0`}
+              className={`${CONTROL} inline-flex items-center justify-center text-muted hover:text-primary shrink-0`}
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -288,13 +288,13 @@ export function McpServersSettingsCard({ config, cfg, target, onSaved, onClose, 
         e.preventDefault();
         handleSave();
       }}
-      className={`space-y-4 ${CARD_RADIUS} bg-surface-card border border-white/[0.06] p-4`}
+      className={`space-y-4 ${CARD_RADIUS} bg-surface border border-default p-4`}
     >
-      <h2 className="text-sm font-semibold text-[#f4f4f5]">
+      <h2 className="text-sm font-semibold text-primary">
         {editing ? 'Edit server' : 'Add server'}
       </h2>
-      {draft.original && <p className="text-xs text-zinc-200">{editedEntryNote(cfg, draft.original)}</p>}
-      <p className="text-xs text-zinc-400">
+      {draft.original && <p className="text-xs text-body">{editedEntryNote(cfg, draft.original)}</p>}
+      <p className="text-xs text-muted">
         tillr-managed servers are injected per session (replaces Claude Code&apos;s config; merges on other engines). On OpenCode and Codex, managed credentials are passed via the engine process environment and Codex merges keys over ~/.codex/config.toml.
       </p>
 
@@ -321,7 +321,7 @@ export function McpServersSettingsCard({ config, cfg, target, onSaved, onClose, 
           id="mcp-scope"
           value={draft.scope}
           onChange={(e) => patch({ scope: e.target.value as McpScope })}
-          className={INPUT}
+          className={`w-full ${FIELD}`}
         >
           {SCOPES.map((s) => (
             <option key={s.value} value={s.value}>
@@ -333,7 +333,7 @@ export function McpServersSettingsCard({ config, cfg, target, onSaved, onClose, 
 
       <fieldset>
         <legend className={LABEL}>Transport</legend>
-        <div className="flex gap-4 text-xs text-zinc-200">
+        <div className="flex gap-4 text-xs text-body">
           {(['stdio', 'http'] as const).map((t) => (
             <label key={t} className="inline-flex items-center gap-1.5">
               <input
@@ -382,7 +382,7 @@ export function McpServersSettingsCard({ config, cfg, target, onSaved, onClose, 
                     type="button"
                     onClick={() => patch({ args: draft.args.filter((_, j) => j !== i) })}
                     aria-label={`Remove arg ${i + 1}`}
-                    className={`${CONTROL} inline-flex items-center justify-center text-zinc-400 hover:text-zinc-100 shrink-0`}
+                    className={`${CONTROL} inline-flex items-center justify-center text-muted hover:text-primary shrink-0`}
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -396,7 +396,7 @@ export function McpServersSettingsCard({ config, cfg, target, onSaved, onClose, 
                 + arg
               </button>
             </div>
-            <p className="mt-1.5 text-[11px] text-zinc-500">
+            <p className="mt-1.5 text-[11px] text-dim">
               Don&apos;t put secrets in args — use env.
             </p>
           </div>
@@ -434,7 +434,7 @@ export function McpServersSettingsCard({ config, cfg, target, onSaved, onClose, 
       )}
 
       <div>
-        <div className="flex items-center justify-between gap-3 text-xs text-zinc-200">
+        <div className="flex items-center justify-between gap-3 text-xs text-body">
           <span>Auto-allow tools</span>
           <ToggleSwitch
             checked={draft.autoAllow}
@@ -443,13 +443,13 @@ export function McpServersSettingsCard({ config, cfg, target, onSaved, onClose, 
             onClick={() => patch({ autoAllow: !draft.autoAllow })}
           />
         </div>
-        <p className="mt-1.5 text-[11px] text-zinc-500">
+        <p className="mt-1.5 text-[11px] text-dim">
           Claude Code only; Antigravity, OpenCode, Codex, and delegated sessions still ask.
         </p>
       </div>
 
       {formError && (
-        <p role="alert" className="text-[11px] text-red-400">
+        <p role="alert" className="text-[11px] text-danger">
           {formError}
         </p>
       )}
@@ -462,7 +462,7 @@ export function McpServersSettingsCard({ config, cfg, target, onSaved, onClose, 
                 type="button"
                 onClick={handleDelete}
                 disabled={saving}
-                className={`${COMPACT_BUTTON} border-transparent bg-red-500/25 hover:bg-red-500/35 text-red-200`}
+                className={`${COMPACT_BUTTON} border-transparent bg-danger/25 hover:bg-danger/35 text-danger`}
               >
                 Confirm delete
               </button>
@@ -475,7 +475,7 @@ export function McpServersSettingsCard({ config, cfg, target, onSaved, onClose, 
               type="button"
               onClick={() => setConfirmingDelete(true)}
               disabled={saving}
-              className={`${COMPACT_BUTTON} border-transparent bg-red-500/15 hover:bg-red-500/25 text-red-300`}
+              className={`${COMPACT_BUTTON} border-transparent bg-danger/15 hover:bg-danger/25 text-danger`}
             >
               Delete
             </button>
@@ -490,7 +490,7 @@ export function McpServersSettingsCard({ config, cfg, target, onSaved, onClose, 
           <button
             type="submit"
             disabled={saving}
-            className={PRIMARY_BUTTON}
+            className={SOLID_BUTTON}
           >
             Save
           </button>

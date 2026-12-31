@@ -35,12 +35,12 @@ export function SendOptionsMenu({ onStopAndSend, compact = false, disabled = fal
         aria-expanded={open}
         disabled={disabled}
         onClick={() => setOpen((value) => !value)}
-        className={`${compact ? 'w-8 h-8' : 'w-10 h-10'} rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] disabled:opacity-50`}
+        className={`${compact ? 'w-8 h-8' : 'w-10 h-10'} rounded-full flex items-center justify-center text-muted hover:text-primary hover:bg-elevated disabled:opacity-50`}
       >
         <MoreHorizontal className="w-4 h-4" />
       </button>
       {open && (
-        <div role="menu" className="absolute right-0 bottom-full mb-1 z-30 min-w-40 rounded-xl border border-white/[0.1] bg-[#1b1b1e] p-1 shadow-xl">
+        <div role="menu" className="absolute right-0 bottom-full mb-1 z-30 min-w-40 rounded-box border border-default bg-surface p-1 shadow-xl">
           <button
             type="button"
             role="menuitem"
@@ -48,7 +48,7 @@ export function SendOptionsMenu({ onStopAndSend, compact = false, disabled = fal
               setOpen(false);
               onStopAndSend();
             }}
-            className="w-full min-h-10 rounded-lg px-3 py-2 text-left text-xs text-zinc-100 whitespace-nowrap hover:bg-white/[0.06]"
+            className="row w-full min-h-10 px-3 py-2 text-left text-xs text-primary whitespace-nowrap"
           >
             Stop &amp; send
           </button>

@@ -1,31 +1,139 @@
 @import 'tailwindcss';
 
-body {
-  @apply bg-white text-sm text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100;
+/* Design tokens: keep in sync with DESIGN.md. Light values here, dark values below. */
+@theme {
+  --background-color-base: #ffffff;
+  --background-color-sidebar: #f7f7f8;
+  --background-color-subtle: #f7f7f8;
+  --background-color-code: #f7f7f8;
+  --background-color-code-header: #f0f0f2;
+  --background-color-surface: #f7f7f8;
+  --background-color-elevated: #ececee;
+
+  --border-color-default: #dcdee0;
+  --border-color-strong: #b9bcbf;
+
+  --text-color-primary: #07080a;
+  --text-color-body: #2f3031;
+  --text-color-muted: #545557;
+  --text-color-dim: #636466;
+  /* Terracotta is for links and headings; fills use --color-accent. */
+  --text-color-accent: #a8452a;
+
+  --color-accent: #07080a;
+  --color-accent-hover: #2f3031;
+  --color-accent-soft: #e4e5e7;
+  --color-on-accent: #ffffff;
+
+  --color-success: #3f6b57;
+  --color-warning: #75592c;
+  --color-danger: #97484a;
+
+  --radius-field: 8px;
+  --radius-box: 12px;
+  --radius-card: 20px;
 }
 
+/* Unlayered, so it wins over the theme layer. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background-color-base: #07080a;
+    --background-color-sidebar: #0d0d0d;
+    --background-color-subtle: #0d0d0d;
+    --background-color-code: #0d0d0d;
+    --background-color-code-header: #121212;
+    --background-color-surface: #121212;
+    --background-color-elevated: #1c1d1f;
+
+    --border-color-default: #242728;
+    --border-color-strong: #3a3d3f;
+
+    --text-color-primary: #f4f4f6;
+    --text-color-body: #cdcdcd;
+    --text-color-muted: #9c9c9d;
+    --text-color-dim: #838486;
+    --text-color-accent: #d97757;
+
+    --color-accent: #ffffff;
+    --color-accent-hover: #e8e8e8;
+    --color-accent-soft: #242728;
+    --color-on-accent: #07080a;
+
+    --color-success: #7fb59a;
+    --color-warning: #cdb27a;
+    --color-danger: #cf8a86;
+  }
+}
+
+body {
+  @apply bg-base text-sm text-body;
+}
+
+input[type='checkbox'] {
+  accent-color: var(--color-accent);
+}
+
+/* Shared look of every single-line input and select. */
 @utility field {
-  @apply rounded-lg border border-zinc-300 bg-white px-2 py-1 dark:border-zinc-700 dark:bg-zinc-900;
+  @apply rounded-field border border-transparent bg-elevated px-3 py-1 text-primary placeholder:text-dim hover:border-strong focus:border-accent focus:outline-none disabled:opacity-50;
+}
+
+/* Text areas: the same look with the box radius. */
+@utility field-box {
+  @apply rounded-box border border-transparent bg-elevated px-3 py-1 text-primary placeholder:text-dim hover:border-strong focus:border-accent focus:outline-none disabled:opacity-50;
+}
+
+/* The message box keeps its own look. */
+@utility composer-field {
+  @apply rounded-box border border-default bg-surface px-3 py-1 text-primary;
+}
+
+/* Small status dot in front of neutral text; colour it with `before:bg-*`. */
+@utility dot {
+  &::before {
+    content: '';
+    display: inline-block;
+    width: 0.4375rem;
+    height: 0.4375rem;
+    flex: none;
+    margin-right: 0.5rem;
+    @apply rounded-full;
+    vertical-align: 0.05em;
+  }
 }
 
 @utility btn {
-  @apply cursor-pointer rounded-lg border border-zinc-300 px-2 py-1 disabled:cursor-default disabled:opacity-50 dark:border-zinc-700;
+  @apply cursor-pointer rounded-full border border-default px-2 py-1 text-body enabled:hover:bg-elevated disabled:cursor-default disabled:opacity-50;
+}
+
+/* Selectable rows, whose label can wrap. */
+@utility btn-option {
+  @apply cursor-pointer rounded-field px-3 py-1 text-body outline-accent enabled:hover:bg-elevated enabled:active:bg-elevated focus-visible:outline-2 disabled:cursor-default disabled:opacity-50;
+}
+
+@utility btn-option-selected {
+  @apply cursor-pointer rounded-field bg-accent-soft px-3 py-1 text-primary outline-accent focus-visible:outline-2 disabled:cursor-default disabled:opacity-50;
 }
 
 @utility btn-primary {
-  @apply cursor-pointer rounded-lg bg-zinc-900 px-3 py-1 font-medium text-white disabled:cursor-default disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900;
+  @apply cursor-pointer rounded-full bg-accent px-3 py-1 font-medium text-on-accent enabled:hover:bg-accent-hover disabled:cursor-default disabled:opacity-50;
+}
+
+@utility btn-danger {
+  @apply btn;
+  @apply text-danger;
 }
 
 @utility card {
-  @apply rounded-lg border border-zinc-300 p-2 dark:border-zinc-700;
+  @apply rounded-card border border-default bg-surface p-3;
 }
 
 @utility code {
-  @apply mt-1 max-h-40 overflow-auto rounded bg-zinc-100 p-1 font-mono text-xs break-all whitespace-pre-wrap dark:bg-zinc-900;
+  @apply mt-1 max-h-40 overflow-auto rounded-box border border-default bg-code px-3 py-2 font-mono text-xs break-all whitespace-pre-wrap;
 }
 
 @utility banner {
-  @apply bg-amber-100 px-2 py-1 text-xs text-amber-900 dark:bg-amber-950 dark:text-amber-200;
+  @apply border-b border-default bg-surface px-2 py-1 text-xs text-body;
 }
 
 .markdown {
@@ -43,13 +151,19 @@ body {
   padding-left: 1.25rem;
 }
 .markdown pre {
-  @apply overflow-x-auto rounded bg-zinc-100 p-2 text-xs dark:bg-zinc-900;
+  @apply overflow-x-auto rounded-box border border-default bg-code px-3 py-2 text-xs;
 }
 .markdown code {
   font-family: ui-monospace, monospace;
 }
+.markdown :not(pre) > code {
+  @apply bg-elevated px-1;
+}
+.markdown :is(h1, h2, h3, h4, h5, h6) {
+  @apply text-accent;
+}
 .markdown a {
-  text-decoration: underline;
+  @apply text-accent underline;
 }
 .markdown table {
   display: block;
@@ -57,5 +171,5 @@ body {
 }
 .markdown th,
 .markdown td {
-  @apply border border-zinc-300 px-1 dark:border-zinc-700;
+  @apply border border-strong px-1;
 }

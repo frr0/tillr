@@ -106,8 +106,8 @@ export function formatDelegationLog(entries: Array<{ event: StreamEventPayload }
   return text.trim();
 }
 
-export const SHELL = 'rounded-2xl border bg-[#111113] px-3.5 py-2.5 text-sm';
-export const BUTTON = 'rounded-full border border-white/[0.1] px-3 py-1 text-xs text-zinc-100 hover:bg-white/[0.06] disabled:opacity-50';
+export const SHELL = 'rounded-card border bg-surface px-3.5 py-2.5 text-sm';
+export const BUTTON = 'rounded-full border border-default px-3 py-1 text-xs text-primary hover:bg-elevated disabled:opacity-50';
 
 type DelegationClient = Pick<
   TillrClient,
@@ -117,8 +117,8 @@ type DelegationClient = Pick<
 export function DiscardConfirm({ busy, onConfirm, onKeep }: { busy: boolean; onConfirm: () => void; onKeep: () => void }) {
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2">
-      <span className="text-xs text-zinc-300">Discard worktree and branch?</span>
-      <button type="button" disabled={busy} onClick={onConfirm} className={`${BUTTON} border-red-400/40 text-red-200`}>Confirm</button>
+      <span className="text-xs text-body">Discard worktree and branch?</span>
+      <button type="button" disabled={busy} onClick={onConfirm} className={`${BUTTON} border-danger/40 text-danger`}>Confirm</button>
       <button type="button" onClick={onKeep} className={BUTTON}>Keep</button>
     </div>
   );
@@ -133,7 +133,7 @@ export function TextSheet({ open, onClose, title, subtitle, label, text }: {
       <pre
         tabIndex={0}
         aria-label={label}
-        className="max-h-[60vh] overflow-auto p-3 font-mono text-[11px] leading-snug text-zinc-300 whitespace-pre"
+        className="max-h-[60vh] overflow-auto p-3 font-mono text-[11px] leading-snug text-body whitespace-pre"
       >
         {text === null ? 'Loading…' : text.trim() ? text : '(empty)'}
       </pre>
@@ -195,25 +195,24 @@ export function DelegationCard({ entry, sessionId, client, onDiscarded }: Delega
     });
   };
 
-  const border = running ? 'border-white/[0.06]' : entry.phase === 'done' ? 'border-emerald-400/25' : 'border-red-400/25';
   const statusText = running
-    ? `● running ${elapsed}`
-    : entry.phase === 'done' ? `✓ done ${elapsed}` : `✕ ${entry.phase} ${elapsed}`;
-  const statusColor = running ? 'text-zinc-300' : entry.phase === 'done' ? 'text-emerald-300' : 'text-red-300';
+    ? `running ${elapsed}`
+    : entry.phase === 'done' ? `done ${elapsed}` : `${entry.phase} ${elapsed}`;
+  const statusDot = running ? 'before:bg-(--text-color-muted)' : entry.phase === 'done' ? 'before:bg-success' : 'before:bg-danger';
   const worktreeGone = entry.discarded;
 
   return (
-    <div className={`${SHELL} ${border}`} data-testid="delegation-card" data-phase={entry.phase} role={running ? 'status' : undefined}>
+    <div className={`${SHELL} border-default`} data-testid="delegation-card" data-phase={entry.phase} role={running ? 'status' : undefined}>
       <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-zinc-200">⇄ Delegate → {entry.agent}</span>
-        <span className={`shrink-0 text-xs ${statusColor}`}>{statusText}</span>
+        <span className="min-w-0 flex-1 truncate text-body">⇄ Delegate → {entry.agent}</span>
+        <span className={`shrink-0 text-xs text-body dot ${statusDot}`}>{statusText}</span>
       </div>
-      <p className="mt-1 break-words text-xs text-zinc-400">“<Linkify text={entry.task} />”</p>
+      <p className="mt-1 break-words text-xs text-muted">“<Linkify text={entry.task} />”</p>
 
       {running ? (
         <>
-          <p className="mt-1 truncate font-mono text-[11px] text-zinc-500">worktree: {entry.branch}</p>
-          {entry.activity && <p className="mt-1 truncate text-xs text-zinc-400">▸ last activity: <Linkify text={entry.activity} /></p>}
+          <p className="mt-1 truncate font-mono text-[11px] text-dim">worktree: {entry.branch}</p>
+          {entry.activity && <p className="mt-1 truncate text-xs text-muted">▸ last activity: <Linkify text={entry.activity} /></p>}
           <div className="mt-2 flex justify-end">
             <button type="button" disabled={busy} onClick={() => void act(() => client.cancelDelegation(sessionId, entry.id))} className={BUTTON}>
               Cancel
@@ -223,11 +222,11 @@ export function DelegationCard({ entry, sessionId, client, onDiscarded }: Delega
       ) : (
         <>
           {entry.phase === 'done' ? (
-            entry.summary && <p className="mt-1.5 whitespace-pre-wrap break-words text-xs text-zinc-300">Summary: <Linkify text={entry.summary} /></p>
+            entry.summary && <p className="mt-1.5 whitespace-pre-wrap break-words text-xs text-body">Summary: <Linkify text={entry.summary} /></p>
           ) : (
-            <p className="mt-1.5 break-words text-xs text-red-300"><Linkify text={entry.error || (entry.phase === 'cancelled' ? 'Cancelled' : 'Delegation failed')} /></p>
+            <p className="mt-1.5 break-words text-xs text-danger"><Linkify text={entry.error || (entry.phase === 'cancelled' ? 'Cancelled' : 'Delegation failed')} /></p>
           )}
-          <p className="mt-1 truncate font-mono text-[11px] text-zinc-500">
+          <p className="mt-1 truncate font-mono text-[11px] text-dim">
             {entry.changedFiles.length} {entry.changedFiles.length === 1 ? 'file' : 'files'} changed · {entry.branch}
             {worktreeGone ? ' · discarded' : ''}
           </p>
@@ -242,7 +241,7 @@ export function DelegationCard({ entry, sessionId, client, onDiscarded }: Delega
           )}
         </>
       )}
-      {error && <p role="alert" className="mt-2 text-xs text-red-300">{error}</p>}
+      {error && <p role="alert" className="mt-2 text-xs text-danger">{error}</p>}
       <TextSheet
         open={sheet !== null}
         onClose={() => setSheet(null)}

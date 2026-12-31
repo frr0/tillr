@@ -145,7 +145,7 @@ export function SideAgentCard({ entry, sessionId, client, onDiscarded, onToggle,
   return (
     <section
       aria-label={`Parallel message: ${entry.text || 'image'}`}
-      className={`${expanded ? 'rounded-[24px]' : 'rounded-full'} overflow-hidden border border-white/[0.06] bg-[#17171a] text-xs`}
+      className={`${expanded ? 'rounded-card' : 'rounded-full'} overflow-hidden border border-default bg-subtle text-xs`}
       data-testid="side-card"
       data-phase={entry.status}
     >
@@ -154,21 +154,21 @@ export function SideAgentCard({ entry, sessionId, client, onDiscarded, onToggle,
         aria-expanded={expanded}
         aria-label={label}
         onClick={toggle}
-        className="flex min-h-11 w-full items-center gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-white/[0.03]"
+        className="flex min-h-11 w-full items-center gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-elevated"
       >
-        <Chevron className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
-        {running && <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-zinc-300" />}
-        {entry.status === 'done' && <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />}
-        {!running && entry.status !== 'done' && <AlertCircle className="h-3.5 w-3.5 shrink-0 text-red-400" />}
-        <span className="min-w-0 flex-1 truncate text-zinc-200">{prompt}</span>
-        <span className="shrink-0 tabular-nums text-zinc-500">{elapsed}</span>
-        {!expanded && failure && <span className="max-w-[40%] shrink-0 truncate text-red-300">· {failure}</span>}
-        {!expanded && files > 0 && <span className="shrink-0 text-zinc-500">· {fileCount}</span>}
+        <Chevron className="h-3.5 w-3.5 shrink-0 text-dim" />
+        {running && <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-body" />}
+        {entry.status === 'done' && <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" />}
+        {!running && entry.status !== 'done' && <AlertCircle className="h-3.5 w-3.5 shrink-0 text-danger" />}
+        <span className="min-w-0 flex-1 truncate text-body">{prompt}</span>
+        <span className="shrink-0 tabular-nums text-dim">{elapsed}</span>
+        {!expanded && failure && <span className="max-w-[40%] shrink-0 truncate text-danger">· {failure}</span>}
+        {!expanded && files > 0 && <span className="shrink-0 text-dim">· {fileCount}</span>}
       </button>
 
       {expanded && (
-        <div className="border-t border-white/[0.06] px-3.5 py-2.5 text-sm">
-          <p className="whitespace-pre-wrap break-words text-xs text-zinc-400"><Linkify text={prompt} /></p>
+        <div className="border-t border-default px-3.5 py-2.5 text-sm">
+          <p className="whitespace-pre-wrap break-words text-xs text-muted"><Linkify text={prompt} /></p>
 
           {entry.output && (
             <div className="mt-2 min-w-0 break-words">
@@ -193,10 +193,10 @@ export function SideAgentCard({ entry, sessionId, client, onDiscarded, onToggle,
             </div>
           ) : (
             <>
-              {failure && <p className="mt-1.5 break-words text-xs text-red-300"><Linkify text={failure} /></p>}
+              {failure && <p className="mt-1.5 break-words text-xs text-danger"><Linkify text={failure} /></p>}
               {files > 0 && (
                 <>
-                  <p className="mt-1.5 truncate font-mono text-[11px] text-zinc-500">
+                  <p className="mt-1.5 truncate font-mono text-[11px] text-dim">
                     {fileCount} changed{gone ? ' · discarded' : ` · ${entry.branch}`}
                   </p>
                   {!gone && (confirmDiscard ? (
@@ -213,7 +213,7 @@ export function SideAgentCard({ entry, sessionId, client, onDiscarded, onToggle,
           )}
         </div>
       )}
-      {error && <p role="alert" className="break-words px-3.5 pb-2.5 text-xs text-red-300">{error}</p>}
+      {error && <p role="alert" className="break-words px-3.5 pb-2.5 text-xs text-danger">{error}</p>}
       <TextSheet open={diff !== null} onClose={() => setDiff(null)} title="Parallel agent diff" subtitle={entry.branch} label="Diff" text={diff?.text ?? null} />
     </section>
   );

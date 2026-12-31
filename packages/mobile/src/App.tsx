@@ -800,25 +800,25 @@ export function App() {
   };
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-surface-base">
+    <div className="relative h-full w-full overflow-hidden bg-base">
       {scheduleToast && (
         <div
           role="status"
-          className="fixed top-3 left-3 right-3 z-50 mx-auto max-w-md rounded-2xl bg-[#1c1c20] border border-white/[0.12] px-3.5 py-2.5 shadow-2xl shadow-black/60 flex items-center justify-between gap-2.5 safe-top"
+          className="fixed top-3 left-3 right-3 z-50 mx-auto max-w-md rounded-box bg-surface border border-default px-3.5 py-2.5 shadow-2xl shadow-black/60 flex items-center justify-between gap-2.5 safe-top"
         >
           <div className="min-w-0 flex-1">
             <p
-              className={`text-[11px] font-semibold ${
+              className={`text-[11px] font-semibold text-body dot ${
                 scheduleToast.kind === 'schedule_failed'
-                  ? 'text-red-300'
+                  ? 'before:bg-danger'
                   : scheduleToast.kind === 'schedule_completed'
-                    ? 'text-emerald-300'
-                    : 'text-sky-300'
+                    ? 'before:bg-success'
+                    : 'before:bg-(--text-color-muted)'
               }`}
             >
               {notificationKindLabel(scheduleToast.kind)}
             </p>
-            <p className="text-xs text-zinc-200 truncate">{scheduleToast.preview}</p>
+            <p className="text-xs text-body truncate">{scheduleToast.preview}</p>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             <button
@@ -837,7 +837,7 @@ export function App() {
                   projectName: toast.projectName,
                 });
               }}
-              className="min-h-9 rounded-lg bg-accent/20 hover:bg-accent/30 border border-accent/40 px-2.5 text-[11px] font-semibold text-accent-soft"
+              className="min-h-9 rounded-full bg-accent-soft hover:bg-(--border-color-strong) border border-strong px-2.5 text-[11px] font-semibold text-primary"
             >
               {scheduleToast.sessionId ? 'Open' : 'View'}
             </button>
@@ -845,7 +845,7 @@ export function App() {
               type="button"
               aria-label="Dismiss notification"
               onClick={() => setScheduleToast(null)}
-              className="min-h-9 rounded-lg px-2 text-xs text-zinc-400 hover:text-zinc-100"
+              className="min-h-9 rounded-full px-2 text-xs text-muted hover:text-primary"
             >
               ✕
             </button>
@@ -857,6 +857,7 @@ export function App() {
         <SchedulesScreen
           jobs={schedules.jobs}
           runsByJob={schedules.runsByJob}
+          runUpdatedSeq={schedules.runUpdatedSeq}
           loading={schedules.loading}
           error={schedules.error}
           projects={projects}
@@ -876,6 +877,8 @@ export function App() {
           onResume={schedules.resumeSchedule}
           onRunNow={schedules.runScheduleNow}
           onLoadRuns={schedules.getScheduleRuns}
+          onLoadHeldIssues={schedules.getScheduleHeldIssues}
+          onReleaseHeldIssue={schedules.releaseScheduleHeldIssue}
           onOpenSession={handleOpenScheduleSession}
         />
       ) : activeChat ? (

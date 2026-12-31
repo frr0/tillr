@@ -239,10 +239,10 @@ describe('verify chip', () => {
   });
 
   it.each([
-    ['running', 'text-amber', 'Verification: running 2/3'],
-    ['failed', 'text-red', 'Verification: failed 2/3'],
-    ['passed', 'text-emerald', 'Verification: passed 2/3'],
-    ['gave_up', 'text-amber', 'Verification: gave up 2/3'],
+    ['running', 'text-warning', 'Verification: running 2/3'],
+    ['failed', 'text-danger', 'Verification: failed 2/3'],
+    ['passed', 'text-success', 'Verification: passed 2/3'],
+    ['gave_up', 'text-warning', 'Verification: gave up 2/3'],
   ] as const)('renders %s', (phase, color, label) => {
     render(<VerifyChip live={{ phase, attempt: 1, maxRetries: 3 }} onClick={() => {}} />);
     const chip = screen.getByRole('button', { name: label });

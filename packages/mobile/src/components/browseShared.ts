@@ -17,5 +17,7 @@ export function openHttps(url: string): void {
   if (isHttps(url)) window.open(url, '_blank', 'noopener,noreferrer');
 }
 
-export const SECONDARY_BUTTON = `${COMPACT_BUTTON} border-white/[0.1] hover:bg-white/[0.08] text-zinc-300`;
-export const PRIMARY_BUTTON = `${COMPACT_BUTTON} border-white/[0.22] bg-white/[0.16] hover:bg-white/[0.24] font-medium text-[#f4f4f5]`;
+export const SECONDARY_BUTTON = `${COMPACT_BUTTON} border-default hover:bg-elevated text-body`;
+/** The one primary action of a view. */
+export const SOLID_BUTTON = `${COMPACT_BUTTON} border-transparent bg-accent font-medium text-on-accent hover:bg-accent-hover`;
+export const PRIMARY_BUTTON = `${COMPACT_BUTTON} border-strong bg-accent-soft hover:bg-(--border-color-strong) font-medium text-primary`;

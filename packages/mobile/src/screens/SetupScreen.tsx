@@ -35,7 +35,7 @@ import { SystemStatusCard } from '../components/SystemStatusCard';
 import { getNotificationPermission, sendTestNotification } from '../notifications';
 import { countServers } from '../mcpServers';
 import { formatAppVersion } from '../version';
-import { CARD_RADIUS, COMPACT_BUTTON, CONTROL, CONTROL_RADIUS, FIELD } from '../components/shapes';
+import { BOX_RADIUS, CARD_RADIUS, COMPACT_BUTTON, CONTROL, CONTROL_RADIUS, FIELD } from '../components/shapes';
 
 export type SettingsSection = 'models' | 'extensions' | 'handoff' | 'voice' | 'system' | 'remote' | 'notifications' | 'app';
 
@@ -226,7 +226,7 @@ export function SetupScreen({
   const inSubscriptionPage = activeSection === 'models' && modelsAgent !== null;
 
   return (
-    <div className="h-full overflow-y-auto px-5 py-6 safe-top safe-bottom bg-surface-base">
+    <div className="h-full overflow-y-auto px-5 py-6 safe-top safe-bottom bg-base">
       <div className="max-w-md w-full mx-auto space-y-5">
         <div className={catalogOpen ? 'hidden' : 'flex items-center justify-between gap-2 min-h-[36px]'}>
           {currentSectionMeta ? (
@@ -240,9 +240,9 @@ export function SetupScreen({
                 }
               }}
               aria-label={inSubscriptionPage ? 'Back to subscriptions' : 'Back to settings'}
-              className={`inline-flex items-center gap-2 -ml-1.5 px-1.5 py-1 ${CONTROL_RADIUS} text-[#f4f4f5] hover:bg-white/[0.06] active:scale-[0.98] transition-all`}
+              className={`inline-flex items-center gap-2 -ml-1.5 px-1.5 py-1 ${CONTROL_RADIUS} text-primary hover:bg-elevated active:scale-[0.98] transition-all`}
             >
-              <ArrowLeft className="w-5 h-5 text-zinc-300" />
+              <ArrowLeft className="w-5 h-5 text-body" />
               <span className="text-lg font-semibold">
                 {inSubscriptionPage && modelsAgent
                   ? AGENT_META[modelsAgent].label
@@ -254,7 +254,7 @@ export function SetupScreen({
               <h1 className="text-xl leading-none">
                 <TillrWordmark />
               </h1>
-              <span className="text-xs font-medium text-zinc-500 uppercase tracking-wider">
+              <span className="text-xs font-medium text-dim uppercase tracking-wider">
                 Settings
               </span>
             </div>
@@ -265,7 +265,7 @@ export function SetupScreen({
               type="button"
               onClick={onClose}
               aria-label="Close settings"
-              className={`w-9 h-9 flex items-center justify-center ${CONTROL_RADIUS} text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all shrink-0`}
+              className={`w-9 h-9 flex items-center justify-center ${CONTROL_RADIUS} text-muted hover:text-primary hover:bg-elevated active:scale-95 transition-all shrink-0`}
             >
               <X className="w-5 h-5" />
             </button>
@@ -279,24 +279,24 @@ export function SetupScreen({
                 key={id}
                 type="button"
                 onClick={() => setActiveSection(id)}
-                className={`w-full flex items-center justify-between gap-3 ${CARD_RADIUS} bg-surface-card hover:bg-[#222226] border border-white/[0.06] px-4 py-3.5 text-left active:scale-[0.99] transition-all`}
+                className={`w-full flex items-center justify-between gap-3 ${CARD_RADIUS} bg-surface hover:bg-elevated border border-default px-4 py-3.5 text-left active:scale-[0.99] transition-all`}
               >
                 <span className="flex items-center gap-3 min-w-0">
-                  <span className="w-8 h-8 rounded-lg bg-white/[0.08] text-zinc-200 flex items-center justify-center shrink-0">
+                  <span className="w-8 h-8 rounded-full bg-elevated text-body flex items-center justify-center shrink-0">
                     <Icon className="w-4 h-4" />
                   </span>
-                  <span className="text-sm font-medium text-[#f4f4f5] truncate">{label}</span>
+                  <span className="text-sm font-medium text-primary truncate">{label}</span>
                 </span>
                 <span className="flex items-center gap-2 shrink-0">
                   {id === 'extensions' && mcpCount !== null && (
                     <span
                       aria-label={`${mcpCount} items`}
-                      className="text-xs text-zinc-500"
+                      className="text-xs text-dim"
                     >
                       {mcpCount}
                     </span>
                   )}
-                  <ChevronRight className="w-4 h-4 text-zinc-500" />
+                  <ChevronRight className="w-4 h-4 text-dim" />
                 </span>
               </button>
             ))}
@@ -328,7 +328,7 @@ export function SetupScreen({
           (initialConfig?.host && initialConfig?.token ? (
             <SystemStatusCard config={initialConfig} />
           ) : (
-            <p className="text-sm text-zinc-400">
+            <p className="text-sm text-muted">
               Connect to your daemon to view system status and energy metrics.
             </p>
           ))}
@@ -336,7 +336,7 @@ export function SetupScreen({
         {activeSection === 'remote' && (
           <div className="space-y-5">
             <div className="space-y-2">
-              <div className="inline-flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-dim">
                 <Wifi className="w-3.5 h-3.5" />
                 Tailscale Agent Client
               </div>
@@ -345,17 +345,17 @@ export function SetupScreen({
                   <TillrWordmark />
                 </h1>
               )}
-              <p className="text-sm text-zinc-400">
+              <p className="text-sm text-muted">
                 Connect to your PC daemon over Tailscale to run{' '}
-                <span className="text-zinc-200">agy</span>,{' '}
-                <span className="text-zinc-200">claude</span> and{' '}
-                <span className="text-zinc-200">opencode</span> sessions.
+                <span className="text-body">agy</span>,{' '}
+                <span className="text-body">claude</span> and{' '}
+                <span className="text-body">opencode</span> sessions.
               </p>
             </div>
 
             <form onSubmit={handleConnect} className="space-y-4">
               <div>
-                <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                <label className="block text-xs font-medium text-muted mb-1.5">
                   Quick Pair (paste tillr:// URI from PC terminal)
                 </label>
                 <input
@@ -369,7 +369,7 @@ export function SetupScreen({
 
               <div className="grid grid-cols-3 gap-3">
                 <div className="col-span-2">
-                  <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                  <label className="block text-xs font-medium text-muted mb-1.5">
                     Tailscale Host / IP
                   </label>
                   <input
@@ -382,7 +382,7 @@ export function SetupScreen({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-zinc-400 mb-1.5">Port</label>
+                  <label className="block text-xs font-medium text-muted mb-1.5">Port</label>
                   <input
                     type="number"
                     required
@@ -394,7 +394,7 @@ export function SetupScreen({
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-zinc-400 mb-1.5">Auth Token</label>
+                <label className="block text-xs font-medium text-muted mb-1.5">Auth Token</label>
                 <input
                   type="password"
                   required
@@ -407,9 +407,9 @@ export function SetupScreen({
 
               {needsConsent && (
                 <div
-                  className={`space-y-2 ${CONTROL_RADIUS} px-3.5 py-2.5 text-sm bg-amber-500/10 text-amber-200 border border-amber-500/20`}
+                  className={`space-y-2 ${BOX_RADIUS} px-3.5 py-2.5 text-sm bg-surface text-body border border-default`}
                 >
-                  <p>
+                  <p className="dot before:bg-warning">
                     Unencrypted connection: anyone on this network could read your token and chats. Use it
                     only on a network you trust, or connect over HTTPS.
                   </p>
@@ -422,11 +422,9 @@ export function SetupScreen({
 
               {status && (
                 <div
-                  className={`flex items-center justify-center gap-2 ${CONTROL_RADIUS} px-3.5 py-2.5 text-sm text-center ${
-                    status.ok
-                      ? 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/20'
-                      : 'bg-red-500/10 text-red-300 border border-red-500/20'
-                  }`}
+                  className={`flex items-center justify-center gap-2 ${BOX_RADIUS} px-3.5 py-2.5 text-sm text-center ${
+                    status.ok ? '[&>svg]:text-success' : '[&>svg]:text-danger'
+                  } bg-surface border border-default text-body`}
                 >
                   {status.ok ? (
                     <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -440,7 +438,7 @@ export function SetupScreen({
               <button
                 type="submit"
                 disabled={testing || (needsConsent && !consent)}
-                className={`w-full ${CONTROL} bg-zinc-100 hover:bg-white active:scale-[0.99] disabled:opacity-50 py-3 text-sm font-semibold text-surface-base transition-all`}
+                className={`w-full ${CONTROL} bg-accent hover:bg-accent-hover active:scale-[0.99] disabled:opacity-50 py-3 text-sm font-semibold text-on-accent transition-all`}
               >
                 {testing ? 'Connecting...' : 'Test & Connect'}
               </button>
@@ -452,24 +450,24 @@ export function SetupScreen({
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Bell className="w-4 h-4 text-zinc-300" />
-                <span className="text-sm font-medium text-[#f4f4f5]">Notifications</span>
-                <span className="text-xs font-mono text-zinc-500">({notifPerm})</span>
+                <Bell className="w-4 h-4 text-body" />
+                <span className="text-sm font-medium text-primary">Notifications</span>
+                <span className="text-xs font-mono text-dim">({notifPerm})</span>
               </div>
               <button
                 type="button"
                 onClick={handleTestNotification}
-                className={`${COMPACT_BUTTON} bg-white/[0.06] hover:bg-white/[0.1] border-white/[0.08] font-medium text-zinc-200`}
+                className={`${COMPACT_BUTTON} bg-elevated hover:bg-accent-soft border-default font-medium text-body`}
               >
                 Test (3s)
               </button>
             </div>
             {notifStatus && (
-              <p className={`text-xs ${notifStatus.ok ? 'text-emerald-300' : 'text-red-300'}`}>
+              <p className={`text-xs text-body dot ${notifStatus.ok ? 'before:bg-success' : 'before:bg-danger'}`}>
                 {notifStatus.message}
               </p>
             )}
-            <p className="text-xs text-zinc-500 border-t border-white/[0.06] pt-3">
+            <p className="text-xs text-dim border-t border-default pt-3">
               For background alerts when the screen is off, set tillr Battery usage to Unrestricted in
               Android Settings.
             </p>
@@ -483,15 +481,15 @@ export function SetupScreen({
                 type="button"
                 disabled={downloadingApk}
                 onClick={handleDownloadApk}
-                className={`w-full inline-flex items-center justify-center gap-2 ${CONTROL} bg-white/[0.06] hover:bg-white/[0.1] disabled:opacity-50 border border-white/[0.08] py-3 text-sm font-medium text-zinc-200 transition-colors`}
+                className={`w-full inline-flex items-center justify-center gap-2 ${CONTROL} bg-elevated hover:bg-accent-soft disabled:opacity-50 border border-default py-3 text-sm font-medium text-body transition-colors`}
               >
-                <Download className="w-4 h-4 text-zinc-300" />
+                <Download className="w-4 h-4 text-body" />
                 {downloadingApk ? 'Preparing APK download...' : 'Download Latest APK'}
               </button>
             )}
 
             {apkError && (
-              <div className={`flex items-center justify-center gap-2 ${CONTROL_RADIUS} px-3.5 py-2.5 text-sm bg-red-500/10 text-red-300 border border-red-500/20`}>
+              <div className={`flex items-center justify-center gap-2 ${BOX_RADIUS} px-3.5 py-2.5 text-sm bg-surface text-body border border-default [&>svg]:text-danger`}>
                 <AlertCircle className="w-4 h-4 shrink-0" />
                 <span>{apkError}</span>
               </div>
@@ -499,10 +497,10 @@ export function SetupScreen({
 
             <div
               data-testid="version-info"
-              className="border-t border-white/[0.06] pt-4 flex flex-col items-center gap-1 text-xs font-mono text-zinc-400"
+              className="border-t border-default pt-4 flex flex-col items-center gap-1 text-xs font-mono text-muted"
             >
               <span>App {formatAppVersion()}</span>
-              {daemonVersion && <span className="text-zinc-500">Daemon v{daemonVersion}</span>}
+              {daemonVersion && <span className="text-dim">Daemon v{daemonVersion}</span>}
             </div>
           </div>
         )}
