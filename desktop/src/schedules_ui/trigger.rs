@@ -32,8 +32,11 @@ fn check_row(ui: &mut Ui, label: &str, selected: bool) -> bool {
         Sense::click(),
     );
     if resp.hovered() {
-        ui.painter()
-            .rect_filled(rect, crate::ui::SETTINGS_RADIUS, theme::BG_ELEVATED);
+        ui.painter().rect_filled(
+            rect,
+            egui::CornerRadius::same(theme::RADIUS_PILL),
+            theme::BG_ELEVATED,
+        );
     }
     ui.painter().text(
         rect.left_center() + vec2(8.0, 0.0),
@@ -45,7 +48,7 @@ fn check_row(ui: &mut Ui, label: &str, selected: bool) -> bool {
     if selected {
         let icon =
             egui::Rect::from_center_size(rect.right_center() - vec2(14.0, 0.0), vec2(12.0, 12.0));
-        icons::paint_check(ui.painter(), icon, theme::TERRACOTTA);
+        icons::paint_check(ui.painter(), icon, theme::ACCENT);
     }
     resp.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, label)

@@ -66,8 +66,11 @@ pub(crate) fn draw_sidebar_section(app: &mut TillrApp, ui: &mut Ui) {
         let header_w = (ui.available_width() - 26.0).max(60.0);
         let (rect, resp) = ui.allocate_exact_size(vec2(header_w, 24.0), Sense::click());
         if resp.hovered() {
-            ui.painter()
-                .rect_filled(rect, CornerRadius::same(8), theme::BG_SURFACE);
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::same(theme::RADIUS_PILL),
+                theme::BG_SURFACE,
+            );
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         let p = ui.painter();
@@ -122,8 +125,11 @@ pub(crate) fn draw_sidebar_section(app: &mut TillrApp, ui: &mut Ui) {
                 let (rect, resp) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
                 if resp.hovered() {
-                    ui.painter()
-                        .rect_filled(rect, CornerRadius::same(8), theme::BG_SURFACE);
+                    ui.painter().rect_filled(
+                        rect,
+                        CornerRadius::same(theme::RADIUS_BOX),
+                        theme::BG_SURFACE,
+                    );
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
                 if ui.is_rect_visible(rect) {

@@ -2,8 +2,8 @@
 
 use crate::theme;
 use crate::ui::{
-    SETTINGS_CARD_RADIUS, SETTINGS_CONTROL_HEIGHT, apply_flat_settings_radii, draw_toggle_switch,
-    ext_separator, flat_rect_icon_button, settings_button, settings_field,
+    SETTINGS_CONTROL_HEIGHT, apply_flat_settings_radii, draw_toggle_switch, ext_separator,
+    flat_rect_icon_button, settings_button, settings_field,
 };
 use egui::{
     Align, Color32, ComboBox, CornerRadius, Layout, Margin, Rect, RichText, ScrollArea, Sense,
@@ -87,7 +87,7 @@ pub(super) fn paint_accent_card(
 ) {
     let bg_idx = ui.painter().add(egui::Shape::Noop);
     let resp = egui::Frame::new()
-        .corner_radius(SETTINGS_CARD_RADIUS)
+        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
         .inner_margin(inner_margin)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -102,7 +102,8 @@ pub(super) fn paint_accent_card(
         });
 
     let rect = resp.response.rect;
-    let bar_h = (rect.height() - 12.0).max(8.0);
+    // Keep the bar inside the rounded corners.
+    let bar_h = (rect.height() - f32::from(theme::RADIUS_CARD)).max(8.0);
     let bar_rect = Rect::from_min_size(
         pos2(rect.left() + 3.0, rect.center().y - bar_h * 0.5),
         vec2(3.0, bar_h),
@@ -110,12 +111,20 @@ pub(super) fn paint_accent_card(
     ui.painter().set(
         bg_idx,
         egui::Shape::Vec(vec![
-            egui::Shape::rect_filled(rect, SETTINGS_CARD_RADIUS, theme::BG_SUBTLE),
-            egui::Shape::rect_filled(rect, SETTINGS_CARD_RADIUS, tinted_fill(accent, tint_alpha)),
-            egui::Shape::rect_filled(bar_rect, CornerRadius::same(2), accent),
+            egui::Shape::rect_filled(
+                rect,
+                CornerRadius::same(theme::RADIUS_CARD),
+                theme::BG_SUBTLE,
+            ),
+            egui::Shape::rect_filled(
+                rect,
+                CornerRadius::same(theme::RADIUS_CARD),
+                tinted_fill(accent, tint_alpha),
+            ),
+            egui::Shape::rect_filled(bar_rect, CornerRadius::same(theme::RADIUS_PILL), accent),
             egui::Shape::rect_stroke(
                 rect,
-                SETTINGS_CARD_RADIUS,
+                CornerRadius::same(theme::RADIUS_CARD),
                 Stroke::new(1.0_f32, tinted_fill(accent, stroke_alpha)),
                 StrokeKind::Inside,
             ),
@@ -151,20 +160,20 @@ pub(super) fn field(edit: TextEdit<'_>) -> TextEdit<'_> {
     )
 }
 
-/// High-contrast primary CTA using the app's terracotta accent.
-/// Uses `theme::BG_BASE` label text for >6:1 contrast against `theme::TERRACOTTA`.
+/// High-contrast primary button using the monochrome accent.
+/// Uses `theme::BG_BASE` label text for contrast against `theme::ACCENT`.
 pub(super) fn primary_button(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
     let widgets = ui.visuals().widgets.clone();
     let w = &mut ui.visuals_mut().widgets;
     if enabled {
-        w.inactive.bg_fill = theme::TERRACOTTA;
-        w.inactive.weak_bg_fill = theme::TERRACOTTA;
+        w.inactive.bg_fill = theme::ACCENT;
+        w.inactive.weak_bg_fill = theme::ACCENT;
         w.inactive.bg_stroke = Stroke::NONE;
-        w.hovered.bg_fill = theme::TERRACOTTA_SOFT;
-        w.hovered.weak_bg_fill = theme::TERRACOTTA_SOFT;
+        w.hovered.bg_fill = theme::ACCENT_HOVER;
+        w.hovered.weak_bg_fill = theme::ACCENT_HOVER;
         w.hovered.bg_stroke = Stroke::NONE;
-        w.active.bg_fill = theme::TERRACOTTA;
-        w.active.weak_bg_fill = theme::TERRACOTTA;
+        w.active.bg_fill = theme::ACCENT;
+        w.active.weak_bg_fill = theme::ACCENT;
         w.active.bg_stroke = Stroke::NONE;
     } else {
         w.inactive.bg_fill = theme::BG_ELEVATED;
@@ -204,7 +213,7 @@ pub(super) fn secondary_button(
     pointer_on_hover(ui, resp)
 }
 
-/// View-level navigation tab with a bottom terracotta underline anchored on the header divider.
+/// View-level navigation tab with a bottom accent underline anchored on the header divider.
 pub(super) fn underline_tab_button(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
     let font = egui::FontId::new(
         12.0,
@@ -237,7 +246,7 @@ pub(super) fn underline_tab_button(ui: &mut Ui, label: &str, selected: bool) -> 
             pos2(rect.right() - 4.0, rect.bottom()),
         );
         ui.painter()
-            .rect_filled(line, CornerRadius::same(1), theme::TERRACOTTA);
+            .rect_filled(line, CornerRadius::same(theme::RADIUS_PILL), theme::ACCENT);
     }
     resp.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, label)
@@ -252,10 +261,10 @@ pub(super) fn tab_button(ui: &mut Ui, label: &str, selected: bool) -> egui::Resp
     if selected {
         w.inactive.bg_fill = theme::BG_ELEVATED;
         w.inactive.weak_bg_fill = theme::BG_ELEVATED;
-        w.inactive.bg_stroke = Stroke::new(1.0_f32, theme::TERRACOTTA.gamma_multiply(0.70));
+        w.inactive.bg_stroke = Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.70));
         w.hovered.bg_fill = theme::BG_ELEVATED;
         w.hovered.weak_bg_fill = theme::BG_ELEVATED;
-        w.hovered.bg_stroke = Stroke::new(1.0_f32, theme::TERRACOTTA.gamma_multiply(0.90));
+        w.hovered.bg_stroke = Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.90));
     } else {
         w.inactive.bg_fill = Color32::TRANSPARENT;
         w.inactive.weak_bg_fill = Color32::TRANSPARENT;
@@ -287,7 +296,7 @@ pub(super) fn segmented_control<T: Copy + PartialEq>(
     egui::Frame::new()
         .fill(theme::BG_BASE)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
         .inner_margin(Margin::same(3))
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -355,7 +364,7 @@ pub(super) fn card_frame(margin: Margin) -> egui::Frame {
     egui::Frame::new()
         .fill(theme::BG_SURFACE)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(SETTINGS_CARD_RADIUS)
+        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
         .inner_margin(margin)
 }
 

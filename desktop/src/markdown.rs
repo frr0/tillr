@@ -812,7 +812,7 @@ fn render_table(
     const PAD_X: f32 = 10.0;
     const PAD_Y: f32 = 6.0;
     const FONT: f32 = 13.5;
-    let radius: u8 = 10;
+    let radius: u8 = theme::RADIUS_BOX;
 
     let ncols = rows
         .iter()
@@ -1085,15 +1085,15 @@ pub fn render_markdown(ui: &mut Ui, md: &str) -> Option<MarkdownAction> {
                 Frame::new()
                     .fill(theme::BG_CODE)
                     .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
                     .show(ui, |ui| {
                         ui.set_max_width(max_w);
                         // Header bar (language + Copy button with vector icon)
                         Frame::new()
                             .fill(theme::BG_CODE_HEADER)
                             .corner_radius(CornerRadius {
-                                nw: theme::RADIUS_CARD,
-                                ne: theme::RADIUS_CARD,
+                                nw: theme::RADIUS_BOX,
+                                ne: theme::RADIUS_BOX,
                                 sw: 0,
                                 se: 0,
                             })

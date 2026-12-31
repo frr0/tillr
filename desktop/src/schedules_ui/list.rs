@@ -12,7 +12,7 @@ use crate::schedules::{
     format_schedule_subtitle, format_trigger_summary, humanize_last_error,
 };
 use crate::state::TillrApp;
-use crate::ui::{SETTINGS_CARD_RADIUS, ext_separator};
+use crate::ui::ext_separator;
 use crate::{icons, theme};
 use chrono::Utc;
 use egui::{Align, Layout, Margin, RichText, ScrollArea, Sense, Stroke, Ui, vec2};
@@ -224,7 +224,7 @@ fn draw_job_card(
                 theme::BORDER
             },
         ))
-        .corner_radius(SETTINGS_CARD_RADIUS)
+        .corner_radius(egui::CornerRadius::same(theme::RADIUS_CARD))
         .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());

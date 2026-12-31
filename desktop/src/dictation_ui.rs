@@ -250,7 +250,7 @@ pub(crate) fn draw_active_row(app: &mut TillrApp, ui: &mut Ui) -> bool {
                     stop = resp.on_hover_text(label).clicked();
                 } else {
                     let (resp, rect) = square_button(ui, "Stop recording", theme::RED);
-                    icons::paint_stop_square(ui.painter(), rect.shrink(9.0), Color32::WHITE);
+                    icons::paint_stop_square(ui.painter(), rect.shrink(9.0), theme::BG_BASE);
                     stop = resp
                         .on_hover_text("Stop recording and transcribe")
                         .clicked();
@@ -313,7 +313,7 @@ fn draw_levels(ui: &mut Ui, levels: &[f32]) {
                 pos2(x, rect.center().y - h * 0.5),
                 pos2(x + 4.0, rect.center().y + h * 0.5),
             ),
-            CornerRadius::same(2),
+            CornerRadius::same(theme::RADIUS_PILL),
             theme::ACCENT,
         );
     }
@@ -353,7 +353,7 @@ fn checkbox(ui: &mut Ui, value: &mut bool, label: &str) -> egui::Response {
     w.inactive.bg_stroke = Stroke::new(1.0_f32, theme::TEXT_DIM);
     for state in [&mut w.inactive, &mut w.hovered, &mut w.active] {
         state.bg_fill = theme::BG_BASE;
-        state.corner_radius = CornerRadius::same(3);
+        state.corner_radius = CornerRadius::same(theme::RADIUS_CHECK);
     }
     let resp = ui.checkbox(value, label);
     ui.visuals_mut().widgets = widgets;

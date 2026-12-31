@@ -14,7 +14,7 @@ use crate::schedules::{
     format_trigger_summary, format_wakeup_reason, humanize_last_error, orch_outcome_style, web_url,
 };
 use crate::state::TillrApp;
-use crate::ui::{SETTINGS_RADIUS, draw_collapsible_header, ext_separator, settings_back_button};
+use crate::ui::{draw_collapsible_header, ext_separator, settings_back_button};
 use crate::{icons, theme};
 use chrono::Utc;
 use egui::{Align, Color32, Layout, Margin, RichText, ScrollArea, Sense, Stroke, Ui, vec2};
@@ -645,7 +645,7 @@ fn draw_runs(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
                 egui::Frame::new()
                     .fill(theme::BG_CODE)
                     .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .corner_radius(SETTINGS_RADIUS)
+                    .corner_radius(egui::CornerRadius::same(theme::RADIUS_BOX))
                     .inner_margin(Margin::same(8))
                     .show(ui, |ui| {
                         ScrollArea::vertical()
