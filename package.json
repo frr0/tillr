@@ -10,6 +10,7 @@
     "build": "npm --workspace=@tillr/shared run build && npm --workspace=@tillr/daemon run build && npm --workspace=@tillr/mobile run build && npm --workspace=@tillr/extension run build",
     "build:apk": "npm run build && npm --workspace=@tillr/mobile exec -- cap sync android && (cd packages/mobile/android && ./gradlew assembleDebug)",
     "build:apk:release": "npm run build && npm --workspace=@tillr/mobile exec -- cap sync android && (cd packages/mobile/android && ./gradlew assembleRelease)",
+    "install:apk:prebuilt": "./scripts/install-prebuilt.sh apk",
     "build:tui": "cargo build --release --manifest-path tui/Cargo.toml",
     "install:tui": "cargo build --release --manifest-path tui/Cargo.toml && install -Dm755 tui/target/release/lazytillr ~/.local/bin/lazytillr",
     "install:tui:prebuilt": "./scripts/install-prebuilt.sh tui",
