@@ -29,10 +29,12 @@ describe('platformDirs', () => {
       expect(dataBase(o)).toBe('/home/u/.local/share');
       expect(cacheBase(o)).toBe('/home/u/.cache');
       expect(cacheBase({ ...o, env: { XDG_CACHE_HOME: '/x' } })).toBe('/x');
+      expect(cacheBase({ ...o, env: { XDG_CACHE_HOME: 'rel/cache' } })).toBe('/home/u/.cache');
       expect(uploadsDir(o)).toBe('/home/u/.cache/tillr/uploads');
       expect(uploadsDir({ ...o, env: { XDG_CACHE_HOME: '/x' } })).toBe('/x/tillr/uploads');
       expect(prebuiltApkFile(o)).toBe('/home/u/.cache/tillr/tillr-debug.apk');
       expect(prebuiltApkFile({ ...o, env: { XDG_CACHE_HOME: '/x' } })).toBe('/x/tillr/tillr-debug.apk');
+      expect(prebuiltApkFile({ ...o, env: { XDG_CACHE_HOME: 'rel/cache' } })).toBe('/home/u/.cache/tillr/tillr-debug.apk');
       expect(binDir(o)).toBe('/home/u/.local/bin');
       expect(obsidianConfigDir(o)).toBe('/home/u/.config/obsidian');
     });

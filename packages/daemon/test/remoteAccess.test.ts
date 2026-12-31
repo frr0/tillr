@@ -917,6 +917,15 @@ describe('resolveApkPath', () => {
       utimesSync(prebuilt, new Date(1_700_000_020_000), new Date(1_700_000_020_000));
       expect(resolveApkPath([prebuilt, local])).toBe(prebuilt);
 
+      utimesSync(local, new Date(1_700_000_020_000), new Date(1_700_000_020_000));
+      expect(resolveApkPath([prebuilt, local])).toBe(prebuilt);
+      expect(resolveApkPath([local, prebuilt])).toBe(local);
+
+      const subdir = path.join(dir, 'dir.apk');
+      mkdirSync(subdir);
+      utimesSync(subdir, new Date(1_700_000_090_000), new Date(1_700_000_090_000));
+      expect(resolveApkPath([subdir, prebuilt, local])).toBe(prebuilt);
+
       rmSync(prebuilt);
       expect(resolveApkPath([prebuilt, local])).toBe(local);
 

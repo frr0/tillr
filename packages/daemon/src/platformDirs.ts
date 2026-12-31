@@ -39,11 +39,12 @@ export function dataBase(opts?: DirOptions): string {
   return r.p.join(r.home, '.local', 'share');
 }
 
-/** Generic cache root: `%LOCALAPPDATA%\tillr\cache` on Windows, `$XDG_CACHE_HOME` or `~/.cache` elsewhere. */
+/** Generic cache root: `%LOCALAPPDATA%\tillr\cache` on Windows, `$XDG_CACHE_HOME` (when absolute) or `~/.cache` elsewhere. */
 export function cacheBase(opts?: DirOptions): string {
   const r = resolve(opts);
   if (r.platform === 'win32') return r.p.join(dataBase(opts), 'tillr', 'cache');
-  return r.env.XDG_CACHE_HOME || r.p.join(r.home, '.cache');
+  const xdg = r.env.XDG_CACHE_HOME;
+  return xdg && r.p.isAbsolute(xdg) ? xdg : r.p.join(r.home, '.cache');
 }
 
 /** Per-user temporary image uploads directory: `%LOCALAPPDATA%\tillr\cache\uploads` on Windows, `<cacheBase>/tillr/uploads` elsewhere. */

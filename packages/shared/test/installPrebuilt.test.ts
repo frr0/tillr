@@ -98,8 +98,9 @@ function fixture({
   write('path/adb', FAKE_ADB, 0o755);
   write('bin/lazytillr', 'old\n');
 
-  const install = (env: Record<string, string> = {}) =>
+  const install = (env: Record<string, string> = {}, cwd?: string) =>
     spawnSync(path.join(repo, 'scripts/install-prebuilt.sh'), [target], {
+      cwd,
       env: {
         ...process.env,
         ANDROID_SERIAL: '',
@@ -116,12 +117,33 @@ function fixture({
       encoding: 'utf8',
       timeout: 20_000,
     });
+  const noAdbPath = () => {
+    const noAdbDir = path.join(dir, 'no-adb');
+    fs.mkdirSync(noAdbDir, { recursive: true });
+    fs.copyFileSync(path.join(dir, 'path', 'gh'), path.join(noAdbDir, 'gh'));
+    fs.chmodSync(path.join(noAdbDir, 'gh'), 0o755);
+    const filtered: string[] = [noAdbDir];
+    for (const entry of (process.env.PATH ?? '').split(path.delimiter)) {
+      if (!entry) continue;
+      if (fs.existsSync(path.join(entry, 'adb'))) {
+        const shadow = path.join(dir, `shadow-${filtered.length}`);
+        fs.mkdirSync(shadow, { recursive: true });
+        for (const name of fs.readdirSync(entry)) {
+          if (name !== 'adb') fs.symlinkSync(path.join(entry, name), path.join(shadow, name));
+        }
+        filtered.push(shadow);
+      } else {
+        filtered.push(entry);
+      }
+    }
+    return filtered.join(path.delimiter);
+  };
   const installed = () => fs.readFileSync(path.join(bin, 'lazytillr'), 'utf8');
   const adbLog = () => {
     const log = path.join(data, 'adb.log');
     return fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
   };
-  return { dir, repo, bin, cache, apkDir, apkPath, content, install, installed, write, adbLog };
+  return { dir, repo, bin, cache, apkDir, apkPath, content, install, noAdbPath, installed, write, adbLog };
 }
 
 afterAll(() => {
@@ -196,28 +218,49 @@ describe.skipIf(process.platform !== 'linux' || process.arch !== 'x64')('install
 
   it('saves the verified APK when adb is not installed and ANDROID_SERIAL is unset', () => {
     const f = fixture({ target: 'apk' });
-    const noAdbDir = path.join(f.dir, 'no-adb');
-    fs.mkdirSync(noAdbDir, { recursive: true });
-    fs.copyFileSync(path.join(f.dir, 'path', 'gh'), path.join(noAdbDir, 'gh'));
-    fs.chmodSync(path.join(noAdbDir, 'gh'), 0o755);
-    const filtered: string[] = [noAdbDir];
-    for (const entry of (process.env.PATH ?? '').split(path.delimiter)) {
-      if (!entry) continue;
-      if (fs.existsSync(path.join(entry, 'adb'))) {
-        const shadow = path.join(f.dir, `shadow-${filtered.length}`);
-        fs.mkdirSync(shadow, { recursive: true });
-        for (const name of fs.readdirSync(entry)) {
-          if (name !== 'adb') fs.symlinkSync(path.join(entry, name), path.join(shadow, name));
-        }
-        filtered.push(shadow);
-      } else {
-        filtered.push(entry);
-      }
-    }
-    const res = f.install({ PATH: filtered.join(path.delimiter) });
+    const res = f.install({ PATH: f.noAdbPath() });
     expect(res.status, res.stderr).toBe(0);
     expect(res.stdout).toContain('skipped phone install');
     expect(fs.readFileSync(f.apkPath, 'utf8')).toBe(f.content);
+    expect(f.adbLog()).toEqual([]);
+  });
+
+  it('ignores relative XDG_CACHE_HOME and falls back to $HOME/.cache', () => {
+    const f = fixture({ target: 'apk' });
+    const fakeHome = path.join(f.dir, 'home');
+    fs.mkdirSync(fakeHome, { recursive: true });
+    const res = f.install({ HOME: fakeHome, XDG_CACHE_HOME: 'rel/cache' }, f.dir);
+    expect(res.status, res.stderr).toBe(0);
+    const homeApk = path.join(fakeHome, '.cache', 'tillr', 'tillr-debug.apk');
+    expect(fs.readFileSync(homeApk, 'utf8')).toBe(f.content);
+    expect(fs.existsSync(path.join(f.dir, 'rel'))).toBe(false);
+    expect(fs.existsSync(path.join(f.repo, 'rel'))).toBe(false);
+  });
+
+  it('resolves relative TILLR_APK_DIR against the caller cwd', () => {
+    const f = fixture({ target: 'apk' });
+    const caller = path.join(f.dir, 'caller');
+    fs.mkdirSync(caller, { recursive: true });
+    const res = f.install({ TILLR_APK_DIR: 'out/apks' }, caller);
+    expect(res.status, res.stderr).toBe(0);
+    expect(fs.readFileSync(path.join(caller, 'out', 'apks', 'tillr-debug.apk'), 'utf8')).toBe(f.content);
+    expect(fs.existsSync(path.join(f.repo, 'out'))).toBe(false);
+  });
+
+  it('installs to explicit ready ANDROID_SERIAL even when two devices are attached', () => {
+    const f = fixture({ target: 'apk' });
+    const res = f.install({ ANDROID_SERIAL: 'b', FAKE_DEVICES: 'a\\tdevice\\nb\\tdevice\\n', FAKE_STATE: 'device' });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain('on b');
+    expect(fs.readFileSync(f.apkPath, 'utf8')).toBe(f.content);
+    expect(f.adbLog()).toEqual(['get-state', `install -r ${f.apkPath}`]);
+  });
+
+  it('fails before querying CI when explicit ANDROID_SERIAL is set without adb', () => {
+    const f = fixture({ target: 'apk', artifact: false });
+    const res = f.install({ ANDROID_SERIAL: 'b', PATH: f.noAdbPath() });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('adb is required');
     expect(f.adbLog()).toEqual([]);
   });
 
@@ -248,7 +291,7 @@ describe.skipIf(process.platform !== 'linux' || process.arch !== 'x64')('install
   });
 
   it.each([
-    ['Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]', 'signature mismatch'],
+    ['Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]', 'The phone app was not changed.'],
     ['Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]', 'adb install failed'],
   ])('reports %s without uninstalling', (output, message) => {
     const f = fixture({ target: 'apk' });

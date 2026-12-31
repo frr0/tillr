@@ -695,10 +695,12 @@ pub fn apk_line(s: &RemoteAccessStatus) -> Option<ApkLink> {
         return None;
     }
     if s.apk_available
-        && let Some(url) = s.apk_url.clone()
+        && let Some(url) = s.apk_url.as_deref()
+        && !url.trim().is_empty()
+        && !is_loopback_host(url)
     {
         return Some(ApkLink {
-            url,
+            url: url.trim().to_string(),
             is_fallback: false,
         });
     }
@@ -1025,6 +1027,31 @@ mod tests {
             Some(ApkLink {
                 url: APK_FALLBACK_URL.to_string(),
                 is_fallback: true,
+            })
+        );
+        for bad in [
+            "",
+            "   ",
+            "http://127.0.0.1:4123/api/apk",
+            "https://localhost/api/apk",
+            "http://[::1]:4123/api/apk",
+        ] {
+            s.apk_url = Some(bad.to_string());
+            assert_eq!(
+                apk_line(&s),
+                Some(ApkLink {
+                    url: APK_FALLBACK_URL.to_string(),
+                    is_fallback: true,
+                }),
+                "{bad}"
+            );
+        }
+        s.apk_url = Some("  http://a/api/apk  ".to_string());
+        assert_eq!(
+            apk_line(&s),
+            Some(ApkLink {
+                url: "http://a/api/apk".to_string(),
+                is_fallback: false,
             })
         );
         s.apk_url = Some("http://a/api/apk".to_string());

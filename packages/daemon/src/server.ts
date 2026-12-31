@@ -1140,7 +1140,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   const APK_LINK_MIN_REMAINING_MS = 2 * 60_000;
   const isLocalApkUrl = (raw: string): boolean => {
     try {
-      return new URL(raw).pathname.endsWith('/api/apk');
+      const parsed = new URL(raw);
+      return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.pathname === '/api/apk';
     } catch {
       return false;
     }

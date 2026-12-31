@@ -14,7 +14,14 @@ set -euo pipefail
 
 workflow=.github/workflows/main-binaries.yml
 bin_dir=${TILLR_BIN_DIR:-$HOME/.local/bin}
-apk_dir=${TILLR_APK_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/tillr}
+if [ -n "${TILLR_APK_DIR:-}" ]; then
+  apk_dir=$TILLR_APK_DIR
+  [[ $apk_dir == /* ]] || apk_dir="$PWD/$apk_dir"
+elif [[ "${XDG_CACHE_HOME:-}" == /* ]]; then
+  apk_dir="$XDG_CACHE_HOME/tillr"
+else
+  apk_dir="$HOME/.cache/tillr"
+fi
 poll=${TILLR_POLL_SECONDS:-15}
 max_wait=${TILLR_WAIT_SECONDS:-900}
 grace=${TILLR_GRACE_SECONDS:-60}
@@ -139,7 +146,7 @@ if [ "$target" = apk ]; then
     if ! output=$(adb install -r "$apk_dir/$binary" 2>&1) || [[ $output == *"Failure ["* ]]; then
       echo "$output" >&2
       [[ $output != *INSTALL_FAILED_UPDATE_INCOMPATIBLE* ]] ||
-        die "signature mismatch: the installed app was signed with another key. Nothing was changed."
+        die "signature mismatch: the installed app was signed with another key. The phone app was not changed."
       die "adb install failed; nothing was uninstalled."
     fi
     echo "Saved $apk_dir/$binary and installed on $ANDROID_SERIAL from run $run_id ($artifact)."

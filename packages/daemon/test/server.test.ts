@@ -236,10 +236,12 @@ describe('daemon HTTP/WS server', () => {
     const none = (await get()).json();
     expect(none.apkUrl).toBeNull();
     expect(none.apkUrlExpiresInMs).toBeUndefined();
-    current = { apkUrl: 'https://example.com/releases', apkAvailable: true };
-    const external = (await get()).json();
-    expect(external.apkUrl).toBe('https://example.com/releases');
-    expect(external.apkUrlExpiresInMs).toBeUndefined();
+    for (const badUrl of ['https://example.com/releases', 'https://evil.example/foo/api/apk', 'ftp://100.1.2.3/api/apk']) {
+      current = { apkUrl: badUrl, apkAvailable: true };
+      const external = (await get()).json();
+      expect(external.apkUrl).toBe(badUrl);
+      expect(external.apkUrlExpiresInMs).toBeUndefined();
+    }
     await raApp.close();
   });
 

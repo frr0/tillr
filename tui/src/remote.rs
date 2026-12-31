@@ -359,6 +359,16 @@ fn edit_row(buf: &str, width: usize) -> String {
     format!("{ADDRESS_LABEL}{tail}▌")
 }
 
+/// Single source of truth for the APK URL shown in the pairing section and copied with `a`.
+fn display_apk_url(s: &RemoteAccessStatus) -> &str {
+    if s.apk_available
+        && let Some(u) = s.apk_url.as_deref().and_then(non_loopback_url)
+    {
+        return u;
+    }
+    APK_FALLBACK_URL
+}
+
 fn push_pairing_section(
     out: &mut Vec<(Tone, String)>,
     s: &RemoteAccessStatus,
@@ -373,16 +383,7 @@ fn push_pairing_section(
         Some(u) => out.push((Tone::Normal, format!("Pair URI: {u}"))),
         None => out.push((Tone::Dim, "Pair URI: not available".to_string())),
     }
-    out.push((
-        Tone::Normal,
-        match (
-            s.apk_available,
-            s.apk_url.as_deref().and_then(non_loopback_url),
-        ) {
-            (true, Some(u)) => format!("APK:      {u}"),
-            _ => format!("APK:      {APK_FALLBACK_URL}"),
-        },
-    ));
+    out.push((Tone::Normal, format!("APK:      {}", display_apk_url(s))));
     if !pairing_filtered && let Some(qr) = s.qr_text.as_deref().filter(|q| !q.trim().is_empty()) {
         let used: usize = FIXED_ROWS
             + out
@@ -717,11 +718,7 @@ impl RemoteModal {
         if !self.pairing_visible() {
             return None;
         }
-        let s = self.status.as_ref()?;
-        if !s.apk_available {
-            return Some(APK_FALLBACK_URL);
-        }
-        s.apk_url.as_deref().and_then(non_loopback_url)
+        Some(display_apk_url(self.status.as_ref()?))
     }
 
     /// Body rows, with the address row replaced by the editor when open.
@@ -962,6 +959,41 @@ mod tests {
         assert!(b.iter().any(|(_, l)| l.starts_with("Pair URI:")));
         s.local_only = true;
         assert_eq!(body_lines(&s, 40, 30).len(), 1);
+    }
+
+    #[test]
+    fn apk_display_and_copy_agree() {
+        let assert_agrees = |mut s: RemoteAccessStatus, expected: &str| {
+            s.transport = Some("tailscale".into());
+            s.tunnel = Some(tunnel("stopped"));
+            let mut m = RemoteModal::new((vec![], 0));
+            m.status = Some(s.clone());
+            assert_eq!(m.copyable_apk_url(), Some(expected));
+            assert!(
+                m.body(80, 30)
+                    .iter()
+                    .any(|(_, l)| l == &format!("APK:      {expected}"))
+            );
+            assert!(m.footer().contains("a copy APK"));
+        };
+
+        let mut s = status();
+        s.apk_available = true;
+        s.apk_url = None;
+        assert_agrees(s.clone(), APK_FALLBACK_URL);
+
+        for bad in [
+            "http://127.0.0.1:7777/api/apk",
+            "https://localhost/api/apk",
+            "http://[::1]:7777/api/apk",
+        ] {
+            s.apk_url = Some(bad.into());
+            assert_agrees(s.clone(), APK_FALLBACK_URL);
+        }
+
+        s.apk_available = false;
+        s.apk_url = Some("http://100.64.1.2:7777/api/apk".into());
+        assert_agrees(s, APK_FALLBACK_URL);
     }
 
     #[test]
