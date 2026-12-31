@@ -1,5 +1,6 @@
 //! Central color palette, mirroring the desktop GUI (`desktop/src/theme.rs`):
-//! dark gray surfaces with a terracotta accent.
+//! near-black neutral surfaces, monochrome accent, terracotta links and headings.
+//! See `DESIGN.md`.
 
 use ratatui::style::Color;
 
@@ -44,6 +45,11 @@ pub fn agent_color(agent: AgentType) -> Color {
     }
 }
 
+/// Secondary text for a list row: `TEXT_DIM` is too faint on the `ACCENT_SOFT` selected fill.
+pub fn row_dim(selected: bool) -> Color {
+    if selected { TEXT_MUTED } else { TEXT_DIM }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,11 +72,15 @@ mod tests {
     #[test]
     fn text_colors_meet_wcag_aa_on_backgrounds() {
         for fg in [TEXT_PRIMARY, TEXT_BODY, TEXT_MUTED, TEXT_DIM] {
-            for bg in [BG_BASE, BG_SURFACE, BG_ELEVATED] {
+            for bg in [BG_BASE, BG_POPUP, BG_SURFACE, BG_ELEVATED] {
                 let (a, b) = (luminance(fg), luminance(bg));
                 let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
                 assert!(ratio >= 4.5, "{fg:?} on {bg:?}: {ratio:.2}");
             }
+        }
+        for fg in [TEXT_PRIMARY, TEXT_BODY, row_dim(true)] {
+            let ratio = (luminance(fg) + 0.05) / (luminance(ACCENT_SOFT) + 0.05);
+            assert!(ratio >= 4.5, "{fg:?} on ACCENT_SOFT: {ratio:.2}");
         }
     }
 }

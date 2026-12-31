@@ -98,13 +98,9 @@ pub fn row_line(row: Row, label_w: usize, width: usize, selected: bool) -> Line<
     if selected {
         style = style.bg(theme::ACCENT_SOFT).add_modifier(Modifier::BOLD);
     }
-    // TEXT_DIM is too faint on the selected fill.
-    let dim_fg = if selected {
-        theme::TEXT_MUTED
-    } else {
-        theme::TEXT_DIM
-    };
-    let dim = style.fg(dim_fg).remove_modifier(Modifier::BOLD);
+    let dim = style
+        .fg(theme::row_dim(selected))
+        .remove_modifier(Modifier::BOLD);
     let room = width.saturating_sub(4);
     let mark = match row.mark {
         Some(Mark::On) => "[x]",
@@ -143,7 +139,7 @@ pub fn row_line(row: Row, label_w: usize, width: usize, selected: bool) -> Line<
         style.fg(if accent {
             theme::TEXT_ACCENT
         } else {
-            theme::TEXT_DIM
+            theme::row_dim(selected)
         }),
     ));
     Line::from(spans)

@@ -2000,7 +2000,7 @@ fn draw_new_chat_modal(frame: &mut Frame, app: &App, m: &crate::app::NewChatModa
                     ),
                     Span::styled(
                         format!("({})", p.path),
-                        Style::default().fg(theme::TEXT_DIM),
+                        Style::default().fg(theme::TEXT_MUTED),
                     ),
                 ]))
             })
@@ -2085,14 +2085,14 @@ fn draw_model_picker_modal(
             if opt.value.is_empty() {
                 let second = Span::styled(
                     format!("     {muted}"),
-                    Style::default().fg(theme::TEXT_DIM),
+                    Style::default().fg(theme::TEXT_MUTED),
                 );
                 return ListItem::new(vec![Line::from(spans), Line::from(second)]);
             }
             if !muted.is_empty() {
                 spans.push(Span::styled(
                     format!(" · {muted}"),
-                    Style::default().fg(theme::TEXT_DIM),
+                    Style::default().fg(theme::TEXT_MUTED),
                 ));
             }
             ListItem::new(Line::from(spans))
@@ -2265,7 +2265,9 @@ fn draw_popup_modal(frame: &mut Frame, popup: &crate::popup::Popup) -> Rect {
             spans.push(Span::styled(name.to_string(), style));
             spans.push(Span::styled(
                 format!(" · {desc}"),
-                style.fg(theme::TEXT_DIM).remove_modifier(Modifier::BOLD),
+                style
+                    .fg(theme::row_dim(is_sel))
+                    .remove_modifier(Modifier::BOLD),
             ));
         } else {
             spans.push(Span::styled(label, style));

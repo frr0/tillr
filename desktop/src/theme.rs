@@ -49,7 +49,7 @@ pub const BRAND_GOLD: Color32 = Color32::from_rgb(0xe5, 0xc0, 0x7b); // #e5c07b 
 pub const BG_INLINE_CODE: Color32 = Color32::from_rgb(28, 29, 31); // #1c1d1f
 pub const TEXT_INLINE_CODE: Color32 = Color32::from_rgb(0xfd, 0xe6, 0x8a); // amber-200 #fde68a
 
-// Single accent (terracotta) for toggles, selection and primary actions.
+// Brand terracotta; primary actions use the monochrome `ACCENT` (see `DESIGN.md`).
 pub const TERRACOTTA: Color32 = Color32::from_rgb(217, 119, 87); // #d97757
 pub const TERRACOTTA_SOFT: Color32 = Color32::from_rgb(229, 143, 114); // #e58f72 hover
 pub const EMERALD: Color32 = Color32::from_rgb(52, 211, 153);
@@ -305,7 +305,7 @@ mod tests {
     #[test]
     fn text_colors_meet_wcag_aa_on_backgrounds() {
         for fg in [TEXT_PRIMARY, TEXT_BODY, TEXT_MUTED, TEXT_DIM] {
-            for bg in [BG_BASE, BG_SURFACE, BG_ELEVATED] {
+            for bg in [BG_BASE, BG_SIDEBAR, BG_SURFACE, BG_ELEVATED] {
                 let (a, b) = (luminance(fg), luminance(bg));
                 let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
                 assert!(ratio >= 4.5, "{fg:?} on {bg:?}: {ratio:.2}");

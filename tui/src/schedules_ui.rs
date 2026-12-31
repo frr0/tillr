@@ -36,7 +36,7 @@ fn status_color(status: ScheduleJobStatus) -> Color {
         ScheduleJobStatus::WaitingQuota | ScheduleJobStatus::Running => theme::AMBER_SOFT,
         ScheduleJobStatus::Failed => theme::RED,
         ScheduleJobStatus::Paused | ScheduleJobStatus::Cancelled | ScheduleJobStatus::Unknown => {
-            theme::TEXT_DIM
+            theme::TEXT_MUTED
         }
     }
 }
@@ -46,7 +46,7 @@ fn run_status_color(status: ScheduleRunStatus) -> Color {
         ScheduleRunStatus::Completed => theme::EMERALD_SOFT,
         ScheduleRunStatus::Running => theme::AMBER_SOFT,
         ScheduleRunStatus::Failed => theme::RED,
-        ScheduleRunStatus::Cancelled | ScheduleRunStatus::Unknown => theme::TEXT_DIM,
+        ScheduleRunStatus::Cancelled | ScheduleRunStatus::Unknown => theme::TEXT_MUTED,
     }
 }
 
@@ -211,7 +211,10 @@ fn draw_list(frame: &mut Frame, area: Rect, modal: &SchedulesModalState, state: 
                     format!("  [{}]  ", job.status.label()),
                     Style::default().fg(status_color(job.status)).bg(row_bg),
                 ),
-                Span::styled(short_id, Style::default().fg(theme::TEXT_DIM).bg(row_bg)),
+                Span::styled(
+                    short_id,
+                    Style::default().fg(theme::row_dim(is_sel)).bg(row_bg),
+                ),
             ]);
             let subtitle = format!(
                 "   {} · {} · {}",

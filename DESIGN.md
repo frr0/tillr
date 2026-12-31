@@ -31,7 +31,7 @@ The visual language is adapted from the [Raycast analysis](https://github.com/Vo
 | `accent` | `#ffffff` | Primary action fill, active stroke |
 | `accent-hover` | `#e8e8e8` | Primary action, hovered or pressed |
 | `accent-soft` | `#242728` | Selected row, tab or neutral fill |
-| `on-accent` | `#07080a` | Text and icons on `accent` |
+| `on-accent` | `#07080a` | Text and icons on `accent`; same value as `bg-base`, which the Rust clients reuse |
 
 Every text token reaches at least 4.5:1 contrast on every `bg-*` surface above. On `accent-soft`, use `text-muted` or brighter. Raycast's own dimmest grey (`#6a6b6c`) does not, which is why `text-dim` is lighter. Check the ratio before changing any of these values.
 
