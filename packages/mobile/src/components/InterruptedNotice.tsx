@@ -1,5 +1,4 @@
 import type { TurnInterruption } from '@tillr/shared';
-import { AlertTriangle } from 'lucide-react';
 
 export const RESUME_PROMPT = 'Continue from where you left off.';
 
@@ -23,9 +22,8 @@ export function InterruptedNotice({
     <div
       role="status"
       data-testid="interrupted-notice"
-      className="mx-3 mb-2 flex items-center gap-3 rounded-box bg-warning/10 border border-warning/25 px-3.5 py-2.5"
+      className="mx-3 mb-2 flex items-center gap-3 rounded-box bg-surface border border-default px-3.5 py-2.5"
     >
-      <AlertTriangle className="w-4 h-4 shrink-0 text-warning" aria-hidden="true" />
       <div className="min-w-0 flex-1">
         <div className="text-xs font-medium text-body dot before:bg-warning">Session interrupted</div>
         <div className="text-xs text-muted">{interruptionText(interruption.reason)}</div>

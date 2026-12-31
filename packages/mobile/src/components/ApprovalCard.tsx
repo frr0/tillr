@@ -86,7 +86,7 @@ export function ApprovalCard({
           type="button"
           onClick={() => void resolve({ decision: 'deny' })}
           disabled={busy}
-          className="min-h-11 rounded-box border border-danger/30 bg-danger/15 px-3 text-sm font-medium text-danger transition-colors hover:bg-danger/25 disabled:opacity-60"
+          className="min-h-11 rounded-full border border-danger/30 bg-danger/15 px-3 text-sm font-medium text-danger transition-colors hover:bg-danger/25 disabled:opacity-60"
         >
           Deny
         </button>
@@ -94,7 +94,7 @@ export function ApprovalCard({
           type="button"
           onClick={() => void resolve({ decision: 'approve' })}
           disabled={busy}
-          className="min-h-11 rounded-box bg-accent px-3 text-sm font-medium text-on-accent transition-opacity hover:opacity-90 disabled:opacity-60"
+          className="min-h-11 rounded-full bg-accent px-3 text-sm font-medium text-on-accent transition-opacity hover:opacity-90 disabled:opacity-60"
         >
           Allow once
         </button>
@@ -103,7 +103,7 @@ export function ApprovalCard({
             type="button"
             onClick={() => void resolve({ decision: 'approve_session' })}
             disabled={busy}
-            className="min-h-11 rounded-box border border-strong bg-accent-soft px-3 text-sm font-medium text-primary transition-colors hover:bg-(--border-color-strong) disabled:opacity-60"
+            className="min-h-11 rounded-full border border-strong bg-accent-soft px-3 text-sm font-medium text-primary transition-colors hover:bg-(--border-color-strong) disabled:opacity-60"
           >
             {isBrowser ? 'Allow on this site' : 'Allow session'}
           </button>

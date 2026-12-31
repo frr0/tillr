@@ -90,8 +90,8 @@ describe('design tokens', () => {
     expect(rows.length).toBeGreaterThanOrEqual(21);
     expect(themes.dark).toEqual(Object.fromEntries(rows.map(([, name, dark]) => [variableFor(name), dark])));
     expect(themes.light).toEqual(Object.fromEntries(rows.map(([, name, , light]) => [variableFor(name), light])));
-    const radii = [...design.matchAll(/^\| `(box|card)` \| (\d+) px \|/gm)];
-    expect(radii.length).toBe(2);
+    const radii = [...design.matchAll(/^\| `(field|box|card)` \| (\d+) px \|/gm)];
+    expect(radii.length).toBe(3);
     for (const [, name, px] of radii) {
       expect(css).toContain(`--radius-${name}: ${px}px;`);
     }

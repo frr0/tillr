@@ -238,7 +238,7 @@ export function SchedulesScreen({
         {error && !feedback && (
           <div
             role="alert"
-            className="mb-3 rounded-box bg-danger/15 border border-danger/30 px-3 py-2 text-xs text-danger"
+            className="mb-3 rounded-box bg-surface border border-default px-3 py-2 text-xs text-body dot before:bg-danger"
           >
             {error}
           </div>

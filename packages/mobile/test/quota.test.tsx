@@ -51,4 +51,10 @@ describe('QuotaText', () => {
     expect(container.querySelectorAll('span')).toHaveLength(0);
     expect(container.textContent).toBe('Interactive · 35% 5h floor · plain');
   });
+
+  it('does not partially color decimal percentages before 5h', () => {
+    const { container } = render(<QuotaText text="12.5% 5h left" />);
+    expect(container.querySelectorAll('span')).toHaveLength(0);
+    expect(container.textContent).toBe('12.5% 5h left');
+  });
 });

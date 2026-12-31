@@ -2,7 +2,7 @@ import { Fragment } from 'react';
 import { quotaTextColor } from '../quota';
 
 /** A percentage following "5h"/"week", or preceding "5h" when it is not a floor setting. */
-const PERCENT = /((?<=\b(?:5h|week) )\d+%|\d+%(?= 5h\b(?! floor)))/;
+const PERCENT = /((?<=\b(?:5h|week) )\d+%|(?<![\d.])\d+%(?= 5h\b(?! floor)))/;
 
 /** Dim text whose quota percentages take their status colour. */
 export function QuotaText({ text }: { text: string }) {

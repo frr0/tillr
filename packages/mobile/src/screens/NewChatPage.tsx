@@ -684,7 +684,7 @@ export function NewChatPage({
                   setAgent(a);
                   setActiveSheet(null);
                 }}
-                className={`w-full flex items-center gap-3 px-4 py-3 text-left transition-colors ${
+                className={`row w-full flex items-center gap-3 px-4 py-3 text-left transition-colors ${
                   isSelected
                     ? 'bg-accent-soft text-primary'
                     : 'text-body hover:bg-elevated'
