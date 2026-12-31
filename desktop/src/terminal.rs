@@ -773,7 +773,7 @@ pub fn draw_terminal_drawer(
                                 )
                                 .fill(Color32::TRANSPARENT)
                                 .stroke(Stroke::NONE)
-                                .corner_radius(CornerRadius::same(6)),
+                                .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
                             )
                             .on_hover_text(hint);
                         if btn.hovered() {

@@ -67,6 +67,7 @@ Only the browser extension has a light theme. It follows the system setting and 
 | `pill` | fully round | Single-row controls: buttons, chips, inputs, menu rows |
 | `box` | 12 px | Multi-line boxes: text areas, previews, code blocks, popups |
 | `card` | 20 px | Cards, modals, the composer |
+| `check` | 3 px | Checkbox squares only, so they do not read as radio buttons |
 
 Do not add other radii. A pill radius on a multi-line box turns it into an oval; use `box`. The TUI has no radii.
 
@@ -95,4 +96,4 @@ Do not add other radii. A pill radius on a multi-line box turns it into an oval;
 
 When a token changes, update this file and all four clients together. Literal colours are allowed only for terminal ANSI palettes and logos.
 
-The extension and parts of `desktop/src/ui.rs` still contain literal values from before this file. Replace them when you touch that code, and do not add new ones.
+Only the extension still contains literal values from before this file. Replace them when you touch that code, and do not add new ones.

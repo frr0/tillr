@@ -49,9 +49,6 @@ pub const BRAND_GOLD: Color32 = Color32::from_rgb(0xe5, 0xc0, 0x7b); // #e5c07b 
 pub const BG_INLINE_CODE: Color32 = Color32::from_rgb(28, 29, 31); // #1c1d1f
 pub const TEXT_INLINE_CODE: Color32 = Color32::from_rgb(0xfd, 0xe6, 0x8a); // amber-200 #fde68a
 
-// Brand terracotta; primary actions use the monochrome `ACCENT` (see `DESIGN.md`).
-pub const TERRACOTTA: Color32 = Color32::from_rgb(217, 119, 87); // #d97757
-pub const TERRACOTTA_SOFT: Color32 = Color32::from_rgb(229, 143, 114); // #e58f72 hover
 pub const EMERALD: Color32 = Color32::from_rgb(52, 211, 153);
 pub const EMERALD_SOFT: Color32 = Color32::from_rgb(110, 231, 183);
 pub const AMBER: Color32 = Color32::from_rgb(251, 191, 36);
@@ -60,8 +57,13 @@ pub const AMBER_MUTED: Color32 = Color32::from_rgb(138, 110, 48); // #8a6e30 sta
 pub const GRAY_MODE: Color32 = Color32::from_rgb(113, 113, 122); // #71717a status bar vim NORMAL label
 pub const SKY: Color32 = Color32::from_rgb(0x7d, 0xd3, 0xfc); // #7dd3fc sky-300
 pub const VIOLET: Color32 = Color32::from_rgb(0xa7, 0x8b, 0xfa); // #a78bfa violet-400
-pub const VIOLET_SOFT: Color32 = Color32::from_rgb(0xdd, 0xd6, 0xfe); // #ddd6fe violet-200
 pub const RED: Color32 = Color32::from_rgb(248, 113, 113);
+pub const EMERALD_BG: Color32 = Color32::from_rgb(20, 42, 34); // confirmed "Copied" fill
+
+/// Translucent wash of a status colour; `alpha` is the unmultiplied opacity.
+pub fn tint(color: Color32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
+}
 
 pub const BACKDROP: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 155);
 
@@ -75,6 +77,8 @@ pub const RADIUS_LG: u8 = RADIUS_CARD;
 /// Rounded rectangle for multi-line boxes (text areas, previews); the pill radii above
 /// turn tall frames into ovals.
 pub const RADIUS_BOX: u8 = 12;
+/// Checkbox squares only: anything rounder reads as a radio button.
+pub const RADIUS_CHECK: u8 = 3;
 
 pub fn modal_shadow() -> Shadow {
     Shadow {
@@ -226,6 +230,7 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.window_stroke = Stroke::new(1.0_f32, BORDER_STRONG);
     visuals.window_corner_radius = CornerRadius::same(RADIUS_CARD);
     visuals.window_shadow = modal_shadow();
+    visuals.menu_corner_radius = CornerRadius::same(RADIUS_BOX);
 
     visuals.widgets.noninteractive.bg_fill = BG_SURFACE;
     visuals.widgets.noninteractive.weak_bg_fill = Color32::TRANSPARENT;
@@ -311,5 +316,49 @@ mod tests {
                 assert!(ratio >= 4.5, "{fg:?} on {bg:?}: {ratio:.2}");
             }
         }
+    }
+
+    /// Views take colours and radii from this module; literals are only allowed where listed.
+    #[test]
+    fn views_use_theme_tokens_instead_of_literals() {
+        // theme.rs defines the tokens, icons.rs draws logo and glyph geometry.
+        const EXEMPT: [&str; 2] = ["theme.rs", "icons.rs"];
+        // terminal.rs holds the ANSI palette, so only its colours are exempt.
+        const EXEMPT_COLORS: [&str; 1] = ["terminal.rs"];
+
+        fn scan(dir: &std::path::Path, root: &std::path::Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).expect("source directory") {
+                let path = entry.expect("source entry").path();
+                if path.is_dir() {
+                    scan(&path, root, found);
+                    continue;
+                }
+                let name = path.strip_prefix(root).expect("inside src");
+                let name = name.to_string_lossy().into_owned();
+                if !name.ends_with(".rs") || EXEMPT.contains(&name.as_str()) {
+                    continue;
+                }
+                let source = std::fs::read_to_string(&path).expect("source file");
+                let mut markers = vec![("CornerRadius::same(", true), ("corner_radius(", true)];
+                if !EXEMPT_COLORS.contains(&name.as_str()) {
+                    markers.push(("Color32::from_rgb", false));
+                    markers.push(("Color32::from_rgba", false));
+                }
+                for (marker, only_numbers) in markers {
+                    for (at, _) in source.match_indices(marker) {
+                        let arg = source[at + marker.len()..].trim_start();
+                        if !only_numbers || arg.starts_with(|c: char| c.is_ascii_digit()) {
+                            let line = source[..at].matches('\n').count() + 1;
+                            found.push(format!("{name}:{line}: {marker}"));
+                        }
+                    }
+                }
+            }
+        }
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = Vec::new();
+        scan(&root, &root, &mut found);
+        assert!(found.is_empty(), "use a theme token: {found:#?}");
     }
 }

@@ -16,6 +16,7 @@ use crate::schedules::{
     permission_mode_warns_unattended,
 };
 use crate::state::TillrApp;
+use crate::ui::with_box_radius;
 use crate::ui::{draw_collapsible_header, ext_separator, settings_back_button, settings_nav_card};
 use crate::{icons, theme};
 use egui::{Align, ComboBox, Layout, RichText, ScrollArea, TextEdit, Ui};
@@ -463,13 +464,15 @@ fn draw_action_page(
             group(ui, "Shell", false);
             text_row(ui, "Working directory", &mut f.cwd, "");
             super::widgets::form_label(ui, "Command");
-            ui.add(
-                text_area(TextEdit::multiline(&mut f.shell_command))
-                    .font(egui::TextStyle::Monospace)
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY)
-                    .hint_text(muted_hint("cargo test --locked")),
-            );
+            with_box_radius(ui, |ui| {
+                ui.add(
+                    text_area(TextEdit::multiline(&mut f.shell_command))
+                        .font(egui::TextStyle::Monospace)
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY)
+                        .hint_text(muted_hint("cargo test --locked")),
+                )
+            });
             ui.add_space(6.0);
             let label = match f.shell_timeout_ms.trim().parse::<u64>() {
                 Ok(ms) => format!("Timeout (ms, optional, {}s)", ms / 1000),
@@ -529,12 +532,14 @@ fn draw_action_page(
 
 fn prompt_field(ui: &mut Ui, label: &str, value: &mut String, hint: &str) {
     super::widgets::form_label(ui, label);
-    ui.add(
-        text_area(TextEdit::multiline(value))
-            .desired_rows(4)
-            .desired_width(f32::INFINITY)
-            .hint_text(muted_hint(hint)),
-    );
+    with_box_radius(ui, |ui| {
+        ui.add(
+            text_area(TextEdit::multiline(value))
+                .desired_rows(4)
+                .desired_width(f32::INFINITY)
+                .hint_text(muted_hint(hint)),
+        )
+    });
 }
 
 fn draw_session_fields(ui: &mut Ui, f: &mut ScheduleForm, nav: &mut ScheduleNav, is_paced: bool) {
