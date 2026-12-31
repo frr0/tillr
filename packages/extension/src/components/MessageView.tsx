@@ -9,7 +9,7 @@ function ToolCall({ tool }: { tool: ToolCallBlock }) {
   return (
     <details className="card text-xs" data-testid="tool-call">
       <summary className="cursor-pointer truncate">
-        <span aria-label={tool.status} className={tool.status === 'error' ? 'text-red-500' : ''}>
+        <span aria-label={tool.status} className={tool.status === 'error' ? 'text-danger' : ''}>
           {MARKS[tool.status]}
         </span>{' '}
         {tool.name}
@@ -25,12 +25,12 @@ export function MessageView({ message }: { message: ChatMessage }) {
     // Old history may list images without their data.
     const thumbnails = (message.images ?? []).filter((img) => img.dataBase64 && /^image\/(png|jpeg|gif|webp)$/.test(img.mimeType));
     return (
-      <div className="ml-8 self-end whitespace-pre-wrap break-words rounded-xl bg-zinc-200 px-3 py-2 dark:bg-zinc-800">
+      <div className="ml-8 self-end whitespace-pre-wrap break-words rounded-card bg-elevated px-3 py-2">
         {message.text}
         {thumbnails.length > 0 && (
           <div className="mt-1 flex flex-wrap gap-1">
             {thumbnails.map((img, i) => (
-              <img key={i} className="max-h-24 max-w-40 rounded" src={`data:${img.mimeType};base64,${img.dataBase64}`} alt={`Attached image ${i + 1}`} />
+              <img key={i} className="max-h-24 max-w-40 rounded-box" src={`data:${img.mimeType};base64,${img.dataBase64}`} alt={`Attached image ${i + 1}`} />
             ))}
           </div>
         )}
@@ -45,7 +45,7 @@ export function MessageView({ message }: { message: ChatMessage }) {
   return (
     <div className="flex flex-col gap-2">
       {message.thinking && (
-        <details className="text-xs text-zinc-500">
+        <details className="text-xs text-dim">
           <summary className="cursor-pointer">Thinking</summary>
           <p className="whitespace-pre-wrap">{message.thinking}</p>
         </details>
