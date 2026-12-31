@@ -15,9 +15,9 @@ use crate::protocol::{
 };
 use crate::side_agent::{SideEntry, side_elapsed_ms};
 use crate::state::{
-    ActiveSession, Focus, HandoffStep, LaunchOptions, McpSelectionMode, Modal,
-    NATIVE_NO_KEY_WARNING, SettingsSection, TillrApp, listed_skills, parse_handoff_context,
-    toggle_mcp_id, toggle_skill_id,
+    ActiveSession, Focus, HandoffContextMode, HandoffModal, LaunchOptions, McpSelectionMode, Modal,
+    NATIVE_NO_KEY_WARNING, SettingsSection, TillrApp, listed_skills, toggle_mcp_id,
+    toggle_skill_id,
 };
 use crate::theme;
 use egui::text::{LayoutJob, TextFormat};
@@ -2620,6 +2620,8 @@ fn draw_handoff_banner(app: &mut TillrApp, ui: &mut Ui) {
         return;
     };
     let can_act = !busy && error.is_none() && (suggestion.is_some() || continued.is_some());
+    let can_carry_over = !busy && error.is_some() && !app.handoff_context().is_empty();
+    let mut carry_over = false;
     let mut open = false;
     let mut dismiss = false;
     egui::Frame::new()
@@ -2634,8 +2636,9 @@ fn draw_handoff_banner(app: &mut TillrApp, ui: &mut Ui) {
                 if busy {
                     ui.add(egui::Spinner::new().size(14.0));
                 }
-                ui.label(RichText::new(text).size(12.0).color(color));
+                let label = RichText::new(text).size(12.0).color(color);
                 if busy {
+                    ui.label(label);
                     return;
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2673,6 +2676,27 @@ fn draw_handoff_banner(app: &mut TillrApp, ui: &mut Ui) {
                             open = true;
                         }
                     }
+                    if can_carry_over {
+                        let btn = ui.add(
+                            egui::Button::new(
+                                RichText::new("Use quick carry-over")
+                                    .size(12.0)
+                                    .color(theme::TEXT_PRIMARY),
+                            )
+                            .fill(theme::ACCENT_SOFT)
+                            .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+                        );
+                        if btn.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if btn.clicked() {
+                            carry_over = true;
+                        }
+                    }
+                    // The message takes what the buttons leave; long errors are elided.
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(label).truncate());
+                    });
                 });
             });
         });
@@ -2683,7 +2707,9 @@ fn draw_handoff_banner(app: &mut TillrApp, ui: &mut Ui) {
     if open && let Some(c) = continued {
         app.switch_to_handoff_session(c.new_session_id, c.note_path, c.agent, c.model);
     } else if open {
-        app.open_daemon_handoff_modal();
+        app.open_handoff_modal(HandoffContextMode::Summary);
+    } else if carry_over {
+        app.retry_handoff_quick();
     }
 }
 
@@ -2785,6 +2811,15 @@ fn header_menu_row(
     resp.on_hover_text(tooltip).clicked()
 }
 
+fn header_menu_divider(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(HEADER_MENU_W, 5.0), Sense::hover());
+    ui.painter().hline(
+        rect.x_range(),
+        rect.center().y,
+        Stroke::new(1.0_f32, theme::BORDER),
+    );
+}
+
 /// Session header overflow menu (`⋮`). Its open state lives in egui's popup memory, so the
 /// global Esc and prompt-focus handling stand aside while it is open.
 fn draw_header_menu(app: &mut TillrApp, ui: &mut Ui) {
@@ -2834,6 +2869,35 @@ fn draw_header_menu(app: &mut TillrApp, ui: &mut Ui) {
                 .inner_margin(Margin::same(4))
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
+                    if has_session
+                        && header_menu_row(
+                            ui,
+                            "Handoff…",
+                            "",
+                            "Continue this work in a new chat, with any agent",
+                            icons::paint_swap,
+                            None,
+                        )
+                    {
+                        app.open_handoff_modal(HandoffContextMode::Summary);
+                        close = true;
+                    }
+                    if has_session
+                        && header_menu_row(
+                            ui,
+                            "New chat here",
+                            "Ctrl+Shift+N",
+                            "New chat here: same folder and agent (Ctrl+Shift+N / Alt+N)",
+                            icons::paint_plus,
+                            None,
+                        )
+                    {
+                        app.new_chat_here();
+                        close = true;
+                    }
+                    if has_session {
+                        header_menu_divider(ui);
+                    }
                     if has_messages {
                         let copied = app.was_recently_copied("__full_conversation__");
                         let clicked = if copied {
@@ -2860,45 +2924,6 @@ fn draw_header_menu(app: &mut TillrApp, ui: &mut Ui) {
                         if clicked {
                             app.copy_full_conversation();
                         }
-                    }
-                    if has_session
-                        && header_menu_row(
-                            ui,
-                            "New chat with handoff",
-                            "",
-                            "New chat with handoff: the agent writes a note, saved to Obsidian",
-                            icons::paint_layers,
-                            None,
-                        )
-                    {
-                        app.open_daemon_handoff_modal();
-                        close = true;
-                    }
-                    if has_messages
-                        && header_menu_row(
-                            ui,
-                            "Continue with…",
-                            "",
-                            "Out of credits? Continue this chat with another subscription",
-                            icons::paint_swap,
-                            None,
-                        )
-                    {
-                        app.open_handoff_modal();
-                        close = true;
-                    }
-                    if has_session
-                        && header_menu_row(
-                            ui,
-                            "New chat here",
-                            "Ctrl+Shift+N",
-                            "New chat here: same folder and agent (Ctrl+Shift+N / Alt+N)",
-                            icons::paint_plus,
-                            None,
-                        )
-                    {
-                        app.new_chat_here();
-                        close = true;
                     }
                     if header_menu_row(
                         ui,
@@ -5419,7 +5444,7 @@ pub(crate) fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                     });
                 ui.add_space(6.0);
                 if handoff {
-                    app.open_handoff_modal();
+                    app.open_handoff_modal(HandoffContextMode::Quick);
                 }
             }
 
@@ -6423,21 +6448,14 @@ fn run_tillr_command(app: &mut TillrApp, cmd: crate::slash::TillrCommand) {
         C::Model => app.open_model_picker(),
         C::Sub => {
             if in_chat {
-                app.open_handoff_modal();
+                app.open_handoff_modal(HandoffContextMode::Quick);
             } else {
                 app.modal = Some(Modal::AgentPicker);
             }
         }
-        C::Handoff => {
+        C::Handoff | C::HandoffNote => {
             if in_chat {
-                app.open_handoff_modal();
-            } else {
-                app.status_text = "Open a chat first to hand it off".to_string();
-            }
-        }
-        C::HandoffNote => {
-            if in_chat {
-                app.open_daemon_handoff_modal();
+                app.open_handoff_modal(HandoffContextMode::Summary);
             } else {
                 app.status_text = "Open a chat first to hand it off".to_string();
             }
@@ -6753,7 +6771,7 @@ fn draw_composer_controls(app: &mut TillrApp, ui: &mut Ui, chat: bool) {
         }
     }
     if open_handoff {
-        app.open_handoff_modal();
+        app.open_handoff_modal(HandoffContextMode::Quick);
     }
     if open_options {
         app.open_options_modal(!chat);
@@ -7896,6 +7914,141 @@ fn shorten_home(path: &str) -> String {
         }
     }
     path.to_string()
+}
+
+fn draw_handoff_field_label(ui: &mut Ui, label: &str) {
+    ui.label(
+        RichText::new(label)
+            .size(11.0)
+            .strong()
+            .color(theme::TEXT_MUTED),
+    );
+    ui.add_space(5.0);
+}
+
+/// Every agent as a three-column grid; returns a newly picked one.
+fn draw_handoff_agents(ui: &mut Ui, current: Option<AgentType>) -> Option<AgentType> {
+    let mut picked = None;
+    for row in AGENT_ORDER.chunks(3) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let width = ((ui.available_width() - 12.0) / 3.0).floor();
+            for &agent in row {
+                let selected = current == Some(agent);
+                let (rect, resp) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
+                let label = home_agent_short_label(agent);
+                resp.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, label)
+                });
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                let fill = if selected {
+                    theme::ACCENT_SOFT
+                } else if resp.hovered() {
+                    theme::BG_ELEVATED
+                } else {
+                    Color32::TRANSPARENT
+                };
+                let painter = ui.painter();
+                painter.rect(
+                    rect,
+                    CornerRadius::same(theme::RADIUS_FIELD),
+                    fill,
+                    Stroke::new(
+                        1.0_f32,
+                        if resp.has_focus() {
+                            theme::ACCENT
+                        } else {
+                            Color32::TRANSPARENT
+                        },
+                    ),
+                    egui::StrokeKind::Inside,
+                );
+                let cy = rect.center().y;
+                let icon =
+                    egui::Rect::from_center_size(pos2(rect.left() + 16.0, cy), Vec2::splat(16.0));
+                icons::paint_agent_logo(agent, painter, icon, agent_accent(agent));
+                painter.text(
+                    pos2(rect.left() + 30.0, cy),
+                    egui::Align2::LEFT_CENTER,
+                    label,
+                    FontId::proportional(12.5),
+                    theme::TEXT_PRIMARY,
+                );
+                if resp.on_hover_text(agent.subscription_subtitle()).clicked() && !selected {
+                    picked = Some(agent);
+                }
+            }
+        });
+    }
+    picked
+}
+
+/// The two ways of passing context on; quick carry-over is off when there is nothing to send.
+fn draw_handoff_context_options(ui: &mut Ui, handoff: &mut HandoffModal) {
+    let can_carry_over = handoff.can_carry_over();
+    for (mode, label, hint) in [
+        (
+            HandoffContextMode::Summary,
+            "Summary note",
+            "The agent writes a short note",
+        ),
+        (
+            HandoffContextMode::Quick,
+            "Quick carry-over",
+            "Last request and reply, no extra tokens",
+        ),
+    ] {
+        let enabled = mode == HandoffContextMode::Summary || can_carry_over;
+        ui.add_enabled_ui(enabled, |ui| {
+            ui.horizontal(|ui| {
+                if ui.radio(handoff.mode == mode, label).clicked() {
+                    handoff.mode = mode;
+                }
+                ui.label(RichText::new(hint).size(11.0).color(theme::TEXT_DIM));
+            });
+        });
+    }
+}
+
+fn draw_handoff_next_request(ui: &mut Ui, handoff: &mut HandoffModal) {
+    let mut prep = egui::Frame::new()
+        .fill(theme::BG_ELEVATED)
+        .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
+        .inner_margin(Margin::symmetric(12, 9))
+        .begin(ui);
+    let focused = {
+        let inner = &mut prep.content_ui;
+        inner.set_width(inner.available_width());
+        let resp = inner.add(
+            TextEdit::multiline(&mut handoff.next_request)
+                .id_salt("handoff_next_request")
+                .frame(false)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY)
+                .hint_text(
+                    RichText::new("What should the new chat do next?").color(theme::TEXT_DIM),
+                ),
+        );
+        if handoff.focus_request {
+            resp.request_focus();
+            handoff.focus_request = false;
+        }
+        resp.has_focus()
+    };
+    let hovered = ui.rect_contains_pointer(prep.frame.widget_rect(prep.content_ui.min_rect()));
+    prep.frame.stroke = Stroke::new(
+        1.0_f32,
+        if focused {
+            theme::ACCENT
+        } else if hovered {
+            theme::BORDER_STRONG
+        } else {
+            Color32::TRANSPARENT
+        },
+    );
+    prep.end(ui);
 }
 
 fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
@@ -9457,7 +9610,8 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                 app.modal = Some(Modal::Commands(cmds));
             }
         }
-        Modal::Handoff(mut handoff) => {
+        Modal::Handoff(boxed) => {
+            let mut handoff = *boxed;
             let esc = ctx.input(|i| i.key_pressed(Key::Escape));
             // Esc first collapses the inline model list, then closes the modal.
             let mut close = backdrop_clicked || (esc && !handoff.model_open);
@@ -9465,9 +9619,10 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                 handoff.model_open = false;
             }
             let mut confirm = false;
-            let mut preview_link = None;
             let mut chosen_target: Option<AgentType> = None;
             let handoff_w = (ctx.screen_rect().width() - 32.0).clamp(300.0, 500.0);
+            // Room left for the fields once title, buttons and margins are placed.
+            let body_h = (ctx.screen_rect().height() - 150.0).max(160.0);
 
             egui::Window::new("handoff_modal")
                 .title_bar(false)
@@ -9480,465 +9635,256 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                 .max_width(handoff_w)
                 .frame(modal_frame())
                 .show(ctx, |ui| {
-                    match handoff.step() {
-                        HandoffStep::ChooseHarness => {
-                            ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 2.0;
-                                    ui.label(
-                                        RichText::new(if handoff.daemon {
-                                            "New chat with handoff"
-                                        } else {
-                                            "Continue with another subscription"
-                                        })
-                                            .size(15.5)
-                                            .strong()
-                                            .color(theme::TEXT_PRIMARY),
-                                    );
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "Pick the harness that will continue this chat (handoff from {})",
-                                            handoff.source.label()
-                                        ))
-                                        .size(11.0)
-                                        .color(theme::TEXT_DIM),
-                                    );
-                                });
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if icons::icon_button(
-                                        ui,
-                                        26.0,
-                                        theme::BG_ELEVATED,
-                                        "Close (Esc)",
-                                        icons::paint_close,
-                                        theme::TEXT_MUTED,
-                                        theme::TEXT_PRIMARY,
-                                    )
-                                    .clicked()
-                                    {
-                                        close = true;
-                                    }
-                                });
-                            });
-                            ui.add_space(10.0);
-
-                            for target in handoff.targets() {
-                                let accent = agent_accent(target);
-                                let row_id = ui.id().with(("handoff_row", target.as_str()));
-                                let hovered = ui.rect_contains_pointer(
-                                    ui.ctx()
-                                        .data(|d| d.get_temp::<egui::Rect>(row_id))
-                                        .unwrap_or(egui::Rect::NOTHING),
-                                );
-                                let resp = egui::Frame::new()
-                                    .fill(if hovered {
-                                        theme::BG_ELEVATED
-                                    } else {
-                                        theme::BG_SUBTLE
-                                    })
-                                    .stroke(Stroke::new(
-                                        1.0_f32,
-                                        if hovered {
-                                            accent.gamma_multiply(0.65)
-                                        } else {
-                                            theme::BORDER
-                                        },
-                                    ))
-                                    .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
-                                    .inner_margin(Margin::symmetric(12, 10))
-                                    .show(ui, |ui| {
-                                        ui.set_width((ui.available_width() - 2.0).max(100.0));
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 10.0;
-                                            icons::draw_icon(ui, 22.0, accent, |p, r, c| {
-                                                icons::paint_agent_logo(target, p, r, c);
-                                            });
-                                            ui.vertical(|ui| {
-                                                ui.spacing_mut().item_spacing.y = 1.0;
-                                                ui.label(
-                                                    RichText::new(target.label())
-                                                        .size(13.5)
-                                                        .strong()
-                                                        .color(theme::TEXT_PRIMARY),
-                                                );
-                                                ui.label(
-                                                    RichText::new(target.subscription_subtitle())
-                                                        .size(11.0)
-                                                        .color(theme::TEXT_MUTED),
-                                                );
-                                            });
-                                        });
-                                    })
-                                    .response
-                                    .interact(Sense::click());
-                                ui.ctx().data_mut(|d| {
-                                    d.insert_temp(row_id, resp.rect);
-                                });
-                                if resp.hovered() {
-                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                }
-                                if resp.clicked() {
-                                    chosen_target = Some(target);
-                                }
-                                ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Handoff")
+                                .size(15.5)
+                                .strong()
+                                .color(theme::TEXT_PRIMARY),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if icons::icon_button(
+                                ui,
+                                26.0,
+                                theme::BG_ELEVATED,
+                                "Close (Esc)",
+                                icons::paint_close,
+                                theme::TEXT_MUTED,
+                                theme::TEXT_PRIMARY,
+                            )
+                            .clicked()
+                            {
+                                close = true;
                             }
-                        }
-                        HandoffStep::Compose => {
-                            let target = handoff.target.unwrap_or(handoff.source);
-                            let accent = agent_accent(target);
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 10.0;
-                                icons::draw_icon(ui, 26.0, accent, |p, r, c| {
-                                    icons::paint_agent_logo(target, p, r, c);
-                                });
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 2.0;
-                                    ui.label(
-                                        RichText::new(if handoff.daemon {
-                                            format!("New chat with {}", target.label())
-                                        } else {
-                                            format!("Continue with {}", target.label())
-                                        })
-                                        .size(15.5)
-                                        .strong()
-                                        .color(theme::TEXT_PRIMARY),
-                                    );
-                                    ui.label(
-                                        RichText::new(if handoff.daemon {
-                                            "The agent writes a short note, saved to Obsidian and sent as the first message".to_string()
-                                        } else {
-                                            format!(
-                                                "New session in the same folder, handoff from {}",
-                                                handoff.source.label()
-                                            )
-                                        })
-                                        .size(11.0)
-                                        .color(theme::TEXT_DIM),
-                                    );
-                                });
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if icons::icon_button(
-                                        ui,
-                                        26.0,
-                                        theme::BG_ELEVATED,
-                                        "Close (Esc)",
-                                        icons::paint_close,
-                                        theme::TEXT_MUTED,
-                                        theme::TEXT_PRIMARY,
-                                    )
-                                    .clicked()
-                                    {
-                                        close = true;
-                                    }
-                                });
-                            });
-                            ui.add_space(14.0);
+                        });
+                    });
+                    ui.add_space(10.0);
 
-                            if !handoff.daemon {
-                            ui.label(
-                                RichText::new("Summary that will be sent")
-                                    .size(11.0)
-                                    .strong()
-                                    .color(theme::TEXT_MUTED),
-                            );
-                            ui.add_space(5.0);
-                            let preview_h = (ctx.screen_rect().height() - 380.0).clamp(80.0, 240.0);
-                            egui::Frame::new()
-                                .fill(theme::BG_BASE)
-                                .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
-                                .inner_margin(Margin::symmetric(12, 10))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ScrollArea::vertical()
-                                        .id_salt("handoff_context_preview")
-                                        .max_height(preview_h)
-                                        .auto_shrink([false, true])
+                    ScrollArea::vertical()
+                        .id_salt("handoff_body")
+                        .max_height(body_h)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            draw_handoff_field_label(ui, "Agent");
+                            chosen_target = draw_handoff_agents(ui, handoff.target);
+                            ui.add_space(12.0);
+
+                            let target = handoff.target.unwrap_or(handoff.source);
+                            ui.add_enabled_ui(handoff.target.is_some(), |ui| {
+                                ui.label(
+                                    RichText::new("Model")
+                                        .size(11.0)
+                                        .strong()
+                                        .color(theme::TEXT_MUTED),
+                                );
+                                ui.add_space(5.0);
+                                let model_label = handoff.model_label(&app.launch_opts, target);
+                                let toggle = draw_select_button(
+                                    ui,
+                                    &model_label,
+                                    ui.available_width(),
+                                    handoff.model_open,
+                                );
+                                if toggle.clicked() {
+                                    handoff.model_open = !handoff.model_open;
+                                }
+                                if handoff.models_loading {
+                                    ui.add_space(3.0);
+                                    ui.label(
+                                        RichText::new("Loading models…")
+                                            .size(11.0)
+                                            .color(theme::TEXT_DIM),
+                                    );
+                                }
+                                if let Some(ref err) = handoff.models_error {
+                                    ui.add_space(3.0);
+                                    ui.label(
+                                        RichText::new(format!("Could not load models: {err}"))
+                                            .size(11.0)
+                                            .color(theme::AMBER),
+                                    );
+                                }
+                                if handoff.model_open {
+                                    ui.add_space(5.0);
+                                    ui.add(theme::Field(
+                                        TextEdit::singleline(&mut handoff.model_filter)
+                                            .id_salt("handoff_model_filter")
+                                            .desired_width(f32::INFINITY)
+                                            .hint_text(
+                                                RichText::new("Filter models…")
+                                                    .color(theme::TEXT_DIM),
+                                            ),
+                                    ));
+                                    ui.add_space(4.0);
+                                    let needle = handoff.model_filter.trim().to_lowercase();
+                                    let current_value = match &handoff.model_choice {
+                                        Some(Some(opt)) => Some(opt.value.clone()),
+                                        Some(None) => None,
+                                        None => {
+                                            app.launch_opts.model_for(target).map(str::to_string)
+                                        }
+                                    };
+                                    let mut picked: Option<Option<ModelOption>> = None;
+                                    egui::Frame::new()
+                                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                        .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
+                                        .inner_margin(Margin::symmetric(6, 6))
                                         .show(ui, |ui| {
                                             ui.set_width(ui.available_width());
-                                            let sections = parse_handoff_context(&handoff.context);
-                                            for (idx, (heading, body)) in
-                                                sections.iter().enumerate()
-                                            {
-                                                if idx > 0 {
-                                                    ui.add_space(10.0);
-                                                }
-                                                if !heading.is_empty() {
-                                                    ui.label(
-                                                        RichText::new(heading.to_uppercase())
-                                                            .size(10.0)
-                                                            .strong()
-                                                            .color(theme::TEXT_DIM),
+                                            ScrollArea::vertical()
+                                                .id_salt("handoff_model_list")
+                                                .max_height(140.0)
+                                                .auto_shrink([false, true])
+                                                .show(ui, |ui| {
+                                                    ui.set_width(ui.available_width());
+                                                    theme::apply_row_style(ui);
+                                                    let rows = std::iter::once(None).chain(
+                                                        handoff
+                                                            .models
+                                                            .iter()
+                                                            .filter(|m| {
+                                                                !hides_model(
+                                                                    handoff.default_model.as_ref(),
+                                                                    &m.value,
+                                                                    current_value.as_deref(),
+                                                                )
+                                                            })
+                                                            .filter(|m| {
+                                                                needle.is_empty()
+                                                                    || m.label
+                                                                        .to_lowercase()
+                                                                        .contains(&needle)
+                                                                    || m.value
+                                                                        .to_lowercase()
+                                                                        .contains(&needle)
+                                                            })
+                                                            .map(Some),
                                                     );
-                                                    ui.add_space(3.0);
-                                                }
-                                                if let Some(MarkdownAction::OpenLink(url)) =
-                                                    render_markdown(ui, body)
-                                                {
-                                                    preview_link = Some(url);
-                                                }
-                                            }
-                                        });
-                                });
-                            ui.add_space(12.0);
-
-                            ui.label(
-                                RichText::new("Your next request (added after the summary)")
-                                    .size(11.0)
-                                    .strong()
-                                    .color(theme::TEXT_MUTED),
-                            );
-                            ui.add_space(5.0);
-                            let mut prep = egui::Frame::new()
-                                .fill(theme::BG_ELEVATED)
-                                .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
-                                .inner_margin(Margin::symmetric(12, 9))
-                                .begin(ui);
-                            let focused = {
-                                let inner = &mut prep.content_ui;
-                                inner.set_width(inner.available_width());
-                                let resp = inner.add(
-                                    TextEdit::multiline(&mut handoff.next_request)
-                                        .id_salt("handoff_next_request")
-                                        .frame(false)
-                                        .desired_rows(3)
-                                        .desired_width(f32::INFINITY)
-                                        .hint_text(RichText::new("Optional: what should the new agent do next?").color(theme::TEXT_DIM)),
-                                );
-                                if handoff.focus_request {
-                                    resp.request_focus();
-                                    handoff.focus_request = false;
-                                }
-                                resp.has_focus()
-                            };
-                            let hovered =
-                                ui.rect_contains_pointer(prep.frame.widget_rect(prep.content_ui.min_rect()));
-                            prep.frame.stroke = Stroke::new(
-                                1.0_f32,
-                                if focused {
-                                    theme::ACCENT
-                                } else if hovered {
-                                    theme::BORDER_STRONG
-                                } else {
-                                    Color32::TRANSPARENT
-                                },
-                            );
-                            prep.end(ui);
-                            ui.add_space(12.0);
-                            }
-
-                            ui.label(
-                                RichText::new("Model")
-                                    .size(11.0)
-                                    .strong()
-                                    .color(theme::TEXT_MUTED),
-                            );
-                            ui.add_space(5.0);
-                            let model_label = handoff.model_label(&app.launch_opts, target);
-                            let toggle = draw_select_button(
-                                ui,
-                                &model_label,
-                                ui.available_width(),
-                                handoff.model_open,
-                            );
-                            if toggle.clicked() {
-                                handoff.model_open = !handoff.model_open;
-                            }
-                            if handoff.models_loading {
-                                ui.add_space(3.0);
-                                ui.label(
-                                    RichText::new("Loading models…")
-                                        .size(11.0)
-                                        .color(theme::TEXT_DIM),
-                                );
-                            }
-                            if let Some(ref err) = handoff.models_error {
-                                ui.add_space(3.0);
-                                ui.label(
-                                    RichText::new(format!("Could not load models: {err}"))
-                                        .size(11.0)
-                                        .color(theme::AMBER),
-                                );
-                            }
-                            if handoff.model_open {
-                                ui.add_space(5.0);
-                                ui.add(
-                                    theme::Field(TextEdit::singleline(&mut handoff.model_filter)
-                                        .id_salt("handoff_model_filter")
-                                        .desired_width(f32::INFINITY)
-                                        .hint_text(
-                                            RichText::new("Filter models…")
-                                                .color(theme::TEXT_DIM),
-                                        )),
-                                );
-                                ui.add_space(4.0);
-                                let needle = handoff.model_filter.trim().to_lowercase();
-                                let current_value = match &handoff.model_choice {
-                                    Some(Some(opt)) => Some(opt.value.clone()),
-                                    Some(None) => None,
-                                    None => {
-                                        app.launch_opts.model_for(target).map(str::to_string)
-                                    }
-                                };
-                                let mut picked: Option<Option<ModelOption>> = None;
-                                egui::Frame::new()
-                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                    .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
-                                    .inner_margin(Margin::symmetric(6, 6))
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ScrollArea::vertical()
-                                            .id_salt("handoff_model_list")
-                                            .max_height(140.0)
-                                            .auto_shrink([false, true])
-                                            .show(ui, |ui| {
-                                                ui.set_width(ui.available_width());
-                                                theme::apply_row_style(ui);
-                                                let rows = std::iter::once(None).chain(
-                                                    handoff
-                                                        .models
-                                                        .iter()
-                                                        .filter(|m| {
-                                                            !hides_model(
-                                                                handoff.default_model.as_ref(),
-                                                                &m.value,
-                                                                current_value.as_deref(),
-                                                            )
-                                                        })
-                                                        .filter(|m| {
-                                                            needle.is_empty()
-                                                                || m.label
-                                                                    .to_lowercase()
-                                                                    .contains(&needle)
-                                                                || m.value
-                                                                    .to_lowercase()
-                                                                    .contains(&needle)
-                                                        })
-                                                        .map(Some),
-                                                );
-                                                for row in rows {
-                                                    let (label, is_cur) = match row {
-                                                        None => (
-                                                            DEFAULT_MODEL_LABEL.to_string(),
-                                                            current_value.is_none(),
-                                                        ),
-                                                        Some(m) => (
-                                                            m.label.clone(),
-                                                            current_value.as_deref()
-                                                                == Some(m.value.as_str()),
-                                                        ),
-                                                    };
-                                                    let mut text = LayoutJob::default();
-                                                    text.append(
-                                                        &label,
-                                                        0.0,
-                                                        TextFormat::simple(
-                                                            FontId::proportional(12.0),
-                                                            theme::TEXT_PRIMARY,
-                                                        ),
-                                                    );
-                                                    if row.is_none() {
-                                                        let desc = default_model_description(
-                                                            handoff.default_model.as_ref(),
-                                                        );
+                                                    for row in rows {
+                                                        let (label, is_cur) = match row {
+                                                            None => (
+                                                                DEFAULT_MODEL_LABEL.to_string(),
+                                                                current_value.is_none(),
+                                                            ),
+                                                            Some(m) => (
+                                                                m.label.clone(),
+                                                                current_value.as_deref()
+                                                                    == Some(m.value.as_str()),
+                                                            ),
+                                                        };
+                                                        let mut text = LayoutJob::default();
                                                         text.append(
-                                                            &format!("\n{desc}"),
+                                                            &label,
                                                             0.0,
                                                             TextFormat::simple(
-                                                                FontId::proportional(11.0),
-                                                                theme::TEXT_MUTED,
+                                                                FontId::proportional(12.0),
+                                                                theme::TEXT_PRIMARY,
                                                             ),
                                                         );
+                                                        if row.is_none() {
+                                                            let desc = default_model_description(
+                                                                handoff.default_model.as_ref(),
+                                                            );
+                                                            text.append(
+                                                                &format!("\n{desc}"),
+                                                                0.0,
+                                                                TextFormat::simple(
+                                                                    FontId::proportional(11.0),
+                                                                    theme::TEXT_MUTED,
+                                                                ),
+                                                            );
+                                                        }
+                                                        let mut btn = egui::Button::new(text)
+                                                            .corner_radius(CornerRadius::same(
+                                                                theme::RADIUS_FIELD,
+                                                            ))
+                                                            .stroke(Stroke::NONE)
+                                                            .min_size(vec2(
+                                                                ui.available_width(),
+                                                                26.0,
+                                                            ));
+                                                        if is_cur {
+                                                            btn = btn.fill(theme::ACCENT_SOFT);
+                                                        }
+                                                        let resp = ui.add(btn);
+                                                        if resp.hovered() {
+                                                            ui.ctx().set_cursor_icon(
+                                                                egui::CursorIcon::PointingHand,
+                                                            );
+                                                        }
+                                                        if resp.clicked() {
+                                                            picked = Some(row.cloned());
+                                                        }
                                                     }
-                                                    let mut btn = egui::Button::new(text)
-                                                        .corner_radius(CornerRadius::same(
-                                                            theme::RADIUS_FIELD,
-                                                        ))
-                                                        .stroke(Stroke::NONE)
-                                                        .min_size(vec2(ui.available_width(), 26.0));
-                                                    if is_cur {
-                                                        btn = btn.fill(theme::ACCENT_SOFT);
-                                                    }
-                                                    let resp = ui.add(btn);
-                                                    if resp.hovered() {
-                                                        ui.ctx().set_cursor_icon(
-                                                            egui::CursorIcon::PointingHand,
-                                                        );
-                                                    }
-                                                    if resp.clicked() {
-                                                        picked = Some(row.cloned());
-                                                    }
-                                                }
-                                            });
-                                    });
-                                if let Some(choice) = picked {
-                                    handoff.pick_model(choice);
-                                }
-                            }
-                            ui.add_space(14.0);
-
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                let back_btn = ui.add(
-                                    egui::Button::new(
-                                        RichText::new("Back")
-                                            .size(12.0)
-                                            .color(theme::TEXT_BODY),
-                                    )
-                                    .fill(theme::BG_ELEVATED)
-                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                    .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-                                    .min_size(vec2(64.0, 30.0)),
-                                );
-                                if back_btn.hovered() {
-                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                }
-                                if back_btn.clicked() {
-                                    handoff.back();
-                                }
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    let btn = ui.add(
-                                        egui::Button::new(
-                                            RichText::new(if handoff.daemon {
-                                                "Start handoff".to_string()
-                                            } else {
-                                                format!("Continue with {}", target.label())
-                                            })
-                                            .size(12.5)
-                                            .strong()
-                                            .color(theme::BG_BASE),
-                                        )
-                                        .fill(theme::ACCENT)
-                                        .stroke(Stroke::NONE)
-                                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-                                        .min_size(vec2(150.0, 30.0)),
-                                    );
-                                    if btn.hovered() {
-                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                                });
+                                        });
+                                    if let Some(choice) = picked {
+                                        handoff.pick_model(choice);
                                     }
-                                    if btn.clicked() {
-                                        confirm = true;
-                                    }
-                                });
+                                }
                             });
+                            ui.add_space(12.0);
+
+                            draw_handoff_field_label(ui, "Context");
+                            draw_handoff_context_options(ui, &mut handoff);
+                            ui.add_space(12.0);
+
+                            draw_handoff_field_label(ui, "What to do next (optional)");
+                            draw_handoff_next_request(ui, &mut handoff);
+                        });
+                    ui.add_space(14.0);
+
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let cancel = ui.add(
+                            egui::Button::new(
+                                RichText::new("Cancel").size(12.0).color(theme::TEXT_BODY),
+                            )
+                            .fill(theme::BG_ELEVATED)
+                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                            .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                            .min_size(vec2(64.0, 30.0)),
+                        );
+                        if cancel.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
-                    }
+                        if cancel.clicked() {
+                            close = true;
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let btn = ui.add_enabled(
+                                handoff.target.is_some(),
+                                egui::Button::new(
+                                    RichText::new("Continue")
+                                        .size(12.5)
+                                        .strong()
+                                        .color(theme::BG_BASE),
+                                )
+                                .fill(theme::ACCENT)
+                                .stroke(Stroke::NONE)
+                                .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                                .min_size(vec2(110.0, 30.0)),
+                            );
+                            if btn.enabled() && btn.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if btn.clicked() {
+                                confirm = true;
+                            }
+                        });
+                    });
                 });
 
-            if let Some(url) = preview_link {
-                app.open_link(url);
-            }
             if let Some(target) = chosen_target {
                 app.handoff_choose(&mut handoff, target);
             }
-            if confirm && handoff.daemon {
-                app.confirm_daemon_handoff(&handoff);
-            } else if confirm {
+            if confirm {
                 app.confirm_handoff(&handoff);
             } else if close {
                 app.modal = None;
             } else {
-                app.modal = Some(Modal::Handoff(handoff));
+                app.modal = Some(Modal::Handoff(Box::new(handoff)));
             }
         }
         Modal::BrowseInstall => crate::browse_ui::draw_install_modal(app, ctx, backdrop_clicked),
@@ -18193,11 +18139,10 @@ mod tests {
 
     fn header_menu_labels(texts: &[(String, egui::Rect)]) -> Vec<&str> {
         [
+            "Handoff…",
+            "New chat here",
             "Copy chat",
             "Copied",
-            "New chat with handoff",
-            "Continue with…",
-            "New chat here",
             "Terminal",
         ]
         .into_iter()
@@ -18216,21 +18161,11 @@ mod tests {
     async fn header_menu_lists_the_actions_that_apply() {
         for (session, messages, expected) in [
             (false, false, vec!["Terminal"]),
-            (
-                true,
-                false,
-                vec!["New chat with handoff", "New chat here", "Terminal"],
-            ),
+            (true, false, vec!["Handoff…", "New chat here", "Terminal"]),
             (
                 true,
                 true,
-                vec![
-                    "Copy chat",
-                    "New chat with handoff",
-                    "Continue with…",
-                    "New chat here",
-                    "Terminal",
-                ],
+                vec!["Handoff…", "New chat here", "Copy chat", "Terminal"],
             ),
         ] {
             let ctx = egui::Context::default();
@@ -18270,14 +18205,106 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn header_menu_orders_rows_top_to_bottom() {
+        let ctx = egui::Context::default();
+        let mut app = make_alt_test_app();
+        app.messages = vec![user_message()];
+        let texts = open_header_menu(&ctx, &mut app);
+        let tops: Vec<f32> = ["Handoff…", "New chat here", "Copy chat", "Terminal"]
+            .iter()
+            .map(|l| texts.iter().find(|(t, _)| t == l).unwrap().1.top())
+            .collect();
+        assert!(tops.windows(2).all(|w| w[0] < w[1]), "{tops:?}");
+    }
+
+    #[tokio::test]
+    async fn slash_commands_open_handoff_in_the_expected_state() {
+        use super::HandoffContextMode as Mode;
+        use crate::slash::TillrCommand as C;
+        for (cmd, mode, preselected) in [
+            (C::Handoff, Mode::Summary, true),
+            (C::HandoffNote, Mode::Summary, true),
+            (C::Sub, Mode::Quick, false),
+        ] {
+            let mut app = make_alt_test_app();
+            app.messages = vec![user_message()];
+            super::run_tillr_command(&mut app, cmd);
+            let Some(super::Modal::Handoff(m)) = app.modal else {
+                panic!("expected handoff modal");
+            };
+            assert_eq!(m.mode, mode);
+            assert_eq!(m.target.is_some(), preselected);
+        }
+        let mut app = make_alt_test_app();
+        app.active_session = None;
+        super::run_tillr_command(&mut app, C::Sub);
+        assert!(matches!(app.modal, Some(super::Modal::AgentPicker)));
+    }
+
+    fn modal_texts(app: &mut super::TillrApp) -> Vec<String> {
+        let ctx = egui::Context::default();
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        // Windows are sized on their first frame and painted from the second.
+        let _ = ctx.run(input(), |ctx| super::draw_modals(app, ctx));
+        ctx.run(input(), |ctx| super::draw_modals(app, ctx))
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn handoff_modal_shows_every_field_in_one_step() {
+        let mut app = make_alt_test_app();
+        app.messages = vec![user_message()];
+        app.open_handoff_modal(super::HandoffContextMode::Quick);
+        let texts = modal_texts(&mut app);
+        for label in [
+            "Handoff",
+            "Agent",
+            "Model",
+            "Context",
+            "Summary note",
+            "The agent writes a short note",
+            "Quick carry-over",
+            "Last request and reply, no extra tokens",
+            "What to do next (optional)",
+            "Cancel",
+            "Continue",
+        ] {
+            assert!(
+                texts.iter().any(|t| t == label),
+                "missing {label}: {texts:?}"
+            );
+        }
+        for agent in crate::protocol::AGENT_ORDER {
+            let label = super::home_agent_short_label(agent);
+            assert!(texts.iter().any(|t| t == label), "missing {label}");
+        }
+    }
+
+    #[tokio::test]
     async fn header_menu_item_runs_its_action_and_closes() {
         let ctx = egui::Context::default();
         let mut app = make_alt_test_app();
         app.messages = vec![user_message()];
         let texts = open_header_menu(&ctx, &mut app);
-        let row = texts.iter().find(|(t, _)| t == "Continue with…").unwrap().1;
+        let row = texts.iter().find(|(t, _)| t == "Handoff…").unwrap().1;
         header_click(&ctx, &mut app, row.center());
-        assert!(matches!(app.modal, Some(super::Modal::Handoff(_))));
+        assert!(matches!(
+            app.modal,
+            Some(super::Modal::Handoff(ref m))
+                if m.mode == super::HandoffContextMode::Summary && m.target.is_some()
+        ));
         assert!(!ctx.memory(|m| m.any_popup_open()));
     }
 

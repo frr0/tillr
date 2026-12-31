@@ -72,15 +72,7 @@ impl AgentType {
         }
     }
 
-    /// Harnesses a chat can be handed off to, in picker order, excluding `source`.
-    pub fn handoff_targets(source: AgentType) -> Vec<AgentType> {
-        AGENT_ORDER
-            .into_iter()
-            .filter(|agent| *agent != source)
-            .collect()
-    }
-
-    /// Subscription / product one-liner shown under the agent name in the handoff picker.
+    /// Subscription / product one-liner shown as a hint for the agent in pickers.
     pub fn subscription_subtitle(&self) -> &'static str {
         match self {
             AgentType::Agy => "Google Antigravity · Gemini subscription",
@@ -1138,6 +1130,9 @@ pub struct HandoffRequest {
     pub billing_mode: Option<NativeBillingMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// What the new chat should do next, appended to the note (max 20000 characters).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_request: Option<String>,
 }
 
 /// How a pending request ended; unknown values must not break the stream.
@@ -1277,6 +1272,9 @@ pub struct CreateSessionRequest {
     /// Native agent only: billing mode for this session (`None` = daemon default).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub billing_mode: Option<NativeBillingMode>,
+    /// Session this one continues (handoff), so it inherits its approval restrictions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handoff_from_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1403,7 +1401,7 @@ pub struct SessionSettingsResponse {
     pub enabled_mcps: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelOption {
     pub value: String,
@@ -1734,6 +1732,14 @@ mod tests {
             serde_json::to_value(&req).unwrap(),
             serde_json::json!({"agent":"codex","model":"m"})
         );
+        let req = HandoffRequest {
+            next_request: Some("add tests".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&req).unwrap(),
+            serde_json::json!({"nextRequest":"add tests"})
+        );
         let cfg: HandoffConfigInfo =
             serde_json::from_str(r#"{"mode":"ask","thresholdPct":75,"vaultPath":"/v"}"#).unwrap();
         assert_eq!(cfg.mode, HandoffMode::Ask);
@@ -1744,6 +1750,35 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&up).unwrap(),
             serde_json::json!({"mode":"auto"})
+        );
+    }
+
+    #[test]
+    fn create_session_request_omits_missing_handoff_source() {
+        let mut req: CreateSessionRequest = CreateSessionRequest {
+            agent: AgentType::Codex,
+            cwd: "/x".into(),
+            conversation_id: None,
+            permission_mode: None,
+            model: None,
+            effort: None,
+            disable_skills: None,
+            disabled_skill_ids: None,
+            safe_mode: None,
+            chrome: None,
+            enabled_mcps: None,
+            worktree: None,
+            billing_mode: None,
+            handoff_from_session_id: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&req).unwrap(),
+            serde_json::json!({"agent":"codex","cwd":"/x"})
+        );
+        req.handoff_from_session_id = Some("s1".into());
+        assert_eq!(
+            serde_json::to_value(&req).unwrap(),
+            serde_json::json!({"agent":"codex","cwd":"/x","handoffFromSessionId":"s1"})
         );
     }
 
@@ -2274,88 +2309,6 @@ mod tests {
         assert_eq!(a.label(), "mistral");
         assert_eq!(a.subscription_subtitle(), "Mistral Vibe subscription");
         assert_eq!(serde_json::to_string(&a).unwrap(), "\"mistral\"");
-    }
-
-    #[test]
-    fn handoff_targets_are_ordered_and_exclude_source() {
-        assert_eq!(
-            AgentType::handoff_targets(AgentType::Agy),
-            vec![
-                AgentType::Claude,
-                AgentType::Opencode,
-                AgentType::Codex,
-                AgentType::Copilot,
-                AgentType::Kimi,
-                AgentType::Grok,
-                AgentType::Mistral,
-                AgentType::Native
-            ]
-        );
-        assert_eq!(
-            AgentType::handoff_targets(AgentType::Claude),
-            vec![
-                AgentType::Agy,
-                AgentType::Opencode,
-                AgentType::Codex,
-                AgentType::Copilot,
-                AgentType::Kimi,
-                AgentType::Grok,
-                AgentType::Mistral,
-                AgentType::Native
-            ]
-        );
-        assert_eq!(
-            AgentType::handoff_targets(AgentType::Opencode),
-            vec![
-                AgentType::Agy,
-                AgentType::Claude,
-                AgentType::Codex,
-                AgentType::Copilot,
-                AgentType::Kimi,
-                AgentType::Grok,
-                AgentType::Mistral,
-                AgentType::Native
-            ]
-        );
-        assert_eq!(
-            AgentType::handoff_targets(AgentType::Codex),
-            vec![
-                AgentType::Agy,
-                AgentType::Claude,
-                AgentType::Opencode,
-                AgentType::Copilot,
-                AgentType::Kimi,
-                AgentType::Grok,
-                AgentType::Mistral,
-                AgentType::Native
-            ]
-        );
-        assert_eq!(
-            AgentType::handoff_targets(AgentType::Native),
-            vec![
-                AgentType::Agy,
-                AgentType::Claude,
-                AgentType::Opencode,
-                AgentType::Codex,
-                AgentType::Copilot,
-                AgentType::Kimi,
-                AgentType::Grok,
-                AgentType::Mistral
-            ]
-        );
-        assert_eq!(
-            AgentType::handoff_targets(AgentType::Copilot),
-            vec![
-                AgentType::Agy,
-                AgentType::Claude,
-                AgentType::Opencode,
-                AgentType::Codex,
-                AgentType::Kimi,
-                AgentType::Grok,
-                AgentType::Mistral,
-                AgentType::Native
-            ]
-        );
     }
 
     #[test]
