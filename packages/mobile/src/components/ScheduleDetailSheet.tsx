@@ -7,7 +7,9 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { CARD_RADIUS, COMPACT_BUTTON, CONTROL } from './shapes';
+import { QuotaText } from './QuotaText';
+import { CARD_RADIUS, CONTROL } from './shapes';
+import { SOLID_BUTTON } from './browseShared';
 import { ActionsMenu } from './schedules/ActionsMenu';
 import { Collapsible } from './schedules/fields';
 import { FeedbackBanner } from './schedules/FeedbackBanner';
@@ -192,7 +194,7 @@ export function ScheduleDetailSheet({
           type="button"
           disabled={busy}
           onClick={() => void runAction(() => onRunNow(job.id), 'Failed to trigger schedule.')}
-          className={`${COMPACT_BUTTON} w-full gap-1.5 border-transparent bg-accent font-medium text-on-accent hover:bg-accent-hover`}
+          className={`${SOLID_BUTTON} w-full gap-1.5`}
         >
           <Zap className="w-3.5 h-3.5" />
           Run now
@@ -240,9 +242,13 @@ export function ScheduleDetailSheet({
             <div>
               <dt className="text-dim">Quota status</dt>
               <dd className="text-body">
-                {typeof job.quotaStatus.remainingFiveHourPct === 'number'
-                  ? `${Math.round(job.quotaStatus.remainingFiveHourPct)}% 5h`
-                  : 'Checking'}
+                <QuotaText
+                  text={
+                    typeof job.quotaStatus.remainingFiveHourPct === 'number'
+                      ? `${Math.round(job.quotaStatus.remainingFiveHourPct)}% 5h`
+                      : 'Checking'
+                  }
+                />
                 {job.quotaStatus.resetsAt
                   ? ` · resets ${formatTimestamp(job.quotaStatus.resetsAt)}`
                   : ''}
@@ -332,7 +338,8 @@ export function ScheduleDetailSheet({
                     <div className="flex items-baseline justify-between gap-2 flex-wrap">
                       <span className="text-xs text-body">{cand.bucket}</span>
                       <span className="text-dim tabular-nums text-right">
-                        {[
+                        <QuotaText
+                          text={[
                           typeof cand.fiveHourRemaining === 'number'
                             ? `5h ${Math.round(cand.fiveHourRemaining)}%`
                             : undefined,
@@ -342,6 +349,7 @@ export function ScheduleDetailSheet({
                         ]
                           .filter(Boolean)
                           .join(' · ')}
+                        />
                       </span>
                     </div>
                     {cand.reason && <p className="text-dim break-words">{cand.reason}</p>}
@@ -405,8 +413,16 @@ export function ScheduleDetailSheet({
                         {run.issueTitle ? ` ${run.issueTitle}` : ''}
                       </p>
                     )}
-                    {usage && <p className="text-[11px] text-dim tabular-nums">{usage}</p>}
-                    {summary && <p className="text-[11px] text-dim break-words">{summary}</p>}
+                    {usage && (
+                      <p className="text-[11px] text-dim tabular-nums">
+                        <QuotaText text={usage} />
+                      </p>
+                    )}
+                    {summary && (
+                      <p className="text-[11px] text-dim break-words">
+                        <QuotaText text={summary} />
+                      </p>
+                    )}
                     {run.triggerReason && run.triggerReason !== 'quota_paced' && (
                       <p className="text-[11px] text-dim">Reason: {run.triggerReason}</p>
                     )}

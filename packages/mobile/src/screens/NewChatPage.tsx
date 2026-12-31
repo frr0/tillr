@@ -711,27 +711,20 @@ export function NewChatPage({
         mode="new"
         summary={
           agent === 'native' ? (
-            <div
-              role="group"
-              aria-label="Billing"
-              className="inline-flex shrink-0 items-center p-0.5 h-9 self-start rounded-full bg-elevated border border-default whitespace-nowrap"
-            >
-              {(['api-key', 'local'] as const).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  aria-pressed={nativeBillingMode === mode}
-                  onClick={() => handleBillingModeChange(mode)}
-                  className={`h-8 rounded-full px-2 text-[11px] font-medium whitespace-nowrap transition-colors ${
-                    nativeBillingMode === mode
-                      ? 'bg-accent-soft text-primary ring-1 ring-(--border-color-strong)'
-                      : 'text-muted hover:text-body'
-                  }`}
-                >
-                  {nativeBillingLabel(mode)}
-                </button>
-              ))}
-            </div>
+            <label className="flex items-center justify-between gap-3 text-xs font-medium text-body">
+              Billing
+              <select
+                value={nativeBillingMode}
+                onChange={(e) => handleBillingModeChange(e.target.value as typeof nativeBillingMode)}
+                className="field min-h-11 w-32 px-3 text-xs"
+              >
+                {(['api-key', 'local'] as const).map((mode) => (
+                  <option key={mode} value={mode}>
+                    {nativeBillingLabel(mode)}
+                  </option>
+                ))}
+              </select>
+            </label>
           ) : undefined
         }
         agent={agent}

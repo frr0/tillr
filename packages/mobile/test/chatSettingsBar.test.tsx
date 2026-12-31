@@ -149,7 +149,7 @@ describe('ChatSettingsBar', () => {
     openOptions();
     const optionsDialog = await screen.findByRole('dialog', { name: 'Options' });
     const toggle = within(optionsDialog).getByRole('switch', { name: 'Chrome' });
-    expect(within(optionsDialog).queryByRole('group', { name: 'Permission mode' })).not.toBeInTheDocument();
+    expect(within(optionsDialog).queryByRole('combobox', { name: 'Permission mode' })).not.toBeInTheDocument();
 
     updateSession.mockRejectedValueOnce(new Error('busy'));
     fireEvent.click(toggle);
@@ -160,7 +160,7 @@ describe('ChatSettingsBar', () => {
     await vi.waitFor(() => expect(toggle).toBeEnabled());
     updateSession.mockResolvedValueOnce({ chrome: true });
     fireEvent.click(toggle);
-    expect(await within(optionsDialog).findByText(/chrome on/i)).toBeInTheDocument();
+    await vi.waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'));
     expect(within(optionsDialog).queryByRole('alert')).not.toBeInTheDocument();
     expect(within(optionsDialog).getByText(/uses your logins/i)).toBeInTheDocument();
     expect(updateSession).toHaveBeenLastCalledWith('s1', { chrome: true });

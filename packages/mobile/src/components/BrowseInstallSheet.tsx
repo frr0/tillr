@@ -1,7 +1,7 @@
 import { useId, useState, type ReactNode } from 'react';
 import type { BrowseKind, BrowsePreview, BrowsePreviewVariable } from '@tillr/shared';
 import { BottomSheet } from './BottomSheet';
-import { isHttps, KIND_NOUN, openHttps, PRIMARY_BUTTON, SECONDARY_BUTTON } from './browseShared';
+import { isHttps, KIND_NOUN, openHttps, PRIMARY_BUTTON, SECONDARY_BUTTON, SOLID_BUTTON } from './browseShared';
 import { BOX_RADIUS, CONTROL, FIELD } from './shapes';
 
 const WRAP = 'min-w-0 [overflow-wrap:anywhere]';
@@ -319,7 +319,7 @@ export function BrowseInstallSheet({
                   onInstall(previewId, collectValues(preview, values));
                 }}
                 disabled={installing || !canInstall}
-                className={PRIMARY_BUTTON}
+                className={SOLID_BUTTON}
               >
                 {installing ? 'Installing…' : 'Install'}
               </button>

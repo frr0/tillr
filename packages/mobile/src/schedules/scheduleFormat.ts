@@ -605,6 +605,7 @@ export function describeRunUsage(
     fiveHour !== undefined ? `5h ${Math.round(Number(fiveHour))}%` : undefined,
     weekly !== undefined ? `week ${Math.round(Number(weekly))}%` : undefined,
     typeof cap === 'number' ? `cap ${formatDurationMinutes(cap)}` : undefined,
+    run.decision?.activeWindowName,
   ]
     .filter(Boolean)
     .join(' · ');

@@ -311,7 +311,7 @@ describe('ScheduleFormSheet', () => {
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Cron shell' } });
     openPage('Trigger');
     pick('Recurring');
-    fireEvent.click(screen.getByRole('button', { name: 'Cron' }));
+    fireEvent.change(screen.getByLabelText('Mode'), { target: { value: 'cron' } });
     fireEvent.click(screen.getByRole('button', { name: 'Weekdays 09:00' }));
     fireEvent.change(screen.getByLabelText('Timezone (IANA)'), {
       target: { value: 'Europe/Rome' },
@@ -336,7 +336,7 @@ describe('ScheduleFormSheet', () => {
     // Interval + follow_up (uses real active live session ID, never conversation ID)
     // A save error without a field returns to the root page.
     openPage('Trigger');
-    fireEvent.click(screen.getByRole('button', { name: 'Interval' }));
+    fireEvent.change(screen.getByLabelText('Mode'), { target: { value: 'interval' } });
     fireEvent.click(screen.getByRole('button', { name: '15m' }));
     openPage('Action');
     pick('Follow-up');
@@ -1092,15 +1092,28 @@ describe('quota_paced helpers, UI, and tests', () => {
     expect(within(decisionSection).getByText('Waiting for Off-peak window')).toBeInTheDocument();
     expect(within(decisionSection).getByText(/Interactive · 35% 5h floor/)).toBeInTheDocument();
     expect(within(decisionSection).getByText(/window transition/)).toBeInTheDocument();
-    expect(within(decisionSection).getByText(/^5h 22% · week 80%/)).toBeInTheDocument();
+    expect(
+      within(decisionSection).getByText(
+        (_, el) => el?.tagName === 'SPAN' && /^5h 22% · week 80%/.test(el.textContent ?? ''),
+      ),
+    ).toBeInTheDocument();
     expect(within(decisionSection).queryByText(/ineligible/i)).not.toBeInTheDocument();
     expect(within(decisionSection).getByText('Below 35% floor')).toBeInTheDocument();
-    expect(within(decisionSection).getByText(/5h 65% · week 90%.*· eligible$/)).toBeInTheDocument();
+    expect(
+      within(decisionSection).getByText(
+        (_, el) =>
+          el?.tagName === 'SPAN' && /5h 65% · week 90%.*· eligible$/.test(el.textContent ?? ''),
+      ),
+    ).toBeInTheDocument();
     expect(within(decisionSection).getByText(/· expiring ·/)).toBeInTheDocument();
 
     expect(screen.getByText('#363 Quota-paced UI')).toBeInTheDocument();
     expect(screen.getByText('claude · cap 45m')).toBeInTheDocument();
-    expect(screen.getByText('Selected claude (60% 5h left)')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        (_, el) => el?.tagName === 'P' && el.textContent === 'Selected claude (60% 5h left)',
+      ),
+    ).toBeInTheDocument();
     expect(screen.getByText('Wrap-up sent')).toBeInTheDocument();
     expect(screen.getByText('Timed out')).toBeInTheDocument();
     expect(screen.queryByText('Quota status')).not.toBeInTheDocument();
@@ -1216,7 +1229,7 @@ describe('quota_paced helpers, UI, and tests', () => {
 
     openPage('Trigger');
     pick('Recurring');
-    fireEvent.click(screen.getByRole('button', { name: 'Cron' }));
+    fireEvent.change(screen.getByLabelText('Mode'), { target: { value: 'cron' } });
     fireEvent.change(screen.getByLabelText('Cron expression (5 fields)'), {
       target: { value: '0 9 * * *' },
     });

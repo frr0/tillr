@@ -15,6 +15,7 @@ import { TillrClient, type ConnectionConfig } from '../api/client';
 import { ChoiceList } from './ChoiceList';
 import { AgentIcon } from './AgentIcon';
 import { CARD_RADIUS, COMPACT_BUTTON, CONTROL, FIELD } from './shapes';
+import { quotaBarColor, quotaTextColor } from '../quota';
 
 interface ModelsSettingsCardProps {
   config: ConnectionConfig | null;
@@ -54,20 +55,6 @@ function mapKeys(keys: ProviderKeyInfo[]): Partial<Record<AgentType, ProviderKey
     next[item.agent] = item;
   }
   return next;
-}
-
-function quotaTextColor(pct: number | null): string {
-  if (pct === null) return 'text-dim';
-  if (pct < 20) return 'text-danger';
-  if (pct < 50) return 'text-warning';
-  return 'text-success';
-}
-
-function quotaBarColor(pct: number | null): string {
-  if (pct === null) return 'bg-accent-soft';
-  if (pct < 20) return 'bg-danger';
-  if (pct < 50) return 'bg-warning';
-  return 'bg-success';
 }
 
 function pctLabel(pct: number | null): string {

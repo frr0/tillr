@@ -27,6 +27,7 @@ import {
   withoutNativeModelCache,
 } from '../nativeBilling';
 import { derivePreset, OptionsContent, type McpMode } from './OptionsSheet';
+import { FIELD } from './shapes';
 
 interface NewChatSheetProps {
   projects: ProjectInfo[];
@@ -406,28 +407,21 @@ export function NewChatSheet({
 
           {agent === 'native' && (
             <div>
-              <label className="block text-xs font-medium text-muted mb-2">Billing</label>
-              <div
-                role="group"
-                aria-label="Billing"
-                className="grid grid-cols-2 gap-1 p-1 rounded-full bg-base border border-default whitespace-nowrap"
+              <label htmlFor="new-chat-billing" className="block text-xs font-medium text-muted mb-2">
+                Billing
+              </label>
+              <select
+                id="new-chat-billing"
+                value={nativeBillingMode}
+                onChange={(e) => handleBillingModeChange(e.target.value as typeof nativeBillingMode)}
+                className={`w-full ${FIELD}`}
               >
                 {(['api-key', 'local'] as const).map((mode) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    aria-pressed={nativeBillingMode === mode}
-                    onClick={() => handleBillingModeChange(mode)}
-                    className={`rounded-full px-3 py-2 text-xs font-medium whitespace-nowrap transition-colors ${
-                      nativeBillingMode === mode
-                        ? 'bg-accent-soft text-primary ring-1 ring-(--border-color-strong)'
-                        : 'text-muted hover:text-body'
-                    }`}
-                  >
+                  <option key={mode} value={mode}>
                     {nativeBillingLabel(mode)}
-                  </button>
+                  </option>
                 ))}
-              </div>
+              </select>
               {nativeBlocked && (
                 <p role="alert" className="mt-1.5 text-[11px] text-body dot before:bg-warning">
                   {NATIVE_NO_KEY_WARNING}

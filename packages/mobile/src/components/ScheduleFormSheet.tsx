@@ -5,7 +5,7 @@ import { OptionsPage } from './schedules/OptionsPage';
 import { RootPage } from './schedules/RootPage';
 import { TriggerPage } from './schedules/TriggerPage';
 import { useScheduleForm, type ScheduleFormOptions } from './schedules/useScheduleForm';
-import { PRIMARY_BUTTON, SECONDARY_BUTTON } from './browseShared';
+import { SOLID_BUTTON, SECONDARY_BUTTON } from './browseShared';
 import { CONTROL } from './shapes';
 
 export type { ScheduleFormInitial } from './schedules/formModel';
@@ -59,7 +59,7 @@ export function ScheduleFormSheet(props: ScheduleFormSheetProps) {
             type="button"
             disabled={form.submitting}
             onClick={() => void form.submit()}
-            className={PRIMARY_BUTTON}
+            className={SOLID_BUTTON}
           >
             {form.submitting ? 'Saving...' : editingJob ? 'Save changes' : 'Create schedule'}
           </button>

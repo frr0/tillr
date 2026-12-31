@@ -5,7 +5,7 @@ import type {
   EffortLevel,
   ExtensionsResponse,
 } from '@tillr/shared';
-import { ChevronDown, ChevronRight, Globe } from 'lucide-react';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 import { effortLabel } from '../effort';
 import { BottomSheet } from './BottomSheet';
 import { COMPACT_BUTTON } from './shapes';
@@ -115,6 +115,7 @@ const pillClass = (active: boolean) =>
   }`;
 
 const ROW = 'flex items-center justify-between gap-3 py-2.5';
+const SELECT = 'field min-h-11 w-32 px-3 text-xs';
 
 /** One-of-few choice sitting at the right of its settings row. */
 function Segmented<T extends string>({
@@ -300,7 +301,7 @@ export function OptionsContent({
               value={effort ?? ''}
               onChange={(e) => onSelectEffort((e.target.value || undefined) as EffortLevel | undefined)}
               disabled={effortLocked}
-              className="field min-h-11 w-32 px-3 text-xs"
+              className={SELECT}
             >
               {[undefined, ...effortChoices].map((level) => (
                 <option key={level ?? ''} value={level ?? ''}>
@@ -321,10 +322,7 @@ export function OptionsContent({
         {showChrome && onToggleChrome && (
           <div className={ROW}>
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-xs font-medium text-body">
-                <Globe className="w-3.5 h-3.5 text-muted shrink-0" />
-                <span>Chrome {chrome ? 'on' : 'off'}</span>
-              </div>
+              <p className="text-xs font-medium text-body">Chrome</p>
               {chrome && (
                 <p className="text-[11px] text-muted mt-0.5 dot before:bg-warning">Uses your logins</p>
               )}
@@ -334,18 +332,21 @@ export function OptionsContent({
         )}
 
         {showPermissionMode && onSelectPermissionMode && (
-          <div className={`${ROW} flex-wrap`}>
+          <div className={ROW}>
             <span className="text-xs font-medium text-body">Permission mode</span>
-            <Segmented
-              label="Permission mode"
+            <select
+              aria-label="Permission mode"
               value={permissionMode}
+              onChange={(e) => onSelectPermissionMode(e.target.value as ClaudePermissionMode)}
               disabled={locked}
-              onSelect={onSelectPermissionMode}
-              options={(['auto', 'bypassPermissions', 'plan'] as const).map((pm) => ({
-                value: pm,
-                label: pm === 'bypassPermissions' ? 'bypass' : pm,
-              }))}
-            />
+              className={SELECT}
+            >
+              {(['auto', 'bypassPermissions', 'plan'] as const).map((pm) => (
+                <option key={pm} value={pm}>
+                  {pm === 'bypassPermissions' ? 'bypass' : pm}
+                </option>
+              ))}
+            </select>
           </div>
         )}
 

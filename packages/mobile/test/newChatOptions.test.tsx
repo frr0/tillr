@@ -161,8 +161,8 @@ describe('NewChatPage bottom sheets', () => {
     runSlash('options');
     const dialog = screen.getByRole('dialog', { name: 'Launch options' });
 
-    const permGroup = within(dialog).getByRole('group', { name: 'Permission mode' });
-    fireEvent.click(within(permGroup).getByRole('button', { name: 'plan' }));
+    const permSelect = within(dialog).getByRole('combobox', { name: 'Permission mode' });
+    fireEvent.change(permSelect, { target: { value: 'plan' } });
     expect(within(dialog).getByRole('switch', { name: 'Chrome' })).toBeInTheDocument();
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
