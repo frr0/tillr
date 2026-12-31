@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { CreateSessionRequest, StreamEventPayload } from '@tillr/shared';
-import type { SessionEventContext, SessionManager } from '../src/sessions/sessionManager.js';
+import type { CreateSessionRequest, StreamEventPayload, SubagentInfo } from '@tillr/shared';
+import type { HandoffActivity, SessionEventContext, SessionManager } from '../src/sessions/sessionManager.js';
 import { SessionNotFoundError } from '../src/sessions/sessionManager.js';
 import { normalizeHandoffConfig } from '../src/config.js';
 import { buildServer } from '../src/server.js';
@@ -152,6 +152,140 @@ describe('HandoffManager thresholds', () => {
     f.manager.events.length = 0;
     f.manager.fire(complete(90));
     expect(f.manager.events).toEqual([]);
+  });
+});
+
+describe('automatic handoff with running tasks', () => {
+  const build: SubagentInfo = {
+    id: 'b1', name: 'Build and install', kind: 'background', status: 'running', outputFile: '/tmp/tasks/b1.output', startedAt: '2026-01-01T00:00:00Z',
+  };
+  const helper: SubagentInfo = { id: 'a1', name: 'Explore code', kind: 'subagent', status: 'running', startedAt: '2026-01-01T00:00:00Z' };
+  const quiet: HandoffActivity = { turnRunning: false, busy: false, running: [], stopped: [] };
+  const waitingFor = (...running: SubagentInfo[]): HandoffActivity => ({ ...quiet, busy: true, running });
+
+  async function deferred(activity: HandoffActivity, note?: string) {
+    const f = await setup({ mode: 'auto', thresholdPct: 50 });
+    const state = { activity };
+    Object.assign(f.manager, { getHandoffActivity: () => state.activity });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    if (note) await f.hm.recordNote('s1', note);
+    f.manager.fire(note ? { type: 'turn_complete' } : complete(80));
+    const startTurn = () => {
+      state.activity = { ...state.activity, busy: true, turnRunning: true };
+      f.manager.fire({ type: 'status_change', status: 'running' });
+    };
+    const endTurn = (next: HandoffActivity) => {
+      state.activity = next;
+      f.manager.fire(complete(82));
+    };
+    /** Lets the file writes of a started handoff finish. */
+    const handedOff = async () => {
+      vi.useRealTimers();
+      await vi.waitFor(() => expect(f.manager.kinds()).toEqual(['handoff_completed']));
+    };
+    return { ...f, state, startTurn, endTurn, handedOff };
+  }
+  afterEach(() => vi.useRealTimers());
+
+  it.each([['background task', build], ['subagent', helper]])('waits for a running %s and the turn that handles its result', async (_name, task) => {
+    const f = await deferred(waitingFor(task));
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(f.manager.enqueued).toEqual([]);
+    expect(f.hm.isInProgress('s1')).toBe(true);
+
+    f.state.activity = quiet;
+    await vi.advanceTimersByTimeAsync(2_000);
+    f.startTurn();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.manager.enqueued).toEqual([]);
+    f.endTurn(quiet);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(f.manager.enqueued).toHaveLength(1);
+    await f.handedOff();
+    expect(f.manager.sent[0].text).not.toContain(task.name);
+  });
+
+  it('goes ahead after the limit and lists the stopped tasks before the next request', async () => {
+    const f = await deferred(waitingFor(build, helper));
+    f.hm.setStopsChatOnHandoff((id) => id === 's1');
+    await vi.advanceTimersByTimeAsync(10 * 60_000 - 1_000);
+    expect(f.manager.enqueued).toEqual([]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(f.manager.enqueued).toHaveLength(1);
+    await f.handedOff();
+    const text = f.manager.sent[0].text;
+    expect(text).toContain('were stopped before they finished');
+    expect(text).toContain('- Build and install (background task, output file: /tmp/tasks/b1.output)');
+    expect(text).toContain('- Explore code (subagent)');
+    expect(text).not.toContain('still running in the previous session');
+  });
+
+  it('never cuts a running turn short, even after the limit', async () => {
+    const f = await deferred(waitingFor(build));
+    f.startTurn();
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    expect(f.manager.enqueued).toEqual([]);
+    f.endTurn(waitingFor(build));
+    await vi.advanceTimersByTimeAsync(250);
+    expect(f.manager.enqueued).toHaveLength(1);
+    await f.handedOff();
+  });
+
+  it('uses the recorded note, or a newer one when another turn ran meanwhile', async () => {
+    const same = await deferred(waitingFor(build), 'first note');
+    same.state.activity = quiet;
+    await vi.advanceTimersByTimeAsync(5_000);
+    await same.handedOff();
+    expect(same.manager.enqueued).toEqual([]);
+    expect(same.manager.sent[0].text).toContain('first note');
+
+    const asked = await deferred(waitingFor(build), 'first note');
+    asked.startTurn();
+    asked.endTurn(quiet);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await asked.handedOff();
+    expect(asked.manager.enqueued).toHaveLength(1);
+    expect(asked.manager.sent[0].text).not.toContain('first note');
+
+    const updated = await deferred(waitingFor(build), 'first note');
+    updated.startTurn();
+    await updated.hm.recordNote('s1', 'second note');
+    updated.endTurn(quiet);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await updated.handedOff();
+    expect(updated.manager.enqueued).toEqual([]);
+    expect(updated.manager.sent[0].text).toContain('second note');
+  });
+
+  it.each(['stop', 'abort', 'mode', 'removed'])('gives up the waiting handoff (%s)', async (how) => {
+    const f = await deferred(waitingFor(build));
+    if (how === 'stop') f.manager.fire({ type: 'status_change', status: 'idle' });
+    else if (how === 'abort') f.hm.abort('s1');
+    else if (how === 'mode') Object.assign(f.config, { handoff: { mode: 'off', thresholdPct: 50 } });
+    else for (const h of f.manager.removed) h('s1');
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    expect(f.hm.isInProgress('s1')).toBe(false);
+    expect(f.manager.enqueued).toEqual([]);
+    expect(f.manager.created).toEqual([]);
+  });
+
+  it('does not delay a manual handoff, and reports what it leaves running', async () => {
+    const f = await deferred(waitingFor(build));
+    const done = f.hm.handoff('s1', { note: 'manual', nextRequest: 'do more' });
+    await f.handedOff();
+    await done;
+    expect(f.manager.created).toHaveLength(1);
+    const text = f.manager.sent[0].text;
+    expect(text).toContain('still running in the previous session');
+    expect(text).not.toContain('were stopped');
+    expect(text.indexOf('Build and install')).toBeLessThan(text.indexOf('do more'));
+  });
+
+  it('reports tasks that had already died with their process', async () => {
+    const f = await setup();
+    Object.assign(f.manager, { getHandoffActivity: () => ({ ...quiet, stopped: [{ ...build, status: 'error' }] }) });
+    await f.hm.handoff('s1', { note: 'n' });
+    expect(f.manager.sent[0].text).toMatch(/were stopped[^]*Build and install/);
   });
 });
 
@@ -389,6 +523,7 @@ describe('handoff REST', () => {
       getConfig: () => ({ mode: 'ask', thresholdPct: 60 }),
       getVaultPath: () => '/v',
       dispose: () => undefined,
+      setStopsChatOnHandoff: () => undefined,
       start: () => { if (mode === 'busy') throw new HandoffConflictError(); },
     } as unknown as HandoffManager;
     const { app } = await build(stub);
@@ -410,6 +545,7 @@ describe('handoff REST', () => {
       getConfig: () => ({ mode: 'ask', thresholdPct: 60 }),
       getVaultPath: () => '/v',
       dispose: () => undefined,
+      setStopsChatOnHandoff: () => undefined,
       start: (_id: string, opts: unknown) => { started.push(opts); },
     } as unknown as HandoffManager;
     const { app } = await build(stub);

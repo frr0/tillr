@@ -198,6 +198,16 @@ describe('SubagentTracker', () => {
     expect(emitted.at(-1)!.map((a) => [a.id, a.status])).toEqual([['fg', 'running'], ['bg', 'done']]);
   });
 
+  it('records the output file of a background command, in either order', () => {
+    const result = (id: string) => `Command running in background with ID: ${id}. Output is being written to: /tmp/my dir/${id}.output. You will be notified when it completes.`;
+    t.handle(sys('task_started', { task_id: 'x', task_type: 'local_bash', description: 'X', tool_use_id: 'tx' }));
+    t.recordOutputFile('tx', result('x'));
+    t.recordOutputFile('ty', result('y'));
+    t.recordOutputFile('tx', 'unrelated output');
+    t.handle(sys('task_started', { task_id: 'y', task_type: 'local_bash', description: 'Y', tool_use_id: 'ty' }));
+    expect(emitted.at(-1)!.map((a) => a.outputFile)).toEqual(['/tmp/my dir/x.output', '/tmp/my dir/y.output']);
+  });
+
   it('does not consume unrelated events', () => {
     expect(t.handle({ type: 'system', subtype: 'init', session_id: 's' })).toBe(false);
     expect(t.handle({ type: 'assistant' })).toBe(false);

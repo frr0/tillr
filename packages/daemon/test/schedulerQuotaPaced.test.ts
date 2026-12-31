@@ -787,6 +787,32 @@ describe('SchedulerService quota_paced integration', () => {
       svc.stop();
     });
 
+    it('stops a handed-off chat whose old background task blocks a normal retire', async () => {
+      const { svc } = await startRun();
+      expect(svc.stopsChatOnHandoff('sess-1')).toBe(true);
+      sessionManager.retireSessionProcess.mockReturnValueOnce(false);
+      completeHandoff('sess-1', 'handoff-1');
+      expect(sessionManager.cancelTurn).toHaveBeenCalledWith('sess-1');
+      expect(svc.stopsChatOnHandoff('sess-1')).toBe(false);
+      expect(svc.stopsChatOnHandoff('handoff-1')).toBe(true);
+      svc.stop();
+    });
+
+    it('keeps the run open while a handoff waits, and completes it when the wrap-up time is over', async () => {
+      const { svc, job } = await startRun();
+      abortHandoff.mockImplementation((id: string) => pendingFollowUp.delete(id));
+      await advance(10 * 60_000);
+      pendingFollowUp.add('sess-1');
+      emitSessionEvent('sess-1', 'claude', { type: 'turn_complete' });
+      await advance(30_000);
+      expect(svc.getRuns(job.id)[0].status).toBe('running');
+      pendingWork.add('sess-1');
+      await advance(30_000);
+      expect(sessionManager.cancelTurn).toHaveBeenCalledWith('sess-1');
+      expect(svc.getRuns(job.id)[0].status).toBe('completed');
+      svc.stop();
+    });
+
     it('aborts the handoff when the job is paused', async () => {
       const { svc, job } = await startRun();
       pendingFollowUp.add('sess-1');

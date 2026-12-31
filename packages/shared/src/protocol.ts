@@ -300,6 +300,8 @@ export interface SubagentInfo {
   kind?: ActivityKind;
   engine?: AgentType;
   toolUseId?: string;
+  /** File a background command writes its output to. */
+  outputFile?: string;
   /** Short description of the latest action, e.g. "Running cargo build". */
   activity?: string;
   toolCount?: number;

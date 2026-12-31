@@ -264,6 +264,16 @@ export class TooManySessionsError extends Error {
   }
 }
 
+export interface HandoffActivity {
+  /** A turn is running or about to start. */
+  turnRunning: boolean;
+  /** Something is running or will make the chat continue by itself. */
+  busy: boolean;
+  running: SubagentInfo[];
+  /** Background tasks already killed with their process, which the agent was not told about. */
+  stopped: SubagentInfo[];
+}
+
 const STOPPED_ACTIVITY = 'Stopped: the agent process ended';
 const BROWSER_UNAVAILABLE_REASON = 'This agent cannot ask for approval, so it cannot use the browser.';
 
@@ -1618,6 +1628,20 @@ export class SessionManager {
       session.sideReports?.some((r) => r.wakes && r.deliveredSeq === undefined) &&
       !session.autoHeld && !session.handoffHeld && !this.autoTurnGates.some((gate) => gate(sessionId)),
     );
+  }
+
+  /** What an automatic handoff has to wait for, and the tasks it would leave behind. */
+  getHandoffActivity(sessionId: string): HandoffActivity {
+    const session = this.sessions.get(sessionId);
+    if (!session) return { turnRunning: false, busy: false, running: [], stopped: [] };
+    const running = session.subagents.filter((a) => a.status === 'running').map(cloneSubagent);
+    return {
+      turnRunning: session.status === 'running' || session.rewinding || session.queue.length > 0,
+      // hasPendingWork ignores old background tasks; a handoff would still stop them.
+      busy: running.length > 0 || this.hasPendingWork(sessionId),
+      running,
+      stopped: session.subagents.filter(isStoppedBackground).map(cloneSubagent),
+    };
   }
 
   /** A gate reopened: pending side reports may now start their turn. */

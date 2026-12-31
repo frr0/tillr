@@ -963,6 +963,23 @@ describe('SessionManager', () => {
       sm.shutdownAll();
     });
 
+    it('reports to a handoff the running tasks, even old ones, and the ones already stopped', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const { sm, session, proc } = await setup();
+      const id = session.sessionId;
+      const old = { ...background('a'), startedAt: new Date(Date.now() - 60 * 60_000).toISOString() };
+      proc.emit({ type: 'subagents_updated', subagents: [old, background('b', 'done')] });
+      expect(sm.getHandoffActivity(id)).toMatchObject({ turnRunning: true, busy: true });
+      proc.emit({ type: 'turn_complete' });
+      expect(sm.hasPendingWork(id)).toBe(false);
+      expect(sm.getHandoffActivity(id)).toMatchObject({ turnRunning: false, busy: true, running: [{ id: 'a' }], stopped: [] });
+      expect(sm.retireSessionProcess(id)).toBe(false);
+      sm.cancelTurn(id);
+      expect(sm.getHandoffActivity(id)).toMatchObject({ turnRunning: false, busy: false, running: [], stopped: [{ id: 'a' }] });
+      warn.mockRestore();
+      sm.shutdownAll();
+    });
+
     it('evicts a session without background tasks before an older one that has them', async () => {
       const { adapter, sm, proc } = await setup({ maxRunningProcesses: 2 });
       proc.emit({ type: 'subagents_updated', subagents: [background('a')] });

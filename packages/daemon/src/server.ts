@@ -298,6 +298,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     notificationStore,
     validateCwd,
   });
+  handoffManager.setStopsChatOnHandoff((id) => schedulerService.stopsChatOnHandoff(id));
   if (ownsScheduler && !deps.disableScheduler) {
     schedulerService.start();
   }
