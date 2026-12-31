@@ -9,6 +9,17 @@ use std::path::{Path, PathBuf};
 const TEMPLATE: &str = include_str!("../tillr.desktop");
 const ICON_PNG: &[u8] = include_bytes!("../assets/tillr-icon-256.png");
 const ICON_SVG: &[u8] = include_bytes!("../assets/tillr-icon.svg");
+/// SHA-256 of every icon ever installed, current one last. Append the new hash
+/// when an icon changes: older ones are how outdated copies are told from
+/// icons customised by the user.
+const SHIPPED_PNG: &[&str] = &[
+    "7b3f7a202a54b7b65b75dba7608d6bfd5f8f08818d7f41b0ad61f5b84b2f547c",
+    "effd4f24bd2eac444fc49e7d3f9014e6640f3d232fba4612380ad2666212e9c1",
+];
+const SHIPPED_SVG: &[&str] = &[
+    "f5351e8e949f414d1b4b73bf3dfc99ae60970a0463236972eaab7f0d15eb6576",
+    "4f0666a021430fb182b11f2e081f5415643681a3bac494ffbcb3624aa63c352e",
+];
 const MARKER: &str = "X-Tillr-Generated=true";
 const OPT_OUT_ENV: &str = "TILLR_NO_DESKTOP_ENTRY";
 const ENTRY: &str = "applications/tillr.desktop";
@@ -88,12 +99,11 @@ fn install(paths: &Paths) -> io::Result<()> {
     let stale = existing.as_deref() != Some(content.as_bytes());
 
     let icons = paths.data_home.join("icons/hicolor");
-    for (path, bytes) in [
-        (icons.join("256x256/apps/tillr.png"), ICON_PNG),
-        (icons.join("scalable/apps/tillr.svg"), ICON_SVG),
+    for (path, bytes, shipped) in [
+        (icons.join("256x256/apps/tillr.png"), ICON_PNG, SHIPPED_PNG),
+        (icons.join("scalable/apps/tillr.svg"), ICON_SVG, SHIPPED_SVG),
     ] {
-        // Existing icons are only replaced together with the entry.
-        let _ = sync_file(&path, bytes, stale);
+        let _ = sync_icon(&path, bytes, shipped, stale);
     }
     if stale {
         write_atomic(&entry, content.as_bytes())?;
@@ -178,15 +188,29 @@ fn render(exe: &str) -> String {
     out
 }
 
-/// Creates `path`, or replaces it when `overwrite` is set and it differs.
-fn sync_file(path: &Path, bytes: &[u8], overwrite: bool) -> io::Result<()> {
+/// Creates `path`, or replaces it when it differs and either `overwrite` is set
+/// or its content is one of the `shipped` icons, i.e. not customised.
+fn sync_icon(path: &Path, bytes: &[u8], shipped: &[&str], overwrite: bool) -> io::Result<()> {
     match fs::symlink_metadata(path) {
-        Ok(meta) if !meta.is_file() || !overwrite => Ok(()),
-        Ok(_) if fs::read(path)? == bytes => Ok(()),
-        Ok(_) => write_atomic(path, bytes),
+        Ok(meta) if !meta.is_file() => Ok(()),
+        Ok(_) => {
+            let current = fs::read(path)?;
+            if current != bytes && (overwrite || shipped.contains(&sha256(&current).as_str())) {
+                write_atomic(path, bytes)?;
+            }
+            Ok(())
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => write_atomic(path, bytes),
         Err(e) => Err(e),
     }
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    ring::digest::digest(&ring::digest::SHA256, bytes)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -246,6 +270,12 @@ mod tests {
                 .join("icons/hicolor/256x256/apps/tillr.png")
         }
 
+        fn svg(&self) -> PathBuf {
+            self.paths
+                .data_home
+                .join("icons/hicolor/scalable/apps/tillr.svg")
+        }
+
         fn run(&self) {
             install(&self.paths).unwrap();
         }
@@ -280,11 +310,7 @@ mod tests {
         assert!(text.contains(&format!("\nTryExec={}\n", f.paths.exe.display())));
         assert!(text.contains("\nX-Tillr-Generated=true\n"));
         assert_eq!(fs::read(f.png()).unwrap(), ICON_PNG);
-        let svg = f
-            .paths
-            .data_home
-            .join("icons/hicolor/scalable/apps/tillr.svg");
-        assert_eq!(fs::read(svg).unwrap(), ICON_SVG);
+        assert_eq!(fs::read(f.svg()).unwrap(), ICON_SVG);
     }
 
     #[test]
@@ -299,6 +325,49 @@ mod tests {
         assert_eq!(fs::read(f.png()).unwrap(), b"custom");
         let apps = fs::read_dir(f.entry().parent().unwrap()).unwrap();
         assert_eq!(apps.count(), 1);
+    }
+
+    #[test]
+    fn previously_shipped_icons_are_refreshed() {
+        let f = Fixture::new("outdated");
+        f.run();
+        touch(
+            &f.png(),
+            include_bytes!("../tests/fixtures/tillr-icon-256-v0.3.0.png"),
+        );
+        touch(
+            &f.svg(),
+            include_bytes!("../tests/fixtures/tillr-icon-v0.3.0.svg"),
+        );
+        f.run();
+        assert_eq!(fs::read(f.png()).unwrap(), ICON_PNG);
+        assert_eq!(fs::read(f.svg()).unwrap(), ICON_SVG);
+    }
+
+    #[test]
+    fn customised_icons_are_untouched() {
+        let f = Fixture::new("customised");
+        f.run();
+        touch(&f.png(), b"custom png");
+        touch(&f.svg(), b"custom svg");
+        f.run();
+        assert_eq!(fs::read(f.png()).unwrap(), b"custom png");
+        assert_eq!(fs::read(f.svg()).unwrap(), b"custom svg");
+    }
+
+    #[test]
+    fn bundled_icons_are_listed_as_shipped() {
+        let hint = "icon changed: append its SHA-256 to the SHIPPED_* list";
+        assert_eq!(
+            SHIPPED_PNG.last(),
+            Some(&sha256(ICON_PNG).as_str()),
+            "{hint}"
+        );
+        assert_eq!(
+            SHIPPED_SVG.last(),
+            Some(&sha256(ICON_SVG).as_str()),
+            "{hint}"
+        );
     }
 
     #[test]

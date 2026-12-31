@@ -32,6 +32,10 @@ tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 url = "2"
 vt100 = "0.18.1"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Already pulled in by rustls.
+ring = "0.17"
+
 [dev-dependencies]
 socket2 = "0.6"
 

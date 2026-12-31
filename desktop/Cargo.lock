@@ -3324,6 +3324,7 @@ dependencies = [
  "portable-pty",
  "reqwest",
  "rfd",
+ "ring",
  "serde",
  "serde_json",
  "socket2",
