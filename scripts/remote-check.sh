@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Run CI checks on GitHub Actions via workflow_dispatch, falling back to local
 # execution when remote CI cannot be used or encounters infrastructure issues.
+# Automatically pushes the current non-main/master branch to origin when the
+# remote HEAD differs from local HEAD.
+# Note: local node fallback runs `npm run build && npm test` (without the CI
+# SEA binary smoke test).
 #
 # Usage: scripts/remote-check.sh [auto|node|desktop|tui|linux] [--local] [--no-fallback]
 # Env:   TILLR_REMOTE_GRACE_SECONDS  time for a dispatched run to appear (default: 45)
@@ -85,12 +89,18 @@ detect_auto_targets() {
     return 0
   fi
 
-  files=$(git diff --name-only "$merge_base...HEAD" 2>/dev/null || true)
+  if ! files=$(git diff --name-only "$merge_base...HEAD" 2>/dev/null); then
+    echo "node desktop tui"
+    return 0
+  fi
 
   if [ "$include_uncommitted" -eq 1 ]; then
     local tracked untracked
-    tracked=$(git diff --name-only HEAD 2>/dev/null || true)
-    untracked=$(git ls-files --others --exclude-standard 2>/dev/null || true)
+    if ! tracked=$(git diff --name-only HEAD 2>/dev/null) ||
+      ! untracked=$(git ls-files --others --exclude-standard 2>/dev/null); then
+      echo "node desktop tui"
+      return 0
+    fi
     files=$(printf '%s\n%s\n%s\n' "$files" "$tracked" "$untracked" | sed '/^$/d' | sort -u)
   fi
 
@@ -158,7 +168,7 @@ run_local_checks() {
   fi
   local t
   for t in $targets_str; do
-    run_local_target "$t"
+    run_local_target "$t" || exit 1
   done
   exit 0
 }
@@ -235,9 +245,11 @@ gh auth status >/dev/null 2>&1 || fallback_local "gh is not authenticated"
 
 head_sha=$(git rev-parse HEAD 2>/dev/null) || fallback_local "cannot resolve HEAD commit"
 
-remote_sha=$(git rev-parse --verify --quiet "refs/remotes/origin/$branch" 2>/dev/null || true)
+git remote get-url origin >/dev/null 2>&1 || fallback_local "remote 'origin' is not configured"
+ls_remote=$(git ls-remote --heads origin "refs/heads/$branch" 2>/dev/null) ||
+  fallback_local "failed to inspect origin/$branch"
+remote_sha=$(awk '{ print $1; exit }' <<<"$ls_remote")
 if [ "$remote_sha" != "$head_sha" ]; then
-  git remote get-url origin >/dev/null 2>&1 || fallback_local "remote 'origin' is not configured"
   log "pushing $branch to origin..."
   git push -u origin "HEAD:$branch" || fallback_local "failed to push $branch to origin"
 fi
@@ -304,6 +316,9 @@ while true; do
             log "CI run $run_id failed."
             gh run view "$run_id" --log-failed || true
             exit 1
+            ;;
+          cancelled)
+            die "CI run $run_id was cancelled."
             ;;
           *)
             fallback_local "CI run $run_id ended with conclusion '${conclusion:-unknown}'"

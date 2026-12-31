@@ -24,7 +24,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && (inputs.target || 'all') || github.event_name }}
   cancel-in-progress: true
 
 jobs:
@@ -49,10 +49,10 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          emit_all() {
-            echo "node=true" >> "$GITHUB_OUTPUT"
-            echo "desktop=true" >> "$GITHUB_OUTPUT"
-            echo "tui=true" >> "$GITHUB_OUTPUT"
+          emit() {
+            echo "node=$1" >> "$GITHUB_OUTPUT"
+            echo "desktop=$2" >> "$GITHUB_OUTPUT"
+            echo "tui=$3" >> "$GITHUB_OUTPUT"
           }
           emit_flags() {
             local files=$1
@@ -73,38 +73,32 @@ jobs:
             flag tui '^tui/'
           }
           if [ "$EVENT" = "push" ]; then
-            emit_all
+            emit true true true
             exit 0
           fi
           if [ "$EVENT" = "workflow_dispatch" ]; then
             case "${TARGET:-all}" in
               "" | all | linux)
-                emit_all
+                emit true true true
                 exit 0
                 ;;
               node)
-                echo "node=true" >> "$GITHUB_OUTPUT"
-                echo "desktop=false" >> "$GITHUB_OUTPUT"
-                echo "tui=false" >> "$GITHUB_OUTPUT"
+                emit true false false
                 exit 0
                 ;;
               desktop)
-                echo "node=false" >> "$GITHUB_OUTPUT"
-                echo "desktop=true" >> "$GITHUB_OUTPUT"
-                echo "tui=false" >> "$GITHUB_OUTPUT"
+                emit false true false
                 exit 0
                 ;;
               tui)
-                echo "node=false" >> "$GITHUB_OUTPUT"
-                echo "desktop=false" >> "$GITHUB_OUTPUT"
-                echo "tui=true" >> "$GITHUB_OUTPUT"
+                emit false false true
                 exit 0
                 ;;
               auto)
                 git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main || true
                 merge_base=$(git merge-base origin/main HEAD 2>/dev/null || true)
                 if [ -z "$merge_base" ]; then
-                  emit_all
+                  emit true true true
                   exit 0
                 fi
                 files=$(git diff --name-only "$merge_base...HEAD")
@@ -121,7 +115,7 @@ jobs:
           emit_flags "$files"
 
   node:
-    name: daemon + mobile (build, test)
+    name: ${{ github.event_name == 'workflow_dispatch' && 'remote: daemon + mobile (build, test)' || 'daemon + mobile (build, test)' }}
     needs: changes
     if: needs.changes.outputs.node == 'true'
     runs-on: ubuntu-latest
@@ -143,7 +137,7 @@ jobs:
   # Separate jobs (not a matrix): a skipped matrix job loses its expanded name and
   # would leave the required check pending.
   desktop:
-    name: desktop (clippy, test)
+    name: ${{ github.event_name == 'workflow_dispatch' && 'remote: desktop (clippy, test)' || 'desktop (clippy, test)' }}
     needs: changes
     if: needs.changes.outputs.desktop == 'true'
     runs-on: ubuntu-latest
@@ -164,7 +158,7 @@ jobs:
       - run: cargo test --locked
 
   tui:
-    name: tui (clippy, test)
+    name: ${{ github.event_name == 'workflow_dispatch' && 'remote: tui (clippy, test)' || 'tui (clippy, test)' }}
     needs: changes
     if: needs.changes.outputs.tui == 'true'
     runs-on: ubuntu-latest

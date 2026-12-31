@@ -89,12 +89,12 @@ esac
 
 const FAKE_NPM = `#!/usr/bin/env bash
 echo "npm $*" >> "$FAKE_DATA/calls.log"
-exit 0
+exit "\${FAKE_NPM_EXIT:-0}"
 `;
 
 const FAKE_CARGO = `#!/usr/bin/env bash
 echo "cargo@$(basename "$PWD") $*" >> "$FAKE_DATA/calls.log"
-exit 0
+exit "\${FAKE_CARGO_EXIT:-0}"
 `;
 
 const tmpDirs: string[] = [];
@@ -179,14 +179,14 @@ function fixture({
     return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean) : [];
   };
 
-  return { dir, repo, data, headSha, write, git, run, ghLog: () => readLog('gh.log'), calls: () => readLog('calls.log') };
+  return { dir, origin, repo, data, headSha, write, git, run, ghLog: () => readLog('gh.log'), calls: () => readLog('calls.log') };
 }
 
 afterAll(() => {
   for (const dir of tmpDirs) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-describe('remote-check.sh', () => {
+describe.skipIf(process.platform === 'win32')('remote-check.sh', () => {
   it('dispatches remotely with the requested target and skips local checks on success', () => {
     const f = fixture({ changedFiles: { 'desktop/src/main.rs': 'fn main() { println!("hi"); }\n' } });
     f.write('data/list.1.json', JSON.stringify({ workflow_runs: [] }));
@@ -455,6 +455,67 @@ describe('remote-check.sh', () => {
     const res = f.run(['auto', '--local']);
     expect(res.status, res.stderr).toBe(0);
     expect(f.ghLog()).toEqual([]);
+    expect(f.calls()).toEqual([
+      'cargo@desktop fmt --check',
+      'cargo@desktop clippy --all-targets --locked -- -D warnings',
+      'cargo@desktop test --locked',
+    ]);
+  });
+
+  it('exits non-zero without local fallback when a CI run is cancelled', () => {
+    const f = fixture();
+    f.write('data/list.1.json', JSON.stringify({ workflow_runs: [] }));
+    f.write(
+      'data/list.2.json',
+      JSON.stringify({
+        workflow_runs: [{ id: 304, head_sha: f.headSha, event: 'workflow_dispatch', status: 'completed', conclusion: 'cancelled' }],
+      }),
+    );
+    f.write('data/run.json', JSON.stringify({ status: 'completed', conclusion: 'cancelled' }));
+
+    const res = f.run(['desktop']);
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('was cancelled');
+    expect(f.calls()).toEqual([]);
+  });
+
+  it('exits non-zero when a local fallback check fails', () => {
+    const f = fixture({ branch: 'main' });
+    const res = f.run(['desktop'], { FAKE_CARGO_EXIT: '1' });
+    expect(res.status).toBe(1);
+    expect(f.calls()).toEqual(['cargo@desktop fmt --check']);
+  });
+
+  it('auto-pushes an unpushed branch before dispatching remote checks', () => {
+    const f = fixture({ pushBranch: false });
+    f.write('data/list.1.json', JSON.stringify({ workflow_runs: [] }));
+    f.write(
+      'data/list.2.json',
+      JSON.stringify({
+        workflow_runs: [{ id: 707, head_sha: f.headSha, event: 'workflow_dispatch', status: 'completed', conclusion: 'success' }],
+      }),
+    );
+    f.write('data/run.json', JSON.stringify({ status: 'completed', conclusion: 'success' }));
+
+    const res = f.run(['desktop']);
+    expect(res.status, res.stderr).toBe(0);
+    const remoteSha = execFileSync('git', ['rev-parse', 'refs/heads/feat/test'], {
+      cwd: f.origin,
+      encoding: 'utf8',
+    }).trim();
+    expect(remoteSha).toBe(f.headSha);
+    expect(f.ghLog()).toContain('workflow run ci.yml --ref feat/test -f target=desktop');
+    expect(f.calls()).toEqual([]);
+  });
+
+  it('falls back to local when pushing the branch fails', () => {
+    const f = fixture({ pushBranch: false });
+    f.write('origin.git/hooks/pre-receive', '#!/usr/bin/env bash\nexit 1\n', 0o755);
+
+    const res = f.run(['desktop']);
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stderr).toContain('failed to push feat/test to origin');
+    expect(f.ghLog().some((line) => line.startsWith('workflow run '))).toBe(false);
     expect(f.calls()).toEqual([
       'cargo@desktop fmt --check',
       'cargo@desktop clippy --all-targets --locked -- -D warnings',
