@@ -389,6 +389,10 @@ export function ChatScreen({
     reason: 'context' | 'agent';
     contextPct?: number;
   } | null>(null);
+  // The attempt belongs to its error banner: once that is gone or replaced, drop it.
+  useEffect(() => {
+    setHandoffRetry((retry) => (retry && retry.error === errorBanner ? retry : null));
+  }, [errorBanner]);
   const [notice, setNotice] = useState<string | null>(initialNotice ?? null);
   const handoffWaitingRef = useRef(false);
   const [continuedInfo, setContinuedInfo] = useState<HandoffCompletedInfo | null>(null);
@@ -771,6 +775,7 @@ export function ChatScreen({
           setHandoffBusy(false);
           setHandoffOpen(false);
           setHandoffSuggestion(null);
+          setHandoffRetry(null);
           const info: HandoffCompletedInfo = {
             newSessionId: ev.newSessionId,
             notePath: ev.notePath,
@@ -1394,7 +1399,8 @@ export function ChatScreen({
     'new',
     'new-in',
     'chats',
-    ...(onHandoff && messages.length > 0 ? (['sub', 'handoff'] as const) : []),
+    ...(hasHandoffRow ? (['sub'] as const) : []),
+    ...(showHandoffItem ? (['handoff'] as const) : []),
     ...(onHandoffCompleted ? (['handoff-note'] as const) : []),
     ...(messages.length > 0 ? (['copy'] as const) : []),
     ...(running ? (['cancel'] as const) : []),
@@ -2041,7 +2047,6 @@ export function ChatScreen({
             if (!handoffBusy) setHandoffOpen(false);
           }}
           initial={handoffSeed.initial}
-          context={handoffSeed.context}
           summaryAvailable={Boolean(onHandoffCompleted)}
           quickAvailable={handoffSeed.context !== ''}
           busy={handoffBusy}

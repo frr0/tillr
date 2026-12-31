@@ -192,6 +192,26 @@ describe('daemon handoff', () => {
     },
   );
 
+  it.each([
+    ['the error banner is cleared', { type: 'status_change', status: 'running' }],
+    ['the handoff completes', { type: 'handoff_completed', newSessionId: 's2', notePath: '/v/h.md', agent: 'codex' }],
+  ] as const)('forgets the failed attempt once %s', async (_name, event) => {
+    const { client, handoffSession, emit } = mockClient();
+    handoffSession.mockRejectedValue(new Error('broke'));
+    renderChat(client, vi.fn(), { onHandoff: vi.fn() });
+    await waitFor(() => expect(client.connectStream).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Handoff…' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    await screen.findByRole('button', { name: 'Use quick carry-over' });
+    emit(event);
+    expect(screen.queryByRole('button', { name: 'Use quick carry-over' })).not.toBeInTheDocument();
+    // The same message from another source must not bring the old attempt back.
+    emit({ type: 'handoff_failed', error: 'broke' });
+    expect(screen.getByText('broke')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Use quick carry-over' })).not.toBeInTheDocument();
+  });
+
   it('does not offer quick carry-over for a failure this client did not start', async () => {
     const { client, emit } = mockClient();
     renderChat(client, vi.fn(), { onHandoff: vi.fn() });

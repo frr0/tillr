@@ -10,7 +10,6 @@ import {
   buildHandoffPrompt,
   lastReplyHitUsageLimit,
   looksLikeUsageLimit,
-  parseHandoffContext,
 } from '../src/handoff';
 import { agentSubscription } from '../src/agents';
 
@@ -48,22 +47,6 @@ describe('handoff helpers', () => {
     expect(lastReplyHitUsageLimit([msg('assistant', 'usage limit reached'), msg('assistant', 'done')])).toBe(false);
   });
 
-  it('parses only the known top-level headings of the handoff context', () => {
-    const ctx = buildHandoffContext([
-      msg('user', 'fix it'),
-      msg('assistant', '## Foo\n\ndetails\n\n## Last words\nbye'),
-    ]);
-    expect(parseHandoffContext(ctx)).toEqual({
-      request: 'fix it',
-      reply: '## Foo\n\ndetails\n\n## Last words\nbye',
-    });
-    expect(parseHandoffContext(buildHandoffContext([msg('user', 'only')]))).toEqual({
-      request: 'only',
-      reply: undefined,
-    });
-    expect(parseHandoffContext('free text')).toBeNull();
-  });
-
   it('leaves the daemon handoff-note turn out of the carried context', () => {
     const ctx = buildHandoffContext([
       msg('user', 'real request'),
@@ -91,7 +74,8 @@ describe('handoff helpers', () => {
 
   it('builds the handoff prompt with the next request and a git hint', () => {
     const p = buildHandoffPrompt('claude', '/p', '## Last user request\n\nfix bug', 'add tests');
-    expect(p).toContain('(claude)');
+    expect(p.startsWith('[Handoff] This task was started in a previous chat with claude in `/p`. Only')).toBe(true);
+    expect(p).not.toMatch(/credits/);
     expect(p).toContain('git status');
     expect(p).toContain('<previous_conversation>\n## Last user request\n\nfix bug\n</previous_conversation>');
     expect(p.endsWith('My next request:\n\nadd tests')).toBe(true);
@@ -159,12 +143,8 @@ describe('ChatScreen handoff', () => {
     expect(screen.getByText('The agent writes a short note')).toBeInTheDocument();
     expect(continueButton()).toBeDisabled();
 
-    const preview = screen.getByTestId('handoff-context-preview');
-    expect(preview).toHaveTextContent('fix the bug');
-    expect(preview).toHaveTextContent('Edited foo.ts, tests pass.');
-    expect(within(preview).getByText('Last user request')).toBeInTheDocument();
-    expect(within(preview).getByText('Last assistant reply')).toBeInTheDocument();
-    expect(preview).not.toHaveTextContent('## Last');
+    // The carried context is not previewed in the sheet.
+    expect(within(screen.getByRole('dialog')).queryByText('fix the bug')).not.toBeInTheDocument();
 
     fireEvent.change(nextRequestField(), { target: { value: 'run the tests' } });
     fireEvent.click(agentRadio('Antigravity'));
@@ -182,6 +162,27 @@ describe('ChatScreen handoff', () => {
     expect(prompt).toContain('Edited foo.ts, tests pass.');
     expect(prompt.endsWith('My next request:\n\nrun the tests')).toBe(true);
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('offers /handoff like the menu item: with a daemon-only handoff and no messages', () => {
+    const { client } = mockClient();
+    render(
+      <ChatScreen
+        client={client}
+        sessionId="s1"
+        agent="claude"
+        projectName="proj"
+        title="t"
+        initialMessages={[]}
+        onBack={() => {}}
+        onHandoffCompleted={vi.fn()}
+      />,
+    );
+    fireEvent.change(screen.getByPlaceholderText(/message agent/i), { target: { value: '/handoff' } });
+    const list = screen.getByRole('listbox', { name: 'Slash commands' });
+    expect(within(list).getByText('/handoff')).toBeInTheDocument();
+    runSlash('handoff');
+    expect(radio('Summary note')).toBeChecked();
   });
 
   it('allows quick carry-over to the current agent', async () => {
@@ -228,7 +229,6 @@ describe('ChatScreen handoff', () => {
       runSlash(command);
       expect(agentRadio('Codex')).toBeChecked();
       expect(radio('Summary note')).toBeChecked();
-      expect(screen.queryByTestId('handoff-context-preview')).not.toBeInTheDocument();
       expect(continueButton()).toBeEnabled();
     },
   );

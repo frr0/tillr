@@ -5,8 +5,6 @@ import { Check, ChevronRight } from 'lucide-react';
 import { BottomSheet } from './BottomSheet';
 import { AgentIcon } from './AgentIcon';
 import { AGENT_ORDER, agentMeta, agentSubscription } from '../agents';
-import { MarkdownBlock } from './MessageBubble';
-import { parseHandoffContext } from '../handoff';
 import { NATIVE_MODELS_UNAVAILABLE } from '../nativeBilling';
 
 /** `summary`: the daemon has the agent write a note. `quick`: the client carries the last exchange over. */
@@ -31,8 +29,6 @@ interface HandoffSheetProps {
   open: boolean;
   onClose: () => void;
   initial: HandoffSheetInitial;
-  /** Read-only excerpt that quick carry-over sends to the new session. */
-  context: string;
   summaryAvailable: boolean;
   quickAvailable: boolean;
   /** True while the new session is being created. */
@@ -52,7 +48,6 @@ export function HandoffSheet({
   open,
   onClose,
   initial,
-  context,
   summaryAvailable,
   quickAvailable,
   busy = false,
@@ -121,7 +116,6 @@ export function HandoffSheet({
   );
 
   const targetLabel = target ? agentMeta(target).label : '';
-  const sections = parseHandoffContext(context);
   const modeAvailable = { summary: summaryAvailable, quick: quickAvailable };
 
   return (
@@ -250,7 +244,7 @@ export function HandoffSheet({
                     </span>
                     <span className="flex-1 min-w-0">
                       <span className="block text-sm font-semibold text-primary truncate">{meta.label}</span>
-                      <span className="block text-xs text-muted leading-snug truncate">
+                      <span className="block text-xs text-muted leading-snug break-words">
                         {agentSubscription(candidate)}
                       </span>
                     </span>
@@ -309,31 +303,6 @@ export function HandoffSheet({
                 </button>
               ))}
             </div>
-            {mode === 'quick' && (
-              <div
-                data-testid="handoff-context-preview"
-                className="rounded-box bg-base border border-default px-3.5 py-3 max-h-[28dvh] overflow-y-auto text-sm leading-relaxed text-body space-y-3"
-              >
-                {sections ? (
-                  <>
-                    {sections.request !== undefined && (
-                      <div>
-                        <p className="mb-1 text-[11px] font-medium text-dim">Last user request</p>
-                        <MarkdownBlock text={sections.request} />
-                      </div>
-                    )}
-                    {sections.reply !== undefined && (
-                      <div>
-                        <p className="mb-1 text-[11px] font-medium text-dim">Last assistant reply</p>
-                        <MarkdownBlock text={sections.reply} />
-                      </div>
-                    )}
-                  </>
-                ) : (
-                  <MarkdownBlock text={context} />
-                )}
-              </div>
-            )}
           </section>
 
           <section className="space-y-1.5">
