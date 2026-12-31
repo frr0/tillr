@@ -22,11 +22,11 @@ export function BrowserCard({
   const answered = card.kind === 'action' && card.answered;
   const waiting = card.kind !== 'action' && (asking || card.waiting);
   return (
-    <section aria-label="Browser permission request" className="card border-amber-500!">
-      {otherChat && <p className="text-xs font-medium text-amber-600">Asked by another chat.</p>}
+    <section aria-label="Browser permission request" className="card border-warning!">
+      {otherChat && <p className="text-xs font-medium text-warning">Asked by another chat.</p>}
       {card.kind === 'action' ? (
         <>
-          <h2 className="break-words font-medium">
+          <h2 className="break-words font-medium text-primary">
             {card.verb === 'click' ? 'Click' : card.submit ? 'Type and submit' : 'Type'} on {plainText(card.site)}
           </h2>
           <p className="text-xs break-all">
@@ -37,18 +37,18 @@ export function BrowserCard({
         </>
       ) : (
         <>
-          <h2 className="break-words font-medium">{TITLES[card.kind]}</h2>
+          <h2 className="break-words font-medium text-primary">{TITLES[card.kind]}</h2>
           {card.kind === 'share' && <p className="text-xs break-words">{plainText(card.title)}</p>}
           <p className="text-xs">The agent will be able to read pages on {plainText(card.site)}.</p>
           <pre className="code" aria-label="Address">{plainText(card.url)}</pre>
           <p className="text-xs">Chrome will ask next: choose Allow.</p>
           {waiting && <p role="status" className="text-xs">Waiting for Chrome…</p>}
-          {card.error && <p role="alert" className="text-xs break-words text-red-500">{plainText(card.error)}</p>}
+          {card.error && <p role="alert" className="text-xs break-words text-danger">{plainText(card.error)}</p>}
         </>
       )}
       {answered && <p role="status" className="text-xs">Waiting for the daemon…</p>}
       <div className="mt-2 flex flex-wrap gap-2">
-        <button type="button" className="btn" disabled={answered} onClick={answer('deny')}>
+        <button type="button" className="btn-danger" disabled={answered} onClick={answer('deny')}>
           Deny
         </button>
         {card.kind === 'action' && (
@@ -133,11 +133,11 @@ export function BrowserBar({
         </button>
       )}
       {sessionId && status && !status.available && status.unavailableReason && (
-        <span className="text-zinc-500">{status.unavailableReason}</span>
+        <span className="text-dim">{status.unavailableReason}</span>
       )}
-      {sessionId && status?.approvalsRequired && <span className="text-zinc-500">Approvals required</span>}
+      {sessionId && status?.approvalsRequired && <span className="text-dim">Approvals required</span>}
       {state.shared.map((s) => (
-        <span key={s.sessionId} className="flex min-w-0 items-center gap-1 rounded-full border border-zinc-300 px-2 dark:border-zinc-700">
+        <span key={s.sessionId} className="flex min-w-0 items-center gap-1 rounded-full border border-default px-2">
           <span className="truncate">Shared: {plainText(s.title)}{other(s.sessionId)}</span>
           <button type="button" className="cursor-pointer" aria-label="Stop sharing" onClick={() => onPost({ type: 'revoke', sessionId: s.sessionId })}>
             ×
@@ -152,9 +152,9 @@ export function BrowserBar({
           </button>
         </span>
       ))}
-      {state.notice && <p role="alert" className="w-full text-red-500">{state.notice.message}</p>}
-      {grant.error && <p role="alert" className="w-full text-red-500">{plainText(grant.error)}</p>}
-      {error && <p role="alert" className="w-full text-red-500">{plainText(error)}</p>}
+      {state.notice && <p role="alert" className="w-full text-danger">{state.notice.message}</p>}
+      {grant.error && <p role="alert" className="w-full text-danger">{plainText(grant.error)}</p>}
+      {error && <p role="alert" className="w-full text-danger">{plainText(error)}</p>}
     </>
   );
 }
@@ -162,9 +162,9 @@ export function BrowserBar({
 /** Sites allowed for every chat. */
 export function AlwaysSites({ sites, onRemove }: { sites: string[]; onRemove: (site: string) => void }) {
   return (
-    <section aria-label="Always allowed sites" className="border-b border-zinc-200 p-2 text-xs dark:border-zinc-800">
-      <h2 className="font-medium">Always allowed sites</h2>
-      {sites.length === 0 && <p className="text-zinc-500">None.</p>}
+    <section aria-label="Always allowed sites" className="border-b border-default p-2 text-xs">
+      <h2 className="font-medium text-primary">Always allowed sites</h2>
+      {sites.length === 0 && <p className="text-dim">None.</p>}
       <ul>
         {sites.map((site) => (
           <li key={site} className="flex items-center justify-between gap-2">

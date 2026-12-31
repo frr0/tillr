@@ -66,7 +66,7 @@ export function Pickers({
   }, [client, online, agent, billingMode]);
 
   return (
-    <div className="flex flex-wrap gap-1 border-b border-zinc-200 p-2 dark:border-zinc-800">
+    <div className="flex flex-wrap gap-1 border-b border-default p-2">
       <select
         className="field min-w-0 flex-1"
         aria-label="Agent"

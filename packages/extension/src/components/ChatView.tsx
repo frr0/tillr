@@ -28,7 +28,7 @@ function mergeChats(listed: ConversationSummary[], local: LocalChat[]): Conversa
 /** Conversation ids are only unique per agent. */
 const chatKey = (agent: string, id: string) => `${agent}:${id}`;
 
-const DOT = { online: 'bg-green-500', offline: 'bg-zinc-400', unauthorized: 'bg-red-500' } as const;
+const DOT = { online: 'bg-success', offline: 'bg-(--text-color-dim)', unauthorized: 'bg-danger' } as const;
 
 export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisconnect: () => void }) {
   const attachments = useAttachments();
@@ -109,8 +109,8 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
 
   return (
     <div className="flex h-screen flex-col">
-      <header className="flex items-center gap-2 border-b border-zinc-200 p-2 dark:border-zinc-800">
-        <span className="font-semibold">tillr</span>
+      <header className="flex items-center gap-2 border-b border-default p-2">
+        <span className="font-semibold text-primary">tillr</span>
         <span role="status" aria-label={connection} title={connection} className={`size-2 rounded-full ${DOT[connection]}`} />
         <select
           className="field min-w-0 flex-1"
@@ -140,7 +140,7 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
       </header>
 
       {settings && (
-        <div className="flex items-center justify-between gap-2 border-b border-zinc-200 p-2 text-xs dark:border-zinc-800">
+        <div className="flex items-center justify-between gap-2 border-b border-default p-2 text-xs">
           <span className="truncate">{client.config.scheme === 'https'
             ? `https://${client.config.host}${client.config.port === 443 ? '' : `:${client.config.port}`}`
             : `${client.config.host}:${client.config.port}`}</span>
@@ -151,15 +151,15 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
 
       {phase === 'new' && choice && <Pickers client={client} online={connection === 'online'} choice={choice} onChange={changeChoice} />}
       {phase === 'new' && choice && !isReadOnlyAgent(choice.agent) && (
-        <label className="flex items-center gap-1 border-b border-zinc-200 px-2 py-1 text-xs dark:border-zinc-800">
+        <label className="flex items-center gap-1 border-b border-default px-2 py-1 text-xs">
           <input type="checkbox" checked={newChatBrowser} onChange={(e) => setNewChatBrowser(e.target.checked)} />
           Browser
         </label>
       )}
 
       {isReadOnlyAgent(agent) && (
-        <p className="border-b border-zinc-200 px-2 py-1 text-xs dark:border-zinc-800">
-          <span className="mr-1 rounded bg-sky-600 px-1.5 py-0.5 font-medium text-white">Read-only</span>
+        <p className="border-b border-default px-2 py-1 text-xs">
+          <span className="mr-1 rounded-full bg-accent-soft px-1.5 py-0.5 font-medium text-primary">Read-only</span>
           {agent} cannot change files or run commands, and has no browser tools.
         </p>
       )}
@@ -170,18 +170,18 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
       )}
 
       <main className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
-        {phase === 'loading' && <p className="text-xs text-zinc-500">Loading chat…</p>}
+        {phase === 'loading' && <p className="text-xs text-dim">Loading chat…</p>}
         {state.messages.map((m) => (
           <MessageView key={m.id} message={m} />
         ))}
         {state.options.map((o) => (
-          <button key={o.value} type="button" className="btn text-left" disabled={!canSend} onClick={() => void send(o.value, current)}>
+          <button key={o.value} type="button" className="btn-option text-left" disabled={!canSend} onClick={() => void send(o.value, current)}>
             {o.label}
           </button>
         ))}
-        {state.running && <p className="text-xs text-zinc-500">Working…</p>}
-        {state.interrupted && <p className="text-xs text-amber-600">The last turn was interrupted.</p>}
-        {state.error && <p role="alert" className="text-xs text-red-500">{state.error}</p>}
+        {state.running && <p className="text-xs text-dim">Working…</p>}
+        {state.interrupted && <p className="text-xs text-warning">The last turn was interrupted.</p>}
+        {state.error && <p role="alert" className="text-xs text-danger">{state.error}</p>}
         {phase === 'gone' && (
           <p role="alert" className="text-xs">This session is gone. Start a new chat or pick one from the list.</p>
         )}
@@ -214,7 +214,7 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
         <div ref={bottom} />
       </main>
 
-      <div className="flex flex-wrap items-center gap-2 border-t border-zinc-200 px-2 py-1 text-xs dark:border-zinc-800">
+      <div className="flex flex-wrap items-center gap-2 border-t border-default px-2 py-1 text-xs">
         <button type="button" className="btn" aria-label="Attach selection" title="Attach selection" onClick={() => void attach(captureSelection)}>
           ❝
         </button>
@@ -236,7 +236,7 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
           onPost={browser.post}
         />
         {attachments.notice?.chat === draftKey && (
-          <p role="alert" className="w-full text-red-500">{attachments.notice.message}</p>
+          <p role="alert" className="w-full text-danger">{attachments.notice.message}</p>
         )}
       </div>
 
@@ -244,9 +244,9 @@ export function ChatView({ client, onDisconnect }: { client: TillrClient; onDisc
         <AttachmentChips attachments={pending} disabled={sending} onRemove={(id) => attachments.remove([id])} />
       )}
 
-      <form className="flex items-end gap-2 border-t border-zinc-200 p-2 dark:border-zinc-800" onSubmit={(e) => void submit(e)}>
+      <form className="flex items-end gap-2 border-t border-default p-2" onSubmit={(e) => void submit(e)}>
         <textarea
-          className="field min-w-0 flex-1 resize-none"
+          className="field-box min-w-0 flex-1 resize-none"
           rows={2}
           aria-label="Message"
           placeholder="Message"

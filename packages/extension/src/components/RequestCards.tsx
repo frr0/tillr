@@ -24,13 +24,13 @@ function useResolver(requestId: string, resolve: Resolve) {
 export function ApprovalCard({ request, onResolve }: { request: ApprovalRequest; onResolve: Resolve }) {
   const { busy, error, submit } = useResolver(request.requestId, onResolve);
   return (
-    <section aria-label="Permission request" className="card border-amber-500!">
-      <h2 className="break-words font-medium">Permission request: {request.tool ?? request.action}</h2>
+    <section aria-label="Permission request" className="card border-warning!">
+      <h2 className="break-words font-medium text-primary">Permission request: {request.tool ?? request.action}</h2>
       {request.details && <p className="text-xs">{request.details}</p>}
       {request.preview && <pre className="code">{request.preview}</pre>}
-      {error && <p role="alert" className="text-xs text-red-500">{error}</p>}
+      {error && <p role="alert" className="text-xs text-danger">{error}</p>}
       <div className="mt-2 flex flex-wrap gap-2">
-        <button type="button" className="btn" disabled={busy} onClick={() => void submit({ decision: 'deny' })}>
+        <button type="button" className="btn-danger" disabled={busy} onClick={() => void submit({ decision: 'deny' })}>
           Deny
         </button>
         <button type="button" className="btn-primary" disabled={busy} onClick={() => void submit({ decision: 'approve' })}>
@@ -57,18 +57,18 @@ export function QuestionCard({ request, onResolve }: { request: QuestionRequest;
     : text.trim();
   return (
     <section aria-label="Question from the agent" className="card">
-      <h2 className="font-medium">
+      <h2 className="font-medium text-primary">
         Question from the agent{many ? ` (${request.questionIndex}/${request.questionTotal})` : ''}
       </h2>
       <p className="whitespace-pre-wrap">{request.question}</p>
-      {error && <p role="alert" className="text-xs text-red-500">{error}</p>}
+      {error && <p role="alert" className="text-xs text-danger">{error}</p>}
       <div className="mt-2 flex flex-col gap-1">
         {request.options?.map((option) => (
           <button
             key={option}
             type="button"
             disabled={busy}
-            className={selected.includes(option) ? 'btn-primary text-left' : 'btn text-left'}
+            className={selected.includes(option) ? 'btn-option-selected text-left' : 'btn-option text-left'}
             {...(multi ? { 'aria-pressed': selected.includes(option) } : {})}
             onClick={() =>
               multi
