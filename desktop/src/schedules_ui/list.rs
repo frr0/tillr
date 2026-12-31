@@ -145,15 +145,15 @@ pub(super) fn actions_menu(
                             }
                             return;
                         }
-                        if include_run && item(ui, "Run now", theme::EMERALD_SOFT, !busy) {
+                        if include_run && item(ui, "Run now", theme::TEXT_BODY, !busy) {
                             picked = Some(JobAction::Run);
                         }
                         if job.status == ScheduleJobStatus::Paused {
-                            if item(ui, "Resume", theme::SKY, !busy) {
+                            if item(ui, "Resume", theme::TEXT_BODY, !busy) {
                                 picked = Some(JobAction::Resume);
                             }
                         } else if job.status.is_active()
-                            && item(ui, "Pause", theme::AMBER_SOFT, !busy)
+                            && item(ui, "Pause", theme::TEXT_BODY, !busy)
                         {
                             picked = Some(JobAction::Pause);
                         }
@@ -224,7 +224,7 @@ fn draw_job_card(
                 theme::BORDER
             },
         ))
-        .corner_radius(egui::CornerRadius::same(theme::RADIUS_CARD))
+        .corner_radius(egui::CornerRadius::same(theme::RADIUS_BOX))
         .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());

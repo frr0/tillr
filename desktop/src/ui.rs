@@ -1204,19 +1204,12 @@ fn draw_sidebar(app: &mut TillrApp, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.x = gap;
         let search_rect = ui
             .allocate_ui_with_layout(vec2(search_w, bar_h), Layout::top_down(Align::Min), |ui| {
-                egui::Frame::new()
-                    .fill(theme::BG_SURFACE)
-                    .stroke(Stroke::new(
-                        1.0_f32,
-                        if search_focused {
-                            theme::ACCENT
-                        } else {
-                            theme::BORDER
-                        },
-                    ))
-                    .corner_radius(CornerRadius::same(theme::RADIUS_LG))
-                    .inner_margin(Margin::symmetric(10, 6))
-                    .show(ui, |ui| {
+                theme::field_box(
+                    ui,
+                    search_id,
+                    search_focused,
+                    Margin::symmetric(10, 6),
+                    |ui| {
                         ui.allocate_ui_with_layout(
                             vec2(ui.available_width(), row_h),
                             Layout::left_to_right(Align::Center),
@@ -1271,9 +1264,10 @@ fn draw_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                                 }
                             },
                         );
-                    })
-                    .response
-                    .rect
+                    },
+                )
+                .response
+                .rect
             })
             .inner;
         // Match the rendered search bar height exactly (the estimate above can overshoot).
@@ -1365,21 +1359,21 @@ fn draw_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                     ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
                 let hovered = resp.hovered();
                 let row_bg = if is_active {
-                    theme::BG_ELEVATED
+                    theme::ACCENT_SOFT
                 } else if is_selected || hovered {
-                    theme::BG_SURFACE
+                    theme::BG_ELEVATED
                 } else {
                     theme::BG_SIDEBAR
                 };
                 if ui.is_rect_visible(rect) {
                     let p = ui.painter();
                     if is_active || is_selected || hovered {
-                        p.rect_filled(rect, CornerRadius::same(theme::RADIUS_PILL), row_bg);
+                        p.rect_filled(rect, CornerRadius::same(theme::RADIUS_FIELD), row_bg);
                     }
                     if is_selected && !is_active {
                         p.rect_stroke(
                             rect,
-                            CornerRadius::same(theme::RADIUS_PILL),
+                            CornerRadius::same(theme::RADIUS_FIELD),
                             Stroke::new(1.0_f32, theme::BORDER_STRONG),
                             egui::StrokeKind::Inside,
                         );
@@ -1561,7 +1555,7 @@ fn sidebar_group_header(ui: &mut egui::Ui, label: &str) -> bool {
     if resp.hovered() {
         ui.painter().rect_filled(
             rect,
-            CornerRadius::same(theme::RADIUS_MD),
+            CornerRadius::same(theme::RADIUS_FIELD),
             theme::BG_ELEVATED,
         );
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1602,7 +1596,7 @@ fn sidebar_more_button(ui: &mut egui::Ui, id_salt: &str, label: String) -> bool 
             theme::BG_SURFACE
         })
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
         .inner_margin(Margin::symmetric(14, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -2002,7 +1996,7 @@ fn draw_subagents_panel(
     egui::Frame::new()
         .fill(theme::BG_SUBTLE)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(CornerRadius::same(theme::RADIUS_LG))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
         .inner_margin(Margin::symmetric(12, 7))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -2067,12 +2061,7 @@ fn draw_subagents_panel(
                                 } else if has_error {
                                     icons::draw_icon(ui, 12.0, theme::RED, icons::paint_close);
                                 } else {
-                                    icons::draw_icon(
-                                        ui,
-                                        12.0,
-                                        theme::EMERALD_SOFT,
-                                        icons::paint_check,
-                                    );
+                                    icons::draw_icon(ui, 12.0, theme::EMERALD, icons::paint_check);
                                 }
                                 let summary = activity_grouped_summary(agents);
                                 ui.add(
@@ -2290,7 +2279,7 @@ fn draw_subagents_panel(
                                                         icons::draw_icon(
                                                             ui,
                                                             12.0,
-                                                            theme::EMERALD_SOFT,
+                                                            theme::EMERALD,
                                                             icons::paint_check,
                                                         );
                                                     }
@@ -2305,7 +2294,6 @@ fn draw_subagents_panel(
                                                 }
                                                 egui::Frame::new()
                                                     .fill(theme::BG_ELEVATED)
-                                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
                                                     .corner_radius(CornerRadius::same(
                                                         theme::RADIUS_PILL,
                                                     ))
@@ -2520,7 +2508,7 @@ fn draw_subagents_panel(
                                                 for tool in &a.recent_tools {
                                                     let dot_color = match tool.status {
                                                         SubagentStatus::Running => theme::TEXT_DIM,
-                                                        SubagentStatus::Done => theme::EMERALD_SOFT,
+                                                        SubagentStatus::Done => theme::EMERALD,
                                                         SubagentStatus::Error => theme::RED,
                                                     };
                                                     ui.horizontal(|ui| {
@@ -2633,7 +2621,7 @@ fn draw_handoff_banner(app: &mut TillrApp, ui: &mut Ui) {
     let mut dismiss = false;
     egui::Frame::new()
         .fill(theme::BG_SUBTLE)
-        .stroke(Stroke::new(1.0_f32, theme::AMBER_SOFT))
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
         .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
         .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
@@ -2767,7 +2755,7 @@ fn header_menu_row(
     let p = ui.painter();
     p.rect_filled(
         rect,
-        CornerRadius::same(theme::RADIUS_PILL),
+        CornerRadius::same(theme::RADIUS_FIELD),
         if resp.hovered() {
             theme::BG_ELEVATED
         } else {
@@ -2854,7 +2842,7 @@ fn draw_header_menu(app: &mut TillrApp, ui: &mut Ui) {
                                 "",
                                 "Copied chat",
                                 icons::paint_check,
-                                Some((theme::EMERALD_SOFT, theme::EMERALD_BG)),
+                                Some((theme::EMERALD, theme::BG_ELEVATED)),
                             )
                         } else {
                             header_menu_row(
@@ -3071,7 +3059,7 @@ fn draw_quota_pill(
     let resp = egui::Frame::new()
         .fill(theme::BG_SURFACE)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(CornerRadius::same(theme::RADIUS_LG))
+        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
         .inner_margin(Margin::symmetric(10, 4))
         .show(ui, |ui| {
             ui.label(job);
@@ -3356,7 +3344,7 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                                 let mut label_resp = None;
                                 let bubble = ui.scope_builder(sense, |ui| egui::Frame::new()
                                     .fill(theme::BG_ELEVATED)
-                                    .corner_radius(CornerRadius::same(theme::RADIUS_LG))
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
                                     .inner_margin(Margin::symmetric(14, 9))
                                     .show(ui, |ui| {
                                         ui.set_width(bubble_w);
@@ -3389,7 +3377,7 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                                                             egui::Frame::new()
                                                                 .fill(theme::BG_SURFACE)
                                                                 .corner_radius(CornerRadius::same(
-                                                                    theme::RADIUS_SM,
+                                                                    theme::RADIUS_PILL,
                                                                 ))
                                                                 .inner_margin(Margin::symmetric(
                                                                     7, 3,
@@ -3442,7 +3430,7 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                                                             egui::Frame::new()
                                                                 .fill(theme::BG_SURFACE)
                                                                 .corner_radius(CornerRadius::same(
-                                                                    theme::RADIUS_SM,
+                                                                    theme::RADIUS_PILL,
                                                                 ))
                                                                 .inner_margin(Margin::symmetric(
                                                                     7, 3,
@@ -3494,6 +3482,7 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                                         menu_resp = menu_resp.union(label);
                                     }
                                     menu_resp.context_menu(|ui| {
+                                            theme::apply_row_style(ui);
                                         if ui
                                             .add_enabled(can_rewind, egui::Button::new("Rewind to here"))
                                             .clicked()
@@ -3772,24 +3761,20 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                                     );
                                     ui.horizontal(|ui| {
                                         let copy_resp = egui::Frame::new()
-                                            .fill(if was_copied {
-                                                theme::EMERALD_BG
-                                            } else if btn_hovered {
+                                            .fill(if was_copied || btn_hovered {
                                                 theme::BG_ELEVATED
                                             } else {
                                                 Color32::TRANSPARENT
                                             })
                                             .stroke(Stroke::new(
                                                 1.0_f32,
-                                                if was_copied {
-                                                    theme::EMERALD
-                                                } else if btn_hovered {
-                                                    theme::BORDER_STRONG
+                                                if was_copied || btn_hovered {
+                                                theme::BORDER_STRONG
                                                 } else {
                                                     theme::BORDER
                                                 },
                                             ))
-                                            .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                                            .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
                                             .inner_margin(Margin::symmetric(8, 3))
                                             .show(ui, |ui| {
                                                 ui.horizontal(|ui| {
@@ -3798,7 +3783,7 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                                                         ui,
                                                         11.5,
                                                         if was_copied {
-                                                            theme::EMERALD_SOFT
+                                                            theme::EMERALD
                                                         } else {
                                                             theme::TEXT_MUTED
                                                         },
@@ -3816,7 +3801,7 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                                                         })
                                                         .size(11.0)
                                                         .color(if was_copied {
-                                                            theme::EMERALD_SOFT
+                                                            theme::EMERALD
                                                         } else {
                                                             theme::TEXT_MUTED
                                                         }),
@@ -3863,11 +3848,11 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                                             let btn = egui::Button::new(
                                                 RichText::new(lbl)
                                                     .size(12.2)
-                                                    .color(theme::AMBER_SOFT),
+                                                    .color(theme::AMBER),
                                             )
                                             .fill(theme::ACCENT_SOFT)
                                             .stroke(Stroke::new(1.0_f32, theme::ACCENT))
-                                            .corner_radius(CornerRadius::same(theme::RADIUS_LG));
+                                            .corner_radius(CornerRadius::same(theme::RADIUS_PILL));
                                             if ui.add(btn).clicked() {
                                                 selected_option = Some(opt.value.clone());
                                             }
@@ -3926,7 +3911,7 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                 if should_show_thinking_pill(is_running, &app.messages, &app.subagents) {
                     egui::Frame::new()
                         .fill(theme::BG_SUBTLE)
-                        .corner_radius(CornerRadius::same(theme::RADIUS_LG))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
                         .inner_margin(Margin::symmetric(12, 7))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
@@ -4108,19 +4093,20 @@ fn draw_approval_card(
     let mut decision = None;
 
     egui::Frame::new()
-        .fill(theme::AMBER.gamma_multiply(0.08))
-        .stroke(Stroke::new(1.0_f32, theme::AMBER))
+        .fill(theme::BG_SURFACE)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
         .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
         .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
+                theme::status_dot(ui, theme::AMBER);
                 ui.add(
                     egui::Label::new(
                         RichText::new(format!("Permission request · {}", current.title_subject()))
                             .size(12.5)
                             .strong()
-                            .color(theme::AMBER_SOFT),
+                            .color(theme::TEXT_PRIMARY),
                     )
                     .truncate(),
                 );
@@ -4346,30 +4332,21 @@ fn draw_question_card(
                             }
                             if ui.is_rect_visible(rect) {
                                 let p = ui.painter();
-                                if selected {
-                                    let tint = if hovered { 0.18 } else { 0.10 };
+                                if selected || hovered {
                                     p.rect_filled(
                                         rect,
-                                        CornerRadius::same(theme::RADIUS_BOX),
-                                        dim(theme::ACCENT.gamma_multiply(tint)),
-                                    );
-                                } else if hovered {
-                                    p.rect_filled(
-                                        rect,
-                                        CornerRadius::same(theme::RADIUS_BOX),
-                                        theme::BG_ELEVATED,
+                                        CornerRadius::same(theme::RADIUS_FIELD),
+                                        dim(theme::row_fill(selected, hovered)),
                                     );
                                 }
-                                let border = if selected {
-                                    theme::ACCENT.gamma_multiply(0.45)
-                                } else if hovered {
+                                let border = if hovered {
                                     theme::BORDER_STRONG
                                 } else {
                                     theme::BORDER
                                 };
                                 p.rect_stroke(
                                     rect,
-                                    CornerRadius::same(theme::RADIUS_BOX),
+                                    CornerRadius::same(theme::RADIUS_FIELD),
                                     Stroke::new(1.0_f32, dim(border)),
                                     egui::StrokeKind::Inside,
                                 );
@@ -4444,18 +4421,20 @@ fn draw_question_card(
                     (ui.available_width() - send_w - ui.spacing().item_spacing.x).max(80.0);
                 let edit_resp = ui.add_enabled(
                     !submitting,
-                    settings_field(
-                        TextEdit::singleline(&mut questions.input)
-                            .id(input_id)
-                            .font(egui::FontId::proportional(12.5))
-                            .text_color(dim(theme::TEXT_PRIMARY))
-                            .hint_text(
-                                RichText::new("Other answer…")
-                                    .size(12.5)
-                                    .color(theme::TEXT_DIM),
-                            ),
-                    )
-                    .desired_width(input_w - SETTINGS_FIELD_MARGIN.sum().x),
+                    theme::Field(
+                        settings_field(
+                            TextEdit::singleline(&mut questions.input)
+                                .id(input_id)
+                                .font(egui::FontId::proportional(12.5))
+                                .text_color(dim(theme::TEXT_PRIMARY))
+                                .hint_text(
+                                    RichText::new("Other answer…")
+                                        .size(12.5)
+                                        .color(theme::TEXT_DIM),
+                                ),
+                        )
+                        .desired_width(input_w - SETTINGS_FIELD_MARGIN.sum().x),
+                    ),
                 );
                 enter_pressed =
                     edit_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -4511,18 +4490,18 @@ fn draw_delegation_card(
             .request_repaint_after(std::time::Duration::from_secs(1));
     }
     let elapsed = format_elapsed_ms(delegation_elapsed_ms(entry, chrono::Utc::now()));
-    let (border, status_color, status_word) = match entry.phase {
-        DelegationPhase::Running => (theme::BORDER, theme::TEXT_MUTED, "running"),
-        DelegationPhase::Done => (theme::EMERALD, theme::EMERALD_SOFT, "done"),
-        DelegationPhase::Failed => (theme::RED, theme::RED, "failed"),
-        DelegationPhase::Cancelled => (theme::RED, theme::RED, "cancelled"),
+    let (status_color, status_word) = match entry.phase {
+        DelegationPhase::Running => (theme::TEXT_MUTED, "running"),
+        DelegationPhase::Done => (theme::EMERALD, "done"),
+        DelegationPhase::Failed => (theme::RED, "failed"),
+        DelegationPhase::Cancelled => (theme::RED, "cancelled"),
     };
     let mut cancel_clicked = None;
 
     egui::Frame::new()
         .fill(theme::BG_SUBTLE)
-        .stroke(Stroke::new(1.0_f32, border))
-        .corner_radius(CornerRadius::same(theme::RADIUS_LG))
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
         .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -4540,7 +4519,7 @@ fn draw_delegation_card(
                     ui.label(
                         RichText::new(format!("{status_word} {elapsed}"))
                             .size(11.5)
-                            .color(status_color),
+                            .color(theme::TEXT_MUTED),
                     );
                     match entry.phase {
                         DelegationPhase::Running => {
@@ -5002,7 +4981,7 @@ fn draw_send_options_menu(ui: &mut Ui, id: egui::Id, enabled: bool) -> bool {
     if open || (resp.hovered() && enabled) {
         p.rect_filled(
             rect,
-            CornerRadius::same(theme::RADIUS_MD),
+            CornerRadius::same(theme::RADIUS_PILL),
             theme::BG_ELEVATED,
         );
     }
@@ -5045,7 +5024,7 @@ fn draw_send_options_menu(ui: &mut Ui, id: egui::Id, enabled: bool) -> bool {
                             )
                             .fill(Color32::TRANSPARENT)
                             .stroke(Stroke::NONE)
-                            .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                            .corner_radius(CornerRadius::same(theme::RADIUS_FIELD))
                             .min_size(vec2(124.0, 28.0)),
                         );
                         if btn.hovered() {
@@ -5144,7 +5123,7 @@ fn draw_tool_call_card(
                             .inner_margin(Margin::symmetric(6, 1))
                             .show(ui, |ui| {
                                 ui.label(
-                                    RichText::new("active").size(10.0).color(theme::AMBER_SOFT),
+                                    RichText::new("active").size(10.0).color(theme::TEXT_MUTED),
                                 );
                             });
                     }
@@ -5195,7 +5174,7 @@ fn draw_tool_call_card(
                 ui.add_space(6.0);
                 egui::Frame::new()
                     .fill(theme::BG_CODE)
-                    .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
                     .inner_margin(Margin::symmetric(10, 7))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -5209,7 +5188,7 @@ fn draw_tool_call_card(
                             };
                             let child_color = match child.status {
                                 ToolStatus::Running => theme::TEXT_DIM,
-                                ToolStatus::Done => theme::EMERALD_SOFT,
+                                ToolStatus::Done => theme::EMERALD,
                                 ToolStatus::Error => theme::RED,
                             };
                             ui.horizontal(|ui| {
@@ -5254,7 +5233,7 @@ fn draw_tool_call_card(
                 let clipped: String = out.lines().take(28).collect::<Vec<_>>().join("\n");
                 egui::Frame::new()
                     .fill(theme::BG_CODE)
-                    .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
                     .inner_margin(Margin::symmetric(10, 8))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -5404,7 +5383,7 @@ pub(crate) fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                 let mut handoff = false;
                 egui::Frame::new()
                     .fill(theme::BG_SUBTLE)
-                    .stroke(Stroke::new(1.0_f32, theme::AMBER_SOFT))
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
                     .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
                     .inner_margin(Margin::symmetric(12, 8))
                     .show(ui, |ui| {
@@ -5452,7 +5431,7 @@ pub(crate) fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                 let mut resume = false;
                 egui::Frame::new()
                     .fill(theme::BG_SUBTLE)
-                    .stroke(Stroke::new(1.0_f32, theme::AMBER_SOFT))
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
                     .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
                     .inner_margin(Margin::symmetric(12, 8))
                     .show(ui, |ui| {
@@ -5465,7 +5444,7 @@ pub(crate) fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                                     RichText::new("Session interrupted")
                                         .size(12.0)
                                         .strong()
-                                        .color(theme::AMBER_SOFT),
+                                        .color(theme::AMBER),
                                 );
                                 ui.label(
                                     RichText::new(reason.explanation())
@@ -5558,7 +5537,7 @@ pub(crate) fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                                 RichText::new(format!("Queued ({})", app.queued_messages.len()))
                                     .size(11.5)
                                     .strong()
-                                    .color(theme::AMBER_SOFT),
+                                    .color(theme::AMBER),
                             );
                             ui.label(
                                 RichText::new("Ctrl+Enter runs the next item in parallel")
@@ -5629,7 +5608,7 @@ pub(crate) fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                                             )
                                             .fill(theme::ACCENT_SOFT)
                                             .stroke(Stroke::new(1.0_f32, theme::ACCENT))
-                                            .corner_radius(CornerRadius::same(theme::RADIUS_SM)),
+                                            .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
                                         )
                                         .on_hover_text(
                                             "Run this queued message in a parallel agent",
@@ -5687,7 +5666,7 @@ pub(crate) fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                         egui::Frame::new()
                             .fill(theme::BG_ELEVATED)
                             .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                            .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                            .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
                             .inner_margin(Margin::symmetric(8, 5))
                             .show(ui, |ui| {
                                 ui.allocate_ui_with_layout(
@@ -6028,7 +6007,7 @@ pub(crate) fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                                                     .fill(theme::BG_ELEVATED)
                                                     .stroke(Stroke::new(1.0_f32, theme::BORDER))
                                                     .corner_radius(CornerRadius::same(
-                                                        theme::RADIUS_MD,
+                                                        theme::RADIUS_PILL,
                                                     ))
                                                     .min_size(vec2(52.0, 32.0)),
                                                 )
@@ -6053,7 +6032,7 @@ pub(crate) fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                                                     .fill(theme::ACCENT)
                                                     .stroke(Stroke::NONE)
                                                     .corner_radius(CornerRadius::same(
-                                                        theme::RADIUS_MD,
+                                                        theme::RADIUS_PILL,
                                                     ))
                                                     .min_size(vec2(88.0, 32.0)),
                                                 )
@@ -6095,7 +6074,7 @@ pub(crate) fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                                             let p = ui.painter();
                                             p.rect_filled(
                                                 btn_rect,
-                                                CornerRadius::same(theme::RADIUS_MD),
+                                                CornerRadius::same(theme::RADIUS_PILL),
                                                 theme::RED,
                                             );
                                             icons::paint_stop_square(
@@ -6116,7 +6095,7 @@ pub(crate) fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                                             let p = ui.painter();
                                             p.rect_filled(
                                                 btn_rect,
-                                                CornerRadius::same(theme::RADIUS_MD),
+                                                CornerRadius::same(theme::RADIUS_PILL),
                                                 if can_send {
                                                     if btn_resp.hovered() {
                                                         theme::ACCENT_HOVER
@@ -6341,12 +6320,8 @@ fn slash_popup(
                                 if sel || resp.hovered() {
                                     ui.painter().rect_filled(
                                         rect,
-                                        CornerRadius::same(theme::RADIUS_PILL),
-                                        if sel {
-                                            theme::BG_ELEVATED
-                                        } else {
-                                            theme::BG_SUBTLE
-                                        },
+                                        CornerRadius::same(theme::RADIUS_FIELD),
+                                        theme::row_fill(sel, resp.hovered()),
                                     );
                                 }
                                 if sel {
@@ -6648,7 +6623,7 @@ fn draw_composer_controls(app: &mut TillrApp, ui: &mut Ui, chat: bool) {
                             ui,
                             ui.make_persistent_id("chat_folder_chip"),
                             Some(&icons::paint_folder),
-                            Some(theme::AMBER_SOFT),
+                            Some(theme::AMBER),
                             &folder,
                             max_label_w,
                             false,
@@ -7010,7 +6985,7 @@ fn home_chip_colored(
     let mut cleared = false;
     let resp = egui::Frame::new()
         .fill(fill)
-        .corner_radius(CornerRadius::same(theme::RADIUS_SM))
+        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
         .inner_margin(Margin::symmetric(8, 5))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -7187,7 +7162,7 @@ fn draw_home_folder_chip(
         ui,
         trigger_id,
         Some(&icons::paint_folder),
-        Some(theme::AMBER_SOFT),
+        Some(theme::AMBER),
         folder,
         max_label_w,
         false,
@@ -7245,21 +7220,7 @@ fn draw_home_folder_chip(
                                                         let search_focused =
                                                             ui.memory(|m| m.has_focus(search_id));
 
-                                                        egui::Frame::new()
-                                                            .fill(theme::BG_BASE)
-                                                            .stroke(Stroke::new(
-                                                                1.0_f32,
-                                                                if search_focused {
-                                                                    theme::BORDER_STRONG
-                                                                } else {
-                                                                    theme::BORDER
-                                                                },
-                                                            ))
-                                                            .corner_radius(CornerRadius::same(
-                                                                theme::RADIUS_MD,
-                                                            ))
-                                                            .inner_margin(Margin::symmetric(8, 5))
-                                                            .show(ui, |ui| {
+                                                        theme::field_box(ui, search_id, search_focused, Margin::symmetric(8, 5), |ui| {
                                                                 let s_w = ui.available_width();
                                                                 ui.set_min_width(s_w);
                                                                 ui.set_max_width(s_w);
@@ -7409,18 +7370,12 @@ fn draw_home_folder_chip(
                                                                                         egui::Rect::NOTHING,
                                                                                     ),
                                                                             );
-                                                                        let row_fill = if is_cur {
-                                                                            theme::BG_ELEVATED
-                                                                        } else if row_hovered {
-                                                                            theme::BG_SUBTLE
-                                                                        } else {
-                                                                            Color32::TRANSPARENT
-                                                                        };
+                                                                        let row_fill = theme::row_fill(is_cur, row_hovered);
                                                                         let row_out = egui::Frame::new()
                                                                             .fill(row_fill)
                                                                             .corner_radius(
                                                                                 CornerRadius::same(
-                                                                                    theme::RADIUS_SM,
+                                                                                    theme::RADIUS_FIELD,
                                                                                 ),
                                                                             )
                                                                             .inner_margin(
@@ -7801,20 +7756,20 @@ struct AgentCardStyle {
     show_selected_badge: bool,
 }
 
-fn agent_card_style(accent: Color32, bg: Color32, selected: bool, hovered: bool) -> AgentCardStyle {
+fn agent_card_style(accent: Color32, selected: bool, hovered: bool) -> AgentCardStyle {
     if selected {
         AgentCardStyle {
-            fill: bg,
-            stroke_width: 2.0,
-            stroke_color: accent,
+            fill: theme::ACCENT_SOFT,
+            stroke_width: 1.0,
+            stroke_color: Color32::TRANSPARENT,
             icon_color: accent,
-            title_color: accent,
+            title_color: theme::TEXT_PRIMARY,
             subtitle_color: theme::TEXT_BODY,
             show_selected_badge: true,
         }
     } else if hovered {
         AgentCardStyle {
-            fill: theme::BG_SURFACE,
+            fill: theme::BG_ELEVATED,
             stroke_width: 1.0,
             stroke_color: theme::BORDER_STRONG,
             icon_color: theme::TEXT_BODY,
@@ -7877,7 +7832,7 @@ pub(crate) fn modal_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(theme::BG_SURFACE)
         .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-        .corner_radius(CornerRadius::same(theme::RADIUS_LG))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
         .shadow(theme::modal_shadow())
         .inner_margin(Margin::same(20))
 }
@@ -8026,7 +7981,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                         ui.columns(2, |cols| {
                                             for (col_idx, ag) in row_agents.iter().copied().enumerate()
                                             {
-                                                let (name, desc, accent, bg) = agent_meta(ag);
+                                                let (name, desc, accent, _) = agent_meta(ag);
                                                 let sel = m.agent == ag;
                                                 let card_id = cols[col_idx].make_persistent_id((
                                                     "new_chat_agent_card",
@@ -8041,7 +7996,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                                         .unwrap_or(egui::Rect::NOTHING),
                                                 );
                                                 let style =
-                                                    agent_card_style(accent, bg, sel, hovered);
+                                                    agent_card_style(accent, sel, hovered);
 
                                                 let resp = egui::Frame::new()
                                                     .fill(style.fill)
@@ -8084,7 +8039,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                                                     ),
                                                                     |ui| {
                                                                         egui::Frame::new()
-                                                                            .fill(accent)
+                                                                            .fill(theme::BG_ELEVATED)
                                                                             .corner_radius(
                                                                                 CornerRadius::same(
                                                                                     theme::RADIUS_PILL,
@@ -8104,7 +8059,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                                                                         icons::draw_icon(
                                                                                             ui,
                                                                                             10.0,
-                                                                                            theme::BG_BASE,
+                                                                                            theme::TEXT_MUTED,
                                                                                             icons::paint_check,
                                                                                         );
                                                                                         ui.label(
@@ -8114,7 +8069,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                                                                             .size(10.0)
                                                                                             .strong()
                                                                                             .color(
-                                                                                                theme::BG_BASE,
+                                                                                                theme::TEXT_MUTED,
                                                                                             ),
                                                                                         );
                                                                                     },
@@ -8298,19 +8253,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                     // Project Search Box
                                     let search_id = ui.make_persistent_id("new_chat_search");
                                     let search_focused = ui.memory(|mem| mem.has_focus(search_id));
-                                    egui::Frame::new()
-                                        .fill(theme::BG_BASE)
-                                        .stroke(Stroke::new(
-                                            1.0_f32,
-                                            if search_focused {
-                                                theme::ACCENT
-                                            } else {
-                                                theme::BORDER
-                                            },
-                                        ))
-                                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                                        .inner_margin(Margin::symmetric(10, 7))
-                                        .show(ui, |ui| {
+                                    theme::field_box(ui, search_id, search_focused, Margin::symmetric(10, 7), |ui| {
                                             let row_h =
                                                 (ui.text_style_height(&egui::TextStyle::Body) + 4.0)
                                                     .max(22.0);
@@ -8453,12 +8396,8 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                         prev_section = Some(p.section);
                                         let sel = idx == m.project_idx;
                                         let row_frame = egui::Frame::new()
-                                            .fill(if sel {
-                                                theme::BG_ELEVATED
-                                            } else {
-                                                Color32::TRANSPARENT
-                                            })
-                                            .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                                            .fill(theme::row_fill(sel, false))
+                                            .corner_radius(CornerRadius::same(theme::RADIUS_FIELD))
                                             .inner_margin(Margin::symmetric(10, 7))
                                             .show(ui, |ui| {
                                                 ui.set_width(ui.available_width());
@@ -8521,18 +8460,6 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                             .inner
                                         });
 
-                                        if sel {
-                                            let r = row_frame.response.rect;
-                                            let bar = egui::Rect::from_min_max(
-                                                pos2(r.left() + 1.0, r.top() + 6.0),
-                                                pos2(r.left() + 3.5, r.bottom() - 6.0),
-                                            );
-                                            ui.painter().rect_filled(
-                                                bar,
-                                                CornerRadius::same(theme::RADIUS_PILL),
-                                                theme::ACCENT,
-                                            );
-                                        }
 
                                         let resp = row_frame.response.interact(Sense::click());
                                         if resp.hovered() {
@@ -8608,7 +8535,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                 } else {
                                     Stroke::NONE
                                 })
-                                .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                                .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
                                 .inner_margin(Margin::symmetric(16, 7))
                                 .show(ui, |ui| {
                                     ui.label(
@@ -8687,12 +8614,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                 .max_width(520.0)
                 .frame(modal_frame())
                 .show(ctx, |ui| {
-                    egui::Frame::new()
-                        .fill(theme::BG_BASE)
-                        .stroke(Stroke::new(1.0_f32, theme::ACCENT))
-                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                        .inner_margin(Margin::symmetric(10, 7))
-                        .show(ui, |ui| {
+                    theme::field_box(ui, egui::Id::new("palette_search"), true, Margin::symmetric(10, 7), |ui| {
                             let row_h = (ui.text_style_height(&egui::TextStyle::Body) + 4.0)
                                 .max(22.0);
                             ui.allocate_ui_with_layout(
@@ -8779,12 +8701,8 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                             for (i, c) in convs.iter().enumerate() {
                                 let sel = i == p.selected;
                                 let r = egui::Frame::new()
-                                    .fill(if sel {
-                                        theme::BG_ELEVATED
-                                    } else {
-                                        Color32::TRANSPARENT
-                                    })
-                                    .corner_radius(CornerRadius::same(theme::RADIUS_SM))
+                                    .fill(theme::row_fill(sel, false))
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_FIELD))
                                     .inner_margin(Margin::symmetric(10, 6))
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
@@ -8829,12 +8747,8 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                 let idx = convs.len() + j;
                                 let sel = idx == p.selected;
                                 let r = egui::Frame::new()
-                                    .fill(if sel {
-                                        theme::BG_ELEVATED
-                                    } else {
-                                        Color32::TRANSPARENT
-                                    })
-                                    .corner_radius(CornerRadius::same(theme::RADIUS_SM))
+                                    .fill(theme::row_fill(sel, false))
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_FIELD))
                                     .inner_margin(Margin::symmetric(10, 6))
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
@@ -8937,7 +8851,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 6.0;
                         for ag in AGENT_ORDER {
-                            let (_, _, accent, bg) = agent_meta(ag);
+                            let (_, _, accent, _) = agent_meta(ag);
                             let selected = app.home_agent == ag;
                             let row_id = ui.make_persistent_id(("agent_picker_row", ag as u8));
                             let hovered = ui.rect_contains_pointer(
@@ -8945,24 +8859,10 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                     .data(|d| d.get_temp::<egui::Rect>(row_id))
                                     .unwrap_or(egui::Rect::NOTHING),
                             );
-                            let fill = if selected {
-                                bg
-                            } else if hovered {
-                                theme::BG_ELEVATED
-                            } else {
-                                theme::BG_SUBTLE
-                            };
-                            let stroke = if selected {
-                                Stroke::new(1.0_f32, accent.gamma_multiply(0.75))
-                            } else if hovered {
-                                Stroke::new(1.0_f32, theme::BORDER_STRONG)
-                            } else {
-                                Stroke::new(1.0_f32, theme::BORDER)
-                            };
+                            let fill = theme::row_fill(selected, hovered);
                             let resp = egui::Frame::new()
                                 .fill(fill)
-                                .stroke(stroke)
-                                .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                                .corner_radius(CornerRadius::same(theme::RADIUS_FIELD))
                                 .inner_margin(Margin::symmetric(12, 9))
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
@@ -9171,13 +9071,8 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                 let is_cur = current_model.as_deref() == Some(opt.value.as_str());
                                 let is_sel = idx + 1 == picker.selected;
                                 let resp = egui::Frame::new()
-                                    .fill(if is_sel {
-                                        theme::BG_ELEVATED
-                                    } else {
-                                        Color32::TRANSPARENT
-                                    })
-                                    .stroke(Stroke::NONE)
-                                    .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
+                                    .fill(theme::row_fill(is_sel, false))
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_FIELD))
                                     .inner_margin(Margin::symmetric(10, 8))
                                     .show(ui, |ui| {
                                         ui.set_width((ui.available_width() - 8.0).max(100.0));
@@ -9789,7 +9684,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                             );
                             ui.add_space(5.0);
                             let mut prep = egui::Frame::new()
-                                .fill(theme::BG_BASE)
+                                .fill(theme::BG_ELEVATED)
                                 .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
                                 .inner_margin(Margin::symmetric(12, 9))
                                 .begin(ui);
@@ -9810,9 +9705,17 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                 }
                                 resp.has_focus()
                             };
+                            let hovered =
+                                ui.rect_contains_pointer(prep.frame.widget_rect(prep.content_ui.min_rect()));
                             prep.frame.stroke = Stroke::new(
                                 1.0_f32,
-                                if focused { theme::ACCENT } else { theme::BORDER },
+                                if focused {
+                                    theme::ACCENT
+                                } else if hovered {
+                                    theme::BORDER_STRONG
+                                } else {
+                                    Color32::TRANSPARENT
+                                },
                             );
                             prep.end(ui);
                             ui.add_space(12.0);
@@ -9826,30 +9729,12 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                             );
                             ui.add_space(5.0);
                             let model_label = handoff.model_label(&app.launch_opts, target);
-                            let toggle = ui.add(
-                                egui::Button::new(
-                                    RichText::new(format!(
-                                        "{model_label}  {}",
-                                        if handoff.model_open { "▴" } else { "▾" }
-                                    ))
-                                    .size(12.0)
-                                    .color(theme::TEXT_PRIMARY),
-                                )
-                                .fill(theme::BG_BASE)
-                                .stroke(Stroke::new(
-                                    1.0_f32,
-                                    if handoff.model_open {
-                                        theme::ACCENT
-                                    } else {
-                                        theme::BORDER
-                                    },
-                                ))
-                                .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
-                                .min_size(vec2(ui.available_width(), 30.0)),
+                            let toggle = draw_select_button(
+                                ui,
+                                &model_label,
+                                ui.available_width(),
+                                handoff.model_open,
                             );
-                            if toggle.hovered() {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            }
                             if toggle.clicked() {
                                 handoff.model_open = !handoff.model_open;
                             }
@@ -9872,13 +9757,13 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                             if handoff.model_open {
                                 ui.add_space(5.0);
                                 ui.add(
-                                    TextEdit::singleline(&mut handoff.model_filter)
+                                    theme::Field(TextEdit::singleline(&mut handoff.model_filter)
                                         .id_salt("handoff_model_filter")
                                         .desired_width(f32::INFINITY)
                                         .hint_text(
                                             RichText::new("Filter models…")
                                                 .color(theme::TEXT_DIM),
-                                        ),
+                                        )),
                                 );
                                 ui.add_space(4.0);
                                 let needle = handoff.model_filter.trim().to_lowercase();
@@ -9903,6 +9788,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                             .auto_shrink([false, true])
                                             .show(ui, |ui| {
                                                 ui.set_width(ui.available_width());
+                                                theme::apply_row_style(ui);
                                                 let rows = std::iter::once(None).chain(
                                                     handoff
                                                         .models
@@ -9961,16 +9847,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                                     }
                                                     let resp = ui.add(
                                                         egui::Button::new(text)
-                                                        .fill(if is_cur {
-                                                            theme::BG_ELEVATED
-                                                        } else {
-                                                            Color32::TRANSPARENT
-                                                        })
-                                                        .stroke(if is_cur {
-                                                            Stroke::new(1.0_f32, theme::ACCENT)
-                                                        } else {
-                                                            Stroke::NONE
-                                                        })
+                                                        .selected(is_cur)
                                                         .min_size(vec2(
                                                             ui.available_width(),
                                                             26.0,
@@ -10377,7 +10254,6 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                             "Gemini Pro — Gemini Models",
                             "agy",
                             theme::AGY,
-                            theme::AGY_BG,
                             q.agy.five_hour_remaining,
                             q.agy.five_hour_resets.as_deref(),
                             q.agy.weekly_remaining,
@@ -10392,7 +10268,6 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                 "Gemini Pro — Claude Included",
                                 "agy",
                                 theme::CLAUDE,
-                                theme::CLAUDE_BG,
                                 sec.five_hour_remaining,
                                 sec.five_hour_resets.as_deref(),
                                 sec.weekly_remaining,
@@ -10407,7 +10282,6 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                             "Claude Subscription",
                             "claude",
                             theme::CLAUDE,
-                            theme::CLAUDE_BG,
                             q.claude.five_hour_remaining,
                             q.claude.five_hour_resets.as_deref(),
                             q.claude.weekly_remaining,
@@ -10606,7 +10480,6 @@ fn draw_quota_card(
     title: &str,
     badge: &str,
     badge_fg: Color32,
-    badge_bg: Color32,
     five_h: Option<f64>,
     five_h_resets: Option<&str>,
     weekly: Option<f64>,
@@ -10616,18 +10489,22 @@ fn draw_quota_card(
     egui::Frame::new()
         .fill(theme::BG_BASE)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+        .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
         .inner_margin(Margin::same(14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 7.0;
                 egui::Frame::new()
-                    .fill(badge_bg)
+                    .fill(theme::BG_ELEVATED)
                     .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
                     .inner_margin(Margin::symmetric(7, 2))
                     .show(ui, |ui| {
-                        ui.label(RichText::new(badge).size(10.0).strong().color(badge_fg));
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            theme::status_dot(ui, badge_fg);
+                            ui.label(RichText::new(badge).size(10.0).color(theme::TEXT_MUTED));
+                        });
                     });
                 ui.label(
                     RichText::new(title)
@@ -10688,12 +10565,6 @@ fn draw_quota_bar_row(ui: &mut Ui, label: &str, pct: Option<f64>, resets: Option
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SelectorTone {
-    Neutral,
-    Accent,
-}
-
 use crate::state::{HANDOFF_MAX_PCT, HANDOFF_MIN_PCT};
 
 /// Parses the threshold input; `None` unless it is an integer within the allowed range.
@@ -10723,7 +10594,7 @@ pub(crate) fn settings_field(edit: TextEdit<'_>) -> TextEdit<'_> {
 
 /// Local widget style for Settings: compact padding, pill controls and box popups. Idle
 /// fields and buttons get an outline, otherwise they would vanish into the panel background.
-/// Multi-line text fields must be wrapped in `with_box_radius`, or the pill turns them oval.
+/// Fields and selects take `theme::Field`, `theme::Area` or `theme::with_field_style`.
 pub(crate) fn apply_flat_settings_radii(ui: &mut Ui) {
     ui.visuals_mut().menu_corner_radius = CornerRadius::same(theme::RADIUS_BOX);
     // Small enough that `settings_button` is exactly SETTINGS_CONTROL_HEIGHT tall.
@@ -10740,15 +10611,6 @@ fn set_widget_radius(w: &mut egui::style::Widgets, radius: u8) {
     w.hovered.corner_radius = radius;
     w.active.corner_radius = radius;
     w.open.corner_radius = radius;
-}
-
-/// Adds a multi-line widget (a text area) with the box radius instead of the pill.
-pub(crate) fn with_box_radius<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let widgets = ui.visuals().widgets.clone();
-    set_widget_radius(&mut ui.visuals_mut().widgets, theme::RADIUS_BOX);
-    let out = add(ui);
-    ui.visuals_mut().widgets = widgets;
-    out
 }
 
 /// Hover-fill icon button for Settings headers.
@@ -10842,8 +10704,10 @@ fn draw_handoff_settings_card(app: &mut TillrApp, ui: &mut Ui) {
             ui.spacing_mut().item_spacing.x = 6.0;
             let edit = ui.add_enabled(
                 !saving,
-                settings_field(egui::TextEdit::singleline(&mut app.handoff_threshold_text))
-                    .desired_width(64.0),
+                theme::Field(
+                    settings_field(egui::TextEdit::singleline(&mut app.handoff_threshold_text))
+                        .desired_width(64.0),
+                ),
             );
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let parsed = parse_handoff_threshold(&app.handoff_threshold_text);
@@ -11067,7 +10931,7 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
     let frame = egui::Frame::new()
         .fill(theme::BG_SURFACE)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+        .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
         .inner_margin(Margin::same(12));
     frame.show(ui, |ui| {
         apply_flat_settings_radii(ui);
@@ -11125,7 +10989,7 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
                 } else {
                     ("Off", theme::TEXT_MUTED)
                 };
-                ui.label(RichText::new(label).size(11.5).color(color));
+                ui.label(RichText::new(label).size(11.5).color(theme::TEXT_MUTED));
                 // Filled dot when on, hollow when off.
                 let (dot, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
                 if on {
@@ -11394,7 +11258,7 @@ fn draw_remote_tunnel_panel(
                 egui::Label::new(
                     RichText::new(format!("\u{26a0} {}", ra::CLOUDFLARE_WARNING))
                         .size(11.0)
-                        .color(theme::AMBER_SOFT),
+                        .color(theme::AMBER),
                 )
                 .wrap(),
             );
@@ -11422,11 +11286,11 @@ fn draw_remote_address_row(
                         .add_enabled_ui(changed, |ui| remote_button(ui, "Save"))
                         .inner
                         .clicked();
-                    ui.add(
+                    ui.add(theme::Field(
                         settings_field(TextEdit::singleline(text))
                             .hint_text("https://host or private IP")
                             .desired_width(f32::INFINITY),
-                    );
+                    ));
                 });
             });
         });
@@ -11454,6 +11318,10 @@ fn draw_vim_mode_row(app: &mut TillrApp, ui: &mut Ui) {
 pub(crate) fn draw_toggle_switch(ui: &mut Ui, on: bool, tooltip: &str) -> egui::Response {
     let desired = vec2(32.0, 18.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, on, tooltip)
+    });
     let hovered = resp.hovered();
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -11499,72 +11367,51 @@ pub(crate) fn draw_toggle_switch(ui: &mut Ui, on: bool, tooltip: &str) -> egui::
     resp.on_hover_text(tooltip)
 }
 
-fn option_selector_pill(
-    ui: &mut Ui,
-    id: egui::Id,
-    label: &str,
-    tone: SelectorTone,
-    show_chevron: bool,
-    tooltip: &str,
-) -> egui::Response {
-    let hovered = ui.rect_contains_pointer(
-        ui.ctx()
-            .data(|d| d.get_temp::<egui::Rect>(id))
-            .unwrap_or(egui::Rect::NOTHING),
-    );
-    let (fill, stroke_col, text_col, icon_col) = match tone {
-        SelectorTone::Accent => (
-            theme::ACCENT_SOFT,
-            if hovered {
-                theme::TEXT_DIM
-            } else {
-                theme::BORDER_STRONG
-            },
-            theme::TEXT_PRIMARY,
-            theme::TEXT_PRIMARY,
-        ),
-        SelectorTone::Neutral => (
-            if hovered {
-                theme::BG_BASE
-            } else {
-                theme::BG_ELEVATED
-            },
-            if hovered {
-                theme::TEXT_DIM
-            } else {
-                theme::BORDER_STRONG
-            },
-            theme::TEXT_BODY,
-            theme::TEXT_MUTED,
-        ),
-    };
-    let resp = egui::Frame::new()
-        .fill(fill)
-        .stroke(Stroke::new(1.0_f32, stroke_col))
-        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-        .inner_margin(Margin::symmetric(10, 3))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.add(
-                    egui::Label::new(RichText::new(label).size(11.0).strong().color(text_col))
-                        .wrap_mode(egui::TextWrapMode::Extend)
-                        .selectable(false),
-                );
-                if show_chevron {
-                    icons::draw_icon(ui, 10.0, icon_col, icons::paint_chevron_down);
-                }
-            });
-        })
-        .response
-        .interact(Sense::click())
-        .on_hover_text(tooltip);
-    ui.ctx().data_mut(|d| d.insert_temp(id, resp.rect));
+/// A select that opens or cycles on click, drawn like every other field.
+fn draw_select_button(ui: &mut Ui, label: &str, width: f32, open: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, SELECT_HEIGHT), Sense::click());
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
+    if ui.is_rect_visible(rect) {
+        let stroke = if open || resp.has_focus() {
+            theme::ACCENT
+        } else if resp.hovered() {
+            theme::BORDER_STRONG
+        } else {
+            Color32::TRANSPARENT
+        };
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(theme::RADIUS_FIELD),
+            theme::BG_ELEVATED,
+            Stroke::new(1.0_f32, stroke),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().text(
+            pos2(rect.left() + 10.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            FontId::proportional(12.0),
+            theme::TEXT_PRIMARY,
+        );
+        let chevron = egui::Rect::from_center_size(
+            pos2(rect.right() - 13.0, rect.center().y),
+            Vec2::splat(10.0),
+        );
+        let paint = if open {
+            icons::paint_chevron_up
+        } else {
+            icons::paint_chevron_down
+        };
+        paint(ui.painter(), chevron, theme::TEXT_DIM);
+    }
     resp
 }
+
+const SELECT_HEIGHT: f32 = 30.0;
 
 enum McpState<'a> {
     Default,
@@ -11894,7 +11741,7 @@ fn draw_quick_command_tile(
         .stroke(Stroke::new(
             1.0_f32,
             if hovered {
-                theme::EMERALD.gamma_multiply(0.45)
+                theme::BORDER_STRONG
             } else {
                 theme::BORDER
             },
@@ -11922,7 +11769,7 @@ fn draw_quick_command_tile(
                                     .monospace()
                                     .size(11.5)
                                     .strong()
-                                    .color(theme::EMERALD_SOFT),
+                                    .color(theme::EMERALD),
                             )
                             .wrap_mode(egui::TextWrapMode::Truncate)
                             .selectable(false),
@@ -11931,31 +11778,16 @@ fn draw_quick_command_tile(
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     egui::Frame::new()
-                        .fill(if is_instant {
-                            theme::EMERALD.gamma_multiply(0.16)
-                        } else {
-                            theme::SKY.gamma_multiply(0.16)
-                        })
-                        .stroke(Stroke::new(
-                            1.0_f32,
-                            if is_instant {
-                                theme::EMERALD.gamma_multiply(0.45)
-                            } else {
-                                theme::SKY.gamma_multiply(0.45)
-                            },
-                        ))
+                        .fill(theme::BG_ELEVATED)
                         .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
                         .inner_margin(Margin::symmetric(6, 1))
                         .show(ui, |ui| {
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(badge_label).size(9.5).strong().color(
-                                        if is_instant {
-                                            theme::EMERALD_SOFT
-                                        } else {
-                                            theme::SKY
-                                        },
-                                    ),
+                                    RichText::new(badge_label)
+                                        .size(9.5)
+                                        .strong()
+                                        .color(theme::TEXT_MUTED),
                                 )
                                 .wrap_mode(egui::TextWrapMode::Extend)
                                 .selectable(false),
@@ -12002,23 +11834,26 @@ struct LaunchOptionsBarOutput {
 fn draw_extensions_error_banner(ui: &mut Ui, id: egui::Id, error: &str) -> bool {
     let mut retry = false;
     egui::Frame::new()
-        .fill(theme::RED.gamma_multiply(0.10))
-        .stroke(Stroke::new(1.0_f32, theme::RED.gamma_multiply(0.35)))
+        .fill(theme::BG_SUBTLE)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
         .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
         .inner_margin(Margin::symmetric(10, 7))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                let text_w = (ui.available_width() - 62.0).max(80.0);
+                theme::status_dot(ui, theme::RED);
+                let text_w = (ui.available_width() - 77.0).max(80.0);
                 ui.allocate_ui_with_layout(
                     vec2(text_w, 0.0),
                     Layout::top_down(Align::LEFT),
                     |ui| {
                         ui.set_max_width(text_w);
                         ui.add(
-                            egui::Label::new(RichText::new(error).size(11.0).color(theme::RED))
-                                .wrap(),
+                            egui::Label::new(
+                                RichText::new(error).size(11.0).color(theme::TEXT_BODY),
+                            )
+                            .wrap(),
                         );
                     },
                 );
@@ -12085,7 +11920,6 @@ fn draw_hairline(ui: &mut Ui) {
 fn draw_count_pill(ui: &mut Ui, count: usize) {
     egui::Frame::new()
         .fill(theme::BG_ELEVATED)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER))
         .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
         .inner_margin(Margin::symmetric(7, 1))
         .show(ui, |ui| {
@@ -12102,76 +11936,7 @@ fn draw_count_pill(ui: &mut Ui, count: usize) {
         });
 }
 
-/// Pill-shaped segmented control; returns the clicked segment.
-fn draw_segmented(ui: &mut Ui, base_id: egui::Id, segments: &[(&str, bool)]) -> Option<usize> {
-    let mut clicked = None;
-    egui::Frame::new()
-        .fill(theme::BG_BASE)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-        .inner_margin(Margin::same(2))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                // Add them reversed in a right-to-left header so they read in order.
-                let mut order: Vec<usize> = (0..segments.len()).collect();
-                if ui.layout().prefer_right_to_left() {
-                    order.reverse();
-                }
-                for idx in order {
-                    let (label, active) = segments[idx];
-                    let seg_id = base_id.with(label);
-                    let hovered = ui.rect_contains_pointer(
-                        ui.ctx()
-                            .data(|d| d.get_temp::<egui::Rect>(seg_id))
-                            .unwrap_or(egui::Rect::NOTHING),
-                    );
-                    let fill = if active {
-                        theme::ACCENT_SOFT
-                    } else {
-                        Color32::TRANSPARENT
-                    };
-                    let text_col = if active {
-                        theme::TEXT_PRIMARY
-                    } else if hovered {
-                        theme::TEXT_BODY
-                    } else {
-                        theme::TEXT_MUTED
-                    };
-                    let resp = egui::Frame::new()
-                        .fill(fill)
-                        .stroke(if active {
-                            Stroke::new(1.0_f32, theme::BORDER_STRONG)
-                        } else {
-                            Stroke::NONE
-                        })
-                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-                        .inner_margin(Margin::symmetric(9, 2))
-                        .show(ui, |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(label).size(10.5).strong().color(text_col),
-                                )
-                                .wrap_mode(egui::TextWrapMode::Extend)
-                                .selectable(false),
-                            );
-                        })
-                        .response
-                        .interact(Sense::click());
-                    ui.ctx().data_mut(|d| d.insert_temp(seg_id, resp.rect));
-                    if resp.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if resp.clicked() {
-                        clicked = Some(idx);
-                    }
-                }
-            });
-        });
-    clicked
-}
-
-/// Height of rows that hold a segmented control next to a label.
+/// Height of rows that hold a control next to a label.
 const SECTION_ROW_H: f32 = 24.0;
 
 /// Collapsible section title with a detail next to it and optional controls on
@@ -12292,19 +12057,12 @@ const SKILLS_PREVIEW: usize = 8;
 
 fn draw_skills_search(ui: &mut Ui, query: &mut String) {
     let focused = ui.memory(|m| m.has_focus(skills_search_id()));
-    egui::Frame::new()
-        .fill(theme::BG_BASE)
-        .stroke(Stroke::new(
-            1.0_f32,
-            if focused {
-                theme::ACCENT
-            } else {
-                theme::BORDER
-            },
-        ))
-        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-        .inner_margin(Margin::symmetric(10, 7))
-        .show(ui, |ui| {
+    theme::field_box(
+        ui,
+        skills_search_id(),
+        focused,
+        Margin::symmetric(10, 7),
+        |ui| {
             let row_h = 18.0;
             let size = vec2(ui.available_width(), row_h);
             ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
@@ -12324,7 +12082,27 @@ fn draw_skills_search(ui: &mut Ui, query: &mut String) {
                         ),
                 );
             });
-        });
+        },
+    );
+}
+
+/// What the Skills switch does. Turning it on clears the skills turned off one by one.
+fn skills_switch_action(all_off: bool) -> SessionOptionsAction {
+    if all_off {
+        SessionOptionsAction::SetSkillsAll
+    } else {
+        SessionOptionsAction::SetSkillsOff
+    }
+}
+
+/// What the MCP servers switch does. Turning it on goes back to the default list,
+/// which stays distinct from an explicit one.
+fn mcp_switch_action(off: bool) -> SessionOptionsAction {
+    if off {
+        SessionOptionsAction::SetMcpDefault
+    } else {
+        SessionOptionsAction::SetMcpNone
+    }
 }
 
 /// Whether a chat really uses a skill, given what its agent lets tillr turn off.
@@ -12371,14 +12149,14 @@ fn draw_session_skills_section(
                 return;
             }
             ui.add_enabled_ui(unlocked, |ui| {
-                match draw_segmented(
-                    ui,
-                    base_id.with("skills_mode_seg"),
-                    &[("All", !off && active == skills.len()), ("Off", off)],
-                ) {
-                    Some(0) => *action = Some(SessionOptionsAction::SetSkillsAll),
-                    Some(_) => *action = Some(SessionOptionsAction::SetSkillsOff),
-                    None => {}
+                // A partial selection keeps the switch on: the count tells it apart.
+                let tip = if off {
+                    "All skills off (click to turn them all on)"
+                } else {
+                    "Skills on (click to turn them all off)"
+                };
+                if draw_toggle_switch(ui, !off, tip).clicked() {
+                    *action = Some(skills_switch_action(off));
                 }
             });
         },
@@ -12500,7 +12278,9 @@ fn draw_session_mcps_section(
     let is_on = |m: &ExtensionItem| !is_locked(m) && mcp_state.is_enabled(m);
     let detail = (!mcps.is_empty()).then(|| {
         let active = mcps.iter().filter(|m| is_on(m)).count();
-        format!("{active} of {}", mcps.len())
+        let custom = !mcp_state.is_default() && !mcp_state.is_none();
+        let suffix = if custom { " · custom" } else { "" };
+        format!("{active} of {}{suffix}", mcps.len())
     });
 
     let open = draw_section_header(
@@ -12511,17 +12291,14 @@ fn draw_session_mcps_section(
         true,
         |ui| {
             ui.add_enabled_ui(controls_enabled, |ui| {
-                match draw_segmented(
-                    ui,
-                    base_id.with("mcp_mode_seg"),
-                    &[
-                        ("Default", mcp_state.is_default()),
-                        ("Off", mcp_state.is_none()),
-                    ],
-                ) {
-                    Some(0) => *action = Some(SessionOptionsAction::SetMcpDefault),
-                    Some(_) => *action = Some(SessionOptionsAction::SetMcpNone),
-                    None => {}
+                let off = mcp_state.is_none();
+                let tip = if off {
+                    "MCP servers off (click to restore the default ones)"
+                } else {
+                    "MCP servers on (click to turn them all off)"
+                };
+                if draw_toggle_switch(ui, !off, tip).clicked() {
+                    *action = Some(mcp_switch_action(off));
                 }
             });
         },
@@ -12615,37 +12392,21 @@ fn launch_options_view(opts: &LaunchOptions, agent: AgentType) -> SessionOptions
 fn draw_browser_option(ui: &mut Ui, view: &BrowserOptionsView<'_>) -> Option<bool> {
     let status = view.status;
     let mut wanted = None;
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        ui.add(
-            egui::Label::new(RichText::new("Browser").size(12.0).color(theme::TEXT_BODY))
-                .selectable(false),
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 7.0;
+    ui.add_space(6.0);
+    draw_option_row(
+        ui,
+        "Browser",
+        &browser_option_notes(view),
+        SWITCH_SLOT_W,
+        |ui| {
             ui.add_enabled_ui(status.available && !view.pending, |ui| {
                 if draw_toggle_switch(ui, status.enabled, "Let this chat use your Chrome").clicked()
                 {
                     wanted = Some(!status.enabled);
                 }
             });
-            ui.add(
-                egui::Label::new(
-                    RichText::new(if status.enabled { "On" } else { "Off" })
-                        .size(11.0)
-                        .color(if status.enabled {
-                            theme::TEXT_MUTED
-                        } else {
-                            theme::TEXT_DIM
-                        }),
-                )
-                .selectable(false),
-            );
-        });
-    });
-    for (text, color) in browser_option_notes(view) {
-        ui.add(egui::Label::new(RichText::new(text).size(10.5).color(color)).wrap());
-    }
+        },
+    );
     wanted
 }
 
@@ -12737,10 +12498,7 @@ fn draw_browser_bar(app: &mut TillrApp, ui: &mut Ui) {
                 });
             }
             for note in &notes {
-                ui.add(
-                    egui::Label::new(RichText::new(note).size(11.5).color(theme::AMBER_SOFT))
-                        .wrap(),
-                );
+                ui.add(egui::Label::new(RichText::new(note).size(11.5).color(theme::AMBER)).wrap());
             }
             if let Some(err) = error {
                 ui.add(egui::Label::new(RichText::new(err).size(11.5).color(theme::RED)).wrap());
@@ -12764,7 +12522,7 @@ fn draw_unified_options_card(
     egui::Frame::new()
         .fill(theme::BG_SUBTLE)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+        .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
         .inner_margin(Margin::symmetric(14, 12))
         .show(ui, |ui| {
             draw_unified_options_body(
@@ -12780,41 +12538,58 @@ fn draw_unified_options_card(
         .inner
 }
 
-/// A cell of the two-column core options grid.
-#[derive(Clone, Copy)]
-enum CoreOption {
-    Effort,
-    SafeMode,
-    Chrome(bool),
-    Worktree(bool),
+const SWITCH_SLOT_W: f32 = 44.0;
+const EFFORT_SELECT_W: f32 = 130.0;
+
+/// One settings row: label and optional hints on the left, control on the right.
+fn draw_option_row(
+    ui: &mut Ui,
+    label: &str,
+    notes: &[(String, Color32)],
+    control_w: f32,
+    control: impl FnOnce(&mut Ui),
+) {
+    let text_w = (ui.available_width() - control_w - 8.0).max(80.0);
+    // Sized up front, so the control stays centred next to wrapping hints.
+    let text_h = ui.fonts(|f| f.row_height(&FontId::proportional(12.0)))
+        + notes
+            .iter()
+            .map(|(text, color)| {
+                let font = FontId::proportional(10.5);
+                1.0 + ui
+                    .painter()
+                    .layout(text.clone(), font, *color, text_w)
+                    .size()
+                    .y
+            })
+            .sum::<f32>();
+    let row_h = text_h.max(SELECT_HEIGHT);
+    let size = vec2(ui.available_width(), row_h);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        ui.set_min_height(row_h);
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.allocate_ui_with_layout(vec2(text_w, text_h), Layout::top_down(Align::LEFT), |ui| {
+            ui.set_width(text_w);
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.add(
+                egui::Label::new(RichText::new(label).size(12.0).color(theme::TEXT_BODY))
+                    .selectable(false),
+            );
+            for (text, color) in notes {
+                ui.add(egui::Label::new(RichText::new(text).size(10.5).color(*color)).wrap());
+            }
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), control);
+    });
 }
 
-/// Label on the left, switch and On/Off on the right; returns true when clicked.
+/// Label on the left, switch on the right; returns true when clicked.
 fn draw_option_switch(ui: &mut Ui, label: &str, on: bool, tooltip: &str) -> bool {
-    ui.add(
-        egui::Label::new(RichText::new(label).size(12.0).color(theme::TEXT_BODY))
-            .wrap_mode(egui::TextWrapMode::Extend)
-            .selectable(false),
-    );
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = 7.0;
-        let clicked = draw_toggle_switch(ui, on, tooltip).clicked();
-        ui.add(
-            egui::Label::new(
-                RichText::new(if on { "On" } else { "Off" })
-                    .size(11.0)
-                    .color(if on {
-                        theme::TEXT_MUTED
-                    } else {
-                        theme::TEXT_DIM
-                    }),
-            )
-            .wrap_mode(egui::TextWrapMode::Extend)
-            .selectable(false),
-        );
-        clicked
-    })
-    .inner
+    let mut clicked = false;
+    draw_option_row(ui, label, &[], SWITCH_SLOT_W, |ui| {
+        clicked = draw_toggle_switch(ui, on, tooltip).clicked();
+    });
+    clicked
 }
 
 fn draw_unified_options_body(
@@ -12833,100 +12608,39 @@ fn draw_unified_options_body(
 
     // Per-chat controls are locked while a turn is running.
     ui.add_enabled_ui(session_controls_enabled, |ui| {
-        // a. Core options, two per row (26px row height). OpenCode has no effort or safe mode.
-        let col_gap = 22.0_f32;
-        let col_w = ((ui.available_width() - col_gap) * 0.5).max(110.0);
-        let row_h = 26.0_f32;
-
-        let cells: Vec<CoreOption> = [
-            (!is_oc).then_some(CoreOption::Effort),
-            (!is_oc).then_some(CoreOption::SafeMode),
-            view.chrome.map(CoreOption::Chrome),
-            view.worktree.map(CoreOption::Worktree),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-
-        for (row_idx, row) in cells.chunks(2).enumerate() {
-            if row_idx > 0 {
-                ui.add_space(6.0);
-            }
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = col_gap;
-                for &cell in row {
-                    ui.allocate_ui_with_layout(
-                        vec2(col_w, row_h),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            ui.set_min_width(col_w);
-                            match cell {
-                                CoreOption::Effort => {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new("Effort")
-                                                .size(12.0)
-                                                .color(theme::TEXT_BODY),
-                                        )
-                                        .wrap_mode(egui::TextWrapMode::Extend)
-                                        .selectable(false),
-                                    );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        let label =
-                                            view.effort.map(|e| e.label()).unwrap_or("Auto");
-                                        let tone = if view.effort.is_some() {
-                                            SelectorTone::Accent
-                                        } else {
-                                            SelectorTone::Neutral
-                                        };
-                                        let resp = option_selector_pill(
-                                            ui,
-                                            base_id.with("effort_pill"),
-                                            label,
-                                            tone,
-                                            true,
-                                            "Click to cycle reasoning effort",
-                                        );
-                                        if resp.clicked() {
-                                            out.action = Some(SessionOptionsAction::CycleEffort);
-                                        }
-                                    });
-                                }
-                                CoreOption::SafeMode => {
-                                    if draw_option_switch(
-                                        ui,
-                                        "Safe mode",
-                                        view.safe_mode,
-                                        "Restrict potentially destructive actions",
-                                    ) {
-                                        out.action = Some(SessionOptionsAction::ToggleSafeMode);
-                                    }
-                                }
-                                CoreOption::Chrome(on) => {
-                                    if draw_option_switch(
-                                        ui,
-                                        "Chrome",
-                                        on,
-                                        "Toggle Chrome MCP (Alt+C)",
-                                    ) {
-                                        out.action = Some(SessionOptionsAction::ToggleChrome);
-                                    }
-                                }
-                                CoreOption::Worktree(on) => {
-                                    if draw_option_switch(
-                                        ui,
-                                        "Worktree",
-                                        on,
-                                        "Run this chat in an isolated Git worktree (new chats only)",
-                                    ) {
-                                        out.action = Some(SessionOptionsAction::ToggleWorktree);
-                                    }
-                                }
-                            }
-                        },
-                    );
+        // a. Core options, one per row. OpenCode has no effort or safe mode.
+        if !is_oc {
+            draw_option_row(ui, "Effort", &[], EFFORT_SELECT_W, |ui| {
+                let label = view.effort.map(|e| e.label()).unwrap_or("Auto");
+                let resp = draw_select_button(ui, label, EFFORT_SELECT_W, false)
+                    .on_hover_text("Click to cycle reasoning effort");
+                if resp.clicked() {
+                    out.action = Some(SessionOptionsAction::CycleEffort);
                 }
             });
+            if draw_option_switch(
+                ui,
+                "Safe mode",
+                view.safe_mode,
+                "Restrict potentially destructive actions",
+            ) {
+                out.action = Some(SessionOptionsAction::ToggleSafeMode);
+            }
+        }
+        if let Some(on) = view.chrome
+            && draw_option_switch(ui, "Chrome", on, "Toggle Chrome MCP (Alt+C)")
+        {
+            out.action = Some(SessionOptionsAction::ToggleChrome);
+        }
+        if let Some(on) = view.worktree
+            && draw_option_switch(
+                ui,
+                "Worktree",
+                on,
+                "Run this chat in an isolated Git worktree (new chats only)",
+            )
+        {
+            out.action = Some(SessionOptionsAction::ToggleWorktree);
         }
 
         // Optional Row 3 (Claude new chat only): Permission mode selector
@@ -13011,7 +12725,6 @@ fn draw_unified_options_body(
                 });
             });
         }
-
     });
 
     // Outside the locked block: the Browser grant also changes mid-turn.
@@ -13229,7 +12942,7 @@ pub(crate) fn settings_nav_card(
                 theme::BORDER
             },
         ))
-        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+        .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
         .inner_margin(Margin::symmetric(12, 11))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -13347,9 +13060,11 @@ fn native_text_field(ui: &mut Ui, label: &str, value: &mut String, hint: &str, e
         );
         ui.add_enabled(
             enabled,
-            settings_field(egui::TextEdit::singleline(value))
-                .hint_text(hint)
-                .desired_width(f32::INFINITY),
+            theme::Field(
+                settings_field(egui::TextEdit::singleline(value))
+                    .hint_text(hint)
+                    .desired_width(f32::INFINITY),
+            ),
         );
     });
 }
@@ -13548,7 +13263,7 @@ fn draw_subscription_row(ui: &mut Ui, agent: AgentType, plan: Option<&str>) -> b
                 theme::BORDER
             },
         ))
-        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+        .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -13762,10 +13477,10 @@ fn draw_subscription_detail(
                     .unwrap_or("API key");
                 let resp = ui.add_enabled(
                     !key_saving,
-                    settings_field(egui::TextEdit::singleline(&mut app.right_sidebar.key_draft))
+                    theme::Field(settings_field(egui::TextEdit::singleline(&mut app.right_sidebar.key_draft))
                         .password(true)
                         .hint_text(hint)
-                        .desired_width(f32::INFINITY),
+                        .desired_width(f32::INFINITY)),
                 );
                 let enter_pressed =
                     resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -13805,14 +13520,14 @@ fn draw_subscription_detail(
                             "API Key: {}",
                             info.masked_key.as_deref().unwrap_or("configured")
                         ),
-                        theme::EMERALD_SOFT,
+                        theme::EMERALD,
                     ),
                     "env" => (
                         format!(
                             "Env: {}",
                             info.masked_key.as_deref().unwrap_or("configured")
                         ),
-                        theme::AMBER_SOFT,
+                        theme::AMBER,
                     ),
                     _ if agent == AgentType::Native => {
                         ("API key / Local".to_string(), theme::TEXT_DIM)
@@ -14148,9 +13863,9 @@ fn ext_text_field(ui: &mut Ui, label: &str, text: &mut String, lines: usize, hin
         .desired_width(f32::INFINITY)
         .font(FontId::monospace(12.0));
     if lines <= 1 {
-        ui.add(edit);
+        ui.add(theme::Field(edit));
     } else {
-        with_box_radius(ui, |ui| ui.add(edit));
+        ui.add(theme::Area(edit));
     }
     ui.add_space(10.0);
 }
@@ -14162,18 +13877,14 @@ fn ext_scope_select(ui: &mut Ui, scope: &mut String) {
             .iter()
             .map(|a| a.as_str().to_string()),
     );
-    ui.scope(|ui| {
+    theme::with_field_style(ui, |ui| {
         ui.spacing_mut().button_padding = vec2(8.0, 4.0);
-        ui.visuals_mut().menu_corner_radius = CornerRadius::same(theme::RADIUS_BOX);
         egui::ComboBox::from_id_salt("ext_scope_select")
             .width(ui.available_width())
             .height(280.0)
             .selected_text(RichText::new(scope.as_str()).size(12.0).monospace())
             .show_ui(ui, |ui| {
-                apply_flat_settings_radii(ui);
-                let selection = &mut ui.visuals_mut().selection;
-                selection.bg_fill = theme::BORDER_STRONG;
-                selection.stroke = Stroke::new(1.0_f32, theme::TEXT_PRIMARY);
+                theme::apply_row_style(ui);
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.spacing_mut().button_padding = vec2(8.0, 5.0);
                 for c in choices {
@@ -14261,7 +13972,7 @@ fn draw_ext_draft_form(ui: &mut Ui, app: &mut TillrApp, action: &mut Option<ExtA
     egui::Frame::new()
         .fill(theme::BG_SURFACE)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+        .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
             apply_flat_settings_radii(ui);
@@ -14377,7 +14088,7 @@ fn draw_ext_skill_form(ui: &mut Ui, app: &mut TillrApp, action: &mut Option<ExtA
     egui::Frame::new()
         .fill(theme::BG_SURFACE)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+        .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
             apply_flat_settings_radii(ui);
@@ -14471,7 +14182,7 @@ pub(crate) fn ext_card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .fill(theme::BG_SURFACE)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+        .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
         .inner_margin(Margin::symmetric(10, 2))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -14539,7 +14250,7 @@ fn draw_ext_section(
 
 pub(crate) fn ext_badge(ui: &mut Ui, text: &str) {
     egui::Frame::new()
-        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .fill(theme::BG_ELEVATED)
         .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
         .inner_margin(Margin::symmetric(4, 0))
         .show(ui, |ui| {
@@ -14912,7 +14623,7 @@ fn temp_color(c: Option<f64>) -> Color32 {
         None => theme::TEXT_DIM,
         Some(v) if v >= 80.0 => theme::RED,
         Some(v) if v >= 65.0 => theme::AMBER,
-        Some(_) => theme::EMERALD_SOFT,
+        Some(_) => theme::EMERALD,
     }
 }
 
@@ -15304,8 +15015,8 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
 
                         if let Some(ref err) = app.right_sidebar.error {
                             egui::Frame::new()
-                                .fill(theme::tint(theme::RED, 24))
-                                .stroke(Stroke::new(1.0_f32, theme::tint(theme::RED, 70)))
+                                .fill(theme::BG_SUBTLE)
+                                .stroke(Stroke::new(1.0_f32, theme::BORDER))
                                 .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
                                 .inner_margin(Margin::symmetric(8, 5))
                                 .show(ui, |ui| {
@@ -15338,12 +15049,12 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                                         .color(theme::TEXT_MUTED),
                                 );
                                 let w0 = cols[0].available_width();
-                                cols[0].add(
+                                cols[0].add(theme::Field(
                                     settings_field(TextEdit::singleline(
                                         &mut app.right_sidebar.price_input,
                                     ))
                                     .desired_width(w0),
-                                );
+                                ));
 
                                 cols[1].label(
                                     RichText::new("Overhead (W)")
@@ -15351,12 +15062,12 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                                         .color(theme::TEXT_MUTED),
                                 );
                                 let w1 = cols[1].available_width();
-                                cols[1].add(
+                                cols[1].add(theme::Field(
                                     settings_field(TextEdit::singleline(
                                         &mut app.right_sidebar.overhead_input,
                                     ))
                                     .desired_width(w1),
-                                );
+                                ));
                             });
                             ui.add_space(8.0);
                             ui.horizontal_wrapped(|ui| {
@@ -15472,7 +15183,7 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                     egui::Frame::new()
                         .fill(theme::BG_SURFACE)
                         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
                         .inner_margin(Margin::same(12))
                         .show(ui, |ui| {
                             apply_flat_settings_radii(ui);
@@ -15505,28 +15216,21 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
 
                             if let Some((ok, ref msg)) = app.right_sidebar.connection_status {
                                 ui.add_space(8.0);
-                                let (bg, border, fg) = if ok {
-                                    (
-                                        theme::tint(theme::EMERALD, 22),
-                                        theme::tint(theme::EMERALD, 65),
-                                        theme::EMERALD_SOFT,
-                                    )
-                                } else {
-                                    (
-                                        theme::tint(theme::RED, 22),
-                                        theme::tint(theme::RED, 65),
-                                        theme::RED,
-                                    )
-                                };
+                                let dot = if ok { theme::EMERALD } else { theme::RED };
                                 egui::Frame::new()
-                                    .fill(bg)
-                                    .stroke(Stroke::new(1.0_f32, border))
+                                    .fill(theme::BG_SUBTLE)
+                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
                                     .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
                                     .inner_margin(Margin::symmetric(9, 6))
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
-                                        ui.vertical_centered(|ui| {
-                                            ui.label(RichText::new(msg).size(11.0).color(fg));
+                                        ui.horizontal(|ui| {
+                                            theme::status_dot(ui, dot);
+                                            ui.label(
+                                                RichText::new(msg)
+                                                    .size(11.0)
+                                                    .color(theme::TEXT_BODY),
+                                            );
                                         });
                                     });
                             }
@@ -15618,7 +15322,7 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                         if let Some((ok, ref msg)) = app.right_sidebar.notif_status {
                             ui.add_space(6.0);
                             ui.label(RichText::new(msg).size(11.0).color(if ok {
-                                theme::EMERALD_SOFT
+                                theme::EMERALD
                             } else {
                                 theme::RED
                             }));
@@ -15704,7 +15408,7 @@ mod tests {
                 assert_eq!(ui.visuals().menu_corner_radius, boxed);
                 // Idle fields and buttons keep a visible outline.
                 assert!(w.inactive.bg_stroke.width > 0.0);
-                super::with_box_radius(ui, |ui| {
+                crate::theme::with_area_style(ui, |ui| {
                     let w = &ui.visuals().widgets;
                     for state in [&w.inactive, &w.hovered, &w.active, &w.open] {
                         assert_eq!(state.corner_radius, boxed);
@@ -18179,27 +17883,27 @@ mod tests {
 
     #[test]
     fn agent_card_style_distinguishes_selected_hovered_and_idle() {
-        let sel = agent_card_style(theme::AGY, theme::AGY_BG, true, false);
-        assert_eq!(sel.fill, theme::AGY_BG);
-        assert_eq!(sel.stroke_width, 2.0);
-        assert_eq!(sel.stroke_color, theme::AGY);
+        let sel = agent_card_style(theme::AGY, true, false);
+        assert_eq!(sel.fill, theme::ACCENT_SOFT);
+        assert_eq!(sel.stroke_width, 1.0);
+        assert_eq!(sel.stroke_color, egui::Color32::TRANSPARENT);
         assert_eq!(sel.icon_color, theme::AGY);
-        assert_eq!(sel.title_color, theme::AGY);
+        assert_eq!(sel.title_color, theme::TEXT_PRIMARY);
         assert_eq!(sel.subtitle_color, theme::TEXT_BODY);
         assert!(sel.show_selected_badge);
 
         // Selected takes precedence over hovered.
-        let sel_hov = agent_card_style(theme::AGY, theme::AGY_BG, true, true);
+        let sel_hov = agent_card_style(theme::AGY, true, true);
         assert_eq!(sel_hov, sel);
 
-        let hov = agent_card_style(theme::AGY, theme::AGY_BG, false, true);
-        assert_eq!(hov.fill, theme::BG_SURFACE);
+        let hov = agent_card_style(theme::AGY, false, true);
+        assert_eq!(hov.fill, theme::BG_ELEVATED);
         assert_eq!(hov.stroke_width, 1.0);
         assert_eq!(hov.stroke_color, theme::BORDER_STRONG);
         assert_eq!(hov.icon_color, theme::TEXT_BODY);
         assert!(!hov.show_selected_badge);
 
-        let idle = agent_card_style(theme::AGY, theme::AGY_BG, false, false);
+        let idle = agent_card_style(theme::AGY, false, false);
         assert_eq!(idle.fill, theme::BG_BASE);
         assert_eq!(idle.stroke_width, 1.0);
         assert_eq!(idle.stroke_color, theme::BORDER);
@@ -18740,7 +18444,7 @@ mod tests {
                 })
                 .expect("control not painted")
         };
-        let field = height_of(crate::theme::BG_BASE);
+        let field = height_of(crate::theme::BG_ELEVATED);
         let send = height_of(crate::theme::ACCENT);
         assert!((field - send).abs() < 0.5, "field {field} vs send {send}");
         assert!((send - super::SETTINGS_CONTROL_HEIGHT).abs() < 0.5);
@@ -19028,6 +18732,26 @@ mod options_panel_tests {
             self.frame(vec![]).0.into_iter().map(|(t, _)| t).collect()
         }
 
+        /// The switch on the same row as `label`, if any.
+        fn switch_of(&mut self, label: &str) -> Option<egui::Rect> {
+            self.frame(vec![]);
+            let (texts, _) = self.frame(vec![]);
+            let y = texts.iter().find(|(t, _)| t == label)?.1.center().y;
+            self.switches
+                .iter()
+                .copied()
+                .find(|r| (r.center().y - y).abs() <= 1.5)
+        }
+
+        /// Clicks the switch on the row of `label`.
+        fn click_switch(&mut self, label: &str) -> super::UnifiedOptionsCardOutput {
+            let pos = self
+                .switch_of(label)
+                .unwrap_or_else(|| panic!("no switch on {label:?}"))
+                .center();
+            self.click_at(pos)
+        }
+
         /// Clicks the first text equal to `label`; returns what the panel reported.
         fn click(&mut self, label: &str) -> super::UnifiedOptionsCardOutput {
             self.frame(vec![]);
@@ -19038,6 +18762,10 @@ mod options_panel_tests {
                 .unwrap_or_else(|| panic!("no {label:?} in {texts:?}"))
                 .1
                 .center();
+            self.click_at(pos)
+        }
+
+        fn click_at(&mut self, pos: egui::Pos2) -> super::UnifiedOptionsCardOutput {
             let button = |pressed| egui::Event::PointerButton {
                 pos,
                 button: egui::PointerButton::Primary,
@@ -19087,11 +18815,17 @@ mod options_panel_tests {
         }
         assert!(!has(&texts, "Search skills..."));
 
-        let at = |texts: &[(String, egui::Rect)], label: &str| {
-            texts.iter().find(|(t, _)| t == label).unwrap().1.left()
-        };
+        // One column: every core option sits on its own row, control on the right.
         let (rects, _) = panel.frame(vec![]);
-        assert!(at(&rects, "All") < at(&rects, "Off"));
+        let at = |label: &str| rects.iter().find(|(t, _)| t == label).unwrap().1;
+        let core = ["Effort", "Safe mode", "Chrome", "Worktree"];
+        for pair in core.windows(2) {
+            assert!(at(pair[0]).bottom() < at(pair[1]).top(), "{pair:?}");
+            assert_eq!(at(pair[0]).left(), at(pair[1]).left(), "{pair:?}");
+        }
+        for label in ["All", "Off", "Default", "On"] {
+            assert!(!has(&texts, label), "segment or On/Off label {label}");
+        }
 
         panel.click("Plugins");
         assert!(has(&panel.texts(), "my-plugin"));
@@ -19099,16 +18833,76 @@ mod options_panel_tests {
     }
 
     #[test]
-    fn panel_segments_report_actions_and_lock_with_a_running_turn() {
+    fn section_switches_report_actions_and_lock_with_a_running_turn() {
         let mut panel = Panel::new(Some("each"), 9);
         assert!(has(&panel.texts(), "Show all 9"));
         assert!(has(&panel.texts(), "Search skills..."));
         assert!(matches!(
-            panel.click("All").action,
-            Some(SessionOptionsAction::SetSkillsAll)
+            panel.click_switch("Skills").action,
+            Some(SessionOptionsAction::SetSkillsOff)
+        ));
+        assert!(matches!(
+            panel.click_switch("MCP servers").action,
+            Some(SessionOptionsAction::SetMcpNone)
         ));
         panel.enabled = false;
-        assert!(panel.click("All").action.is_none());
+        assert!(panel.click_switch("Skills").action.is_none());
+        assert!(panel.click_switch("MCP servers").action.is_none());
+    }
+
+    #[test]
+    fn skills_switch_keeps_partial_selections_and_clears_them_when_turned_on() {
+        let data = catalog(Some("each"), 3);
+        let apply = |opts: &mut LaunchOptions, action| {
+            apply_launch_options_action(opts, AgentType::Claude, Some(&data), action);
+        };
+        let mut panel = Panel::new(Some("each"), 3);
+        apply(
+            &mut panel.opts,
+            SessionOptionsAction::ToggleSkill("s0".into()),
+        );
+
+        // A partial selection is on; the count tells it from "all".
+        assert!(has(&panel.texts(), "2 of 3"));
+        let off = panel.click_switch("Skills").action.unwrap();
+        assert!(matches!(off, SessionOptionsAction::SetSkillsOff));
+        apply(&mut panel.opts, off);
+        assert!(has(&panel.texts(), "0 of 3"));
+        assert_eq!(panel.opts.disabled_skills_for(AgentType::Claude), ["s0"]);
+
+        let on = panel.click_switch("Skills").action.unwrap();
+        assert!(matches!(on, SessionOptionsAction::SetSkillsAll));
+        apply(&mut panel.opts, on);
+        assert!(has(&panel.texts(), "3 of 3"));
+    }
+
+    #[test]
+    fn mcp_switch_keeps_default_apart_from_an_explicit_list() {
+        let data = catalog(Some("each"), 1);
+        let apply = |opts: &mut LaunchOptions, action| {
+            apply_launch_options_action(opts, AgentType::Claude, Some(&data), action);
+        };
+        let mut panel = Panel::new(Some("each"), 1);
+        assert!(has(&panel.texts(), "1 of 1"));
+
+        // Off and on again for the only server: same servers, but an explicit list.
+        for _ in 0..2 {
+            apply(
+                &mut panel.opts,
+                SessionOptionsAction::ToggleMcpServer("context7".into()),
+            );
+        }
+        assert!(has(&panel.texts(), "1 of 1 · custom"));
+
+        let off = panel.click_switch("MCP servers").action.unwrap();
+        apply(&mut panel.opts, off);
+        assert_eq!(panel.opts.mcp_mode, crate::state::McpSelectionMode::None);
+        assert!(has(&panel.texts(), "0 of 1"));
+
+        let on = panel.click_switch("MCP servers").action.unwrap();
+        apply(&mut panel.opts, on);
+        assert_eq!(panel.opts.mcp_mode, crate::state::McpSelectionMode::Default);
+        assert!(has(&panel.texts(), "1 of 1"));
     }
 
     #[test]
@@ -19139,12 +18933,17 @@ mod options_panel_tests {
         panel.texts();
         let (texts, _) = panel.frame(vec![]);
         let y = |label: &str| texts.iter().find(|(t, _)| t == label).unwrap().1.center().y;
-        for (label, control) in [("Skills", "All"), ("MCP servers", "Default")] {
-            assert!((y(label) - y(control)).abs() <= 1.5, "{label}");
-        }
         assert!((y("Permission mode") - y("plan")).abs() <= 1.5);
         let switches: Vec<f32> = panel.switches.iter().map(|r| r.center().y).collect();
-        for label in ["skill-0", "skill-1", "context7"] {
+        for label in [
+            "Safe mode",
+            "Chrome",
+            "Skills",
+            "skill-0",
+            "skill-1",
+            "MCP servers",
+            "context7",
+        ] {
             assert!(
                 switches.iter().any(|c| (y(label) - c).abs() <= 1.5),
                 "{label}: {} vs {switches:?}",
@@ -19168,18 +18967,18 @@ mod options_panel_tests {
             &texts,
             "This agent can only turn all skills on or off."
         ));
-        assert!(has(&texts, "All"));
+        assert!(panel.switch_of("Skills").is_some());
 
         panel.data = catalog(Some("none"), 2);
         let texts = panel.texts();
         assert!(has(&texts, "This agent cannot turn skills off."));
-        assert!(!has(&texts, "All"));
+        assert!(panel.switch_of("Skills").is_none());
 
         panel.data = catalog(Some("each"), 2);
         panel.opts.safe_mode = true;
         let texts = panel.texts();
         assert!(has(&texts, "Safe mode turns skills off."));
         assert!(has(&texts, "0 of 2"));
-        assert!(panel.click("All").action.is_none());
+        assert!(panel.click_switch("Skills").action.is_none());
     }
 }

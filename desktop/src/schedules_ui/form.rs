@@ -16,7 +16,6 @@ use crate::schedules::{
     permission_mode_warns_unattended,
 };
 use crate::state::TillrApp;
-use crate::ui::with_box_radius;
 use crate::ui::{draw_collapsible_header, ext_separator, settings_back_button, settings_nav_card};
 use crate::{icons, theme};
 use egui::{Align, ComboBox, Layout, RichText, ScrollArea, TextEdit, Ui};
@@ -293,14 +292,14 @@ pub(super) fn draw_form_view(
         notice_banner(ui, &err, theme::RED);
     } else if let Some(note) = app.schedules.notice.clone() {
         ui.add_space(8.0);
-        notice_banner(ui, &note, theme::EMERALD_SOFT);
+        notice_banner(ui, &note, theme::EMERALD);
     }
     if !is_edit
         && page == FormPage::Root
         && let Some(warn) = app.schedules.form_warning.clone()
     {
         ui.add_space(6.0);
-        notice_banner(ui, &warn, theme::AMBER_SOFT);
+        notice_banner(ui, &warn, theme::AMBER);
     }
 
     let active_sid = app.active_session.as_ref().map(|s| {
@@ -439,7 +438,7 @@ fn draw_action_page(
                 "Live session ID required (saved conversation IDs will fail)",
             );
             if let Some((sid, label)) = active_sid
-                && secondary_button(ui, "Use live session", theme::SKY, true)
+                && secondary_button(ui, "Use live session", theme::TEXT_BODY, true)
                     .on_hover_text(label)
                     .clicked()
             {
@@ -464,25 +463,23 @@ fn draw_action_page(
             group(ui, "Shell", false);
             text_row(ui, "Working directory", &mut f.cwd, "");
             super::widgets::form_label(ui, "Command");
-            with_box_radius(ui, |ui| {
-                ui.add(
-                    text_area(TextEdit::multiline(&mut f.shell_command))
-                        .font(egui::TextStyle::Monospace)
-                        .desired_rows(3)
-                        .desired_width(f32::INFINITY)
-                        .hint_text(muted_hint("cargo test --locked")),
-                )
-            });
+            ui.add(theme::Area(
+                text_area(TextEdit::multiline(&mut f.shell_command))
+                    .font(egui::TextStyle::Monospace)
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY)
+                    .hint_text(muted_hint("cargo test --locked")),
+            ));
             ui.add_space(6.0);
             let label = match f.shell_timeout_ms.trim().parse::<u64>() {
                 Ok(ms) => format!("Timeout (ms, optional, {}s)", ms / 1000),
                 Err(_) => "Timeout (ms, optional)".to_string(),
             };
             row(ui, &label, |ui| {
-                ui.add(
+                ui.add(theme::Field(
                     super::widgets::field(TextEdit::singleline(&mut f.shell_timeout_ms))
                         .desired_width(110.0),
-                );
+                ));
             });
             ui.label(
                 RichText::new(format!(
@@ -500,10 +497,10 @@ fn draw_action_page(
                     if secondary_button(ui, "Browse", theme::TEXT_BODY, true).clicked() {
                         *browse = true;
                     }
-                    ui.add(
+                    ui.add(theme::Field(
                         super::widgets::field(TextEdit::singleline(&mut f.cwd))
                             .desired_width(f32::INFINITY),
-                    );
+                    ));
                 });
             });
             ui.add_space(4.0);
@@ -511,10 +508,10 @@ fn draw_action_page(
                 ui,
                 &format!("Max issues (1–{MAX_ORCH_MAX_ISSUES})"),
                 |ui| {
-                    ui.add(
+                    ui.add(theme::Field(
                         super::widgets::field(TextEdit::singleline(&mut f.max_issues))
                             .desired_width(52.0),
-                    );
+                    ));
                 },
             );
             let max = f.max_issues.trim();
@@ -532,14 +529,12 @@ fn draw_action_page(
 
 fn prompt_field(ui: &mut Ui, label: &str, value: &mut String, hint: &str) {
     super::widgets::form_label(ui, label);
-    with_box_radius(ui, |ui| {
-        ui.add(
-            text_area(TextEdit::multiline(value))
-                .desired_rows(4)
-                .desired_width(f32::INFINITY)
-                .hint_text(muted_hint(hint)),
-        )
-    });
+    ui.add(theme::Area(
+        text_area(TextEdit::multiline(value))
+            .desired_rows(4)
+            .desired_width(f32::INFINITY)
+            .hint_text(muted_hint(hint)),
+    ));
 }
 
 fn draw_session_fields(ui: &mut Ui, f: &mut ScheduleForm, nav: &mut ScheduleNav, is_paced: bool) {
@@ -570,7 +565,9 @@ fn draw_session_fields(ui: &mut Ui, f: &mut ScheduleForm, nav: &mut ScheduleNav,
             }
         });
         row(ui, "Model (optional)", |ui| {
-            ui.add(super::widgets::field(TextEdit::singleline(&mut f.model)).desired_width(200.0));
+            ui.add(theme::Field(
+                super::widgets::field(TextEdit::singleline(&mut f.model)).desired_width(200.0),
+            ));
         });
         if agent_supports_effort(f.agent) {
             row(ui, "Effort (optional)", |ui| {
@@ -754,7 +751,7 @@ fn draw_options_page(ui: &mut Ui, f: &mut ScheduleForm) {
     });
     if permission_mode_warns_unattended(f.permission_mode) {
         ui.add_space(4.0);
-        notice_banner(ui, UNATTENDED_AUTO_PERMISSION_WARNING, theme::AMBER_SOFT);
+        notice_banner(ui, UNATTENDED_AUTO_PERMISSION_WARNING, theme::AMBER);
         ui.add_space(4.0);
     }
     toggle_row(ui, "Use isolated git worktree", &mut f.worktree);

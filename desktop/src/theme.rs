@@ -1,6 +1,6 @@
 use egui::{
-    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Shadow, Stroke, Style,
-    TextStyle, Visuals,
+    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Response, Shadow,
+    Stroke, Style, TextStyle, Ui, Visuals, Widget,
 };
 use std::sync::Arc;
 
@@ -50,35 +50,157 @@ pub const BG_INLINE_CODE: Color32 = Color32::from_rgb(28, 29, 31); // #1c1d1f
 pub const TEXT_INLINE_CODE: Color32 = Color32::from_rgb(0xfd, 0xe6, 0x8a); // amber-200 #fde68a
 
 pub const EMERALD: Color32 = Color32::from_rgb(127, 181, 154); // #7fb59a success
-pub const EMERALD_SOFT: Color32 = EMERALD;
 pub const AMBER: Color32 = Color32::from_rgb(205, 178, 122); // #cdb27a warning
-pub const AMBER_SOFT: Color32 = AMBER;
 pub const AMBER_MUTED: Color32 = Color32::from_rgb(138, 110, 48); // #8a6e30 status bar vim INSERT label
 pub const GRAY_MODE: Color32 = Color32::from_rgb(113, 113, 122); // #71717a status bar vim NORMAL label
-pub const SKY: Color32 = Color32::from_rgb(0x7d, 0xd3, 0xfc); // #7dd3fc sky-300
 pub const VIOLET: Color32 = Color32::from_rgb(0xa7, 0x8b, 0xfa); // #a78bfa violet-400
 pub const RED: Color32 = Color32::from_rgb(207, 138, 134); // #cf8a86 danger
-pub const EMERALD_BG: Color32 = Color32::from_rgb(20, 42, 34); // confirmed "Copied" fill
-
-/// Translucent wash of a status colour; `alpha` is the unmultiplied opacity.
-pub fn tint(color: Color32, alpha: u8) -> Color32 {
-    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
-}
 
 pub const BACKDROP: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 155);
 
-/// Pill-first geometry: full semicircular ends on all single-row controls,
-/// and matching generous circular corners on multi-line containers/cards/modals.
+/// Radii (see DESIGN.md). Buttons, chips and switches are fully round.
 pub const RADIUS_PILL: u8 = 255;
+/// Modals, the composer and cards placed directly on the canvas.
 pub const RADIUS_CARD: u8 = 20;
-pub const RADIUS_SM: u8 = RADIUS_PILL;
-pub const RADIUS_MD: u8 = RADIUS_PILL;
-pub const RADIUS_LG: u8 = RADIUS_CARD;
-/// Rounded rectangle for multi-line boxes (text areas, previews); the pill radii above
-/// turn tall frames into ovals.
+/// Boxes inside a modal or card, popups, text areas, previews and code blocks.
 pub const RADIUS_BOX: u8 = 12;
+/// Single-line inputs, selects and selectable rows.
+pub const RADIUS_FIELD: u8 = 8;
 /// Checkbox squares only: anything rounder reads as a radio button.
 pub const RADIUS_CHECK: u8 = 3;
+
+fn set_radius(widgets: &mut egui::style::Widgets, radius: u8) {
+    let radius = CornerRadius::same(radius);
+    widgets.noninteractive.corner_radius = radius;
+    widgets.inactive.corner_radius = radius;
+    widgets.hovered.corner_radius = radius;
+    widgets.active.corner_radius = radius;
+    widgets.open.corner_radius = radius;
+}
+
+/// Fill and outline of text inputs and selects: no border at rest, a strong one on
+/// hover and an accent stroke on focus.
+fn input_visuals(v: &mut Visuals, radius: u8) {
+    v.extreme_bg_color = BG_ELEVATED;
+    v.selection.stroke = Stroke::new(1.0_f32, ACCENT);
+    let w = &mut v.widgets;
+    set_radius(w, radius);
+    for state in [
+        &mut w.noninteractive,
+        &mut w.inactive,
+        &mut w.hovered,
+        &mut w.active,
+        &mut w.open,
+    ] {
+        state.bg_fill = BG_ELEVATED;
+        state.weak_bg_fill = BG_ELEVATED;
+        state.expansion = 0.0;
+    }
+    w.noninteractive.bg_stroke = Stroke::NONE;
+    w.inactive.bg_stroke = Stroke::NONE;
+    w.hovered.bg_stroke = Stroke::new(1.0_f32, BORDER_STRONG);
+    w.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+    w.open.bg_stroke = Stroke::new(1.0_f32, BORDER_STRONG);
+}
+
+fn with_visuals<R>(
+    ui: &mut Ui,
+    set: impl FnOnce(&mut Visuals),
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let saved = ui.visuals().clone();
+    set(ui.visuals_mut());
+    let out = add(ui);
+    *ui.visuals_mut() = saved;
+    out
+}
+
+/// Draws single-line inputs and selects added by `add` with the shared field style.
+pub fn with_field_style<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    with_visuals(ui, |v| input_visuals(v, RADIUS_FIELD), add)
+}
+
+/// The field style for multi-line text areas, which take the box radius.
+pub fn with_area_style<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    with_visuals(ui, |v| input_visuals(v, RADIUS_BOX), add)
+}
+
+/// A single-line input (or select) with the shared field style.
+pub struct Field<W>(pub W);
+
+impl<W: Widget> Widget for Field<W> {
+    fn ui(self, ui: &mut Ui) -> Response {
+        with_field_style(ui, |ui| ui.add(self.0))
+    }
+}
+
+/// A multi-line text area with the shared field style.
+pub struct Area<W>(pub W);
+
+impl<W: Widget> Widget for Area<W> {
+    fn ui(self, ui: &mut Ui) -> Response {
+        with_area_style(ui, |ui| ui.add(self.0))
+    }
+}
+
+/// Field built from a frame, for inputs with an icon or a clear button inside.
+/// The `TextEdit` added by `add` must be frameless.
+pub fn field_box<R>(
+    ui: &mut Ui,
+    id: egui::Id,
+    focused: bool,
+    margin: Margin,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let rect_id = id.with("field_box_rect");
+    let last = ui.ctx().data(|d| d.get_temp::<egui::Rect>(rect_id));
+    let stroke = if focused {
+        ACCENT
+    } else if last.is_some_and(|r| ui.rect_contains_pointer(r)) {
+        BORDER_STRONG
+    } else {
+        Color32::TRANSPARENT
+    };
+    let out = egui::Frame::new()
+        .fill(BG_ELEVATED)
+        .stroke(Stroke::new(1.0_f32, stroke))
+        .corner_radius(CornerRadius::same(RADIUS_FIELD))
+        .inner_margin(margin)
+        .show(ui, add);
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(rect_id, out.response.rect));
+    out
+}
+
+/// Fill of a selectable row in lists, menus, pickers and the sidebar.
+pub fn row_fill(selected: bool, hovered: bool) -> Color32 {
+    if selected {
+        ACCENT_SOFT
+    } else if hovered {
+        BG_ELEVATED
+    } else {
+        Color32::TRANSPARENT
+    }
+}
+
+/// Selectable rows of popups and menus: field radius, soft selection and an outline
+/// for keyboard focus only.
+pub fn apply_row_style(ui: &mut Ui) {
+    let v = ui.visuals_mut();
+    set_radius(&mut v.widgets, RADIUS_FIELD);
+    v.widgets.inactive.bg_stroke = Stroke::NONE;
+    v.widgets.hovered.bg_stroke = Stroke::NONE;
+    v.widgets.hovered.weak_bg_fill = BG_ELEVATED;
+    v.widgets.open.bg_stroke = Stroke::NONE;
+    v.selection.bg_fill = ACCENT_SOFT;
+    v.selection.stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+}
+
+/// A status: small coloured dot; the text beside it stays neutral.
+pub fn status_dot(ui: &mut Ui, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
+    ui.painter().circle_filled(rect.center(), 3.5, color);
+}
 
 pub fn modal_shadow() -> Shadow {
     Shadow {
@@ -93,8 +215,8 @@ pub fn quota_color(pct: Option<f64>) -> Color32 {
     match pct {
         None => TEXT_DIM,
         Some(v) if v <= 15.0 => RED,
-        Some(v) if v <= 40.0 => AMBER_SOFT,
-        Some(_) => EMERALD_SOFT,
+        Some(v) if v <= 40.0 => AMBER,
+        Some(_) => EMERALD,
     }
 }
 
@@ -223,9 +345,10 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.override_text_color = Some(TEXT_BODY);
     visuals.panel_fill = BG_BASE;
     visuals.window_fill = BG_SURFACE;
-    visuals.extreme_bg_color = BG_BASE;
+    visuals.extreme_bg_color = BG_ELEVATED;
     visuals.faint_bg_color = BG_SURFACE;
     visuals.code_bg_color = BG_ELEVATED;
+    visuals.hyperlink_color = TEXT_ACCENT;
 
     visuals.window_stroke = Stroke::new(1.0_f32, BORDER_STRONG);
     visuals.window_corner_radius = CornerRadius::same(RADIUS_CARD);
@@ -265,6 +388,9 @@ pub fn apply_theme(ctx: &egui::Context) {
     style.spacing.button_padding = egui::vec2(10.0, 5.0);
     style.spacing.scroll.bar_width = 5.0;
     style.spacing.scroll.floating = true;
+    // The track takes `extreme_bg_color`, the field fill: keep it barely visible.
+    style.spacing.scroll.active_background_opacity = 0.2;
+    style.spacing.scroll.interact_background_opacity = 0.35;
 
     style.text_styles = [
         (
@@ -316,6 +442,60 @@ mod tests {
                 assert!(ratio >= 4.5, "{fg:?} on {bg:?}: {ratio:.2}");
             }
         }
+    }
+
+    #[test]
+    fn fields_are_filled_square_cornered_and_outlined_only_on_hover_or_focus() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let before = ui.visuals().clone();
+                with_field_style(ui, |ui| {
+                    let v = ui.visuals();
+                    assert_eq!(v.extreme_bg_color, BG_ELEVATED);
+                    assert_eq!(v.widgets.inactive.weak_bg_fill, BG_ELEVATED);
+                    assert_eq!(v.widgets.inactive.bg_stroke, Stroke::NONE);
+                    assert_eq!(v.widgets.hovered.bg_stroke.color, BORDER_STRONG);
+                    assert_eq!(v.widgets.active.bg_stroke.color, ACCENT);
+                    assert_eq!(v.selection.stroke.color, ACCENT);
+                    for state in [v.widgets.inactive, v.widgets.hovered, v.widgets.open] {
+                        assert_eq!(state.corner_radius, CornerRadius::same(RADIUS_FIELD));
+                    }
+                });
+                with_area_style(ui, |ui| {
+                    let radius = ui.visuals().widgets.inactive.corner_radius;
+                    assert_eq!(radius, CornerRadius::same(RADIUS_BOX));
+                });
+                // The style does not leak into the following buttons.
+                assert_eq!(ui.visuals().widgets, before.widgets);
+            });
+        });
+    }
+
+    #[test]
+    fn field_widget_paints_an_elevated_field_without_outline() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let mut text = String::new();
+        let out = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.add(Field(egui::TextEdit::singleline(&mut text)));
+            });
+        });
+        assert!(out.shapes.iter().any(|s| matches!(
+            &s.shape,
+            egui::Shape::Rect(r) if r.fill == BG_ELEVATED
+                && r.corner_radius == CornerRadius::same(RADIUS_FIELD)
+                && r.stroke.width == 0.0
+        )));
+    }
+
+    #[test]
+    fn selected_rows_use_the_soft_accent() {
+        assert_eq!(row_fill(true, true), ACCENT_SOFT);
+        assert_eq!(row_fill(false, true), BG_ELEVATED);
+        assert_eq!(row_fill(false, false), Color32::TRANSPARENT);
     }
 
     /// Views take colours and radii from this module; literals are only allowed where listed.

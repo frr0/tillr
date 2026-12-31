@@ -31,11 +31,11 @@ fn check_row(ui: &mut Ui, label: &str, selected: bool) -> bool {
         vec2(ui.available_width(), SETTINGS_CONTROL_HEIGHT + 4.0),
         Sense::click(),
     );
-    if resp.hovered() {
+    if selected || resp.hovered() {
         ui.painter().rect_filled(
             rect,
-            egui::CornerRadius::same(theme::RADIUS_PILL),
-            theme::BG_ELEVATED,
+            egui::CornerRadius::same(theme::RADIUS_FIELD),
+            theme::row_fill(selected, resp.hovered()),
         );
     }
     ui.painter().text(
@@ -113,7 +113,9 @@ fn draw_quota_reset(ui: &mut Ui, f: &mut ScheduleForm) {
         );
     });
     row(ui, "Minimum 5h quota remaining (%)", |ui| {
-        ui.add(field(TextEdit::singleline(&mut f.min_five_hour_pct)).desired_width(64.0));
+        ui.add(theme::Field(
+            field(TextEdit::singleline(&mut f.min_five_hour_pct)).desired_width(64.0),
+        ));
     });
     toggle_row(
         ui,
@@ -183,7 +185,9 @@ fn draw_recurring(ui: &mut Ui, f: &mut ScheduleForm) {
                     }
                 },
             );
-            ui.add(field(TextEdit::singleline(&mut f.interval_value)).desired_width(72.0));
+            ui.add(theme::Field(
+                field(TextEdit::singleline(&mut f.interval_value)).desired_width(72.0),
+            ));
         });
     } else {
         ui.horizontal_wrapped(|ui| {
@@ -213,7 +217,7 @@ fn draw_recurring(ui: &mut Ui, f: &mut ScheduleForm) {
 fn draw_quota_paced(ui: &mut Ui, f: &mut ScheduleForm, nav: &mut ScheduleNav, error: Option<&str>) {
     group(ui, "Buckets", false);
     if f.action_kind == ActionKind::Orch {
-        notice_banner(ui, ORCH_PACED_NOTE, theme::SKY);
+        notice_banner(ui, ORCH_PACED_NOTE, theme::TEXT_MUTED);
     } else {
         for bucket in &mut f.paced_buckets {
             // An invalid value must stay reachable even on a disabled bucket.
@@ -262,7 +266,7 @@ fn draw_quota_paced(ui: &mut Ui, f: &mut ScheduleForm, nav: &mut ScheduleNav, er
             nav.open_window = Some(window.id);
             f.paced_windows.push(window);
         }
-        if secondary_button(ui, "Day/Night preset", theme::SKY, true).clicked() {
+        if secondary_button(ui, "Day/Night preset", theme::TEXT_BODY, true).clicked() {
             f.apply_day_night_preset();
         }
     });
@@ -282,7 +286,9 @@ fn draw_quota_paced(ui: &mut Ui, f: &mut ScheduleForm, nav: &mut ScheduleNav, er
             ("Max concurrent", &mut f.paced_max_concurrent_global),
         ] {
             row(ui, label, |ui| {
-                ui.add(field(TextEdit::singleline(value)).desired_width(64.0));
+                ui.add(theme::Field(
+                    field(TextEdit::singleline(value)).desired_width(64.0),
+                ));
             });
         }
     }
@@ -329,14 +335,16 @@ pub(super) fn draw_bucket(ui: &mut Ui, bucket: &mut QuotaPacedBucketRow, invalid
         }
         ui.indent("bucket_settings", |ui| {
             row(ui, "Priority", |ui| {
-                ui.add(field(TextEdit::singleline(&mut bucket.priority)).desired_width(64.0));
+                ui.add(theme::Field(
+                    field(TextEdit::singleline(&mut bucket.priority)).desired_width(64.0),
+                ));
             });
             row(ui, "Model (optional)", |ui| {
-                ui.add(
+                ui.add(theme::Field(
                     field(TextEdit::singleline(&mut bucket.model))
                         .hint_text(muted_hint("default"))
                         .desired_width(200.0),
-                );
+                ));
             });
             row(ui, "Effort", |ui| {
                 combo(
@@ -356,9 +364,9 @@ pub(super) fn draw_bucket(ui: &mut Ui, bucket: &mut QuotaPacedBucketRow, invalid
                 if is_agy_bucket(&bucket.bucket) {
                     form_label(ui, "1 (shared)");
                 } else {
-                    ui.add(
+                    ui.add(theme::Field(
                         field(TextEdit::singleline(&mut bucket.max_concurrent)).desired_width(64.0),
-                    );
+                    ));
                 }
             });
         });
@@ -400,11 +408,11 @@ fn draw_window_fields(ui: &mut Ui, w: &mut QuotaPacedWindowRow) -> bool {
             ("Min 5h %", &mut w.min_five_hour_pct, "20"),
         ] {
             row(ui, label, |ui| {
-                ui.add(
+                ui.add(theme::Field(
                     field(TextEdit::singleline(value))
                         .hint_text(muted_hint(hint))
                         .desired_width(64.0),
-                );
+                ));
             });
         }
         toggle_row(ui, "Allow run", &mut w.allow_run);
