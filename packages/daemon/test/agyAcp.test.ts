@@ -1,9 +1,13 @@
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import type { ChildProcess, SpawnOptions as NodeSpawnOptions } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
 import type { StreamEventPayload } from '@tillr/shared';
 import { AgyAdapter } from '../src/adapters/agyAdapter.js';
+import { spawnAcpProcess } from '../src/adapters/acpProcess.js';
 import type { SpawnOptions } from '../src/adapters/types.js';
 import { evaluate } from '../src/permissions/engine.js';
 import { SessionGrants } from '../src/permissions/grants.js';
@@ -542,5 +546,233 @@ describe('agy ACP process', () => {
     const midRes = events.find((e) => e.type === 'tool_result' && e.id === 'q-mid');
     expect(midRes).toMatchObject({ isError: true, output: 'error: something failed after Answered via tillr' });
     proc.kill();
+  });
+
+  it('tracks agy invoke_subagent via subagents_updated and clears on cancel and close', async () => {
+    const { child, events, proc } = start({ tillrMcp }, true);
+    proc.sendUserMessage('spawn helper');
+    await waitForCondition(() => events.some((event) => event.type === 'status_change' && event.status === 'running'));
+
+    child.stdout.write(`${JSON.stringify({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp_new',
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'sub-1',
+          name: 'invoke_subagent',
+          rawInput: { Role: 'Code Reviewer', TypeName: 'research', Model: 'flash' },
+          status: 'in_progress',
+        },
+      },
+    })}\n`);
+    child.stdout.write(`${JSON.stringify({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp_new',
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'sub-1',
+          name: 'invoke_subagent',
+          status: 'completed',
+        },
+      },
+    })}\n`);
+
+    await waitForCondition(() =>
+      events.some((e) => e.type === 'subagents_updated' && e.subagents.some((s) => s.id === 'sub-1' && s.status === 'running')),
+    );
+    const runningEv = events.find((e) => e.type === 'subagents_updated' && e.subagents.length > 0);
+    expect(runningEv).toMatchObject({
+      type: 'subagents_updated',
+      subagents: [{ id: 'sub-1', name: 'Code Reviewer', kind: 'subagent', engine: 'agy', status: 'running' }],
+    });
+
+    // Prompt completion finalizes subagent to done before turn_complete.
+    const promptReq = child.sent.find((m) => m.method === 'session/prompt');
+    child.reply(promptReq!.id!, { stopReason: 'end_turn' });
+    await waitForTurn(events);
+    const doneIdx = events.findIndex((e) => e.type === 'subagents_updated' && e.subagents.some((s) => s.id === 'sub-1' && s.status === 'done'));
+    const turnCompleteIdx = events.findIndex((e) => e.type === 'turn_complete');
+    expect(doneIdx).toBeGreaterThanOrEqual(0);
+    expect(doneIdx).toBeLessThan(turnCompleteIdx);
+
+    // Cancel clears tracked entries.
+    proc.sendUserMessage('cancel me');
+    await waitForCondition(() => events.filter((e) => e.type === 'status_change').length >= 2);
+    child.stdout.write(`${JSON.stringify({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp_new',
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'sub-2',
+          name: 'invoke_subagent',
+          rawInput: { Role: 'Cancelled' },
+          status: 'in_progress',
+        },
+      },
+    })}\n`);
+    await waitForCondition(() =>
+      events.some((e) => e.type === 'subagents_updated' && e.subagents.some((s) => s.id === 'sub-2' && s.status === 'running')),
+    );
+    proc.cancel();
+    await waitForCondition(() => {
+      const last = [...events].reverse().find((e) => e.type === 'subagents_updated');
+      return last?.type === 'subagents_updated' && last.subagents.length === 0;
+    });
+
+    // Close also clears tracked entries.
+    proc.sendUserMessage('close me');
+    await waitForCondition(() => events.filter((e) => e.type === 'status_change').length >= 3);
+    child.stdout.write(`${JSON.stringify({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp_new',
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'sub-3',
+          name: 'invoke_subagent',
+          rawInput: { Role: 'Closing' },
+          status: 'in_progress',
+        },
+      },
+    })}\n`);
+    await waitForCondition(() =>
+      events.some((e) => e.type === 'subagents_updated' && e.subagents.some((s) => s.id === 'sub-3' && s.status === 'running')),
+    );
+    child.exit(0, null);
+    await waitForCondition(() => {
+      const last = [...events].reverse().find((e) => e.type === 'subagents_updated');
+      return last?.type === 'subagents_updated' && last.subagents.length === 0;
+    });
+  });
+
+  it('tracks synchronous subagent tool calls for non-agy ACP engines', async () => {
+    const child = new FakeChild(true);
+    const spawnChild = vi.fn((_binary: string, _args: string[], _options: NodeSpawnOptions) => child);
+    const proc = spawnAcpProcess(
+      '/usr/bin/copilot',
+      { cwd: '/workspace', binary: '/usr/bin/copilot' },
+      ['--acp'],
+      () => ({ PATH: '/bin' }),
+      spawnChild as unknown as typeof import('node:child_process').spawn,
+      { label: 'copilot', toolIdPrefix: 'copilot-acp-tool-', applyEffort: false },
+    );
+    const events: StreamEventPayload[] = [];
+    proc.onEvent((e) => events.push(e));
+    proc.sendUserMessage('delegate');
+    await waitForCondition(() => events.some((e) => e.type === 'status_change' && e.status === 'running'));
+
+    child.stdout.write(`${JSON.stringify({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp_new',
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'deleg-1',
+          name: 'delegate_task',
+          rawInput: { description: 'Audit deps' },
+          status: 'in_progress',
+        },
+      },
+    })}\n`);
+    await waitForCondition(() =>
+      events.some((e) => e.type === 'subagents_updated' && e.subagents.some((s) => s.id === 'deleg-1' && s.status === 'running')),
+    );
+    expect(events.find((e) => e.type === 'subagents_updated')).toMatchObject({
+      type: 'subagents_updated',
+      subagents: [{ id: 'deleg-1', name: 'Audit deps', kind: 'subagent', engine: 'copilot', status: 'running' }],
+    });
+
+    child.stdout.write(`${JSON.stringify({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp_new',
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'deleg-1',
+          name: 'delegate_task',
+          status: 'completed',
+          rawOutput: 'all good',
+        },
+      },
+    })}\n`);
+    await waitForCondition(() =>
+      events.some((e) => e.type === 'subagents_updated' && e.subagents.some((s) => s.id === 'deleg-1' && s.status === 'done')),
+    );
+
+    proc.kill();
+    await waitForCondition(() => {
+      const last = [...events].reverse().find((e) => e.type === 'subagents_updated');
+      return last?.type === 'subagents_updated' && last.subagents.length === 0;
+    });
+  });
+
+  it('preserves sessionId across cancel() so subsequent turns still bind parent transcript subagents', async () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'tillr-acp-cancel-'));
+    try {
+      const child = new FakeChild(true);
+      const spawnChild = vi.fn((_binary: string, _args: string[], _options: NodeSpawnOptions) => child);
+      const adapter = new AgyAdapter(
+        () => ({ PATH: '/bin', HOME: tmpHome }),
+        spawnChild as unknown as typeof import('node:child_process').spawn,
+      );
+      const proc = adapter.spawn({ cwd: '/workspace', binary: '/usr/bin/agy', tillrMcp });
+      const events: StreamEventPayload[] = [];
+      proc.onEvent((e) => events.push(e));
+
+      // First turn, then cancel.
+      proc.sendUserMessage('first');
+      await waitForCondition(() => events.some((e) => e.type === 'status_change' && e.status === 'running'));
+      proc.cancel();
+
+      // Second turn after cancel: invoke_subagent should bind via parent transcript.
+      const pLog = path.join(tmpHome, '.gemini', 'antigravity-cli', 'brain', 'acp_new', '.system_generated', 'logs', 'transcript.jsonl');
+      const cLog = path.join(tmpHome, '.gemini', 'antigravity-cli', 'brain', 'post-cancel-child', '.system_generated', 'logs', 'transcript.jsonl');
+      fs.mkdirSync(path.dirname(pLog), { recursive: true });
+      fs.writeFileSync(pLog, '', 'utf8');
+
+      proc.sendUserMessage('second');
+      await waitForCondition(() => events.filter((e) => e.type === 'status_change').length >= 2);
+      child.stdout.write(`${JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: 'acp_new',
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'sub-post',
+            name: 'invoke_subagent',
+            rawInput: { Role: 'AfterCancel' },
+            status: 'in_progress',
+          },
+        },
+      })}\n`);
+      await waitForCondition(() =>
+        events.some((e) => e.type === 'subagents_updated' && e.subagents.some((s) => s.id === 'sub-post' && s.status === 'running')),
+      );
+
+      fs.appendFileSync(pLog, `${JSON.stringify({ type: 'GENERIC', content: 'Created the following subagent: {"conversationId": "post-cancel-child"}' })}\n`);
+      fs.mkdirSync(path.dirname(cLog), { recursive: true });
+      fs.writeFileSync(cLog, `${JSON.stringify({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file', args: { Path: '"ok.ts"' } }] })}\n`);
+
+      await waitForCondition(() =>
+        events.some((e) =>
+          e.type === 'subagents_updated' &&
+          e.subagents.some((s) => s.id === 'sub-post' && s.toolCount === 1 && s.activity === 'read_file: ok.ts'),
+        ),
+      );
+
+      proc.kill();
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
   });
 });

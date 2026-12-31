@@ -1,9 +1,11 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { AgentType, ImageAttachment, QuestionOption, StreamEventPayload } from '@tillr/shared';
 import { NdjsonLineSplitter } from './ndjsonLineSplitter.js';
 import type { AgentProcess } from './types.js';
+import { AgySubagentTracker } from './agySubagentTracker.js';
 import { SubagentTracker } from './subagentTracker.js';
 import { parseStopHookUsage, readAgyUsage, recordClaudeLimits } from '../usageLine.js';
 import { uploadsDir } from '../platformDirs.js';
@@ -128,6 +130,16 @@ export function spawnStreamJsonProcess(
   const subagents = new SubagentTracker((list) =>
     emit({ type: 'subagents_updated', subagents: list }),
   );
+  const agyHome = getEnv().HOME ?? process.env.HOME ?? os.homedir();
+  const agySubagents = protocol === 'agy'
+    ? new AgySubagentTracker(
+        (list) => emit({ type: 'subagents_updated', subagents: list }),
+        {
+          brainDir: path.join(agyHome, '.gemini', 'antigravity-cli', 'brain'),
+          summariesDbPath: path.join(agyHome, '.gemini', 'antigravity-cli', 'conversation_summaries.db'),
+        },
+      )
+    : null;
 
   const emittedAgyTools = new Set<string>();
   // True while legacy quick-reply options are on screen; a later non-question tool call retires them.
@@ -251,7 +263,10 @@ export function spawnStreamJsonProcess(
     if (evType === 'init') {
       const init = (obj.init ?? {}) as Record<string, unknown>;
       const cid = String(obj.conversation_id ?? init.conversation_id ?? init.session_id ?? '');
-      if (cid) emit({ type: 'session_started', sessionId: cid, conversationId: cid });
+      if (cid) {
+        agySubagents?.setSessionId(cid);
+        emit({ type: 'session_started', sessionId: cid, conversationId: cid });
+      }
       return true;
     }
 
@@ -284,16 +299,20 @@ export function spawnStreamJsonProcess(
         if (!emittedAgyTools.has(stepKey)) {
           emittedAgyTools.add(stepKey);
           emit({ type: 'tool_use', id: stepKey, name, input });
+          agySubagents?.onToolUse(stepKey, name, input);
           syncQuestionOptions(name, input);
         }
 
         if (hasOutput || state === 'DONE' || state === 'ERROR' || state === 'CANCELLED') {
+          const output = stringifyContent(ti.output ?? ti.result ?? '');
+          const isError = Boolean(ti.is_error ?? ti.error) || state === 'ERROR';
           emit({
             type: 'tool_result',
             id: stepKey,
-            output: stringifyContent(ti.output ?? ti.result ?? ''),
-            isError: Boolean(ti.is_error ?? ti.error) || state === 'ERROR',
+            output,
+            isError,
           });
+          agySubagents?.onToolResult(stepKey, output, isError || state === 'CANCELLED');
         }
       }
       return true;
@@ -333,13 +352,15 @@ export function spawnStreamJsonProcess(
       sawTextDelta = false;
       sawThinkingDelta = false;
       lastAgyTextStepIndex = null;
-      const completeTurn = (usage?: string) =>
+      const completeTurn = (usage?: string) => {
+        agySubagents?.onTurnComplete();
         emit({
           type: 'turn_complete',
           conversationId: cid,
           costUsd: undefined,
           ...(usage ? { usage } : {}),
         });
+      };
       if (cid) {
         pendingTurnEnd = readAgyUsage(cid, turnStartMs).then((usage) => {
           pendingTurnEnd = null;
@@ -369,7 +390,19 @@ export function spawnStreamJsonProcess(
       return;
     }
 
-    if (type === 'system' && subagents.handle(obj)) return;
+    if (type === 'system') {
+      const prevAgents = subagents.runningSubagentCount;
+      if (subagents.handle(obj)) {
+        if (
+          subagents.runningSubagentCount < prevAgents &&
+          (subagents.isBackgroundTask(obj.task_id) || heldTurnComplete !== null)
+        ) {
+          agentReportPending = true;
+          scheduleHeldTurnRelease();
+        }
+        return;
+      }
+    }
 
     if (type === 'system' && obj.subtype === 'background_tasks_changed') {
       // Background shells are ignored: a dev server may never end.
@@ -571,6 +604,7 @@ export function spawnStreamJsonProcess(
     closed = true;
     processLines(splitter.flush());
     subagents.clear();
+    agySubagents?.clear();
     releaseHeldTurn();
     let syntheticError = false;
     if (code && code !== 0 && !sawError) {
@@ -632,6 +666,7 @@ export function spawnStreamJsonProcess(
       turnContextTokens = undefined;
       onClaudeTurnStart();
       subagents.startTurn();
+      agySubagents?.startTurn();
       resetTurnTextState();
       if (protocol === 'agy' && (!images || images.length === 0) && AGY_CLI_SLASH_CMD.test(text.trim())) {
         runAgyOneShotSlash(text.trim());
@@ -678,6 +713,7 @@ export function spawnStreamJsonProcess(
     },
     kill() {
       subagents.clear();
+      agySubagents?.clear();
       if (!closed) {
         try {
           killChild(child, 'SIGTERM');

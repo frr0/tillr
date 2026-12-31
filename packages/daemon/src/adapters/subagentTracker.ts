@@ -116,6 +116,11 @@ export class SubagentTracker {
     return this.list.filter((a) => a.status === 'running' && (a.kind ?? 'subagent') === 'subagent').length;
   }
 
+  /** True when `taskId` has been seen in `background_tasks_changed`. */
+  isBackgroundTask(taskId: unknown): boolean {
+    return typeof taskId === 'string' && this.backgroundIds.has(taskId);
+  }
+
   /** Handles task_* system events. Returns true when the event was consumed. */
   handle(obj: Obj): boolean {
     if (obj.type !== 'system') return false;

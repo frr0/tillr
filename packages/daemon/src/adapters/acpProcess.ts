@@ -1,8 +1,10 @@
 import type { ChildProcess } from 'node:child_process';
 import { spawnCommand, type SpawnCommandFn } from '../platform/spawnCommand.js';
+import path from 'node:path';
 import readline from 'node:readline';
-import type { ImageAttachment, StreamEventPayload } from '@tillr/shared';
+import type { AgentType, ImageAttachment, StreamEventPayload, SubagentInfo } from '@tillr/shared';
 import type { AgentProcess, SpawnOptions } from './types.js';
+import { AgySubagentTracker } from './agySubagentTracker.js';
 import { toAcpMcpEntry } from '../managedMcp.js';
 import { evaluate } from '../permissions/engine.js';
 import { SessionGrants } from '../permissions/grants.js';
@@ -193,6 +195,24 @@ export interface AcpEngine {
   setModelViaConfigOption?: boolean;
   /** Set only when permission titles are the engine's own tool names; see `isBrowserToolRequest`. */
   browserToolTitlePrefix?: string;
+  /** How to track subagent tool calls (`'agy'` uses transcript/SQLite tracking; default `'sync-tools'`). */
+  subagentTracking?: 'agy' | 'sync-tools';
+}
+
+const SYNC_SUBAGENT_TOOL_NAMES = new Set(['Agent', 'Task', 'subagent', 'task', 'delegate_task']);
+const KNOWN_AGENT_TYPES = new Set<string>([
+  'agy', 'claude', 'opencode', 'codex', 'copilot', 'kimi', 'grok', 'mistral', 'native',
+]);
+
+function syncSubagentDisplayName(name: string, input: unknown): string {
+  if (input && typeof input === 'object') {
+    const obj = input as Record<string, unknown>;
+    for (const key of ['description', 'Role', 'role', 'subagent_type', 'TypeName', 'name']) {
+      const val = obj[key];
+      if (typeof val === 'string' && val.trim()) return val.trim().slice(0, 80);
+    }
+  }
+  return name;
 }
 
 export function spawnAcpProcess(
@@ -206,6 +226,7 @@ export function spawnAcpProcess(
     toolIdPrefix: 'agy-acp-tool-',
     applyEffort: true,
     cannotDisableSkills: true,
+    subagentTracking: 'agy',
   },
 ): AgentProcess {
   const events = new Set<(ev: StreamEventPayload) => void>();
@@ -269,6 +290,58 @@ export function spawnAcpProcess(
   const childStdin = child.stdin!;
   const childStdout = child.stdout!;
   const childStderr = child.stderr!;
+
+  const subagentMode = engine.subagentTracking ?? 'sync-tools';
+  const agySubagents = subagentMode === 'agy'
+    ? new AgySubagentTracker(
+        (subagents) => emit({ type: 'subagents_updated', subagents }),
+        {
+          brainDir: path.join(home, '.gemini', 'antigravity-cli', 'brain'),
+          summariesDbPath: path.join(home, '.gemini', 'antigravity-cli', 'conversation_summaries.db'),
+        },
+      )
+    : null;
+  const syncEngineLabel = engine.label.toLowerCase();
+  const syncEngineType = KNOWN_AGENT_TYPES.has(syncEngineLabel) ? (syncEngineLabel as AgentType) : undefined;
+  let syncSubagents: SubagentInfo[] = [];
+  const emitSyncSubagents = () => {
+    emit({ type: 'subagents_updated', subagents: syncSubagents.map((s) => ({ ...s })) });
+  };
+  const startSubagentTurn = () => {
+    if (agySubagents) {
+      agySubagents.startTurn();
+    } else {
+      const kept = syncSubagents.filter((s) => s.status === 'running');
+      if (kept.length !== syncSubagents.length) {
+        syncSubagents = kept;
+        emitSyncSubagents();
+      }
+    }
+  };
+  const finishSubagentTurn = () => {
+    if (agySubagents) {
+      agySubagents.onTurnComplete();
+    } else {
+      let changed = false;
+      const endedAt = new Date().toISOString();
+      for (const s of syncSubagents) {
+        if (s.status === 'running') {
+          s.status = 'done';
+          s.endedAt = endedAt;
+          changed = true;
+        }
+      }
+      if (changed) emitSyncSubagents();
+    }
+  };
+  const clearSubagents = () => {
+    if (agySubagents) {
+      agySubagents.clear();
+    } else if (syncSubagents.length > 0) {
+      syncSubagents = [];
+      emitSyncSubagents();
+    }
+  };
   const write = (message: RpcMessage) => {
     if (closed || killed || childStdin.destroyed || childStdin.writableEnded) return;
     childStdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
@@ -295,9 +368,24 @@ export function spawnAcpProcess(
   const handleToolUpdate = (update: Record<string, unknown>) => {
     const id = String(update.toolCallId ?? update.id ?? `${engine.toolIdPrefix}${Date.now()}`);
     const name = String(update.name ?? update.title ?? 'tool');
+    const input = update.args ?? update.rawInput ?? {};
     if (!emittedTools.has(id)) {
       emittedTools.add(id);
-      emit({ type: 'tool_use', id, name, input: update.args ?? update.rawInput ?? {} });
+      emit({ type: 'tool_use', id, name, input });
+      if (agySubagents) {
+        agySubagents.onToolUse(id, name, input);
+      } else if (SYNC_SUBAGENT_TOOL_NAMES.has(name)) {
+        syncSubagents.push({
+          id,
+          toolUseId: id,
+          name: syncSubagentDisplayName(name, input),
+          status: 'running',
+          kind: 'subagent',
+          ...(syncEngineType ? { engine: syncEngineType } : {}),
+          startedAt: new Date().toISOString(),
+        });
+        emitSyncSubagents();
+      }
     }
 
     const status = String(update.status ?? '').toLowerCase();
@@ -315,9 +403,21 @@ export function spawnAcpProcess(
         ? rawText.slice(AGY_PRE_TOOL_DENY_PREFIX.length)
         : rawText;
       emit({ type: 'tool_result', id, output: cleaned });
+      agySubagents?.onToolResult(id, cleaned, false);
       return;
     }
     emit({ type: 'tool_result', id, output: rawText, ...(isError ? { isError: true } : {}) });
+    if (agySubagents) {
+      agySubagents.onToolResult(id, rawText, isError);
+    } else {
+      const entry = syncSubagents.find((s) => s.toolUseId === id && s.status === 'running');
+      if (entry) {
+        entry.status = isError ? 'error' : 'done';
+        entry.endedAt = new Date().toISOString();
+        if (isError) entry.error = rawText.trim().slice(0, 120) || 'Failed';
+        emitSyncSubagents();
+      }
+    }
   };
 
   const handleMessage = (message: RpcMessage) => {
@@ -386,6 +486,7 @@ export function spawnAcpProcess(
   child.on('close', (code, signal) => {
     closed = true;
     lineReader.close();
+    clearSubagents();
     rejectPending(new Error(`${engine.label} ACP process exited`));
     let syntheticError = false;
     if (!killed && code !== null && code !== 0 && !sawError) {
@@ -435,6 +536,7 @@ export function spawnAcpProcess(
     };
     sessionId = result?.sessionId ?? opts.conversationId;
     if (!sessionId) throw new Error(`${engine.label} ACP did not return a session id`);
+    agySubagents?.setSessionId(sessionId);
     emit({ type: 'session_started', sessionId, conversationId: sessionId });
 
     // ACP has no model/effort CLI flags in current `agy acp --help`; apply advertised session options instead.
@@ -514,6 +616,7 @@ export function spawnAcpProcess(
     activeTurn = true;
     emittedTools.clear();
     emittedToolResults.clear();
+    startSubagentTurn();
     emit({ type: 'status_change', status: 'running' });
     if (engine.cannotDisableSkills && !skillsNoticeSent && (opts.disableSkills || opts.safeMode)) {
       skillsNoticeSent = true;
@@ -536,6 +639,7 @@ export function spawnAcpProcess(
         usage?: Record<string, unknown>;
       };
       if (!killed && !closed) {
+        finishSubagentTurn();
         const usage = result?.usage ?? {};
         const input = (Number(usage.inputTokens) || 0) + (Number(usage.cachedReadTokens) || 0);
         const output = Number(usage.outputTokens) || 0;
@@ -548,6 +652,7 @@ export function spawnAcpProcess(
       }
     } catch (error) {
       if (!killed && !closed) {
+        finishSubagentTurn();
         emit({ type: 'error', message: error instanceof Error ? error.message : String(error) });
         emit({ type: 'turn_complete', conversationId: sessionId, costUsd: undefined });
       }
@@ -572,11 +677,13 @@ export function spawnAcpProcess(
       promptQueue = promptQueue.then(() => runPrompt(text, images)).catch(() => {});
     },
     cancel() {
+      clearSubagents();
       if (!closed && sessionId && activeTurn) {
         write({ method: 'session/cancel', params: { sessionId } });
       }
     },
     kill() {
+      clearSubagents();
       if (closed || killed) return;
       killed = true;
       rejectPending(new Error(`${engine.label} ACP process was killed`));
