@@ -1,10 +1,11 @@
 //! Ratatui modal renderer for `/schedules` (`List`, `Create`/`Edit`, `History`, `DeleteConfirm`).
 
 use crate::schedules::{
-    AT_PRESETS, FormField, LIVE_SESSION_ONLY_HINT, ScheduleJob, ScheduleJobStatus,
-    ScheduleModalView, ScheduleRunStatus, SchedulesModalState, SchedulesState, SchedulesTab,
-    format_action_summary, format_schedule_subtitle, format_timestamp, format_trigger_summary,
-    permission_mode_warning, visible_form_fields,
+    AT_PRESETS, FormField, LIVE_SESSION_ONLY_HINT, ScheduleAction, ScheduleJob, ScheduleJobStatus,
+    ScheduleModalView, ScheduleRun, ScheduleRunStatus, ScheduleTrigger, SchedulesModalState,
+    SchedulesState, SchedulesTab, describe_run_usage, format_action_summary, format_next_check,
+    format_run_range, format_schedule_subtitle, format_trigger_summary, permission_mode_warning,
+    quota_parts, split_decision_reason, visible_form_fields,
 };
 use crate::theme;
 use chrono::Utc;
@@ -32,8 +33,8 @@ fn modal_rect(area: Rect, max_w: u16, max_h: u16) -> Rect {
 
 fn status_color(status: ScheduleJobStatus) -> Color {
     match status {
-        ScheduleJobStatus::Scheduled | ScheduleJobStatus::Completed => theme::EMERALD_SOFT,
-        ScheduleJobStatus::WaitingQuota | ScheduleJobStatus::Running => theme::AMBER_SOFT,
+        ScheduleJobStatus::Scheduled | ScheduleJobStatus::Completed => theme::EMERALD,
+        ScheduleJobStatus::WaitingQuota | ScheduleJobStatus::Running => theme::AMBER,
         ScheduleJobStatus::Failed => theme::RED,
         ScheduleJobStatus::Paused | ScheduleJobStatus::Cancelled | ScheduleJobStatus::Unknown => {
             theme::TEXT_MUTED
@@ -43,8 +44,8 @@ fn status_color(status: ScheduleJobStatus) -> Color {
 
 fn run_status_color(status: ScheduleRunStatus) -> Color {
     match status {
-        ScheduleRunStatus::Completed => theme::EMERALD_SOFT,
-        ScheduleRunStatus::Running => theme::AMBER_SOFT,
+        ScheduleRunStatus::Completed => theme::EMERALD,
+        ScheduleRunStatus::Running => theme::AMBER,
         ScheduleRunStatus::Failed => theme::RED,
         ScheduleRunStatus::Cancelled | ScheduleRunStatus::Unknown => theme::TEXT_MUTED,
     }
@@ -108,10 +109,10 @@ fn draw_status_footer(frame: &mut Frame, area: Rect, modal: &SchedulesModalState
             Style::default().fg(theme::RED),
         )));
     } else if let Some(notice) = &modal.notice {
-        lines.push(Line::from(Span::styled(
-            notice.clone(),
-            Style::default().fg(theme::EMERALD_SOFT),
-        )));
+        lines.push(Line::from(vec![
+            Span::styled("● ", Style::default().fg(theme::EMERALD)),
+            Span::styled(notice.clone(), Style::default().fg(theme::TEXT_BODY)),
+        ]));
     } else {
         lines.push(Line::from(Span::styled(
             hints.to_string(),
@@ -153,12 +154,12 @@ fn draw_list(frame: &mut Frame, area: Rect, modal: &SchedulesModalState, state: 
     if state.list_loading {
         tab_spans.push(Span::styled(
             "loading…",
-            Style::default().fg(theme::AMBER_SOFT),
+            Style::default().fg(theme::TEXT_MUTED),
         ));
     } else if state.op_busy {
         tab_spans.push(Span::styled(
             "working…",
-            Style::default().fg(theme::AMBER_SOFT),
+            Style::default().fg(theme::TEXT_MUTED),
         ));
     }
     frame.render_widget(Paragraph::new(Line::from(tab_spans)), chunks[0]);
@@ -208,8 +209,12 @@ fn draw_list(frame: &mut Frame, area: Rect, modal: &SchedulesModalState, state: 
                         }),
                 ),
                 Span::styled(
-                    format!("  [{}]  ", job.status.label()),
+                    "  ● ",
                     Style::default().fg(status_color(job.status)).bg(row_bg),
+                ),
+                Span::styled(
+                    format!("{}  ", job.status.label()),
+                    Style::default().fg(theme::TEXT_BODY).bg(row_bg),
                 ),
                 Span::styled(
                     short_id,
@@ -404,9 +409,9 @@ fn draw_form(
                         text,
                         Style::default()
                             .fg(if state.submit_busy {
-                                theme::AMBER_SOFT
+                                theme::TEXT_MUTED
                             } else {
-                                theme::EMERALD_SOFT
+                                theme::TEXT_PRIMARY
                             })
                             .bg(bg)
                             .add_modifier(Modifier::BOLD),
@@ -437,10 +442,10 @@ fn draw_form(
         if *field == FormField::PermissionMode
             && let Some(warn) = permission_mode_warning(modal.form.permission_mode)
         {
-            lines.push(Line::from(Span::styled(
-                format!("    {warn}"),
-                Style::default().fg(theme::AMBER_SOFT),
-            )));
+            lines.push(Line::from(vec![
+                Span::styled("    ● ", Style::default().fg(theme::AMBER)),
+                Span::styled(warn.to_string(), Style::default().fg(theme::TEXT_MUTED)),
+            ]));
         }
         if *field == FormField::SessionId {
             lines.push(Line::from(Span::styled(
@@ -491,53 +496,59 @@ fn draw_history(
     selected_run: usize,
     output_scroll: usize,
 ) {
+    let job = state.job_by_id(job_id);
+    let mut header = Vec::new();
+    let mut title = vec![Span::styled(
+        job.map_or_else(|| job_id.to_string(), |j| j.name.clone()),
+        Style::default()
+            .fg(theme::TEXT_PRIMARY)
+            .add_modifier(Modifier::BOLD),
+    )];
+    if let Some(j) = job {
+        title.push(Span::styled(
+            "  ● ",
+            Style::default().fg(status_color(j.status)),
+        ));
+        title.push(Span::styled(
+            j.status.label(),
+            Style::default().fg(theme::TEXT_BODY),
+        ));
+    }
+    if state.runs_loading.contains(job_id) {
+        title.push(Span::styled(
+            "  loading…",
+            Style::default().fg(theme::TEXT_MUTED),
+        ));
+    }
+    header.push(Line::from(title));
+    let why = job.map(why_waiting).unwrap_or_default();
+    // The subtitle repeats status and reason, so the explanation below replaces it.
+    let detail = job.map(|j| {
+        let trigger = format_trigger_summary(&j.trigger);
+        if why.is_empty() {
+            format!("{trigger} · {}", format_schedule_subtitle(j, Utc::now()))
+        } else {
+            trigger
+        }
+    });
+    header.push(Line::from(Span::styled(
+        detail.unwrap_or_default(),
+        Style::default().fg(theme::TEXT_MUTED),
+    )));
+    header.extend(why);
+    // The explanation never takes more than half of a short terminal.
+    let header_height = (header.len() as u16).min((area.height / 2).max(2));
+
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(2),
-            Constraint::Percentage(45),
+            Constraint::Length(header_height),
+            Constraint::Percentage(35),
             Constraint::Min(4),
             Constraint::Length(2),
         ])
         .split(area);
-
-    let job_title = state
-        .job_by_id(job_id)
-        .map(|j| format!("{}  [{}]", j.name, j.status.label()))
-        .unwrap_or_else(|| job_id.to_string());
-    let job_detail = state
-        .job_by_id(job_id)
-        .map(|j| {
-            format!(
-                "{} · {}",
-                format_trigger_summary(&j.trigger),
-                format_schedule_subtitle(j, Utc::now())
-            )
-        })
-        .unwrap_or_default();
-    let loading_tag = if state.runs_loading.contains(job_id) {
-        "  loading…"
-    } else {
-        ""
-    };
-    frame.render_widget(
-        Paragraph::new(vec![
-            Line::from(vec![
-                Span::styled(
-                    job_title,
-                    Style::default()
-                        .fg(theme::TEXT_PRIMARY)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(loading_tag, Style::default().fg(theme::AMBER_SOFT)),
-            ]),
-            Line::from(Span::styled(
-                job_detail,
-                Style::default().fg(theme::TEXT_MUTED),
-            )),
-        ]),
-        chunks[0],
-    );
+    frame.render_widget(Paragraph::new(header), chunks[0]);
 
     let runs = state
         .runs_by_job
@@ -572,14 +583,8 @@ fn draw_history(
             } else {
                 theme::BG_POPUP
             };
-            let exit = run
-                .exit_code
-                .map(|c| format!(" exit={c}"))
-                .unwrap_or_default();
-            let sess = run
-                .session_id
-                .as_deref()
-                .map(|s| format!(" sess={}", s.chars().take(8).collect::<String>()))
+            let issue = issue_label(run)
+                .map(|label| format!("  {label}"))
                 .unwrap_or_default();
             lines.push(Line::from(vec![
                 Span::styled(
@@ -587,17 +592,21 @@ fn draw_history(
                     Style::default().fg(theme::TEXT_ACCENT).bg(bg),
                 ),
                 Span::styled(
-                    format!("{:<10}", run.status.label()),
+                    "● ",
                     Style::default().fg(run_status_color(run.status)).bg(bg),
                 ),
                 Span::styled(
-                    format!(
-                        " {}  {}{exit}{sess}",
-                        format_timestamp(Some(&run.triggered_at)),
-                        run.trigger_reason
-                    ),
-                    Style::default().fg(theme::TEXT_BODY).bg(bg),
+                    format!("{:<10}", run.status.label()),
+                    Style::default().fg(theme::TEXT_PRIMARY).bg(bg),
                 ),
+                Span::styled(
+                    format!(
+                        " {}",
+                        format_run_range(&run.triggered_at, run.completed_at.as_deref())
+                    ),
+                    Style::default().fg(theme::row_dim(is_sel)).bg(bg),
+                ),
+                Span::styled(issue, Style::default().fg(theme::TEXT_BODY).bg(bg)),
             ]));
         }
         frame.render_widget(Paragraph::new(lines), chunks[1]);
@@ -615,19 +624,7 @@ fn draw_history(
     frame.render_widget(detail_block, chunks[2]);
 
     if let Some(run) = runs.get(selected_run.min(runs.len().saturating_sub(1))) {
-        let mut lines = Vec::new();
-        if let Some(err) = &run.error {
-            lines.push(Line::from(Span::styled(
-                format!("Error: {err}"),
-                Style::default().fg(theme::RED),
-            )));
-        }
-        if let Some(sid) = &run.session_id {
-            lines.push(Line::from(Span::styled(
-                format!("Session: {sid}  (press Enter to open)"),
-                Style::default().fg(theme::EMERALD_SOFT),
-            )));
-        }
+        let mut lines = run_details(run, job);
         if let Some(out) = &run.output
             && !out.is_empty()
         {
@@ -659,6 +656,136 @@ fn draw_history(
     );
 }
 
+fn issue_label(run: &ScheduleRun) -> Option<String> {
+    let number = run.telemetry.issue_number?;
+    Some(match run.telemetry.issue_title.as_deref() {
+        Some(title) if !title.trim().is_empty() => format!("#{number} {title}"),
+        _ => format!("#{number}"),
+    })
+}
+
+/// Why a quota-paced schedule is waiting: reason, what was checked, then each bucket.
+fn why_waiting(job: &ScheduleJob) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    if !matches!(job.trigger, ScheduleTrigger::QuotaPaced { .. }) {
+        return lines;
+    }
+    let Some(qs) = &job.quota_status else {
+        return lines;
+    };
+    let decision = qs.decision.as_ref();
+    let reason = qs
+        .reason
+        .as_deref()
+        .or_else(|| decision.and_then(|d| d.reason.as_deref()));
+    if reason.is_none() && decision.is_none() {
+        return lines;
+    }
+    lines.push(Line::from(Span::styled(
+        "Why waiting",
+        Style::default().fg(theme::TEXT_MUTED),
+    )));
+    let mut detail = Vec::new();
+    if let Some(reason) = reason {
+        let (title, rest) = split_decision_reason(reason);
+        lines.push(Line::from(Span::styled(
+            title.to_string(),
+            Style::default().fg(theme::TEXT_PRIMARY),
+        )));
+        detail.extend(rest);
+    }
+    let wakeup = job
+        .next_run_at
+        .as_deref()
+        .or_else(|| decision.and_then(|d| d.next_wakeup_at.as_deref()))
+        .or(qs.next_check_at.as_deref());
+    detail.extend(wakeup.map(|at| format_next_check(at, Utc::now())));
+    if !detail.is_empty() {
+        lines.push(Line::from(Span::styled(
+            detail.join(" · "),
+            Style::default().fg(theme::TEXT_DIM),
+        )));
+    }
+    for cand in decision.iter().flat_map(|d| &d.candidates) {
+        let mut parts = quota_parts(cand.five_hour_remaining, cand.weekly_remaining);
+        if cand.eligible {
+            parts.push("eligible".into());
+        } else {
+            parts.push(cand.reason.clone().unwrap_or_else(|| "ineligible".into()));
+        }
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("{:<12}", cand.bucket),
+                Style::default().fg(theme::TEXT_BODY),
+            ),
+            Span::styled(parts.join(" · "), Style::default().fg(theme::TEXT_DIM)),
+        ]));
+    }
+    lines
+}
+
+/// Selected run: status, issue, agent and quotas once, then whatever went wrong.
+fn run_details(run: &ScheduleRun, job: Option<&ScheduleJob>) -> Vec<Line<'static>> {
+    let dim = Style::default().fg(theme::TEXT_DIM);
+    let body = Style::default().fg(theme::TEXT_BODY);
+    let dotted = |color: Color, text: String| {
+        Line::from(vec![
+            Span::styled("● ", Style::default().fg(color)),
+            Span::styled(text, body),
+        ])
+    };
+    let mut head = dotted(run_status_color(run.status), run.status.label().to_string());
+    head.push_span(Span::styled(
+        format!(
+            "  {}",
+            format_run_range(&run.triggered_at, run.completed_at.as_deref())
+        ),
+        dim,
+    ));
+    if let Some(sid) = &run.session_id {
+        head.push_span(Span::styled(
+            format!("  Open session (Enter) {sid}"),
+            Style::default().fg(theme::TEXT_MUTED),
+        ));
+    }
+    let mut lines = vec![head];
+    lines.extend(issue_label(run).map(|label| Line::from(Span::styled(label, body))));
+    let agent = job.and_then(|j| match &j.action {
+        ScheduleAction::NewSession { agent, .. } => Some(agent.label()),
+        _ => None,
+    });
+    let (usage, summary) = describe_run_usage(run, agent);
+    for text in [Some(usage), summary].into_iter().flatten() {
+        if !text.is_empty() {
+            lines.push(Line::from(Span::styled(text, dim)));
+        }
+    }
+    if !run.trigger_reason.is_empty() && run.trigger_reason != "quota_paced" {
+        lines.push(Line::from(Span::styled(
+            format!("Reason: {}", run.trigger_reason),
+            dim,
+        )));
+    }
+    if run.telemetry.wrap_up_sent_at.is_some() {
+        lines.push(dotted(theme::AMBER, "Wrap-up sent".into()));
+    }
+    if run.telemetry.timed_out == Some(true) {
+        lines.push(dotted(theme::RED, "Timed out".into()));
+    }
+    if let Some(err) = &run.error {
+        lines.push(Line::from(Span::styled(err.clone(), body)));
+    }
+    if let Some(code) = run.exit_code {
+        let color = if code == 0 {
+            theme::EMERALD
+        } else {
+            theme::RED
+        };
+        lines.push(dotted(color, format!("exit {code}")));
+    }
+    lines
+}
+
 fn draw_delete_confirm(frame: &mut Frame, area: Rect, job_name: &str, busy: bool) {
     let text = vec![
         Line::from(""),
@@ -680,7 +807,7 @@ fn draw_delete_confirm(frame: &mut Frame, area: Rect, job_name: &str, busy: bool
             } else {
                 "y / Enter Confirm   ·   n / Esc Cancel"
             },
-            Style::default().fg(if busy { theme::AMBER_SOFT } else { theme::RED }),
+            Style::default().fg(if busy { theme::TEXT_MUTED } else { theme::RED }),
         )),
     ];
     frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }), area);
@@ -744,6 +871,7 @@ mod tests {
                 exit_code: Some(0),
                 output: Some("line 1\nline 2\nline 3".into()),
                 error: None,
+                telemetry: Default::default(),
             }],
         );
         let defaults = ScheduleDefaults {

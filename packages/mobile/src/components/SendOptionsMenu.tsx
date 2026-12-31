@@ -48,7 +48,7 @@ export function SendOptionsMenu({ onStopAndSend, compact = false, disabled = fal
               setOpen(false);
               onStopAndSend();
             }}
-            className="w-full min-h-10 rounded-full px-3 py-2 text-left text-xs text-primary whitespace-nowrap hover:bg-elevated"
+            className="row w-full min-h-10 px-3 py-2 text-left text-xs text-primary whitespace-nowrap"
           >
             Stop &amp; send
           </button>

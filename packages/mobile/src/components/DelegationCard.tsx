@@ -195,18 +195,17 @@ export function DelegationCard({ entry, sessionId, client, onDiscarded }: Delega
     });
   };
 
-  const border = running ? 'border-default' : entry.phase === 'done' ? 'border-success/25' : 'border-danger/25';
   const statusText = running
-    ? `● running ${elapsed}`
-    : entry.phase === 'done' ? `✓ done ${elapsed}` : `✕ ${entry.phase} ${elapsed}`;
-  const statusColor = running ? 'text-body' : entry.phase === 'done' ? 'text-success' : 'text-danger';
+    ? `running ${elapsed}`
+    : entry.phase === 'done' ? `done ${elapsed}` : `${entry.phase} ${elapsed}`;
+  const statusDot = running ? 'before:bg-(--text-color-muted)' : entry.phase === 'done' ? 'before:bg-success' : 'before:bg-danger';
   const worktreeGone = entry.discarded;
 
   return (
-    <div className={`${SHELL} ${border}`} data-testid="delegation-card" data-phase={entry.phase} role={running ? 'status' : undefined}>
+    <div className={`${SHELL} border-default`} data-testid="delegation-card" data-phase={entry.phase} role={running ? 'status' : undefined}>
       <div className="flex items-center gap-2">
         <span className="min-w-0 flex-1 truncate text-body">⇄ Delegate → {entry.agent}</span>
-        <span className={`shrink-0 text-xs ${statusColor}`}>{statusText}</span>
+        <span className={`shrink-0 text-xs text-body dot ${statusDot}`}>{statusText}</span>
       </div>
       <p className="mt-1 break-words text-xs text-muted">“<Linkify text={entry.task} />”</p>
 

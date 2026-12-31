@@ -3,7 +3,7 @@ import { MoreHorizontal, Pause, Pencil, Play, Trash2, Zap } from 'lucide-react';
 import { BOX_RADIUS, CONTROL } from '../shapes';
 import { useDismissLayer } from './layers';
 
-const ITEM = `flex w-full items-center gap-2.5 ${CONTROL} px-3 text-left text-sm hover:bg-elevated disabled:opacity-50`;
+const ITEM = `row flex w-full min-h-11 min-w-11 items-center gap-2.5 px-3 text-left text-sm disabled:opacity-50`;
 
 /** "⋯" menu with the actions of one schedule. Delete asks for confirmation first. */
 export function ActionsMenu({

@@ -808,12 +808,12 @@ export function App() {
         >
           <div className="min-w-0 flex-1">
             <p
-              className={`text-[11px] font-semibold ${
+              className={`text-[11px] font-semibold text-body dot ${
                 scheduleToast.kind === 'schedule_failed'
-                  ? 'text-danger'
+                  ? 'before:bg-danger'
                   : scheduleToast.kind === 'schedule_completed'
-                    ? 'text-success'
-                    : 'text-body'
+                    ? 'before:bg-success'
+                    : 'before:bg-(--text-color-muted)'
               }`}
             >
               {notificationKindLabel(scheduleToast.kind)}

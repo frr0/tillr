@@ -28,7 +28,7 @@ const FORBIDDEN: [string, RegExp][] = [
   ['black utility', /(?<![\w-])(?:text|border|ring|divide|outline|fill|stroke)-black(?![\w-])/g],
   ['hex colour', /#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})\b/g],
   ['rgb colour', /\b(?:rgba?|hsla?|oklch)\(/g],
-  ['radius', /(?<![\w.-])rounded(?!-(?:full|box|card|t-card)(?![\w-]))(?:-[\w[\]().]+)*(?![\w-])/g],
+  ['radius', /(?<![\w.-])rounded(?!-(?:full|field|box|card|t-card)(?![\w-]))(?:-[\w[\]().]+)*(?![\w-])/g],
 ];
 
 describe('design tokens', () => {

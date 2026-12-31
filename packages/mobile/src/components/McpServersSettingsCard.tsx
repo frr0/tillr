@@ -17,7 +17,7 @@ import {
   type McpLocation,
   type McpScope,
 } from '../mcpServers';
-import { PRIMARY_BUTTON, SECONDARY_BUTTON } from './browseShared';
+import { SOLID_BUTTON, SECONDARY_BUTTON } from './browseShared';
 import { useReveal } from './useReveal';
 import { CARD_RADIUS, COMPACT_BUTTON, CONTROL, FIELD } from './shapes';
 
@@ -321,7 +321,7 @@ export function McpServersSettingsCard({ config, cfg, target, onSaved, onClose, 
           id="mcp-scope"
           value={draft.scope}
           onChange={(e) => patch({ scope: e.target.value as McpScope })}
-          className={INPUT}
+          className={`w-full ${FIELD}`}
         >
           {SCOPES.map((s) => (
             <option key={s.value} value={s.value}>
@@ -490,7 +490,7 @@ export function McpServersSettingsCard({ config, cfg, target, onSaved, onClose, 
           <button
             type="submit"
             disabled={saving}
-            className={PRIMARY_BUTTON}
+            className={SOLID_BUTTON}
           >
             Save
           </button>

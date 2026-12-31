@@ -14,7 +14,7 @@ import type {
   ToggleExtensionRequest,
 } from '@tillr/shared';
 import { DEFAULT_MODEL_TITLE, defaultModelDescription, visibleModels } from '@tillr/shared';
-import { cycleEffort, effortsFor } from '../effort';
+import { effortsFor } from '../effort';
 import { X, FolderPlus, Check, ChevronLeft, ChevronDown } from 'lucide-react';
 import { ProjectFolderList } from './ProjectFolderList';
 import { AgentIcon } from './AgentIcon';
@@ -27,6 +27,7 @@ import {
   withoutNativeModelCache,
 } from '../nativeBilling';
 import { derivePreset, OptionsContent, type McpMode } from './OptionsSheet';
+import { FIELD } from './shapes';
 
 interface NewChatSheetProps {
   projects: ProjectInfo[];
@@ -315,11 +316,10 @@ export function NewChatSheet({
                 setSelectedModels((prev) => ({ ...prev, [agent]: undefined }));
                 setShowModelPicker(false);
               }}
-              className={`w-full flex items-center justify-between gap-2 rounded-box px-3.5 py-2.5 text-left border transition-colors ${
-                !selectedModel
-                  ? 'bg-accent-soft border-strong text-primary'
-                  : 'bg-base border-default text-body hover:bg-elevated'
-              }`}
+              aria-pressed={!selectedModel}
+          className={`row w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors ${
+            !selectedModel ? 'text-primary' : 'text-body'
+          }`}
             >
               <div className="min-w-0">
                 <p className="text-sm font-medium">{DEFAULT_MODEL_TITLE}</p>
@@ -344,7 +344,7 @@ export function NewChatSheet({
                         {group}
                       </p>
                     )}
-                    <div className="rounded-box bg-base border border-default divide-y divide-default">
+                    <div className="rounded-box border border-default p-1 space-y-0.5">
                       {shownModels
                         .filter((m) => m.group === group)
                         .map((opt) => {
@@ -357,11 +357,10 @@ export function NewChatSheet({
                                 setSelectedModels((prev) => ({ ...prev, [agent]: opt.value }));
                                 setShowModelPicker(false);
                               }}
-                              className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors ${
-                                isSelected
-                                  ? 'bg-accent-soft text-primary'
-                                  : 'text-body hover:bg-elevated'
-                              }`}
+                              aria-pressed={isSelected}
+                          className={`row w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors ${
+                            isSelected ? 'text-primary' : 'text-body'
+                          }`}
                             >
                               <div className="min-w-0">
                                 <p className="text-sm font-medium truncate">{opt.label}</p>
@@ -408,31 +407,24 @@ export function NewChatSheet({
 
           {agent === 'native' && (
             <div>
-              <label className="block text-xs font-medium text-muted mb-2">Billing</label>
-              <div
-                role="group"
-                aria-label="Billing"
-                className="grid grid-cols-2 gap-1 p-1 rounded-full bg-base border border-default whitespace-nowrap"
+              <label htmlFor="new-chat-billing" className="block text-xs font-medium text-muted mb-2">
+                Billing
+              </label>
+              <select
+                id="new-chat-billing"
+                value={nativeBillingMode}
+                onChange={(e) => handleBillingModeChange(e.target.value as typeof nativeBillingMode)}
+                className={`w-full ${FIELD}`}
               >
                 {(['api-key', 'local'] as const).map((mode) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    aria-pressed={nativeBillingMode === mode}
-                    onClick={() => handleBillingModeChange(mode)}
-                    className={`rounded-full px-3 py-2 text-xs font-medium whitespace-nowrap transition-colors ${
-                      nativeBillingMode === mode
-                        ? 'bg-accent-soft text-primary ring-1 ring-(--border-color-strong)'
-                        : 'text-muted hover:text-body'
-                    }`}
-                  >
+                  <option key={mode} value={mode}>
                     {nativeBillingLabel(mode)}
-                  </button>
+                  </option>
                 ))}
-              </div>
+              </select>
               {nativeBlocked && (
-                <p role="alert" className="mt-1.5 text-[11px] text-warning">
-                  ⚠ {NATIVE_NO_KEY_WARNING}
+                <p role="alert" className="mt-1.5 text-[11px] text-body dot before:bg-warning">
+                  {NATIVE_NO_KEY_WARNING}
                 </p>
               )}
             </div>
@@ -445,10 +437,8 @@ export function NewChatSheet({
                 type="button"
                 aria-label={`Model: ${selectedModelLabel}`}
                 onClick={() => setShowModelPicker(true)}
-                className={`w-full flex items-center justify-between gap-2 rounded-box px-3.5 py-2.5 text-sm border transition-colors ${
-                  selectedModel
-                    ? 'bg-base border-default text-primary'
-                    : 'bg-base border-default text-body hover:text-primary'
+                className={`field w-full min-h-11 flex items-center justify-between gap-2 px-3.5 py-2.5 text-sm ${
+                  selectedModel ? '' : 'text-body hover:text-primary'
                 }`}
               >
                 <span className="truncate font-medium">{selectedModelLabel}</span>
@@ -484,7 +474,7 @@ export function NewChatSheet({
                   placeholder="my-new-project"
                   autoCapitalize="none"
                   autoCorrect="off"
-                  className="flex-1 rounded-full bg-base border border-strong px-3 py-2 text-sm text-primary placeholder:text-dim focus:outline-none"
+                  className="flex-1 field px-3 py-2 text-sm"
                 />
                 <button
                   type="button"
@@ -521,7 +511,7 @@ export function NewChatSheet({
             onApplyPreset={applyPreset}
             effort={activeEffort}
             efforts={efforts}
-            onCycleEffort={() => setEffort(cycleEffort(activeEffort, efforts))}
+            onSelectEffort={setEffort}
             disableSkills={disableSkills}
             onToggleSkills={() => setDisableSkills((v) => !v)}
             safeMode={safeMode}

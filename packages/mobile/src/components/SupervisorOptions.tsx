@@ -91,10 +91,10 @@ export function useProjectVerify(api: VerifyApi | undefined, path: string | unde
 // ---------------------------------------------------------------------------
 
 const PHASE_STYLE: Record<LiveVerification['phase'], string> = {
-  running: 'text-warning bg-warning/10 ring-1 ring-warning/25',
-  passed: 'text-success bg-success/10 ring-1 ring-success/25',
-  failed: 'text-danger bg-danger/10 ring-1 ring-danger/25',
-  gave_up: 'text-warning bg-warning/10 ring-1 ring-warning/25',
+  running: 'bg-elevated text-muted [&>svg]:text-warning',
+  passed: 'bg-elevated text-muted [&>svg]:text-success',
+  failed: 'bg-elevated text-muted [&>svg]:text-danger',
+  gave_up: 'bg-elevated text-muted [&>svg]:text-warning',
 };
 
 export function VerifyChip({ live, onClick }: { live: LiveVerification | null; onClick?: () => void }) {
@@ -163,7 +163,7 @@ export interface SupervisorSectionProps {
 }
 
 const selectClass =
-  'min-h-10 rounded-full bg-surface border border-default px-2 text-xs text-primary disabled:opacity-50';
+  'field min-h-10 px-2 text-xs';
 
 export function SupervisorSection({
   agent,
@@ -202,7 +202,7 @@ export function SupervisorSection({
   return (
     <div
       data-testid="supervisor-section"
-      className="rounded-box bg-base border border-default divide-y divide-default"
+      className="rounded-box border border-default divide-y divide-default"
     >
       <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 min-h-[44px]">
         <div className="min-w-0">
@@ -457,7 +457,7 @@ export function VerifyChecksSheet({
     >
       <div className="space-y-3">
         {saveError && (
-          <div role="alert" className="rounded-box bg-danger/12 border border-danger/25 px-3 py-2 text-xs text-danger">
+          <div role="alert" className="rounded-box bg-surface border border-default px-3 py-2 text-xs text-body dot before:bg-danger">
             {saveError}
           </div>
         )}
@@ -466,7 +466,7 @@ export function VerifyChecksSheet({
 
         <ul className="space-y-1" aria-label="Checks">
           {items.map((item, i) => (
-            <li key={item.command} className="flex items-center gap-1 rounded-box bg-base border border-default pl-2">
+            <li key={item.command} className="flex items-center gap-1 rounded-box border border-default pl-2">
               <input
                 type="checkbox"
                 checked={item.enabled}
@@ -527,7 +527,7 @@ export function VerifyChecksSheet({
               }}
               placeholder="cargo test"
               aria-label="New check command"
-              className="min-h-10 min-w-0 flex-1 rounded-full bg-base border border-default px-3 text-xs font-mono text-primary placeholder:text-dim"
+              className="field min-h-10 min-w-0 flex-1 px-3 text-xs font-mono"
             />
             <button
               type="button"

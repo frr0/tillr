@@ -90,12 +90,12 @@ describe('DelegationCard', () => {
     const c = client();
     render(<DelegationCard entry={entry({ phase: 'running', endedAt: undefined, summary: undefined, changedFiles: [], activity: 'running vitest…' })} sessionId="s1" client={c} />);
     expect(screen.getByText('⇄ Delegate → codex')).toBeInTheDocument();
-    expect(screen.getByText('● running 01:42')).toBeInTheDocument();
+    expect(screen.getByText('running 01:42')).toBeInTheDocument();
     expect(screen.getByText(/Add tests for quota.ts/)).toBeInTheDocument();
     expect(screen.getByText('worktree: helm/delegate-a1b2')).toBeInTheDocument();
     expect(screen.getByText('▸ last activity: running vitest…')).toBeInTheDocument();
     act(() => { vi.advanceTimersByTime(3000); });
-    expect(screen.getByText('● running 01:45')).toBeInTheDocument();
+    expect(screen.getByText('running 01:45')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(c.cancelDelegation).toHaveBeenCalledWith('s1', 'a1b2');
     await act(async () => { await Promise.resolve(); });
@@ -103,7 +103,7 @@ describe('DelegationCard', () => {
 
   it('renders a done card with summary, file count and action buttons', () => {
     render(<DelegationCard entry={entry()} sessionId="s1" client={client()} />);
-    expect(screen.getByText('✓ done 03:10')).toBeInTheDocument();
+    expect(screen.getByText('done 03:10')).toBeInTheDocument();
     expect(screen.getByText(/Summary: added 4 tests/)).toBeInTheDocument();
     expect(screen.getByText(/3 files changed · helm\/delegate-a1b2/)).toBeInTheDocument();
     for (const name of ['View log', 'View diff', 'Discard worktree']) {
@@ -113,11 +113,11 @@ describe('DelegationCard', () => {
 
   it('renders failed and cancelled cards with the reason', () => {
     const { rerender } = render(<DelegationCard entry={entry({ phase: 'failed', summary: undefined, error: 'quota below 10%', changedFiles: [] })} sessionId="s1" client={client()} />);
-    expect(screen.getByText('✕ failed 03:10')).toBeInTheDocument();
+    expect(screen.getByText('failed 03:10')).toBeInTheDocument();
     expect(screen.getByText('quota below 10%')).toBeInTheDocument();
     expect(screen.getByText(/0 files changed/)).toBeInTheDocument();
     rerender(<DelegationCard entry={entry({ phase: 'cancelled', summary: undefined, error: undefined })} sessionId="s1" client={client()} />);
-    expect(screen.getByText('✕ cancelled 03:10')).toBeInTheDocument();
+    expect(screen.getByText('cancelled 03:10')).toBeInTheDocument();
     expect(screen.getByText('Cancelled')).toBeInTheDocument();
   });
 

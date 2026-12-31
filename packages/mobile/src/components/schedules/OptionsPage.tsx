@@ -39,7 +39,7 @@ export function OptionsPage({ form }: { form: ScheduleForm }) {
             {a.permissionMode === 'auto' && (
               <div
                 role="status"
-                className="flex items-start gap-2 rounded-box bg-warning/10 border border-warning/30 px-3 py-2 text-[11px] leading-snug text-warning"
+                className="flex items-start gap-2 rounded-box bg-surface border border-default px-3 py-2 text-[11px] leading-snug text-body"
               >
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-warning" />
                 <span>

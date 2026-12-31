@@ -141,19 +141,17 @@ function RecurringFields({ form }: { form: ScheduleForm }) {
   const cronError = form.errorFor('cron');
   return (
     <Group title="Repeat">
-      <div className="grid grid-cols-2 gap-1.5">
-        {(['interval', 'cron'] as const).map((mode) => (
-          <button
-            key={mode}
-            type="button"
-            aria-pressed={t.recurringMode === mode}
-            onClick={() => patchTrigger({ recurringMode: mode })}
-            className={tabClass(t.recurringMode === mode)}
-          >
-            {mode === 'interval' ? 'Interval' : 'Cron'}
-          </button>
-        ))}
-      </div>
+      <Field id="schedule-repeat-mode" label="Mode">
+        <select
+          id="schedule-repeat-mode"
+          value={t.recurringMode}
+          onChange={(e) => patchTrigger({ recurringMode: e.target.value as typeof t.recurringMode })}
+          className={INPUT_CLASS}
+        >
+          <option value="interval">Interval</option>
+          <option value="cron">Cron</option>
+        </select>
+      </Field>
 
       {t.recurringMode === 'interval' ? (
         <>

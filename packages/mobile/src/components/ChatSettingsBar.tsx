@@ -400,10 +400,14 @@ export function ChatSettingsBar({
       }
     }
     if (levels.length === 0) return;
+    applyEffort(cycleEffort(effortRef.current, levels));
+  };
+
+  const applyEffort = (next: EffortLevel | undefined) => {
     setSheetError(null);
     onError(null);
     choiceRef.current += 1;
-    setLocalEffort(cycleEffort(effortRef.current, levels));
+    setLocalEffort(next);
     if (effortQueuedRef.current) return;
     effortQueuedRef.current = true;
     void enqueue(sendEffort);
@@ -593,7 +597,7 @@ export function ChatSettingsBar({
             closeSheet();
             void save({ model: null });
           }}
-          className="w-full flex items-center gap-2.5 rounded-box bg-base border border-default px-4 py-3 text-left text-sm text-body hover:bg-elevated disabled:opacity-50"
+          className="row w-full flex items-center gap-2.5 px-4 py-3 text-left text-sm text-body disabled:opacity-50"
         >
           <span className="flex-1 min-w-0">
             <span className="block truncate font-medium">{DEFAULT_MODEL_TITLE}</span>
@@ -608,7 +612,7 @@ export function ChatSettingsBar({
             <h3 className="mb-1.5 px-1 text-[11px] font-semibold uppercase tracking-wider text-muted">
               {group}
             </h3>
-            <div className="rounded-box overflow-hidden bg-base border border-default divide-y divide-default">
+            <div className="rounded-box border border-default p-1 space-y-0.5">
               {shownModels
                 .filter((m) => m.group === group)
                 .map((m) => (
@@ -621,7 +625,7 @@ export function ChatSettingsBar({
                       setActiveSheet(null);
                       void save({ model: m.value });
                     }}
-                    className="w-full flex items-center gap-2.5 px-4 py-3 text-left text-sm text-body hover:bg-elevated disabled:opacity-50"
+                    className="row w-full flex items-center gap-2.5 px-3 py-3 text-left text-sm text-body disabled:opacity-50"
                   >
                     <span className="flex-1 min-w-0">
                       <span className="block truncate font-medium">{m.label}</span>
@@ -648,7 +652,7 @@ export function ChatSettingsBar({
         onApplyPreset={applyPreset}
         effort={effort}
         efforts={efforts}
-        onCycleEffort={() => void changeEffort()}
+        onSelectEffort={applyEffort}
         effortLocked={false}
         disableSkills={disableSkills}
         onToggleSkills={() => void save({ disableSkills: !disableSkills })}

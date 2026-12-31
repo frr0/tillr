@@ -26,7 +26,6 @@ import {
   isActiveScheduleStatus,
   isHistoryScheduleStatus,
   isIssueWorkerActionEnabled,
-  scheduleStatusBadgeClass,
   scheduleStatusDotClass,
   scheduleStatusLabel,
   type ActionFeedback,
@@ -239,7 +238,7 @@ export function SchedulesScreen({
         {error && !feedback && (
           <div
             role="alert"
-            className="mb-3 rounded-box bg-danger/15 border border-danger/30 px-3 py-2 text-xs text-danger"
+            className="mb-3 rounded-box bg-surface border border-default px-3 py-2 text-xs text-body dot before:bg-danger"
           >
             {error}
           </div>
@@ -290,7 +289,7 @@ export function SchedulesScreen({
                         <h2 className="text-sm font-semibold text-primary truncate">{job.name}</h2>
                       </div>
                       <span
-                        className={`shrink-0 inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${scheduleStatusBadgeClass(job.status)}`}
+                        className={`shrink-0 text-[11px] text-muted`}
                       >
                         {scheduleStatusLabel(job.status)}
                       </span>

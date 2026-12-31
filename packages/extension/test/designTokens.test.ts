@@ -23,7 +23,7 @@ const FORBIDDEN: [string, RegExp][] = [
   ['hex colour', /#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})\b/g],
   ['rgb colour', /\b(?:rgba?|hsla?|oklch)\(/g],
   ['dark variant', /(?<![\w-])dark:[\w-]+/g],
-  ['radius', /(?<![\w.-])rounded(?!-(?:full|box|card)(?![\w-]))(?:-[\w[\]().]+)*(?![\w-])/g],
+  ['radius', /(?<![\w.-])rounded(?!-(?:full|field|box|card)(?![\w-]))(?:-[\w[\]().]+)*(?![\w-])/g],
   ['radius declaration', /(?<![\w-])border-radius\s*:/g],
 ];
 
@@ -65,6 +65,22 @@ describe('design tokens', () => {
     expect(found).toEqual([]);
   });
 
+  it('gives every field the shared field look', () => {
+    for (const [utility, radius] of [['field', 'rounded-field'], ['field-box', 'rounded-box']]) {
+      const rule = css.slice(css.indexOf(`@utility ${utility} {`)).split('}')[0];
+      for (const cls of [radius, 'bg-elevated', 'border-transparent', 'hover:border-strong', 'focus:border-accent', 'placeholder:text-dim']) {
+        expect(rule).toContain(cls);
+      }
+    }
+    for (const file of sources) {
+      const controls = read(file).match(/<(select|input(?![^>]*type="checkbox"))\b[\s\S]*?\/?>\n/g) ?? [];
+      for (const control of controls) {
+        const className = control.match(/className="([^"]*)"/)?.[1];
+        if (className) expect(className.split(' '), `${file}: ${control}`).toContain('field');
+      }
+    }
+  });
+
   it('matches the token values in DESIGN.md', () => {
     const design = read('../../DESIGN.md');
     // brand-gold belongs to the logo, which the extension does not draw.
@@ -74,8 +90,8 @@ describe('design tokens', () => {
     expect(rows.length).toBeGreaterThanOrEqual(21);
     expect(themes.dark).toEqual(Object.fromEntries(rows.map(([, name, dark]) => [variableFor(name), dark])));
     expect(themes.light).toEqual(Object.fromEntries(rows.map(([, name, , light]) => [variableFor(name), light])));
-    const radii = [...design.matchAll(/^\| `(box|card)` \| (\d+) px \|/gm)];
-    expect(radii.length).toBe(2);
+    const radii = [...design.matchAll(/^\| `(field|box|card)` \| (\d+) px \|/gm)];
+    expect(radii.length).toBe(3);
     for (const [, name, px] of radii) {
       expect(css).toContain(`--radius-${name}: ${px}px;`);
     }

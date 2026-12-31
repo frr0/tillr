@@ -105,16 +105,10 @@ describe('native agent UI', () => {
 
     await selectNative();
     // Billing mode lives in the Launch options sheet, not below the composer.
-    expect(screen.queryByRole('group', { name: 'Billing' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'Billing' })).not.toBeInTheDocument();
     runSlash('options');
-    let billing = await screen.findByRole('group', { name: 'Billing' });
-    expect(billing.className).toContain('whitespace-nowrap');
-    await waitFor(() =>
-      expect(within(billing).getByRole('button', { name: 'Local' })).toHaveAttribute(
-        'aria-pressed',
-        'true',
-      ),
-    );
+    let billing = await screen.findByRole('combobox', { name: 'Billing' });
+    await waitFor(() => expect(billing).toHaveValue('local'));
 
     fireEvent.click(screen.getByRole('button', { name: /^model:/i }));
     await waitFor(() =>
@@ -126,14 +120,9 @@ describe('native agent UI', () => {
     expect(screen.getByRole('button', { name: /^model: qwen 3/i })).toBeInTheDocument();
 
     runSlash('options');
-    billing = await screen.findByRole('group', { name: 'Billing' });
-    fireEvent.click(within(billing).getByRole('button', { name: 'API key' }));
-    await waitFor(() =>
-      expect(within(billing).getByRole('button', { name: 'API key' })).toHaveAttribute(
-        'aria-pressed',
-        'true',
-      ),
-    );
+    billing = await screen.findByRole('combobox', { name: 'Billing' });
+    fireEvent.change(billing, { target: { value: 'api-key' } });
+    await waitFor(() => expect(billing).toHaveValue('api-key'));
     expect(screen.getByRole('button', { name: 'Model: Default' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /^model:/i }));
@@ -226,11 +215,10 @@ describe('native agent UI', () => {
     expect(
       await screen.findByText(/No API key — add it in Settings › Models/),
     ).toBeInTheDocument();
-    const billing = screen.getByRole('group', { name: 'Billing' });
-    expect(billing.className).toContain('whitespace-nowrap');
+    const billing = screen.getByRole('combobox', { name: 'Billing' });
     expect(screen.getByRole('button', { name: 'Start Chat' })).toBeDisabled();
 
-    fireEvent.click(within(billing).getByRole('button', { name: 'Local' }));
+    fireEvent.change(billing, { target: { value: 'local' } });
     expect(screen.getByRole('button', { name: 'Start Chat' })).toBeEnabled();
     fireEvent.click(screen.getByRole('button', { name: 'Start Chat' }));
     expect(onCreate).toHaveBeenCalledWith(

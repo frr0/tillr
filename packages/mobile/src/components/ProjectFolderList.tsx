@@ -43,7 +43,7 @@ export function ProjectFolderList({
         value={cwd}
         onChange={(e) => onSelect(e.target.value)}
         placeholder="/path/to/project"
-        className="w-full rounded-full bg-base border border-default px-3.5 py-3 text-sm text-primary"
+        className="w-full field px-3.5 py-3 text-sm"
       />
     );
   }
@@ -78,7 +78,7 @@ export function ProjectFolderList({
     return (
       <div
         key={project.path}
-        className={`flex items-center text-sm transition-colors ${
+        className={`flex items-center rounded-field text-sm transition-colors ${
           selected
             ? 'bg-accent-soft text-primary font-medium'
             : 'text-body hover:bg-elevated'
@@ -122,12 +122,12 @@ export function ProjectFolderList({
           value={query}
           onChange={(e) => onQueryChange(e.target.value)}
           placeholder="Search project folder..."
-          className="w-full rounded-full bg-base border border-default pl-10 pr-3.5 py-2.5 text-sm text-primary placeholder:text-dim focus:outline-none focus:border-strong"
+          className="w-full field pl-10 pr-3.5 py-2.5 text-sm"
         />
       </div>
       {pinError && <p className="text-xs text-danger">{pinError}</p>}
       <div
-        className={`overflow-y-auto bg-base border border-default divide-y divide-default ${listClassName}`}
+        className={`overflow-y-auto border border-default p-1 space-y-0.5 ${listClassName}`}
       >
         {showGeneral && generalDir && renderRow({ name: 'General', path: generalDir }, true)}
         {sections.map((section) => (
@@ -135,7 +135,7 @@ export function ProjectFolderList({
             key={section.title}
             role="group"
             aria-label={section.title}
-            className="divide-y divide-default"
+            className="space-y-0.5"
           >
             <div className="px-3.5 pt-2.5 pb-1 text-[11px] font-medium text-dim">
               {section.title}
@@ -151,7 +151,7 @@ export function ProjectFolderList({
                 type="button"
                 disabled={creatingFolder}
                 onClick={() => onCreateFolder(query.trim())}
-                className="inline-flex items-center gap-1.5 rounded-full bg-accent-soft border border-strong px-3 py-1.5 text-xs font-medium text-body"
+                className="inline-flex items-center gap-1.5 rounded-full bg-elevated px-3 py-1.5 text-xs font-medium text-muted"
               >
                 <FolderPlus className="w-3.5 h-3.5" />
                 Create &quot;{query.trim()}&quot;

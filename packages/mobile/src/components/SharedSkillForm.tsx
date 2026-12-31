@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { TillrClient, type ConnectionConfig } from '../api/client';
-import { PRIMARY_BUTTON, SECONDARY_BUTTON } from './browseShared';
+import { SOLID_BUTTON, SECONDARY_BUTTON } from './browseShared';
 import { useReveal } from './useReveal';
 import { CARD_RADIUS, FIELD, FIELD_BOX } from './shapes';
 
@@ -111,7 +111,7 @@ export function SharedSkillForm({
         <button
           type="submit"
           disabled={saving}
-          className={PRIMARY_BUTTON}
+          className={SOLID_BUTTON}
         >
           Save
         </button>

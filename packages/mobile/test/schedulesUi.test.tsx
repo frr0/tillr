@@ -76,7 +76,7 @@ describe('schedule form pages', () => {
     renderForm();
     openPage(/^Trigger/);
     openPage(/^Recurring$/);
-    openPage(/^Cron/);
+    fireEvent.change(screen.getByLabelText('Mode'), { target: { value: 'cron' } });
     type('Cron expression (5 fields)', '  ');
     back();
     expect(screen.getByRole('button', { name: /^Trigger/ }).textContent).toMatch(/Recurring · Cron$/);

@@ -558,7 +558,7 @@ export function NewChatPage({
           <TillrWordmark />
         </h1>
         {error && (
-          <div className="max-w-md rounded-box bg-danger/10 border border-danger/20 px-3 py-1.5 text-xs text-danger">
+          <div className="max-w-md rounded-box bg-surface border border-default px-3 py-1.5 text-xs text-body dot before:bg-danger">
             {error}
           </div>
         )}
@@ -647,13 +647,13 @@ export function NewChatPage({
                 />
               </div>
               {nativeBlocked && (
-                <p role="alert" className="px-1 text-[11px] text-warning">
+                <p role="alert" className="px-1 text-[11px] text-body dot before:bg-warning">
                   <button
                     type="button"
                     onClick={() => setActiveSheet('options')}
                     className="text-left underline decoration-dotted underline-offset-2"
                   >
-                    ⚠ {NATIVE_NO_KEY_WARNING}
+                    {NATIVE_NO_KEY_WARNING}
                   </button>
                 </p>
               )}
@@ -672,7 +672,7 @@ export function NewChatPage({
         subtitle="Choose which agent runs this chat"
         bodyClassName="space-y-1.5"
       >
-        <div className="rounded-box bg-base border border-default divide-y divide-default overflow-hidden">
+        <div className="rounded-box border border-default p-1 space-y-0.5 overflow-hidden">
           {AGENT_ORDER.map((a) => {
             const isSelected = agent === a;
             return (
@@ -684,7 +684,7 @@ export function NewChatPage({
                   setAgent(a);
                   setActiveSheet(null);
                 }}
-                className={`w-full flex items-center gap-3 px-4 py-3 text-left transition-colors ${
+                className={`row w-full flex items-center gap-3 px-4 py-3 text-left transition-colors ${
                   isSelected
                     ? 'bg-accent-soft text-primary'
                     : 'text-body hover:bg-elevated'
@@ -711,27 +711,20 @@ export function NewChatPage({
         mode="new"
         summary={
           agent === 'native' ? (
-            <div
-              role="group"
-              aria-label="Billing"
-              className="inline-flex shrink-0 items-center p-0.5 h-9 self-start rounded-full bg-elevated border border-default whitespace-nowrap"
-            >
-              {(['api-key', 'local'] as const).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  aria-pressed={nativeBillingMode === mode}
-                  onClick={() => handleBillingModeChange(mode)}
-                  className={`h-8 rounded-full px-2 text-[11px] font-medium whitespace-nowrap transition-colors ${
-                    nativeBillingMode === mode
-                      ? 'bg-accent-soft text-primary ring-1 ring-(--border-color-strong)'
-                      : 'text-muted hover:text-body'
-                  }`}
-                >
-                  {nativeBillingLabel(mode)}
-                </button>
-              ))}
-            </div>
+            <label className="flex items-center justify-between gap-3 text-xs font-medium text-body">
+              Billing
+              <select
+                value={nativeBillingMode}
+                onChange={(e) => handleBillingModeChange(e.target.value as typeof nativeBillingMode)}
+                className="field min-h-11 w-32 px-3 text-xs"
+              >
+                {(['api-key', 'local'] as const).map((mode) => (
+                  <option key={mode} value={mode}>
+                    {nativeBillingLabel(mode)}
+                  </option>
+                ))}
+              </select>
+            </label>
           ) : undefined
         }
         agent={agent}
@@ -739,7 +732,7 @@ export function NewChatPage({
         onApplyPreset={applyPreset}
         effort={activeEffort}
         efforts={efforts}
-        onCycleEffort={() => setEffort(cycleEffort(activeEffort, efforts))}
+        onSelectEffort={setEffort}
         disableSkills={disableSkills}
         onToggleSkills={() => setDisableSkills((v) => !v)}
         safeMode={safeMode}
@@ -811,7 +804,7 @@ export function NewChatPage({
               placeholder="my-new-project"
               autoCapitalize="none"
               autoCorrect="off"
-              className="flex-1 rounded-full bg-base border border-strong px-3 py-2 text-sm text-primary placeholder:text-dim focus:outline-none"
+              className="flex-1 field px-3 py-2 text-sm"
             />
             <button
               type="button"
@@ -860,10 +853,9 @@ export function NewChatPage({
             setSelectedModels((prev) => ({ ...prev, [agent]: undefined }));
             setActiveSheet(null);
           }}
-          className={`w-full flex items-center justify-between gap-2 rounded-full px-4 py-2.5 text-left border transition-colors ${
-            !selectedModel
-              ? 'bg-accent-soft border-strong text-primary'
-              : 'bg-base border-default text-body hover:bg-elevated'
+          aria-pressed={!selectedModel}
+          className={`row w-full flex items-center justify-between gap-2 px-4 py-2.5 text-left transition-colors ${
+            !selectedModel ? 'text-primary' : 'text-body'
           }`}
         >
           <div className="min-w-0">
@@ -889,7 +881,7 @@ export function NewChatPage({
                     {group}
                   </p>
                 )}
-                <div className="rounded-box bg-base border border-default divide-y divide-default overflow-hidden">
+                <div className="rounded-box border border-default p-1 space-y-0.5 overflow-hidden">
                   {shownModels
                     .filter((m) => m.group === group)
                     .map((opt) => {
@@ -902,10 +894,9 @@ export function NewChatPage({
                             setSelectedModels((prev) => ({ ...prev, [agent]: opt.value }));
                             setActiveSheet(null);
                           }}
-                          className={`w-full flex items-center justify-between gap-2 px-4 py-3 text-left transition-colors ${
-                            isSelected
-                              ? 'bg-accent-soft text-primary'
-                              : 'text-body hover:bg-elevated'
+                          aria-pressed={isSelected}
+                          className={`row w-full flex items-center justify-between gap-2 px-4 py-3 text-left transition-colors ${
+                            isSelected ? 'text-primary' : 'text-body'
                           }`}
                         >
                           <div className="min-w-0">
@@ -935,19 +926,19 @@ export function NewChatPage({
         <button
           type="button"
           onClick={() => setActiveSheet('options')}
-          className="mb-2 w-full min-h-[52px] flex items-center gap-3.5 rounded-full px-3 py-3 text-left text-[15px] text-primary hover:bg-elevated active:bg-elevated transition-colors"
+          className="mb-2 row w-full min-h-[52px] flex items-center gap-3.5 px-3 py-3 text-left text-[15px] text-primary transition-colors"
         >
           <SlidersHorizontal className="w-5 h-5 text-muted shrink-0" />
           <span>Options</span>
         </button>
         {quotaEntries.length > 0 ? (
-          <div className="-mx-5 -my-4 divide-y divide-default">
+          <div className="-mx-3 space-y-0.5">
             {quotaEntries.map((entry) => (
               <button
                 key={entry.agent}
                 type="button"
                 onClick={() => setActiveSheet(entry.agent === 'agy' ? 'usage-agy' : 'usage-claude')}
-                className="w-full min-h-[52px] flex items-center gap-3.5 px-5 py-3 text-left text-[15px] text-primary hover:bg-elevated active:bg-elevated transition-colors"
+                className="row w-full min-h-[52px] flex items-center gap-3.5 px-3 py-3 text-left text-[15px] text-primary transition-colors"
               >
                 <ChatQuotaSummary
                   agent={entry.agent}

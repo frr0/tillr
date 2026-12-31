@@ -32,7 +32,7 @@ function Availability({ item, engines }: { item: SharedExtensionItem; engines: r
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         aria-label={`${item.name}: ${label}`}
-        className="min-h-8 text-left text-[11px] text-warning underline decoration-dotted underline-offset-2"
+        className="min-h-8 text-left text-[11px] text-muted dot before:bg-warning underline decoration-dotted underline-offset-2"
       >
         {label}
       </button>
@@ -99,7 +99,7 @@ export function SharedExtensionsList({
           <div className="flex items-center gap-2">
             <span className="text-sm text-primary">Browser</span>
             <KindBadge>tillr</KindBadge>
-            <span className={`ml-auto text-[11px] ${data.browser.connected ? 'text-success' : 'text-dim'}`}>
+            <span className={`ml-auto text-[11px] ${data.browser.connected ? 'text-body dot before:bg-success' : 'text-dim'}`}>
               {data.browser.connected ? 'Connected' : 'Not connected'}
             </span>
           </div>

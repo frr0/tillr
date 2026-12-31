@@ -326,7 +326,7 @@ export function Composer({
       {queuedMessages.length > 0 && (
         <div className="rounded-box bg-surface border border-default px-3.5 py-2 space-y-1.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold text-warning">
+            <span className="text-[11px] font-semibold text-body dot before:bg-warning">
               Queued ({queuedMessages.length})
             </span>
           </div>
@@ -401,7 +401,7 @@ export function Composer({
         <div
           role="listbox"
           aria-label="Slash commands"
-          className="max-h-56 overflow-y-auto rounded-box bg-surface border border-default py-1 shadow-lg shadow-black/40"
+          className="max-h-56 overflow-y-auto rounded-box bg-surface border border-default p-1 shadow-lg shadow-black/40"
         >
           {slashEntries.map((entry, idx) => (
             <button
@@ -411,11 +411,9 @@ export function Composer({
               aria-selected={idx === activeSlash}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => runSlash(entry)}
-              className={`w-full flex items-baseline gap-2 px-3.5 py-2 text-left ${
-                idx === activeSlash ? 'bg-accent-soft' : 'hover:bg-elevated'
-              }`}
+              className={"row w-full flex items-baseline gap-2 px-2.5 py-2 text-left"}
             >
-              <span className="font-mono text-sm font-semibold text-success shrink-0">
+              <span className="font-mono text-sm font-semibold text-primary shrink-0">
                 {entry.label}
               </span>
               <span className="min-w-0 truncate text-xs text-muted">{entry.description}</span>
@@ -640,8 +638,8 @@ export function Composer({
           </span>
         )}
         {voice.error && (
-          <div role="alert" className="flex items-center gap-1 pl-2 pt-1 text-xs text-warning">
-            <p className="flex-1 min-w-0 break-words">{voice.error}</p>
+          <div role="alert" className="flex items-center gap-1 pl-2 pt-1 text-xs text-body">
+            <p className="flex-1 min-w-0 break-words dot before:bg-warning">{voice.error}</p>
             <button type="button" onClick={voice.dismissError} aria-label="Dismiss" className={GHOST_BUTTON}>
               <X className="w-4 h-4" />
             </button>
@@ -677,7 +675,7 @@ export function Composer({
             <button
               type="button"
               onClick={() => quotaDepletedAction.onClick(text.trim())}
-              className="min-h-8 inline-flex items-center gap-1.5 rounded-full bg-warning/15 hover:bg-warning/25 border border-warning/35 px-3 py-1 text-[11px] font-medium text-warning transition-colors"
+              className="min-h-8 inline-flex items-center gap-1.5 rounded-full border border-default hover:bg-elevated px-3 py-1 text-[11px] font-medium text-body [&>svg]:text-warning transition-colors"
             >
               <Clock className="w-3 h-3 shrink-0" />
               <span>{quotaDepletedAction.label}</span>

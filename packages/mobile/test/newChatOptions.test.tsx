@@ -95,7 +95,7 @@ describe('NewChatPage bottom sheets', () => {
     expect(within(dialog).queryByText('Custom')).not.toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole('switch', { name: 'MCP Memory' }));
     expect(within(dialog).getByText('Custom')).toBeInTheDocument();
-    expect(within(dialog).getByText('2 selected')).toBeInTheDocument();
+    expect(within(dialog).getByText(/^\d of \d · custom$/)).toBeInTheDocument();
 
     // Expand Global defaults inline
     fireEvent.click(globalDisclosure);
@@ -114,7 +114,7 @@ describe('NewChatPage bottom sheets', () => {
         enabled: true,
       }),
     );
-    expect(within(dialog).getByText('2 selected')).toBeInTheDocument();
+    expect(within(dialog).getByText(/^\d of \d · custom$/)).toBeInTheDocument();
 
     // Close and reopen -> Global defaults is collapsed by default again
     fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
@@ -161,8 +161,8 @@ describe('NewChatPage bottom sheets', () => {
     runSlash('options');
     const dialog = screen.getByRole('dialog', { name: 'Launch options' });
 
-    const permGroup = within(dialog).getByRole('group', { name: 'Permission mode' });
-    fireEvent.click(within(permGroup).getByRole('button', { name: 'plan' }));
+    const permSelect = within(dialog).getByRole('combobox', { name: 'Permission mode' });
+    fireEvent.change(permSelect, { target: { value: 'plan' } });
     expect(within(dialog).getByRole('switch', { name: 'Chrome' })).toBeInTheDocument();
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
@@ -241,7 +241,7 @@ describe('NewChatPage bottom sheets', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Lite' }));
     expect(within(dialog).getByRole('button', { name: 'Lite' })).toHaveAttribute('aria-pressed', 'true');
     expect(within(dialog).getByRole('switch', { name: 'Skills' })).toHaveAttribute('aria-checked', 'false');
-    expect(within(dialog).getByRole('button', { name: 'Off' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(dialog).getByRole('switch', { name: 'MCP servers' })).toHaveAttribute('aria-checked', 'false');
 
     // Toggling Safe mode moves to Custom
     fireEvent.click(within(dialog).getByRole('switch', { name: 'Safe mode' }));

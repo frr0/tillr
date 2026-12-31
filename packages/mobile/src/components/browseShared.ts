@@ -18,4 +18,6 @@ export function openHttps(url: string): void {
 }
 
 export const SECONDARY_BUTTON = `${COMPACT_BUTTON} border-default hover:bg-elevated text-body`;
+/** The one primary action of a view. */
+export const SOLID_BUTTON = `${COMPACT_BUTTON} border-transparent bg-accent font-medium text-on-accent hover:bg-accent-hover`;
 export const PRIMARY_BUTTON = `${COMPACT_BUTTON} border-strong bg-accent-soft hover:bg-(--border-color-strong) font-medium text-primary`;

@@ -139,7 +139,7 @@ export function SessionsScreen({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search chats or projects..."
-            className="w-full rounded-full bg-surface border border-default pl-10 pr-4 py-2.5 text-sm text-primary placeholder:text-dim focus:outline-none focus:border-strong transition-colors"
+            className="w-full field pl-10 pr-4 py-2.5 text-sm transition-colors"
           />
         </div>
 
@@ -175,7 +175,7 @@ export function SessionsScreen({
       </div>
 
       {error && (
-        <div className="mx-4 mb-2 rounded-box bg-danger/12 border border-danger/25 px-3.5 py-2.5 text-xs text-danger">
+        <div className="mx-4 mb-2 rounded-box bg-surface border border-default px-3.5 py-2.5 text-xs text-body dot before:bg-danger">
           {error}
         </div>
       )}
@@ -221,14 +221,14 @@ export function SessionsScreen({
                     />
                   )}
                   {conv.running || conv.runningSubagents ? (
-                    <span className="inline-flex items-center gap-1.5 text-[11px] text-success font-medium">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] text-body font-medium">
                       <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" />
                       {conv.runningSubagents
                         ? `Running, ${conv.runningSubagents} ${conv.runningSubagents === 1 ? 'subagent' : 'subagents'}`
                         : 'Running'}
                     </span>
                   ) : conv.backgroundTasks ? (
-                    <span className="inline-flex items-center gap-1.5 text-[11px] text-warning font-medium">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] text-body font-medium">
                       <span className="w-1.5 h-1.5 rounded-full bg-warning" />
                       {`Waiting on ${conv.backgroundTasks} background ${conv.backgroundTasks === 1 ? 'task' : 'tasks'}`}
                     </span>

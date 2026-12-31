@@ -654,8 +654,8 @@ describe('SetupScreen', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remote access' }));
     expect(screen.getByRole('button', { name: 'Test & Connect' })).toBeInTheDocument();
     expect(screen.getByText('Tailscale Agent Client').className).not.toContain('rounded-full');
-    expect(screen.getByRole('spinbutton').className).toContain('rounded-full');
-    expect(screen.getByRole('spinbutton').className).not.toMatch(/rounded-(box|card)/);
+    expect(screen.getByRole('spinbutton').className.split(' ')).toContain('field');
+    expect(screen.getByRole('spinbutton').className).not.toMatch(/rounded-(full|box|card)/);
     fireEvent.click(screen.getByRole('button', { name: 'Back to settings' }));
 
     fireEvent.click(screen.getByRole('button', { name: 'Notifications' }));

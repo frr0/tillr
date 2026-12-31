@@ -64,7 +64,7 @@ describe('opencode agent', () => {
     runSlash('options');
     const dialog = screen.getByRole('dialog', { name: 'Launch options' });
     expect(within(dialog).getByText('Skills')).toBeInTheDocument();
-    expect(within(dialog).getByText('MCPs')).toBeInTheDocument();
+    expect(within(dialog).getByText('MCP servers')).toBeInTheDocument();
     expect(within(dialog).getByRole('group', { name: 'Preset' })).toBeInTheDocument();
     expect(within(dialog).queryByText('Effort')).not.toBeInTheDocument();
     expect(within(dialog).queryByText('Safe mode')).not.toBeInTheDocument();

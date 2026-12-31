@@ -7,8 +7,9 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { PRIMARY_BUTTON } from './browseShared';
+import { QuotaText } from './QuotaText';
 import { CARD_RADIUS, CONTROL } from './shapes';
+import { SOLID_BUTTON } from './browseShared';
 import { ActionsMenu } from './schedules/ActionsMenu';
 import { Collapsible } from './schedules/fields';
 import { FeedbackBanner } from './schedules/FeedbackBanner';
@@ -22,12 +23,15 @@ import {
   formatTriggerSummary,
   formatCandidateWeekly,
   formatWakeupReason,
+  describeRunUsage,
+  formatNextCheck,
+  formatRunRange,
+  splitDecisionReason,
   humanizeLastError,
   isHttpUrl,
   isIssueWorkerActionEnabled,
   orchOutcomeInfo,
-  orchToneClass,
-  scheduleStatusBadgeClass,
+  orchToneDotClass,
   scheduleStatusDotClass,
   scheduleStatusLabel,
   type ActionFeedback,
@@ -53,7 +57,7 @@ function OrchBadge({ outcome }: { outcome: string }) {
   return (
     <span
       data-tone={tone}
-      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${orchToneClass(tone)}`}
+      className={`inline-flex items-center text-[11px] text-body dot ${orchToneDotClass(tone)}`}
     >
       {label}
     </span>
@@ -168,9 +172,7 @@ export function ScheduleDetailSheet({
       {/* Status + meta */}
       <div className={`${CARD_RADIUS} bg-surface border border-default p-4 space-y-2.5 text-xs`}>
         <div className="flex items-center justify-between gap-2">
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${scheduleStatusBadgeClass(job.status)}`}
-          >
+          <span className="inline-flex items-center gap-2 text-xs font-medium text-primary">
             <span className={`w-1.5 h-1.5 rounded-full ${scheduleStatusDotClass(job.status)}`} />
             {scheduleStatusLabel(job.status)}
           </span>
@@ -192,7 +194,7 @@ export function ScheduleDetailSheet({
           type="button"
           disabled={busy}
           onClick={() => void runAction(() => onRunNow(job.id), 'Failed to trigger schedule.')}
-          className={`${PRIMARY_BUTTON} w-full gap-1.5`}
+          className={`${SOLID_BUTTON} w-full gap-1.5`}
         >
           <Zap className="w-3.5 h-3.5" />
           Run now
@@ -203,7 +205,7 @@ export function ScheduleDetailSheet({
             <div className="flex flex-wrap items-center gap-1.5">
               <p className="font-medium text-primary">{formatActionSummary(job.action)}</p>
               {isIssueWorkerActionEnabled(job.action) && (
-                <span className="inline-flex items-center rounded-full border border-default bg-accent-soft px-2 py-0.5 text-[10px] font-medium text-muted">
+                <span className="inline-flex items-center rounded-full bg-elevated px-2 py-0.5 text-[10px] font-medium text-muted">
                   Issue worker
                 </span>
               )}
@@ -240,9 +242,13 @@ export function ScheduleDetailSheet({
             <div>
               <dt className="text-dim">Quota status</dt>
               <dd className="text-body">
-                {typeof job.quotaStatus.remainingFiveHourPct === 'number'
-                  ? `${Math.round(job.quotaStatus.remainingFiveHourPct)}% 5h`
-                  : 'Checking'}
+                <QuotaText
+                  text={
+                    typeof job.quotaStatus.remainingFiveHourPct === 'number'
+                      ? `${Math.round(job.quotaStatus.remainingFiveHourPct)}% 5h`
+                      : 'Checking'
+                  }
+                />
                 {job.quotaStatus.resetsAt
                   ? ` · resets ${formatTimestamp(job.quotaStatus.resetsAt)}`
                   : ''}
@@ -252,20 +258,18 @@ export function ScheduleDetailSheet({
         </dl>
 
         {job.quotaStatus?.note && (
-          <p className="text-[11px] text-warning pt-1">{job.quotaStatus.note}</p>
+          <p className="text-[11px] text-body pt-1 dot before:bg-warning">{job.quotaStatus.note}</p>
         )}
         {job.lastError && (
           <div
-            className={`mt-1 rounded-box border px-2.5 py-2 space-y-1 ${
-              job.status === 'failed'
-                ? 'border-danger/20 bg-danger/10 text-danger'
-                : 'border-warning/20 bg-warning/10 text-warning'
-            }`}
+            className="mt-1 rounded-box border border-default px-2.5 py-2 space-y-1"
           >
-            <p className="text-[11px] font-medium">
+            <p
+              className={`text-[11px] font-medium text-primary dot ${job.status === 'failed' ? 'before:bg-danger' : 'before:bg-warning'}`}
+            >
               Last run failed{job.lastRunAt ? ` · ${formatTimestamp(job.lastRunAt)}` : ''}
             </p>
-            <p className="text-[11px] opacity-90 break-words">
+            <p className="text-[11px] text-muted break-words">
               {humanizeLastError(job.lastError)}
             </p>
             {(() => {
@@ -293,115 +297,65 @@ export function ScheduleDetailSheet({
         if (!decision && !reason) return null;
         const wakeupAt = job.nextRunAt ?? decision?.nextWakeupAt ?? qs?.nextCheckAt;
         const wakeupReason = formatWakeupReason(decision?.nextWakeupReason);
+        const split = reason ? splitDecisionReason(reason) : undefined;
+        const detail = [
+          split?.detail,
+          wakeupAt ? formatNextCheck(wakeupAt) : undefined,
+          wakeupReason || undefined,
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        const plan = [
+          decision?.activeWindowName || decision?.reserveFloorFiveHourPct !== undefined
+            ? `${decision.activeWindowName ?? 'Default'}${
+                decision.reserveFloorFiveHourPct !== undefined
+                  ? ` · ${Math.round(decision.reserveFloorFiveHourPct)}% 5h floor`
+                  : ''
+              }`
+            : undefined,
+          decision?.selectedBucket ? `selected ${decision.selectedBucket}` : undefined,
+          typeof decision?.computedMaxDurationMs === 'number'
+            ? `cap ${formatDurationMinutes(decision.computedMaxDurationMs)}`
+            : undefined,
+        ]
+          .filter(Boolean)
+          .join(' · ');
         return (
-          <Collapsible
-            key={job.id}
-            label="Scheduler decision"
-            title="Why waiting / Scheduler decision"
-            defaultOpen
-          >
-            <div className="flex justify-end">
-              <span
-                className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${
-                  decision?.shouldRun
-                    ? 'bg-success/15 text-success border-success/30'
-                    : scheduleStatusBadgeClass(job.status)
-                }`}
-              >
-                {decision
-                  ? decision.shouldRun
-                    ? 'Eligible to run'
-                    : 'Waiting'
-                  : scheduleStatusLabel(job.status)}
-              </span>
+          <Collapsible key={job.id} label="Scheduler decision" title="Why waiting" defaultOpen>
+            <div className="space-y-0.5 text-xs">
+              {decision?.shouldRun && (
+                <p className="text-body dot before:bg-success">Eligible to run</p>
+              )}
+              {split && <p className="text-primary break-words">{split.title}</p>}
+              {detail && <p className="text-[11px] text-dim break-words">{detail}</p>}
+              {plan && <p className="text-[11px] text-dim break-words">{plan}</p>}
             </div>
 
-            {reason && (
-              <p className="text-xs text-body leading-snug break-words">{reason}</p>
-            )}
-
-            <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 pt-1.5 border-t border-default text-[11px]">
-              {(decision?.activeWindowName || decision?.reserveFloorFiveHourPct !== undefined) && (
-                <div>
-                  <dt className="text-dim">Active window</dt>
-                  <dd className="text-body">
-                    {decision?.activeWindowName ?? 'Default'}
-                    {decision?.reserveFloorFiveHourPct !== undefined
-                      ? ` · ${Math.round(decision.reserveFloorFiveHourPct)}% 5h floor`
-                      : ''}
-                  </dd>
-                </div>
-              )}
-              {(wakeupAt || wakeupReason) && (
-                <div>
-                  <dt className="text-dim">Next wake-up</dt>
-                  <dd className="text-body">
-                    {wakeupAt ? formatTimestamp(wakeupAt) : '—'}
-                    {wakeupReason ? ` (${wakeupReason})` : ''}
-                  </dd>
-                </div>
-              )}
-              {decision?.selectedBucket && (
-                <div>
-                  <dt className="text-dim">Selected bucket</dt>
-                  <dd className="font-mono text-body">{decision.selectedBucket}</dd>
-                </div>
-              )}
-              {typeof decision?.computedMaxDurationMs === 'number' && (
-                <div>
-                  <dt className="text-dim">Computed cap</dt>
-                  <dd className="text-body">
-                    {formatDurationMinutes(decision.computedMaxDurationMs)}
-                  </dd>
-                </div>
-              )}
-            </dl>
-
             {decision && decision.candidates.length > 0 && (
-              <div className="space-y-1.5 pt-2 border-t border-default">
-                <p className="text-[11px] font-medium text-muted">Candidates</p>
-                <div className="divide-y divide-default">
-                  {decision.candidates.map((cand) => (
-                    <div
-                      key={cand.bucket}
-                      className="py-2 space-y-1 text-[11px]"
-                    >
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <span className="font-mono font-medium text-primary">{cand.bucket}</span>
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          {cand.expiringSurplus && (
-                            <span className="inline-flex items-center rounded-full border border-warning/30 bg-warning/15 px-1.5 py-0.5 text-[10px] text-warning">
-                              expiring
-                            </span>
-                          )}
-                          {(cand.eligible || !cand.reason) && (
-                            <span
-                              className={`inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${
-                                cand.eligible
-                                  ? 'bg-success/15 text-success border-success/30'
-                                  : 'bg-elevated text-muted border-default'
-                              }`}
-                            >
-                              {cand.eligible ? 'Eligible' : 'Ineligible'}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-muted tabular-nums">
-                        {typeof cand.fiveHourRemaining === 'number' && (
-                          <span>5h {Math.round(cand.fiveHourRemaining)}%</span>
-                        )}
-                        {formatCandidateWeekly(cand) && (
-                          <span className="break-words">{formatCandidateWeekly(cand)}</span>
-                        )}
-                      </div>
-                      {cand.reason && (
-                        <p className="text-dim break-words">{cand.reason}</p>
-                      )}
+              <ul aria-label="Candidates" className="border-t border-default pt-1.5">
+                {decision.candidates.map((cand) => (
+                  <li key={cand.bucket} className="py-1 text-[11px]">
+                    <div className="flex items-baseline justify-between gap-2 flex-wrap">
+                      <span className="text-xs text-body">{cand.bucket}</span>
+                      <span className="text-dim tabular-nums text-right">
+                        <QuotaText
+                          text={[
+                          typeof cand.fiveHourRemaining === 'number'
+                            ? `5h ${Math.round(cand.fiveHourRemaining)}%`
+                            : undefined,
+                          formatCandidateWeekly(cand) || undefined,
+                          cand.expiringSurplus ? 'expiring' : undefined,
+                          cand.eligible ? 'eligible' : cand.reason ? undefined : 'ineligible',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                        />
+                      </span>
                     </div>
-                  ))}
-                </div>
-              </div>
+                    {cand.reason && <p className="text-dim break-words">{cand.reason}</p>}
+                  </li>
+                ))}
+              </ul>
             )}
           </Collapsible>
         );
@@ -421,63 +375,64 @@ export function ScheduleDetailSheet({
               // A skipped orch run exits non-zero when locked: not a failure.
               const benignExit =
                 run.orchOutcome === 'deferred_locked' || run.orchOutcome === 'no_ready_issues';
+              const { usage, summary } = describeRunUsage(
+                run,
+                job.action.kind === 'new_session' ? job.action.agent : undefined,
+              );
               return (
                 <div
                   key={run.id}
                   className={`${CARD_RADIUS} bg-surface border border-default p-3 space-y-2 text-xs`}
                 >
                   <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <span
-                      className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium ${scheduleStatusBadgeClass(run.status)}`}
-                    >
-                      <span className={`w-1.5 h-1.5 rounded-full ${scheduleStatusDotClass(run.status)}`} />
-                      {scheduleStatusLabel(run.status)}
-                    </span>
-                    <span className="text-[11px] text-dim">{run.triggerReason}</span>
-                  </div>
-
-                  <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-muted">
-                    <span>Triggered: {formatTimestamp(run.triggeredAt)}</span>
-                    {run.completedAt && <span>Completed: {formatTimestamp(run.completedAt)}</span>}
-                  </div>
-
-                  {(run.selectedBucket ||
-                    run.issueNumber !== undefined ||
-                    typeof run.computedMaxDurationMs === 'number' ||
-                    run.wrapUpSentAt ||
-                    run.timedOut) && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {run.selectedBucket && (
-                        <span className="inline-flex items-center rounded-full border border-default bg-accent-soft px-2 py-0.5 text-[10px] font-mono text-muted">
-                          {run.selectedBucket}
-                        </span>
-                      )}
-                      {run.issueNumber !== undefined && (
-                        <span className="inline-flex items-center rounded-full border border-default bg-accent-soft px-2 py-0.5 text-[10px] font-medium text-muted max-w-full truncate">
-                          #{run.issueNumber}
-                          {run.issueTitle ? ` ${run.issueTitle}` : ''}
-                        </span>
-                      )}
-                      {typeof run.computedMaxDurationMs === 'number' && (
-                        <span className="inline-flex items-center rounded-full border border-default bg-elevated px-2 py-0.5 text-[10px] tabular-nums text-body">
-                          cap {formatDurationMinutes(run.computedMaxDurationMs)}
-                        </span>
-                      )}
-                      {run.wrapUpSentAt && (
-                        <span className="inline-flex items-center rounded-full border border-warning/30 bg-warning/15 px-2 py-0.5 text-[10px] font-medium text-warning">
-                          Wrap-up sent
-                        </span>
-                      )}
-                      {run.timedOut && (
-                        <span className="inline-flex items-center rounded-full border border-danger/30 bg-danger/15 px-2 py-0.5 text-[10px] font-medium text-danger">
-                          Timed out
-                        </span>
-                      )}
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="inline-flex items-center gap-1.5 text-primary">
+                        <span className={`w-1.5 h-1.5 rounded-full ${scheduleStatusDotClass(run.status)}`} />
+                        {scheduleStatusLabel(run.status)}
+                      </span>
+                      <span className="text-[11px] text-dim tabular-nums">
+                        {formatRunRange(run.triggeredAt, run.completedAt)}
+                      </span>
                     </div>
-                  )}
+                    {run.sessionId && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenSession(run.sessionId!, job)}
+                        className={`inline-flex items-center gap-1.5 ${CONTROL} border border-default hover:bg-elevated px-3 text-xs font-medium text-body transition-colors`}
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Open session
+                      </button>
+                    )}
+                  </div>
 
-                  {run.decisionSummary && (
-                    <p className="text-[11px] text-muted break-words">{run.decisionSummary}</p>
+                  <div className="space-y-0.5">
+                    {run.issueNumber !== undefined && (
+                      <p className="text-body break-words">
+                        #{run.issueNumber}
+                        {run.issueTitle ? ` ${run.issueTitle}` : ''}
+                      </p>
+                    )}
+                    {usage && (
+                      <p className="text-[11px] text-dim tabular-nums">
+                        <QuotaText text={usage} />
+                      </p>
+                    )}
+                    {summary && (
+                      <p className="text-[11px] text-dim break-words">
+                        <QuotaText text={summary} />
+                      </p>
+                    )}
+                    {run.triggerReason && run.triggerReason !== 'quota_paced' && (
+                      <p className="text-[11px] text-dim">Reason: {run.triggerReason}</p>
+                    )}
+                  </div>
+
+                  {(run.wrapUpSentAt || run.timedOut) && (
+                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-body">
+                      {run.wrapUpSentAt && <span className="dot before:bg-warning">Wrap-up sent</span>}
+                      {run.timedOut && <span className="dot before:bg-danger">Timed out</span>}
+                    </div>
                   )}
 
                   {run.orchOutcome && (
@@ -510,29 +465,18 @@ export function ScheduleDetailSheet({
                   )}
 
                   {run.error && (
-                    <p className="text-[11px] text-danger break-words">{humanizeLastError(run.error)}</p>
+                    <p className="text-[11px] text-muted break-words">{humanizeLastError(run.error)}</p>
                   )}
 
                   <div className="flex flex-wrap items-center gap-2">
-                    {run.sessionId && (
-                      <button
-                        type="button"
-                        onClick={() => onOpenSession(run.sessionId!, job)}
-                        className={`inline-flex items-center gap-1.5 ${CONTROL} bg-elevated hover:bg-accent-soft px-3 text-xs font-medium text-primary transition-colors`}
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        Open Session
-                      </button>
-                    )}
-
                     {typeof run.exitCode === 'number' && (
                       <span
-                        className={`inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-mono font-medium border ${
+                        className={`text-[11px] text-dim font-mono dot ${
                           run.exitCode === 0
-                            ? 'bg-success/15 text-success border-success/30'
+                            ? 'before:bg-success'
                             : benignExit
-                              ? orchToneClass('neutral')
-                              : 'bg-danger/15 text-danger border-danger/30'
+                              ? orchToneDotClass('neutral')
+                              : 'before:bg-danger'
                         }`}
                       >
                         exit {run.exitCode}

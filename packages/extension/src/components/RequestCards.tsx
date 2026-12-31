@@ -24,8 +24,8 @@ function useResolver(requestId: string, resolve: Resolve) {
 export function ApprovalCard({ request, onResolve }: { request: ApprovalRequest; onResolve: Resolve }) {
   const { busy, error, submit } = useResolver(request.requestId, onResolve);
   return (
-    <section aria-label="Permission request" className="card border-warning!">
-      <h2 className="break-words font-medium text-primary">Permission request: {request.tool ?? request.action}</h2>
+    <section aria-label="Permission request" className="card">
+      <h2 className="break-words font-medium text-primary dot before:bg-warning">Permission request: {request.tool ?? request.action}</h2>
       {request.details && <p className="text-xs">{request.details}</p>}
       {request.preview && <pre className="code">{request.preview}</pre>}
       {error && <p role="alert" className="text-xs text-danger">{error}</p>}

@@ -256,15 +256,15 @@ export function BrowsePanel({
           </p>
         )}
         {shown?.res.stale && (
-          <p className="text-xs text-warning">The catalog could not be refreshed; this is an older copy.</p>
+          <p className="text-xs text-body dot before:bg-warning">The catalog could not be refreshed; this is an older copy.</p>
         )}
         {notice && (
-          <p role="status" className={`text-xs text-success ${WRAP}`}>
+          <p role="status" className={`text-xs text-body dot before:bg-success ${WRAP}`}>
             {notice}
           </p>
         )}
         {unsupported && (
-          <p className="text-xs text-warning">
+          <p className="text-xs text-body dot before:bg-warning">
             This daemon cannot browse {kind === 'mcp' ? 'MCP servers' : 'skills'} yet.
           </p>
         )}
@@ -284,7 +284,7 @@ export function BrowsePanel({
                   {item.repo && <p className={`text-[11px] font-mono text-dim ${WRAP}`}>{item.repo}</p>}
                   <div className="flex flex-wrap items-center gap-3">
                     {isInstalled ? (
-                      <span className="text-xs text-success">Installed</span>
+                      <span className="text-xs text-body dot before:bg-success">Installed</span>
                     ) : item.installable ? (
                       <>
                         <button

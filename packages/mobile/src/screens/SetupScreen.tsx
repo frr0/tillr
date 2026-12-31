@@ -407,9 +407,9 @@ export function SetupScreen({
 
               {needsConsent && (
                 <div
-                  className={`space-y-2 ${BOX_RADIUS} px-3.5 py-2.5 text-sm bg-warning/10 text-warning border border-warning/20`}
+                  className={`space-y-2 ${BOX_RADIUS} px-3.5 py-2.5 text-sm bg-surface text-body border border-default`}
                 >
-                  <p>
+                  <p className="dot before:bg-warning">
                     Unencrypted connection: anyone on this network could read your token and chats. Use it
                     only on a network you trust, or connect over HTTPS.
                   </p>
@@ -423,10 +423,8 @@ export function SetupScreen({
               {status && (
                 <div
                   className={`flex items-center justify-center gap-2 ${BOX_RADIUS} px-3.5 py-2.5 text-sm text-center ${
-                    status.ok
-                      ? 'bg-success/10 text-success border border-success/20'
-                      : 'bg-danger/10 text-danger border border-danger/20'
-                  }`}
+                    status.ok ? '[&>svg]:text-success' : '[&>svg]:text-danger'
+                  } bg-surface border border-default text-body`}
                 >
                   {status.ok ? (
                     <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -465,7 +463,7 @@ export function SetupScreen({
               </button>
             </div>
             {notifStatus && (
-              <p className={`text-xs ${notifStatus.ok ? 'text-success' : 'text-danger'}`}>
+              <p className={`text-xs text-body dot ${notifStatus.ok ? 'before:bg-success' : 'before:bg-danger'}`}>
                 {notifStatus.message}
               </p>
             )}
@@ -491,7 +489,7 @@ export function SetupScreen({
             )}
 
             {apkError && (
-              <div className={`flex items-center justify-center gap-2 ${BOX_RADIUS} px-3.5 py-2.5 text-sm bg-danger/10 text-danger border border-danger/20`}>
+              <div className={`flex items-center justify-center gap-2 ${BOX_RADIUS} px-3.5 py-2.5 text-sm bg-surface text-body border border-default [&>svg]:text-danger`}>
                 <AlertCircle className="w-4 h-4 shrink-0" />
                 <span>{apkError}</span>
               </div>

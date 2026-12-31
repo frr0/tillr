@@ -22,11 +22,11 @@ export function BrowserCard({
   const answered = card.kind === 'action' && card.answered;
   const waiting = card.kind !== 'action' && (asking || card.waiting);
   return (
-    <section aria-label="Browser permission request" className="card border-warning!">
-      {otherChat && <p className="text-xs font-medium text-warning">Asked by another chat.</p>}
+    <section aria-label="Browser permission request" className="card">
+      {otherChat && <p className="text-xs font-medium text-body dot before:bg-warning">Asked by another chat.</p>}
       {card.kind === 'action' ? (
         <>
-          <h2 className="break-words font-medium text-primary">
+          <h2 className="break-words font-medium text-primary dot before:bg-warning">
             {card.verb === 'click' ? 'Click' : card.submit ? 'Type and submit' : 'Type'} on {plainText(card.site)}
           </h2>
           <p className="text-xs break-all">
@@ -37,7 +37,7 @@ export function BrowserCard({
         </>
       ) : (
         <>
-          <h2 className="break-words font-medium text-primary">{TITLES[card.kind]}</h2>
+          <h2 className="break-words font-medium text-primary dot before:bg-warning">{TITLES[card.kind]}</h2>
           {card.kind === 'share' && <p className="text-xs break-words">{plainText(card.title)}</p>}
           <p className="text-xs">The agent will be able to read pages on {plainText(card.site)}.</p>
           <pre className="code" aria-label="Address">{plainText(card.url)}</pre>
@@ -137,7 +137,7 @@ export function BrowserBar({
       )}
       {sessionId && status?.approvalsRequired && <span className="text-dim">Approvals required</span>}
       {state.shared.map((s) => (
-        <span key={s.sessionId} className="flex min-w-0 items-center gap-1 rounded-full border border-default px-2">
+        <span key={s.sessionId} className="flex min-w-0 items-center gap-1 rounded-full bg-elevated px-2 text-muted">
           <span className="truncate">Shared: {plainText(s.title)}{other(s.sessionId)}</span>
           <button type="button" className="cursor-pointer" aria-label="Stop sharing" onClick={() => onPost({ type: 'revoke', sessionId: s.sessionId })}>
             ×

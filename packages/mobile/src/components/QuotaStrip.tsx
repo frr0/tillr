@@ -3,26 +3,13 @@ import { useState } from 'react';
 import type { AgentQuota, AgentType, QuotaResponse } from '@tillr/shared';
 import { AgentIcon } from './AgentIcon';
 import { BottomSheet } from './BottomSheet';
+import { quotaBarColor, quotaTextColor } from '../quota';
 
 function strokeColor(pct: number | null): string {
   if (pct === null) return 'var(--border-color-strong)';
   if (pct <= 15) return 'var(--color-danger)';
   if (pct <= 40) return 'var(--color-warning)';
   return 'var(--color-success)';
-}
-
-function barColor(pct: number | null): string {
-  if (pct === null) return 'bg-accent-soft';
-  if (pct <= 15) return 'bg-danger';
-  if (pct <= 40) return 'bg-warning';
-  return 'bg-success';
-}
-
-function textColor(pct: number | null): string {
-  if (pct === null) return 'text-dim';
-  if (pct <= 15) return 'text-danger';
-  if (pct <= 40) return 'text-warning';
-  return 'text-success';
 }
 
 function clampPct(pct: number | null): number {
@@ -117,11 +104,11 @@ function MeterRow({ label, value }: { label: string; value: number | null }) {
       <span className="text-dim w-5 shrink-0">{label}</span>
       <div className="flex-1 h-1.5 rounded-full bg-elevated overflow-hidden">
         <div
-          className={`h-full rounded-full transition-all ${barColor(value)}`}
+          className={`h-full rounded-full transition-all ${quotaBarColor(value)}`}
           style={{ width: `${value ?? 0}%` }}
         />
       </div>
-      <span className={`font-mono font-medium w-8 text-right shrink-0 ${textColor(value)}`}>
+      <span className={`font-mono font-medium w-8 text-right shrink-0 ${quotaTextColor(value)}`}>
         {value === null ? '--' : `${value}%`}
       </span>
     </div>
@@ -180,13 +167,13 @@ function QuotaDetailsPopover({
               + {data.secondary.label}
             </span>
             <span className="font-mono shrink-0">
-              <span className={textColor(data.secondary.fiveHourRemaining)}>
+              <span className={quotaTextColor(data.secondary.fiveHourRemaining)}>
                 {data.secondary.fiveHourRemaining === null
                   ? '--'
                   : `${data.secondary.fiveHourRemaining}%`}
               </span>
               <span className="text-dim mx-1">·</span>
-              <span className={textColor(data.secondary.weeklyRemaining)}>
+              <span className={quotaTextColor(data.secondary.weeklyRemaining)}>
                 {data.secondary.weeklyRemaining === null
                   ? '--'
                   : `${data.secondary.weeklyRemaining}%`}
@@ -372,11 +359,11 @@ export function QuotaDetailsSheet({
         <div className="flex items-center justify-between gap-1 pt-2 mt-1 border-t border-default text-xs">
           <span className="text-body font-medium truncate">+ {data.secondary.label}</span>
           <span className="font-mono shrink-0">
-            <span className={textColor(data.secondary.fiveHourRemaining)}>
+            <span className={quotaTextColor(data.secondary.fiveHourRemaining)}>
               {pctLabel(data.secondary.fiveHourRemaining)}
             </span>
             <span className="text-dim mx-1">·</span>
-            <span className={textColor(data.secondary.weeklyRemaining)}>
+            <span className={quotaTextColor(data.secondary.weeklyRemaining)}>
               {pctLabel(data.secondary.weeklyRemaining)}
             </span>
           </span>

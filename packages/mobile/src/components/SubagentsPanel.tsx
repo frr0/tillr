@@ -228,7 +228,7 @@ export function SubagentsPanel({ subagents, onCancelDelegation }: SubagentsPanel
                   className="w-full px-1.5 py-1.5 text-left hover:bg-elevated transition-colors grid grid-cols-[auto_auto_minmax(0,1fr)_auto] sm:grid-cols-[auto_auto_minmax(0,1fr)_minmax(0,1.2fr)_auto_auto] items-center gap-x-2 gap-y-0.5 rounded-box"
                 >
                   <StatusIcon status={agent.status} />
-                  <span className="shrink-0 rounded-full bg-elevated border border-default px-1.5 py-0.5 text-[10px] text-body">
+                  <span className="shrink-0 rounded-full bg-elevated px-1.5 py-0.5 text-[10px] text-muted">
                     {badge}
                   </span>
                   <span className="min-w-0 truncate text-body" title={agent.name}>{agent.name}</span>

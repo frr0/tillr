@@ -70,8 +70,8 @@ export function PairingScreen({
       {field('port', 'Port', 'text', isHttpsInput(form.host) ? '443' : '7890')}
       {field('token', 'Token', 'password')}
       {needsConsent && (
-        <div className="flex flex-col gap-2 text-xs text-warning">
-          <p>
+        <div className="flex flex-col gap-2 text-xs text-body">
+          <p className="dot before:bg-warning">
             Unencrypted connection: anyone on this network could read your token and chats. Use it only on a
             network you trust, or connect over HTTPS.
           </p>
