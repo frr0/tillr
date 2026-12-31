@@ -1,5 +1,10 @@
 import { useEffect, useState } from 'react';
-import type { ScheduleJob, ScheduleRun } from '@tillr/shared';
+import type {
+  HeldIssue,
+  ReleaseHeldIssueResponse,
+  ScheduleJob,
+  ScheduleRun,
+} from '@tillr/shared';
 import {
   ChevronDown,
   ChevronRight,
@@ -14,6 +19,7 @@ import { ActionsMenu } from './schedules/ActionsMenu';
 import { Collapsible } from './schedules/fields';
 import { FeedbackBanner } from './schedules/FeedbackBanner';
 import { FullPage } from './schedules/FullPage';
+import { HeldIssuesSection } from './schedules/HeldIssuesSection';
 import {
   canTogglePauseSchedule,
   describeActionFailure,
@@ -42,8 +48,15 @@ export interface ScheduleDetailSheetProps {
   job: ScheduleJob | null;
   runs: ScheduleRun[];
   loadingRuns?: boolean;
+  heldIssues?: HeldIssue[];
+  heldError?: string | null;
   onClose: () => void;
   onLoadRuns: (id: string) => Promise<ScheduleRun[]>;
+  onReleaseHeldIssue?: (
+    jobId: string,
+    issueNumber: number,
+    confirmUnpublished?: boolean,
+  ) => Promise<ReleaseHeldIssueResponse>;
   onEdit: (job: ScheduleJob) => void;
   onPause: (id: string) => Promise<ScheduleJob>;
   onResume: (id: string) => Promise<ScheduleJob>;
@@ -84,8 +97,11 @@ export function ScheduleDetailSheet({
   job,
   runs,
   loadingRuns = false,
+  heldIssues = [],
+  heldError = null,
   onClose,
   onLoadRuns,
+  onReleaseHeldIssue,
   onEdit,
   onPause,
   onResume,
@@ -360,6 +376,19 @@ export function ScheduleDetailSheet({
           </Collapsible>
         );
       })()}
+
+      {/* Held issues (issue-worker jobs only) */}
+      {isIssueWorkerActionEnabled(job.action) && (heldIssues.length > 0 || Boolean(heldError)) && (
+        <HeldIssuesSection
+          key={`held-${job.id}`}
+          job={job}
+          heldIssues={heldIssues}
+          heldError={heldError}
+          onOpenSession={onOpenSession}
+          onReleaseHeldIssue={onReleaseHeldIssue}
+          onFeedback={setFeedback}
+        />
+      )}
 
       {/* Run History */}
       <Collapsible key={`runs-${job.id}`} title="Run history" defaultOpen>

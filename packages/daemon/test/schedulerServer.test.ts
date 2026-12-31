@@ -380,4 +380,143 @@ describe('scheduler HTTP & WS routes', () => {
     expect(createdEv.type).toBe('job_updated');
     ws.close();
   });
+
+  it('serves held-issues listing and release routes with proper status codes', async () => {
+    const unauth = await app.inject({ method: 'GET', url: '/api/schedules/x/held-issues' });
+    expect(unauth.statusCode).toBe(401);
+
+    const missingList = await app.inject({
+      method: 'GET',
+      url: '/api/schedules/nonexistent/held-issues',
+      headers: authHeaders,
+    });
+    expect(missingList.statusCode).toBe(404);
+
+    const missingRelease = await app.inject({
+      method: 'POST',
+      url: '/api/schedules/nonexistent/held-issues/10/release',
+      headers: authHeaders,
+      payload: {},
+    });
+    expect(missingRelease.statusCode).toBe(404);
+
+    const createRes = await app.inject({
+      method: 'POST',
+      url: '/api/schedules',
+      headers: authHeaders,
+      payload: {
+        name: 'Shell job',
+        trigger: { kind: 'interval', everyMs: 120_000 },
+        action: { kind: 'shell', cwd: projDir, command: 'echo ok' },
+      },
+    });
+    expect(createRes.statusCode).toBe(201);
+    const job = createRes.json() as ScheduleJob;
+
+    const emptyList = await app.inject({
+      method: 'GET',
+      url: `/api/schedules/${job.id}/held-issues`,
+      headers: authHeaders,
+    });
+    expect(emptyList.statusCode).toBe(200);
+    expect(emptyList.json()).toEqual({ heldIssues: [] });
+
+    for (const bad of ['0', '-1', 'abc', '1.5', '12x']) {
+      const badRes = await app.inject({
+        method: 'POST',
+        url: `/api/schedules/${job.id}/held-issues/${bad}/release`,
+        headers: authHeaders,
+      });
+      expect(badRes.statusCode).toBe(400);
+    }
+
+    const badBody = await app.inject({
+      method: 'POST',
+      url: `/api/schedules/${job.id}/held-issues/10/release`,
+      headers: authHeaders,
+      payload: { confirmUnpublished: 'yes' },
+    });
+    expect(badBody.statusCode).toBe(400);
+
+    const notHeld = await app.inject({
+      method: 'POST',
+      url: `/api/schedules/${job.id}/held-issues/10/release`,
+      headers: authHeaders,
+      payload: {},
+    });
+    expect(notHeld.statusCode).toBe(200);
+    expect(notHeld.json()).toEqual({ released: false, issueNumber: 10, heldIssues: [] });
+
+    // Stub getHeldIssues / releaseHeldIssue outcomes for HTTP status & error code mapping.
+    const spyHeld = vi.spyOn(scheduler, 'getHeldIssues').mockResolvedValueOnce({
+      heldIssues: [
+        {
+          issueNumber: 10,
+          runId: 'r1',
+          jobId: job.id,
+          jobName: job.name,
+          runStatus: 'completed',
+          startedAt: 1_000,
+          finishedAt: 2_000,
+          reason: 'completed_worktree',
+          hasUnpublishedWork: true,
+          releasable: true,
+          worktreePath: '/tmp/wt-10',
+        },
+      ],
+    });
+    const listHeld = await app.inject({
+      method: 'GET',
+      url: `/api/schedules/${job.id}/held-issues`,
+      headers: authHeaders,
+    });
+    expect(listHeld.statusCode).toBe(200);
+    expect(listHeld.json().heldIssues).toHaveLength(1);
+    spyHeld.mockRestore();
+
+    const { ScheduleBusyError } = await import('../src/scheduler/scheduler.js');
+    const spyRelease = vi
+      .spyOn(scheduler, 'releaseHeldIssue')
+      .mockRejectedValueOnce(
+        new ScheduleBusyError(job.id, 'Cannot release an issue with a run in progress', {
+          code: 'in_progress',
+        }),
+      )
+      .mockRejectedValueOnce(
+        new ScheduleBusyError(
+          job.id,
+          'Worktree has uncommitted or unpushed work; confirmation required to release',
+          { code: 'unpublished_work_confirmation_required' },
+        ),
+      )
+      .mockResolvedValueOnce({ released: true, issueNumber: 10, heldIssues: [] });
+
+    const inProg = await app.inject({
+      method: 'POST',
+      url: `/api/schedules/${job.id}/held-issues/10/release`,
+      headers: authHeaders,
+      payload: {},
+    });
+    expect(inProg.statusCode).toBe(409);
+    expect(inProg.json()).toMatchObject({ code: 'in_progress' });
+
+    const needsConfirm = await app.inject({
+      method: 'POST',
+      url: `/api/schedules/${job.id}/held-issues/10/release`,
+      headers: authHeaders,
+      payload: {},
+    });
+    expect(needsConfirm.statusCode).toBe(409);
+    expect(needsConfirm.json()).toMatchObject({ code: 'unpublished_work_confirmation_required' });
+
+    const okRelease = await app.inject({
+      method: 'POST',
+      url: `/api/schedules/${job.id}/held-issues/10/release`,
+      headers: authHeaders,
+      payload: { confirmUnpublished: true },
+    });
+    expect(okRelease.statusCode).toBe(200);
+    expect(okRelease.json()).toEqual({ released: true, issueNumber: 10, heldIssues: [] });
+    spyRelease.mockRestore();
+  });
 });

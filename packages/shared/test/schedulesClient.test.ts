@@ -50,6 +50,9 @@ describe('schedules client', () => {
     await client.resumeSchedule('a/b');
     await client.runScheduleNow('a/b');
     await client.getScheduleRuns('a/b');
+    await client.getScheduleHeldIssues('a/b');
+    await client.releaseScheduleHeldIssue('a/b', 42);
+    await client.releaseScheduleHeldIssue('a/b', 42, { confirmUnpublished: true });
     await client.deleteSchedule('a/b');
 
     expect(requests.map((r) => [r.method ?? 'GET', new URL(r.url).pathname])).toEqual([
@@ -61,8 +64,33 @@ describe('schedules client', () => {
       ['POST', '/api/schedules/a%2Fb/resume'],
       ['POST', '/api/schedules/a%2Fb/run'],
       ['GET', '/api/schedules/a%2Fb/runs'],
+      ['GET', '/api/schedules/a%2Fb/held-issues'],
+      ['POST', '/api/schedules/a%2Fb/held-issues/42/release'],
+      ['POST', '/api/schedules/a%2Fb/held-issues/42/release'],
       ['DELETE', '/api/schedules/a%2Fb'],
     ]);
+    expect(requests[9].body).toBe('{}');
+    expect(requests[10].body).toBe('{"confirmUnpublished":true}');
+  });
+
+  it('exposes structured error code on release conflict responses', async () => {
+    const client = new TillrClient(
+      { host: '127.0.0.1', port: 4200, token: 'tok' },
+      {
+        fetchImpl: (async () =>
+          new Response(
+            JSON.stringify({
+              error: 'Worktree has uncommitted or unpushed work; confirmation required to release',
+              code: 'unpublished_work_confirmation_required',
+            }),
+            { status: 409, headers: { 'Content-Type': 'application/json' } },
+          )) as unknown as typeof fetch,
+      },
+    );
+    await expect(client.releaseScheduleHeldIssue('a', 7)).rejects.toMatchObject({
+      status: 409,
+      code: 'unpublished_work_confirmation_required',
+    });
   });
 
   it('exposes structured error code and detail from non-2xx responses', async () => {

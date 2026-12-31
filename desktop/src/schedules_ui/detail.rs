@@ -6,12 +6,14 @@ use super::widgets::{
     pointer_on_hover, primary_button, scroll_body, secondary_button, status_badge,
 };
 use super::{job_status_color, run_status_color};
+use crate::client::{HeldIssue, HeldIssueReason};
 use crate::schedules::{
     OrchRunItem, OrchTone, QuotaPacedBucketDecision, ScheduleJob, ScheduleJobStatus,
     ScheduleModalView, ScheduleRun, ScheduleRunStatus, format_action_summary,
     format_candidate_weekly, format_clock_time, format_duration_ms, format_pct_compact,
-    format_relative_time_from_now, format_timestamp, format_trigger_summary, format_wakeup_reason,
-    humanize_last_error, orch_outcome_style, web_url,
+    format_relative_epoch_ms, format_relative_time_from_now, format_timestamp,
+    format_trigger_summary, format_wakeup_reason, humanize_last_error, is_issue_worker_enabled,
+    orch_outcome_style, web_url,
 };
 use crate::state::TillrApp;
 use crate::ui::{draw_collapsible_header, ext_separator, settings_back_button};
@@ -81,6 +83,14 @@ pub(super) fn draw_detail_view(app: &mut TillrApp, ui: &mut Ui, job_id: &str, cl
                         draw_decision_banner(ui, &job);
                     }
                 }
+            }
+
+            if is_issue_worker_enabled(&job.action)
+                && app.schedules.held_job_id.as_deref() == Some(job.id.as_str())
+                && (!app.schedules.held_issues.is_empty() || app.schedules.held_error.is_some())
+            {
+                ui.add_space(12.0);
+                draw_held_issues(app, ui, &job);
             }
 
             ui.add_space(12.0);
@@ -564,6 +574,215 @@ pub(super) fn run_details(run: &ScheduleRun) -> Vec<(String, Color32)> {
     parts
 }
 
+pub(super) fn held_issue_reason_style(item: &HeldIssue) -> (Color32, &'static str) {
+    match item.reason {
+        HeldIssueReason::InProgress => (theme::EMERALD, "Run in progress"),
+        HeldIssueReason::CompletedWorktree if item.has_unpublished_work => (
+            theme::AMBER,
+            "Completed run — worktree has uncommitted or unpushed changes",
+        ),
+        HeldIssueReason::CompletedWorktree => (theme::AMBER, "Worktree still on disk"),
+        HeldIssueReason::UnpublishedWork if item.run_status == ScheduleRunStatus::Cancelled => (
+            theme::RED,
+            "Cancelled run — worktree has uncommitted or unpushed changes",
+        ),
+        HeldIssueReason::UnpublishedWork => (
+            theme::RED,
+            "Failed run — worktree has uncommitted or unpushed changes",
+        ),
+        HeldIssueReason::LiveChat => (theme::AMBER, "Completed run — chat is still active"),
+    }
+}
+
+fn held_issue_meta(item: &HeldIssue, current_job_id: &str, now: chrono::DateTime<Utc>) -> String {
+    let ts = match (item.run_status, item.finished_at) {
+        (ScheduleRunStatus::Completed, Some(fin)) => {
+            let rel = format_relative_epoch_ms(fin, now);
+            if rel.is_empty() {
+                "Completed".to_string()
+            } else {
+                format!("Completed {rel}")
+            }
+        }
+        (ScheduleRunStatus::Failed, Some(fin)) => {
+            let rel = format_relative_epoch_ms(fin, now);
+            if rel.is_empty() {
+                "Failed".to_string()
+            } else {
+                format!("Failed {rel}")
+            }
+        }
+        (ScheduleRunStatus::Cancelled, Some(fin)) => {
+            let rel = format_relative_epoch_ms(fin, now);
+            if rel.is_empty() {
+                "Cancelled".to_string()
+            } else {
+                format!("Cancelled {rel}")
+            }
+        }
+        _ => {
+            let rel = format_relative_epoch_ms(item.started_at, now);
+            if rel.is_empty() {
+                "Started".to_string()
+            } else {
+                format!("Started {rel}")
+            }
+        }
+    };
+    if item.job_id != current_job_id {
+        format!("{ts} · via {}", item.job_name)
+    } else {
+        ts
+    }
+}
+
+fn draw_held_issues(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
+    let items: Vec<HeldIssue> = app.schedules.held_issues.clone();
+    let held_error = app.schedules.held_error.clone();
+    let confirm_issue = app.schedules.confirm_release_issue;
+    let releasing_issue = app.schedules.releasing_issue;
+    let now = Utc::now();
+
+    let mut open_session: Option<String> = None;
+    let mut request_confirm: Option<u64> = None;
+    let mut cancel_confirm = false;
+    let mut release_now: Option<(u64, bool)> = None;
+    let mut dismiss_error = false;
+
+    section_label(ui, &format!("Held issues ({})", items.len()));
+    if let Some(err) = &held_error {
+        ui.add_space(4.0);
+        if dismissible_banner(ui, err, theme::RED) {
+            dismiss_error = true;
+        }
+    }
+    if !items.is_empty() {
+        ui.add_space(6.0);
+    }
+
+    for item in items {
+        let is_releasing_any = releasing_issue.is_some();
+        let release_enabled = item.releasable && !is_releasing_any;
+        let title = match item.issue_title.as_deref().filter(|t| !t.trim().is_empty()) {
+            Some(title) => format!("#{} {}", item.issue_number, title.trim()),
+            None => format!("#{}", item.issue_number),
+        };
+        let (dot_color, reason_text) = held_issue_reason_style(&item);
+        let meta = held_issue_meta(&item, &job.id, now);
+        let confirming = confirm_issue == Some(item.issue_number);
+
+        card_frame(Margin::symmetric(12, 9)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let release_resp =
+                        secondary_button(ui, "Release", theme::TEXT_BODY, release_enabled);
+                    if !item.releasable {
+                        release_resp
+                            .on_disabled_hover_text("Cannot release while a run is in progress");
+                    } else if release_resp.clicked() {
+                        if item.has_unpublished_work {
+                            request_confirm = Some(item.issue_number);
+                        } else {
+                            release_now = Some((item.issue_number, false));
+                        }
+                    }
+                    if let Some(sid) = &item.session_id
+                        && secondary_button(ui, "Open chat", theme::TEXT_BODY, true).clicked()
+                    {
+                        open_session = Some(sid.clone());
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(title)
+                                    .size(12.0)
+                                    .strong()
+                                    .color(theme::TEXT_PRIMARY),
+                            )
+                            .wrap(),
+                        );
+                    });
+                });
+            });
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                theme::status_dot(ui, dot_color);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(reason_text)
+                            .size(11.5)
+                            .color(theme::TEXT_BODY),
+                    )
+                    .wrap(),
+                );
+            });
+            ui.add_space(2.0);
+            ui.add(
+                egui::Label::new(RichText::new(meta).size(11.0).color(theme::TEXT_DIM)).wrap(),
+            );
+            if confirming {
+                ui.add_space(6.0);
+                egui::Frame::new()
+                    .fill(theme::BG_ELEVATED)
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                    .corner_radius(egui::CornerRadius::same(theme::RADIUS_FIELD))
+                    .inner_margin(Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            theme::status_dot(ui, theme::AMBER);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "This worktree has uncommitted or unpushed changes. Releasing #{} lets another run pick it up; the existing worktree and branch will not be deleted.",
+                                        item.issue_number
+                                    ))
+                                    .size(11.5)
+                                    .color(theme::TEXT_BODY),
+                                )
+                                .wrap(),
+                            );
+                        });
+                        ui.add_space(6.0);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if secondary_button(
+                                ui,
+                                "Release anyway",
+                                theme::RED,
+                                !is_releasing_any,
+                            )
+                            .clicked()
+                            {
+                                release_now = Some((item.issue_number, true));
+                            }
+                            if secondary_button(ui, "Cancel", theme::TEXT_BODY, !is_releasing_any)
+                                .clicked()
+                            {
+                                cancel_confirm = true;
+                            }
+                        });
+                    });
+            }
+        });
+        ui.add_space(8.0);
+    }
+
+    if dismiss_error {
+        app.schedules.held_error = None;
+    }
+    if cancel_confirm {
+        app.schedules.confirm_release_issue = None;
+    } else if let Some(issue_number) = request_confirm {
+        app.schedules.confirm_release_issue = Some(issue_number);
+    } else if let Some((issue_number, confirm_unpublished)) = release_now {
+        app.release_schedule_held_issue(job.id.clone(), issue_number, confirm_unpublished);
+    }
+    if let Some(sid) = open_session {
+        app.open_schedule_run_session(sid, Some(job));
+    }
+}
+
 fn draw_runs(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
     let mut open_session: Option<String> = None;
     let mut open_url: Option<String> = None;
@@ -696,6 +915,9 @@ fn draw_runs(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
     }
     if refresh {
         app.fetch_schedule_runs(job.id.clone());
+        if is_issue_worker_enabled(&job.action) {
+            app.fetch_schedule_held_issues(job.id.clone());
+        }
     }
     if let Some(sid) = open_session {
         app.open_schedule_run_session(sid, Some(job));

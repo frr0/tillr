@@ -857,6 +857,7 @@ export function App() {
         <SchedulesScreen
           jobs={schedules.jobs}
           runsByJob={schedules.runsByJob}
+          runUpdatedSeq={schedules.runUpdatedSeq}
           loading={schedules.loading}
           error={schedules.error}
           projects={projects}
@@ -876,6 +877,8 @@ export function App() {
           onResume={schedules.resumeSchedule}
           onRunNow={schedules.runScheduleNow}
           onLoadRuns={schedules.getScheduleRuns}
+          onLoadHeldIssues={schedules.getScheduleHeldIssues}
+          onReleaseHeldIssue={schedules.releaseScheduleHeldIssue}
           onOpenSession={handleOpenScheduleSession}
         />
       ) : activeChat ? (
