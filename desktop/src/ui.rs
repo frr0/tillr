@@ -7903,7 +7903,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
 
     match modal {
         Modal::NewChat(mut m) => {
-            let mut close = backdrop_clicked;
+            let mut close = backdrop_clicked && !ctx.memory(|mem| mem.any_popup_open());
             let mut start_session: Option<(AgentType, String, ClaudePermissionMode)> = None;
             let mut fetch_ext_agent: Option<AgentType> = None;
             let mut manage_extensions: Option<AgentType> = None;
@@ -8217,6 +8217,8 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                     // Keys typed in the skills search are not shortcuts here.
                                     let skills_search_focused =
                                         ui.memory(|mem| mem.has_focus(skills_search_id()));
+                                    // Read before drawing, so the key that closes a menu stays there.
+                                    let menu_open = ui.memory(|mem| mem.any_popup_open());
                                     let bar_out = draw_launch_options_bar(
                                         ui,
                                         m.agent,
@@ -8306,7 +8308,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                     // Keyboard handling inside NewChat modal (LazyTillr parity!)
                                     let mut moved_selection = false;
                                     ui.input(|i| {
-                                        if skills_search_focused {
+                                        if skills_search_focused || menu_open {
                                             return;
                                         }
                                         if i.key_pressed(Key::Escape) {
@@ -9141,7 +9143,10 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
             }
         }
         Modal::Options(opts) => {
-            let mut close = backdrop_clicked || ctx.input(|i| i.key_pressed(Key::Escape));
+            // An open menu owns Escape and the click that dismisses it.
+            let menu_open = ctx.memory(|m| m.any_popup_open());
+            let mut close =
+                !menu_open && (backdrop_clicked || ctx.input(|i| i.key_pressed(Key::Escape)));
             let active_session = (!opts.for_launch)
                 .then(|| app.active_session.clone())
                 .flatten();
@@ -9274,6 +9279,8 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                     ui.set_width(ui.available_width());
                                     if let Some(ref s) = active_session {
                                         let mut view = active_session_options_view(s);
+                                        app.ensure_session_efforts();
+                                        view.efforts = app.session_efforts();
                                         view.browser =
                                             app.browser.status(&s.session_id).map(|status| {
                                                 BrowserOptionsView {
@@ -11441,6 +11448,8 @@ impl McpState<'_> {
 
 struct SessionOptionsView<'a> {
     effort: Option<EffortLevel>,
+    /// Levels the model accepts; `None` while its model list is loading.
+    efforts: Option<Vec<EffortLevel>>,
     disable_skills: bool,
     /// Skills turned off one by one for this chat.
     disabled_skills: &'a [String],
@@ -11463,7 +11472,7 @@ struct BrowserOptionsView<'a> {
 enum SessionOptionsAction {
     /// Carries the wanted state.
     SetBrowser(bool),
-    CycleEffort,
+    SetEffort(Option<EffortLevel>),
     SetSkillsAll,
     SetSkillsOff,
     ToggleSkill(String),
@@ -11493,6 +11502,8 @@ fn active_session_options_view(s: &ActiveSession) -> SessionOptionsView<'_> {
     };
     SessionOptionsView {
         effort: s.effort,
+        // Filled by the caller: the levels depend on the loaded model list.
+        efforts: None,
         disable_skills: s.disable_skills,
         disabled_skills: s.disabled_skill_ids.as_deref().unwrap_or_default(),
         safe_mode: s.safe_mode,
@@ -11540,8 +11551,8 @@ fn apply_session_options_action(
     action: SessionOptionsAction,
 ) {
     match action {
-        SessionOptionsAction::CycleEffort => {
-            app.cycle_session_effort();
+        SessionOptionsAction::SetEffort(effort) => {
+            app.select_session_effort(effort);
         }
         SessionOptionsAction::SetSkillsAll => {
             app.update_session_settings(UpdateSessionRequest {
@@ -12086,6 +12097,18 @@ fn draw_skills_search(ui: &mut Ui, query: &mut String) {
     );
 }
 
+/// Small secondary action beside a section switch; returns true when clicked.
+fn draw_reset_button(ui: &mut Ui, tooltip: &str) -> bool {
+    let button = egui::Button::new(RichText::new("Reset").size(10.5).color(theme::TEXT_BODY))
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .corner_radius(CornerRadius::same(theme::RADIUS_PILL));
+    let resp = ui.add(button).on_hover_text(tooltip);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
 /// What the Skills switch does. Turning it on clears the skills turned off one by one.
 fn skills_switch_action(all_off: bool) -> SessionOptionsAction {
     if all_off {
@@ -12149,7 +12172,7 @@ fn draw_session_skills_section(
                 return;
             }
             ui.add_enabled_ui(unlocked, |ui| {
-                // A partial selection keeps the switch on: the count tells it apart.
+                // A partial selection keeps the switch on.
                 let tip = if off {
                     "All skills off (click to turn them all on)"
                 } else {
@@ -12157,6 +12180,10 @@ fn draw_session_skills_section(
                 };
                 if draw_toggle_switch(ui, !off, tip).clicked() {
                     *action = Some(skills_switch_action(off));
+                }
+                let partial = selection == SkillSelection::Each && !off && active < skills.len();
+                if partial && draw_reset_button(ui, "Turn every skill back on") {
+                    *action = Some(SessionOptionsAction::SetSkillsAll);
                 }
             });
         },
@@ -12300,6 +12327,10 @@ fn draw_session_mcps_section(
                 if draw_toggle_switch(ui, !off, tip).clicked() {
                     *action = Some(mcp_switch_action(off));
                 }
+                let custom = !mcp_state.is_default() && !off;
+                if custom && draw_reset_button(ui, "Go back to the default MCP servers") {
+                    *action = Some(SessionOptionsAction::SetMcpDefault);
+                }
             });
         },
     );
@@ -12377,6 +12408,7 @@ fn launch_options_view(opts: &LaunchOptions, agent: AgentType) -> SessionOptions
     };
     SessionOptionsView {
         effort: opts.effort_for(agent),
+        efforts: Some(opts.efforts_for(agent).to_vec()),
         disable_skills: opts.disable_skills,
         disabled_skills: opts.disabled_skills_for(agent),
         safe_mode: opts.safe_mode,
@@ -12583,6 +12615,45 @@ fn draw_option_row(
     });
 }
 
+/// The effort select; returns the level picked from its menu.
+fn draw_effort_select(
+    ui: &mut Ui,
+    base_id: egui::Id,
+    view: &SessionOptionsView<'_>,
+) -> Option<Option<EffortLevel>> {
+    let mut picked = None;
+    let selected = view.effort.map_or("Auto", |e| e.label());
+    theme::with_field_style(ui, |ui| {
+        ui.spacing_mut().interact_size.y = SELECT_HEIGHT;
+        egui::ComboBox::from_id_salt(base_id.with("effort_select"))
+            .width(EFFORT_SELECT_W)
+            .selected_text(
+                RichText::new(selected)
+                    .size(12.0)
+                    .color(theme::TEXT_PRIMARY),
+            )
+            .show_ui(ui, |ui| {
+                theme::apply_row_style(ui);
+                let Some(efforts) = &view.efforts else {
+                    draw_section_note(ui, "Loading effort levels…");
+                    return;
+                };
+                if efforts.is_empty() {
+                    draw_section_note(ui, "This model has no effort levels");
+                    return;
+                }
+                let levels = efforts.iter().map(|&e| Some(e));
+                for level in std::iter::once(None).chain(levels) {
+                    let label = level.map_or("Auto", |e| e.label());
+                    if ui.selectable_label(view.effort == level, label).clicked() {
+                        picked = Some(level);
+                    }
+                }
+            });
+    });
+    picked
+}
+
 /// Label on the left, switch on the right; returns true when clicked.
 fn draw_option_switch(ui: &mut Ui, label: &str, on: bool, tooltip: &str) -> bool {
     let mut clicked = false;
@@ -12611,11 +12682,8 @@ fn draw_unified_options_body(
         // a. Core options, one per row. OpenCode has no effort or safe mode.
         if !is_oc {
             draw_option_row(ui, "Effort", &[], EFFORT_SELECT_W, |ui| {
-                let label = view.effort.map(|e| e.label()).unwrap_or("Auto");
-                let resp = draw_select_button(ui, label, EFFORT_SELECT_W, false)
-                    .on_hover_text("Click to cycle reasoning effort");
-                if resp.clicked() {
-                    out.action = Some(SessionOptionsAction::CycleEffort);
+                if let Some(picked) = draw_effort_select(ui, base_id, view) {
+                    out.action = Some(SessionOptionsAction::SetEffort(picked));
                 }
             });
             if draw_option_switch(
@@ -12805,11 +12873,8 @@ fn apply_launch_options_action(
         SessionOptionsAction::SetPermissionMode(mode) => {
             opts.set_permission_mode(mode);
         }
-        SessionOptionsAction::CycleEffort => {
-            if !opts.efforts_for(agent).is_empty() {
-                let effort = opts.effort_for(agent);
-                opts.effort = EffortLevel::cycle_next(effort, opts.efforts_for(agent));
-            }
+        SessionOptionsAction::SetEffort(effort) => {
+            opts.effort = effort;
         }
         SessionOptionsAction::SetSkillsAll => {
             opts.disable_skills = false;
@@ -18874,6 +18939,65 @@ mod options_panel_tests {
         assert!(matches!(on, SessionOptionsAction::SetSkillsAll));
         apply(&mut panel.opts, on);
         assert!(has(&panel.texts(), "3 of 3"));
+    }
+
+    #[test]
+    fn reset_restores_all_or_default_in_one_click_without_an_off_step() {
+        let data = catalog(Some("each"), 3);
+        let apply = |opts: &mut LaunchOptions, action| {
+            apply_launch_options_action(opts, AgentType::Claude, Some(&data), action);
+        };
+        let mut panel = Panel::new(Some("each"), 3);
+        assert!(!has(&panel.texts(), "Reset"), "nothing to reset");
+
+        apply(
+            &mut panel.opts,
+            SessionOptionsAction::ToggleSkill("s0".into()),
+        );
+        let action = panel.click("Reset").action.unwrap();
+        assert!(matches!(action, SessionOptionsAction::SetSkillsAll));
+        apply(&mut panel.opts, action);
+        assert!(!panel.opts.disable_skills);
+        assert!(panel.opts.disabled_skills_for(AgentType::Claude).is_empty());
+        assert!(!has(&panel.texts(), "Reset"));
+
+        for _ in 0..2 {
+            apply(
+                &mut panel.opts,
+                SessionOptionsAction::ToggleMcpServer("context7".into()),
+            );
+        }
+        let action = panel.click("Reset").action.unwrap();
+        assert!(matches!(action, SessionOptionsAction::SetMcpDefault));
+        apply(&mut panel.opts, action);
+        assert_eq!(panel.opts.mcp_mode, crate::state::McpSelectionMode::Default);
+        assert!(!has(&panel.texts(), "Reset"));
+
+        // Fully off is not a partial selection: the switch alone brings it back.
+        apply(&mut panel.opts, SessionOptionsAction::SetSkillsOff);
+        apply(&mut panel.opts, SessionOptionsAction::SetMcpNone);
+        assert!(!has(&panel.texts(), "Reset"));
+    }
+
+    #[test]
+    fn effort_select_opens_a_menu_and_reports_the_picked_level() {
+        let mut panel = Panel::new(Some("each"), 1);
+        assert!(!has(&panel.texts(), "High"));
+        assert!(
+            panel.click("Auto").action.is_none(),
+            "opening picks nothing"
+        );
+        let texts = panel.texts();
+        for label in ["Low", "Med", "High"] {
+            assert!(has(&texts, label), "missing {label}: {texts:?}");
+        }
+        assert!(matches!(
+            panel.click("High").action,
+            Some(SessionOptionsAction::SetEffort(Some(
+                crate::protocol::EffortLevel::High
+            )))
+        ));
+        assert!(!has(&panel.texts(), "Med"), "the menu closes on a pick");
     }
 
     #[test]

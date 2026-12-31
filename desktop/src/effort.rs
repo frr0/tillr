@@ -136,6 +136,18 @@ impl TillrApp {
         }
     }
 
+    /// Picks a level for the open chat from a menu; earlier queued presses are dropped.
+    pub fn select_session_effort(&mut self, effort: Option<EffortLevel>) {
+        let Some(session) = self.active_session.as_ref() else {
+            return;
+        };
+        if session.effort != effort {
+            let session_id = session.session_id.clone();
+            self.effort_sync.queued = None;
+            self.choose_effort(session_id, effort);
+        }
+    }
+
     fn queue_effort_press(&mut self, session_id: String, agent: AgentType) {
         match &mut self.effort_sync.queued {
             Some((id, presses)) if *id == session_id => *presses += 1,
