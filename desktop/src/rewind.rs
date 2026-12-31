@@ -266,6 +266,7 @@ mod tests {
             question_options: None,
             usage: None,
             created_at: ts.into(),
+            source: None,
         }
     }
 

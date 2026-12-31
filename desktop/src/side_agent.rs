@@ -269,6 +269,7 @@ mod tests {
             question_options: None,
             usage: None,
             created_at: created_at.into(),
+            source: None,
         }
     }
 

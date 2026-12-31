@@ -459,24 +459,28 @@ pub struct CommandsModal {
     pub for_launch: bool,
 }
 
-/// Step currently shown by the two-step handoff modal.
+const CURRENT_CHAT_MODEL_LABEL: &str = "Current chat model";
+
+/// How the next chat gets its context.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HandoffStep {
-    /// Pick the harness that will continue the chat.
-    ChooseHarness,
-    /// Preview the summary and type the next request.
-    Compose,
+pub enum HandoffContextMode {
+    /// The daemon asks the agent for a short note and opens the new session.
+    Summary,
+    /// The client sends the last request and reply itself, at no extra token cost.
+    Quick,
 }
 
 #[derive(Debug, Clone)]
 pub struct HandoffModal {
     pub source: AgentType,
+    pub session_id: String,
     pub cwd: String,
-    /// Compact last-exchange summary sent to the new session.
+    /// Compact last-exchange summary for the quick carry-over; empty = nothing to carry over.
     pub context: String,
-    /// Chosen target harness; `None` means step 1 is showing.
+    pub mode: HandoffContextMode,
+    /// Chosen agent; `None` disables Continue.
     pub target: Option<AgentType>,
-    /// Next request appended after the summary when confirming.
+    /// Optional "what to do next" text, sent in both modes.
     pub next_request: String,
     /// Focus the next-request field on the next frame.
     pub focus_request: bool,
@@ -491,9 +495,15 @@ pub struct HandoffModal {
     /// Explicit model choice: `None` = untouched (keep current default),
     /// `Some(None)` = "Default", `Some(Some(opt))` = that model.
     pub model_choice: Option<Option<ModelOption>>,
-    /// Daemon-driven handoff ("New chat with handoff"): the daemon asks the agent for a note
-    /// and opens a fresh session; no client-side transcript summary is built.
-    pub daemon: bool,
+}
+
+/// What was submitted as a summary-note handoff, so a failure can fall back to quick carry-over.
+#[derive(Debug, Clone)]
+pub struct HandoffRetry {
+    pub session_id: String,
+    pub target: AgentType,
+    pub model_choice: Option<Option<ModelOption>>,
+    pub next_request: String,
 }
 
 /// A finished handoff this client was not waiting for; offered as an "Open" button.
@@ -532,25 +542,12 @@ impl HandoffSuggestion {
 }
 
 impl HandoffModal {
-    /// Harnesses selectable in step 1: every other one for the usage-limit flow, all of them
-    /// (current first-class choice) for the daemon flow.
-    pub fn targets(&self) -> Vec<AgentType> {
-        if self.daemon {
-            AGENT_ORDER.to_vec()
-        } else {
-            AgentType::handoff_targets(self.source)
-        }
+    /// Whether the quick carry-over has anything to send.
+    pub fn can_carry_over(&self) -> bool {
+        !self.context.is_empty()
     }
 
-    pub fn step(&self) -> HandoffStep {
-        if self.target.is_some() {
-            HandoffStep::Compose
-        } else {
-            HandoffStep::ChooseHarness
-        }
-    }
-
-    /// Selects the target harness and moves to the compose step.
+    /// Selects the agent; the model choice belongs to the previous one and is reset.
     pub fn choose(&mut self, target: AgentType) {
         self.target = Some(target);
         self.focus_request = true;
@@ -563,14 +560,7 @@ impl HandoffModal {
         self.model_choice = None;
     }
 
-    /// Returns to step 1, keeping the typed next request.
-    pub fn back(&mut self) {
-        self.target = None;
-        self.focus_request = false;
-        self.model_open = false;
-    }
-
-    /// Records the model picked in the compose step (`None` = default).
+    /// Records the picked model (`None` = default).
     pub fn pick_model(&mut self, choice: Option<ModelOption>) {
         self.model_choice = Some(choice);
         self.model_open = false;
@@ -786,7 +776,7 @@ pub enum Modal {
     #[allow(dead_code)]
     Commands(CommandsModal),
     CommandPalette(CommandPaletteModal),
-    Handoff(HandoffModal),
+    Handoff(Box<HandoffModal>),
     Rewind(crate::rewind::RewindModal),
     SideDiff(crate::side_agent::SideDiffModal),
     QuotaDetail,
@@ -1142,6 +1132,8 @@ pub struct TillrApp {
     pub handoff_suggestion: Option<HandoffSuggestion>,
     /// Session whose daemon handoff is being prepared (note being written).
     pub handoff_busy: Option<String>,
+    /// Last summary-note handoff submitted by this client.
+    pub handoff_retry: Option<HandoffRetry>,
     /// Harness chosen for the in-flight daemon handoff (used to label the new session).
     pub handoff_target: Option<AgentType>,
     /// Handoff finished without this client waiting for it: (old session, new session, note path).
@@ -1316,6 +1308,7 @@ impl TillrApp {
             native_config_loading: false,
             handoff_suggestion: None,
             handoff_busy: None,
+            handoff_retry: None,
             handoff_target: None,
             handoff_error: None,
             handoff_continued: None,
@@ -2274,6 +2267,7 @@ impl TillrApp {
             worktree: None,
             // Reopening keeps the session's stored billing mode.
             billing_mode: None,
+            handoff_from_session_id: None,
         };
         self.rt.spawn(async move {
             let res = client2
@@ -2591,6 +2585,7 @@ impl TillrApp {
             worktree: self.launch_opts.worktree.then_some(true),
             // Send exactly what the UI shows, even before the daemon config has loaded.
             billing_mode: (agent == AgentType::Native).then(|| self.native_billing_mode()),
+            handoff_from_session_id: None,
         }
     }
 
@@ -2692,6 +2687,17 @@ impl TillrApp {
         cwd: String,
         permission_mode: Option<ClaudePermissionMode>,
     ) {
+        self.open_new_session(agent, cwd, permission_mode, None);
+    }
+
+    /// [`Self::create_new_session`], optionally continuing the session of a handoff.
+    fn open_new_session(
+        &mut self,
+        agent: AgentType,
+        cwd: String,
+        permission_mode: Option<ClaudePermissionMode>,
+        handoff_from_session_id: Option<String>,
+    ) {
         self.stash_active_queue();
         self.reset_handoff_state();
         self.rewind.reset();
@@ -2725,7 +2731,10 @@ impl TillrApp {
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         let repaint = self.repaint_ctx.clone();
-        let req = self.build_create_session_request(agent, cwd, permission_mode);
+        let req = CreateSessionRequest {
+            handoff_from_session_id,
+            ..self.build_create_session_request(agent, cwd, permission_mode)
+        };
         self.launch_opts.chrome = false;
         self.launch_opts.worktree = false;
         self.rt.spawn(async move {
@@ -2824,6 +2833,7 @@ impl TillrApp {
         self.handoff_target = None;
         self.handoff_continued = None;
         self.handoff_error = None;
+        self.handoff_retry = None;
         self.handoff_config = None;
         self.handoff_config_loading = false;
         self.handoff_config_saving = false;
@@ -4044,6 +4054,7 @@ impl TillrApp {
             question_options: None,
             usage: None,
             created_at: Utc::now().to_rfc3339(),
+            source: None,
         });
         self.start_new_assistant = true;
         session.status = SessionStatus::Running;
@@ -4524,8 +4535,20 @@ impl TillrApp {
 
     /// Compact handoff context: last user request + last meaningful assistant reply.
     pub fn handoff_context(&self) -> String {
+        // The daemon's handoff-note turn is not part of the conversation.
+        let mut note_turn = false;
+        let conversation: Vec<&ChatMessage> = self
+            .messages
+            .iter()
+            .filter(|m| {
+                if m.role == MessageRole::User {
+                    note_turn = m.source.as_deref() == Some("handoff");
+                }
+                !note_turn
+            })
+            .collect();
         let last = |role: MessageRole, skip_limit: bool| {
-            self.messages
+            conversation
                 .iter()
                 .rev()
                 .filter(|m| m.role == role)
@@ -4539,9 +4562,10 @@ impl TillrApp {
         )
     }
 
-    /// Opens the two-step handoff modal (choose harness, then review + next request).
+    /// Opens the handoff modal. `Summary` preselects the current agent; `Quick` preselects no
+    /// agent and falls back to `Summary` when there is nothing to carry over.
     /// Does not start any session or touch the composer: cancelling leaves everything as-is.
-    pub fn open_handoff_modal(&mut self) {
+    pub fn open_handoff_modal(&mut self, mode: HandoffContextMode) {
         let Some(session) = self.active_session.clone() else {
             return;
         };
@@ -4549,14 +4573,21 @@ impl TillrApp {
             self.status_text = "Starting session, please wait...".to_string();
             return;
         }
-        let context = self.handoff_context();
-        if context.is_empty() {
-            self.status_text = "Nothing to hand off yet".to_string();
+        if mode == HandoffContextMode::Summary && self.handoff_busy.is_some() {
+            self.status_text = "Preparing handoff note…".to_string();
             return;
         }
-        self.modal = Some(Modal::Handoff(HandoffModal {
+        let context = self.handoff_context();
+        let mut modal = HandoffModal {
             source: session.agent,
+            session_id: session.session_id,
             cwd: session.cwd,
+            // Never fall back to a summary note while one is already in flight.
+            mode: if context.is_empty() && self.handoff_busy.is_none() {
+                HandoffContextMode::Summary
+            } else {
+                mode
+            },
             context,
             target: None,
             next_request: self.composer.trim().to_string(),
@@ -4568,69 +4599,99 @@ impl TillrApp {
             model_open: false,
             model_filter: String::new(),
             model_choice: None,
-            daemon: false,
-        }));
+        };
+        if mode == HandoffContextMode::Summary {
+            self.handoff_choose(&mut modal, session.agent);
+            modal.focus_request = false;
+        }
+        self.modal = Some(Modal::Handoff(Box::new(modal)));
     }
 
-    /// Opens the handoff modal in daemon mode ("New chat with handoff"): the harness picker
-    /// starts on the current engine and confirming calls `POST /api/sessions/:id/handoff`.
-    pub fn open_daemon_handoff_modal(&mut self) {
-        let Some(session) = self.active_session.clone() else {
+    /// Whether the modal's context mode can be used right now.
+    pub fn handoff_mode_available(&self, handoff: &HandoffModal, mode: HandoffContextMode) -> bool {
+        match mode {
+            HandoffContextMode::Summary => self.handoff_busy.is_none(),
+            HandoffContextMode::Quick => handoff.can_carry_over(),
+        }
+    }
+
+    /// Model label of the handoff modal, matching what confirming would send.
+    pub fn handoff_model_label(&self, handoff: &HandoffModal, target: AgentType) -> String {
+        if !self.handoff_keeps_session_model(handoff) {
+            return handoff.model_label(&self.launch_opts, target);
+        }
+        let Some(value) = self
+            .active_session
+            .as_ref()
+            .and_then(|s| s.model.as_deref())
+        else {
+            return CURRENT_CHAT_MODEL_LABEL.to_string();
+        };
+        let name = handoff
+            .models
+            .iter()
+            .find(|m| m.value == value)
+            .map(|m| m.label.as_str())
+            .or_else(|| {
+                (self.launch_opts.model_for(target) == Some(value))
+                    .then(|| self.launch_opts.model_label_for(target))
+                    .flatten()
+            })
+            .unwrap_or(value);
+        format!("{CURRENT_CHAT_MODEL_LABEL} ({name})")
+    }
+
+    /// A summary note to the current agent with no model picked sends no model, so the daemon
+    /// keeps the one of this chat.
+    pub fn handoff_keeps_session_model(&self, handoff: &HandoffModal) -> bool {
+        handoff.mode == HandoffContextMode::Summary
+            && !matches!(handoff.model_choice, Some(Some(_)))
+            && self
+                .active_session
+                .as_ref()
+                .is_some_and(|s| handoff.target == Some(s.agent))
+    }
+
+    /// Reopens the modal in quick carry-over after a failed summary note, with the same agent,
+    /// model and next request. Only ever runs on an explicit user action.
+    pub fn retry_handoff_quick(&mut self) {
+        let active = self.active_session.as_ref().map(|s| s.session_id.as_str());
+        let retry = self
+            .handoff_retry
+            .clone()
+            .filter(|r| Some(r.session_id.as_str()) == active);
+        self.open_handoff_modal(HandoffContextMode::Quick);
+        let Some(retry) = retry else {
             return;
         };
-        if self.opening_session {
-            self.status_text = "Starting session, please wait...".to_string();
+        let Some(Modal::Handoff(mut modal)) = self.modal.clone() else {
             return;
-        }
-        if self.handoff_busy.is_some() {
-            self.status_text = "Preparing handoff note…".to_string();
-            return;
-        }
-        let mut modal = HandoffModal {
-            source: session.agent,
-            cwd: session.cwd,
-            context: String::new(),
-            target: None,
-            next_request: String::new(),
-            focus_request: false,
-            models: Vec::new(),
-            models_loading: false,
-            models_error: None,
-            default_model: None,
-            model_open: false,
-            model_filter: String::new(),
-            model_choice: None,
-            daemon: true,
         };
-        self.handoff_choose(&mut modal, session.agent);
+        self.handoff_choose(&mut modal, retry.target);
         modal.focus_request = false;
+        modal.model_choice = retry.model_choice;
+        modal.next_request = retry.next_request;
         self.modal = Some(Modal::Handoff(modal));
     }
 
-    /// Confirms a daemon-mode handoff: asks the daemon to write the note and open a new session.
-    pub fn confirm_daemon_handoff(&mut self, handoff: &HandoffModal) {
+    /// Asks the daemon to write the note and open a new session.
+    fn confirm_note_handoff(&mut self, handoff: &HandoffModal) {
         let (Some(target), Some(session)) = (handoff.target, self.active_session.clone()) else {
             return;
         };
         if self.handoff_busy.is_some() {
+            self.status_text = "Preparing handoff note…".to_string();
             return;
         }
-        match &handoff.model_choice {
-            Some(Some(opt)) => self.launch_opts.set_model_for(
-                target,
-                Some(opt.value.clone()),
-                Some(opt.label.clone()),
-                opt.efforts.clone(),
-            ),
-            Some(None) => self.launch_opts.set_model_for(target, None, None, None),
-            None => {}
-        }
+        let keeps_session_model = self.handoff_keeps_session_model(handoff);
+        self.remember_handoff_model(handoff, target);
         let model = match &handoff.model_choice {
             Some(Some(opt)) => Some(opt.value.clone()),
+            _ if keeps_session_model => None,
             Some(None) => None,
-            None if target == session.agent => None,
             None => self.launch_opts.model_for(target).map(str::to_string),
         };
+        let next_request = handoff.next_request.trim();
         let req = HandoffRequest {
             agent: Some(target),
             effort: model
@@ -4639,7 +4700,14 @@ impl TillrApp {
             model,
             billing_mode: (target == AgentType::Native).then(|| self.native_billing_mode()),
             note: None,
+            next_request: (!next_request.is_empty()).then(|| next_request.to_string()),
         };
+        self.handoff_retry = Some(HandoffRetry {
+            session_id: session.session_id.clone(),
+            target,
+            model_choice: handoff.model_choice.clone(),
+            next_request: next_request.to_string(),
+        });
         self.handoff_busy = Some(session.session_id.clone());
         self.handoff_target = Some(target);
         self.handoff_error = None;
@@ -4663,8 +4731,23 @@ impl TillrApp {
         });
     }
 
+    /// Remembers the model picked in the dialog as the default for this subscription.
+    fn remember_handoff_model(&mut self, handoff: &HandoffModal, target: AgentType) {
+        match &handoff.model_choice {
+            Some(Some(opt)) => self.launch_opts.set_model_for(
+                target,
+                Some(opt.value.clone()),
+                Some(opt.label.clone()),
+                opt.efforts.clone(),
+            ),
+            Some(None) => self.launch_opts.set_model_for(target, None, None, None),
+            None => {}
+        }
+    }
+
     /// Forgets any in-flight or pending handoff state when the user moves to another chat.
     fn reset_handoff_state(&mut self) {
+        self.handoff_retry = None;
         self.handoff_busy = None;
         self.handoff_target = None;
         self.handoff_error = None;
@@ -4692,6 +4775,14 @@ impl TillrApp {
             return;
         };
         let agent = new_agent.or(self.handoff_target).unwrap_or(old.agent);
+        // The draft went along as the next request: do not leave a second copy behind.
+        if let Some(retry) = self.handoff_retry.take()
+            && retry.session_id == old.session_id
+            && !retry.next_request.is_empty()
+            && self.composer.trim() == retry.next_request
+        {
+            self.composer.clear();
+        }
         self.handoff_target = None;
         self.handoff_busy = None;
         self.handoff_suggestion = None;
@@ -5087,33 +5178,39 @@ impl TillrApp {
         });
     }
 
-    /// Confirms the handoff modal: opens a new session with the chosen harness in the same
-    /// folder and sends it the summary plus the (optional) next request.
+    /// Confirms the handoff modal in the selected context mode.
     pub fn confirm_handoff(&mut self, handoff: &HandoffModal) {
+        match handoff.mode {
+            HandoffContextMode::Summary => self.confirm_note_handoff(handoff),
+            HandoffContextMode::Quick => self.confirm_quick_handoff(handoff),
+        }
+    }
+
+    /// Opens a new session with the chosen agent in the same folder and sends it the summary
+    /// plus the (optional) next request.
+    fn confirm_quick_handoff(&mut self, handoff: &HandoffModal) {
         let Some(target) = handoff.target else {
             return;
         };
+        if !handoff.can_carry_over() {
+            return;
+        }
         if self.pending_initial_message.is_some() || self.opening_session {
             self.status_text = "Starting session, please wait...".to_string();
             return;
         }
-        // Remember the model picked in the dialog as the default for this subscription.
-        match &handoff.model_choice {
-            Some(Some(opt)) => self.launch_opts.set_model_for(
-                target,
-                Some(opt.value.clone()),
-                Some(opt.label.clone()),
-                opt.efforts.clone(),
-            ),
-            Some(None) => self.launch_opts.set_model_for(target, None, None, None),
-            None => {}
-        }
+        self.remember_handoff_model(handoff, target);
         let raw_images: Vec<(ImageAttachment, usize)> = std::mem::take(&mut self.pending_images);
         self.composer.clear();
         let prompt = handoff.prompt();
         self.home_agent = target;
         self.pending_initial_message = Some((prompt, raw_images));
-        self.create_new_session(target, handoff.cwd.clone(), None);
+        self.open_new_session(
+            target,
+            handoff.cwd.clone(),
+            None,
+            Some(handoff.session_id.clone()),
+        );
         self.status_text = format!(
             "Continuing chat with {} (handoff from {})...",
             target.label(),
@@ -6753,6 +6850,7 @@ pub fn apply_stream_event(
                 question_options: None,
                 usage: None,
                 created_at: ts.to_string(),
+                source: None,
             });
         }
         messages.last_mut().expect("assistant message just pushed")
@@ -6767,16 +6865,22 @@ pub fn apply_stream_event(
             }
             false
         }
-        StreamEventPayload::UserMessage { text, images, .. } => {
+        StreamEventPayload::UserMessage {
+            text,
+            images,
+            source,
+        } => {
             *start_new_assistant = true;
             let ev_norm = normalize_user_text_for_dedup(text);
             // Dedup against any trailing run of consecutive user messages (e.g. back-to-back optimistic sends)
-            let already_in_trailing_users = messages
-                .iter()
+            let in_trailing_users = messages
+                .iter_mut()
                 .rev()
                 .take_while(|m| m.role == MessageRole::User)
-                .any(|m| normalize_user_text_for_dedup(&m.text) == ev_norm);
-            if already_in_trailing_users {
+                .find(|m| normalize_user_text_for_dedup(&m.text) == ev_norm);
+            if let Some(known) = in_trailing_users {
+                // History does not say who sent it; the live event does.
+                known.source = known.source.take().or_else(|| source.clone());
                 return false;
             }
             // Mid-turn reopen: history already holds this prompt plus the partial reply, with one
@@ -6787,6 +6891,7 @@ pub fn apply_stream_event(
                 is_resume_replay && normalize_user_text_for_dedup(&messages[i].text) == ev_norm
             }) {
                 messages.truncate(idx + 1);
+                messages[idx].source = messages[idx].source.take().or_else(|| source.clone());
                 return false;
             }
             messages.push(ChatMessage {
@@ -6799,6 +6904,7 @@ pub fn apply_stream_event(
                 parts: None,
                 question_options: None,
                 usage: None,
+                source: source.clone(),
                 created_at: ev.timestamp.clone(),
             });
             false
@@ -7029,7 +7135,6 @@ fn tail_chars(text: &str, max: usize) -> String {
 
 const HANDOFF_REQUEST_HEADING: &str = "Last user request";
 const HANDOFF_REPLY_HEADING: &str = "Last assistant reply";
-const HANDOFF_HEADINGS: [&str; 2] = [HANDOFF_REQUEST_HEADING, HANDOFF_REPLY_HEADING];
 
 /// Formats the last user request and last assistant reply for a handoff (empty parts skipped).
 pub fn build_handoff_context(request: &str, reply: &str) -> String {
@@ -7049,42 +7154,6 @@ pub fn build_handoff_context(request: &str, reply: &str) -> String {
         ));
     }
     parts.join("\n\n")
-}
-
-/// Splits a handoff context into `(heading, body)` sections, for a readable preview.
-///
-/// Only the top-level headings written by [`build_handoff_context`] start a section, and
-/// each at most once, so markdown headings inside the reply stay part of its body. Any
-/// content before the first known heading gets an empty heading; empty sections are skipped.
-pub fn parse_handoff_context(context: &str) -> Vec<(String, String)> {
-    let mut sections: Vec<(String, String)> = Vec::new();
-    let mut heading = String::new();
-    let mut body = String::new();
-    let mut seen: Vec<&str> = Vec::new();
-    for line in context.lines() {
-        let known = HANDOFF_HEADINGS
-            .iter()
-            .find(|h| line.trim_end() == format!("## {h}"));
-        if let Some(h) = known
-            && !seen.contains(h)
-        {
-            seen.push(h);
-            let text = body.trim();
-            if !text.is_empty() {
-                sections.push((heading.clone(), text.to_string()));
-            }
-            heading = (*h).to_string();
-            body.clear();
-        } else {
-            body.push_str(line);
-            body.push('\n');
-        }
-    }
-    let text = body.trim();
-    if !text.is_empty() {
-        sections.push((heading, text.to_string()));
-    }
-    sections
 }
 
 /// Limit errors from the CLIs are a line or two; longer replies are normal answers that
@@ -7119,8 +7188,7 @@ pub fn looks_like_usage_limit(text: &str) -> bool {
 /// Builds the first message of a session that continues a chat started with another agent.
 pub fn build_handoff_prompt(from: AgentType, cwd: &str, context: &str, next: &str) -> String {
     let mut out = format!(
-        "[Handoff] This conversation was started with another coding agent ({from}) in `{cwd}`, \
-         which ran out of usage/credits. Only the last exchange is included below to save tokens. \
+        "[Handoff] This task was started in a previous chat with {from} in `{cwd}`. Only the last exchange is included below to save tokens. \
          Any file changes are already on disk: rebuild the rest of the context from the repository \
          (`git status`, `git diff`, `git log -5 --oneline`) instead of redoing work.\n",
         from = from.label()
@@ -7347,6 +7415,7 @@ mod tests {
             }]),
             usage: None,
             created_at: String::new(),
+            source: None,
         });
         app
     }
@@ -7509,12 +7578,41 @@ mod tests {
             "## Last user request\n\nfix bug",
             "now add tests",
         );
-        assert!(p.contains("(claude)"));
+        assert!(p.contains("started in a previous chat with claude in"));
         assert!(p.contains("git status"));
         assert!(p.contains(
             "<previous_conversation>\n## Last user request\n\nfix bug\n</previous_conversation>"
         ));
         assert!(p.ends_with("My next request:\n\nnow add tests"));
+    }
+
+    #[tokio::test]
+    async fn handoff_context_skips_the_daemon_note_turn() {
+        let mut app = handoff_app(AgentType::Claude).await;
+        handoff_event(
+            &mut app,
+            3,
+            StreamEventPayload::UserMessage {
+                text: "write a handoff note".into(),
+                images: None,
+                source: Some("handoff".into()),
+            },
+        );
+        app.messages
+            .push(handoff_msg(MessageRole::Assistant, "the note"));
+        let context = app.handoff_context();
+        assert!(context.contains("fix bug"));
+        assert!(context.contains("done"));
+        assert!(!context.contains("handoff note"));
+        assert!(!context.contains("the note"));
+        // The conversation resumes with the next real request.
+        app.messages
+            .push(handoff_msg(MessageRole::User, "add tests"));
+        app.messages
+            .push(handoff_msg(MessageRole::Assistant, "added"));
+        let context = app.handoff_context();
+        assert!(context.contains("add tests"));
+        assert!(context.contains("added"));
     }
 
     #[test]
@@ -7526,36 +7624,6 @@ mod tests {
         assert!(c.ends_with("TAIL"));
         assert!(!c.contains(&"é".repeat(super::HANDOFF_MAX_REPLY_CHARS + 1)));
         assert_eq!(super::build_handoff_context("", ""), "");
-    }
-
-    #[test]
-    fn parse_handoff_context_keeps_reply_headings_in_body() {
-        let reply = "Done.\n\n## Cosa ho cambiato\n\n- a\n- b";
-        let c = super::build_handoff_context("fix it", reply);
-        let s = super::parse_handoff_context(&c);
-        assert_eq!(s.len(), 2);
-        assert_eq!(
-            s[0],
-            ("Last user request".to_string(), "fix it".to_string())
-        );
-        assert_eq!(s[1].0, "Last assistant reply");
-        assert!(s[1].1.contains("## Cosa ho cambiato"));
-        assert!(s[1].1.ends_with("- b"));
-    }
-
-    #[test]
-    fn parse_handoff_context_handles_partial_and_free_text() {
-        assert!(super::parse_handoff_context("").is_empty());
-        let only_reply = super::build_handoff_context("", "hello");
-        assert_eq!(
-            super::parse_handoff_context(&only_reply),
-            vec![("Last assistant reply".to_string(), "hello".to_string())]
-        );
-        // User-edited text without known headings is a single untitled section.
-        assert_eq!(
-            super::parse_handoff_context("## Other\n\nfoo"),
-            vec![(String::new(), "## Other\n\nfoo".to_string())]
-        );
     }
 
     fn handoff_msg(role: MessageRole, text: &str) -> ChatMessage {
@@ -7570,6 +7638,7 @@ mod tests {
             question_options: None,
             usage: None,
             created_at: String::new(),
+            source: None,
         }
     }
 
@@ -7640,22 +7709,56 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn daemon_handoff_modal_preselects_current_engine_and_confirm_goes_busy() {
-        let mut app = handoff_app(AgentType::Claude).await;
-        app.open_daemon_handoff_modal();
-        let Some(Modal::Handoff(mut m)) = app.modal.clone() else {
-            panic!("modal must open");
+    fn handoff_modal(app: &TillrApp) -> HandoffModal {
+        let Some(Modal::Handoff(m)) = app.modal.clone() else {
+            panic!("expected handoff modal");
         };
-        assert!(m.daemon);
+        *m
+    }
+
+    #[tokio::test]
+    async fn summary_opening_preselects_current_agent() {
+        let mut app = handoff_app(AgentType::Claude).await;
+        app.composer = "  now add tests  ".to_string();
+        app.open_handoff_modal(HandoffContextMode::Summary);
+        let m = handoff_modal(&app);
+        assert_eq!(m.mode, HandoffContextMode::Summary);
         assert_eq!(m.target, Some(AgentType::Claude));
-        assert!(m.targets().contains(&AgentType::Claude));
-        m.back();
+        assert_eq!(m.session_id, "s1");
+        assert_eq!(m.next_request, "now add tests");
+        assert!(m.models_loading);
+        assert!(!m.focus_request);
+        assert_eq!(app.composer, "  now add tests  ");
+    }
+
+    #[tokio::test]
+    async fn summary_opening_works_without_messages_and_disables_quick() {
+        let mut app = handoff_app(AgentType::Claude).await;
+        app.messages.clear();
+        app.open_handoff_modal(HandoffContextMode::Summary);
+        let m = handoff_modal(&app);
+        assert!(!m.can_carry_over());
+        assert_eq!(m.mode, HandoffContextMode::Summary);
+    }
+
+    #[tokio::test]
+    async fn summary_submit_goes_busy_and_keeps_retry_on_failure() {
+        let mut app = handoff_app(AgentType::Claude).await;
+        app.open_handoff_modal(HandoffContextMode::Summary);
+        let mut m = handoff_modal(&app);
         app.handoff_choose(&mut m, AgentType::Codex);
-        app.confirm_daemon_handoff(&m);
+        m.next_request = "  also docs  ".to_string();
+        app.confirm_handoff(&m);
         assert!(app.modal.is_none());
+        assert!(!app.opening_session);
         assert_eq!(app.handoff_busy.as_deref(), Some("s1"));
         assert_eq!(app.handoff_target, Some(AgentType::Codex));
+        let retry = app.handoff_retry.clone().expect("retry");
+        assert_eq!(retry.next_request, "also docs");
+        // A second note cannot be requested while one is in flight.
+        app.modal = None;
+        app.open_handoff_modal(HandoffContextMode::Summary);
+        assert!(app.modal.is_none());
         // The endpoint rejected the request: busy state clears and the error surfaces.
         app.handle_action(AppAction::HandoffStarted {
             session_id: "s1".into(),
@@ -7666,6 +7769,67 @@ mod tests {
             app.handoff_error.as_ref().map(|e| e.1.as_str()),
             Some("HTTP 409: in progress")
         );
+        // Nothing switches on its own.
+        assert!(app.modal.is_none());
+        assert!(!app.opening_session);
+    }
+
+    #[tokio::test]
+    async fn failure_action_reopens_quick_with_same_choices() {
+        let mut app = handoff_app(AgentType::Claude).await;
+        app.open_handoff_modal(HandoffContextMode::Summary);
+        let mut m = handoff_modal(&app);
+        app.handoff_choose(&mut m, AgentType::Codex);
+        let opt = handoff_models(AgentType::Codex).models[0].clone();
+        m.pick_model(Some(opt.clone()));
+        m.next_request = "also docs".to_string();
+        app.confirm_handoff(&m);
+        handoff_event(
+            &mut app,
+            3,
+            StreamEventPayload::HandoffFailed {
+                error: "no note".into(),
+            },
+        );
+        app.retry_handoff_quick();
+        let m = handoff_modal(&app);
+        assert_eq!(m.mode, HandoffContextMode::Quick);
+        assert_eq!(m.target, Some(AgentType::Codex));
+        assert_eq!(m.model_choice, Some(Some(opt)));
+        assert_eq!(m.next_request, "also docs");
+    }
+
+    #[tokio::test]
+    async fn failure_action_without_a_local_submit_preselects_nothing() {
+        let mut app = handoff_app(AgentType::Claude).await;
+        app.handoff_error = Some(("s1".into(), "boom".into()));
+        app.retry_handoff_quick();
+        let m = handoff_modal(&app);
+        assert_eq!(m.mode, HandoffContextMode::Quick);
+        assert_eq!(m.target, None);
+    }
+
+    #[tokio::test]
+    async fn completed_summary_handoff_clears_the_draft_it_sent() {
+        for (draft, expected) in [("add tests", ""), ("something else", "something else")] {
+            let mut app = handoff_app(AgentType::Claude).await;
+            app.composer = "add tests".to_string();
+            app.open_handoff_modal(HandoffContextMode::Summary);
+            let m = handoff_modal(&app);
+            app.confirm_handoff(&m);
+            app.composer = draft.to_string();
+            handoff_event(
+                &mut app,
+                3,
+                StreamEventPayload::HandoffCompleted {
+                    new_session_id: "s2".into(),
+                    note_path: "/vault/n.md".into(),
+                    agent: None,
+                    model: None,
+                },
+            );
+            assert_eq!(app.composer, expected);
+        }
     }
 
     #[tokio::test]
@@ -8041,16 +8205,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn open_handoff_modal_prefills_context_source_and_draft() {
+    async fn quick_opening_prefills_context_and_draft_without_agent() {
         let mut app = handoff_app(AgentType::Agy).await;
         app.composer = "  now add tests  ".to_string();
-        app.open_handoff_modal();
-        let Some(Modal::Handoff(m)) = app.modal.clone() else {
-            panic!("expected handoff modal");
-        };
+        app.open_handoff_modal(HandoffContextMode::Quick);
+        let m = handoff_modal(&app);
         assert_eq!(m.source, AgentType::Agy);
         assert_eq!(m.cwd, "/home/user/projects/alpha");
-        assert_eq!(m.step(), HandoffStep::ChooseHarness);
+        assert_eq!(m.mode, HandoffContextMode::Quick);
         assert_eq!(m.target, None);
         assert_eq!(m.next_request, "now add tests");
         assert!(m.context.contains("fix bug"));
@@ -8059,19 +8221,28 @@ mod tests {
         assert!(app.pending_initial_message.is_none());
         assert!(!app.opening_session);
         assert_eq!(app.composer, "  now add tests  ");
+        // Continue does nothing without an agent.
+        app.confirm_handoff(&m);
+        assert!(app.modal.is_some());
+        assert!(!app.opening_session);
     }
 
     #[tokio::test]
-    async fn handoff_modal_requires_context_and_idle_session() {
+    async fn quick_opening_without_context_falls_back_to_summary() {
         let mut app = handoff_app(AgentType::Agy).await;
         app.messages.clear();
-        app.open_handoff_modal();
-        assert!(app.modal.is_none());
-        assert_eq!(app.status_text, "Nothing to hand off yet");
+        app.open_handoff_modal(HandoffContextMode::Quick);
+        let m = handoff_modal(&app);
+        assert_eq!(m.mode, HandoffContextMode::Summary);
+        assert_eq!(m.target, None);
+        assert!(!m.can_carry_over());
+    }
 
+    #[tokio::test]
+    async fn handoff_modal_requires_idle_session() {
         let mut app = handoff_app(AgentType::Agy).await;
         app.pending_initial_message = Some(("busy".into(), Vec::new()));
-        app.open_handoff_modal();
+        app.open_handoff_modal(HandoffContextMode::Quick);
         assert!(app.modal.is_none());
         assert_eq!(app.status_text, "Starting session, please wait...");
     }
@@ -8080,10 +8251,8 @@ mod tests {
     async fn confirm_handoff_appends_next_request_and_starts_session() {
         let mut app = handoff_app(AgentType::Agy).await;
         app.composer = "now add tests".to_string();
-        app.open_handoff_modal();
-        let Some(Modal::Handoff(mut m)) = app.modal.clone() else {
-            panic!("expected handoff modal");
-        };
+        app.open_handoff_modal(HandoffContextMode::Quick);
+        let mut m = handoff_modal(&app);
         m.choose(AgentType::Opencode);
         m.next_request = "  also update docs  ".to_string();
         app.confirm_handoff(&m);
@@ -8092,6 +8261,7 @@ mod tests {
         assert_eq!(app.home_agent, AgentType::Opencode);
         assert!(app.opening_session);
         assert!(app.composer.is_empty());
+        assert!(app.handoff_busy.is_none());
         assert_eq!(
             app.status_text,
             "Continuing chat with opencode (handoff from agy)..."
@@ -8101,19 +8271,29 @@ mod tests {
             .clone()
             .expect("pending message");
         assert!(prompt.starts_with("[Handoff]"));
-        assert!(prompt.contains("(agy)"));
+        assert!(prompt.contains("started in a previous chat with agy in"));
+        assert!(!prompt.contains("ran out"));
         assert!(prompt.contains("## Last user request\n\nfix bug"));
         assert!(prompt.contains("## Last assistant reply\n\ndone"));
         assert!(prompt.ends_with("My next request:\n\nalso update docs"));
     }
 
     #[tokio::test]
+    async fn quick_handoff_allows_the_current_agent() {
+        let mut app = handoff_app(AgentType::Claude).await;
+        app.open_handoff_modal(HandoffContextMode::Quick);
+        let mut m = handoff_modal(&app);
+        m.choose(AgentType::Claude);
+        app.confirm_handoff(&m);
+        assert!(app.opening_session);
+        assert_eq!(app.home_agent, AgentType::Claude);
+    }
+
+    #[tokio::test]
     async fn confirm_handoff_with_empty_request_keeps_default_continuation() {
         let mut app = handoff_app(AgentType::Agy).await;
-        app.open_handoff_modal();
-        let Some(Modal::Handoff(mut m)) = app.modal.clone() else {
-            panic!("expected handoff modal");
-        };
+        app.open_handoff_modal(HandoffContextMode::Quick);
+        let mut m = handoff_modal(&app);
         assert_eq!(m.next_request, "");
         m.choose(AgentType::Claude);
         app.confirm_handoff(&m);
@@ -8178,7 +8358,7 @@ mod tests {
     #[tokio::test]
     async fn handoff_model_choice_is_used_and_remembered_on_confirm() {
         let mut app = handoff_app(AgentType::Agy).await;
-        app.open_handoff_modal();
+        app.open_handoff_modal(HandoffContextMode::Quick);
         let Some(Modal::Handoff(mut m)) = app.modal.clone() else {
             panic!("expected handoff modal");
         };
@@ -8214,7 +8394,7 @@ mod tests {
     #[tokio::test]
     async fn handoff_models_load_error_keeps_default() {
         let mut app = handoff_app(AgentType::Agy).await;
-        app.open_handoff_modal();
+        app.open_handoff_modal(HandoffContextMode::Quick);
         let Some(Modal::Handoff(mut m)) = app.modal.clone() else {
             panic!("expected handoff modal");
         };
@@ -8240,7 +8420,7 @@ mod tests {
     #[tokio::test]
     async fn handoff_models_for_other_target_are_ignored() {
         let mut app = handoff_app(AgentType::Agy).await;
-        app.open_handoff_modal();
+        app.open_handoff_modal(HandoffContextMode::Quick);
         let Some(Modal::Handoff(mut m)) = app.modal.clone() else {
             panic!("expected handoff modal");
         };
@@ -8257,24 +8437,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn handoff_back_resets_only_target_and_keeps_typed_request() {
+    async fn changing_agent_resets_model_and_keeps_typed_request() {
         let mut app = handoff_app(AgentType::Agy).await;
-        app.open_handoff_modal();
-        let Some(Modal::Handoff(mut m)) = app.modal.clone() else {
-            panic!("expected handoff modal");
-        };
+        app.open_handoff_modal(HandoffContextMode::Quick);
+        let mut m = handoff_modal(&app);
         m.choose(AgentType::Claude);
-        assert_eq!(m.step(), HandoffStep::Compose);
-        assert_eq!(m.target, Some(AgentType::Claude));
         assert!(m.focus_request);
         m.next_request = "typed next request".to_string();
-        m.back();
-        assert_eq!(m.step(), HandoffStep::ChooseHarness);
-        assert_eq!(m.target, None);
-        assert!(!m.focus_request);
+        m.pick_model(None);
+        m.choose(AgentType::Codex);
+        assert_eq!(m.model_choice, None);
         assert_eq!(m.next_request, "typed next request");
-        assert_eq!(m.context, app.handoff_context());
-        // Going back never starts a session.
         assert!(app.pending_initial_message.is_none());
         assert!(!app.opening_session);
     }
@@ -8370,6 +8543,7 @@ mod tests {
                 question_options: None,
                 usage: None,
                 created_at: String::new(),
+                source: None,
             },
             ChatMessage {
                 id: "a1".into(),
@@ -8382,6 +8556,7 @@ mod tests {
                 question_options: None,
                 usage: None,
                 created_at: String::new(),
+                source: None,
             },
         ];
         let mut start_new = true;
@@ -8428,6 +8603,7 @@ mod tests {
             question_options: None,
             usage: None,
             created_at: String::new(),
+            source: None,
         };
         let mut msgs = vec![
             message(MessageRole::User, "question"),
@@ -9951,6 +10127,7 @@ mod tests {
             question_options: None,
             usage: None,
             created_at: String::new(),
+            source: None,
         }
     }
 
@@ -12469,6 +12646,7 @@ mod tests {
                     question_options: None,
                     usage: None,
                     created_at: "2026-12-26T10:00:00.000Z".into(),
+                    source: None,
                 },
                 ChatMessage {
                     id: "m2".into(),
@@ -12481,6 +12659,7 @@ mod tests {
                     question_options: None,
                     usage: None,
                     created_at: "2026-12-26T10:02:00.000Z".into(),
+                    source: None,
                 },
             ]),
         });
