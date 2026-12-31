@@ -18,6 +18,7 @@
     "install:desktop": "cargo build --release --manifest-path desktop/Cargo.toml && install -Dm755 desktop/target/release/tillr ~/.local/bin/tillr",
     "install:desktop:prebuilt": "./scripts/install-prebuilt.sh desktop",
     "test": "npm --workspace=@tillr/shared test && npm --workspace=@tillr/daemon test && npm --workspace=@tillr/mobile test && npm --workspace=@tillr/extension test",
+    "check:remote": "./scripts/remote-check.sh",
     "dev:daemon": "npm --workspace=@tillr/daemon run dev",
     "dev:mobile": "npm --workspace=@tillr/mobile run dev",
     "restart:daemon": "./scripts/restart-daemon.sh",

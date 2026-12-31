@@ -6,6 +6,19 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      target:
+        description: Check target to run
+        required: false
+        default: all
+        type: choice
+        options:
+          - all
+          - auto
+          - linux
+          - node
+          - desktop
+          - tui
 
 permissions:
   contents: read
@@ -32,31 +45,80 @@ jobs:
       - id: f
         env:
           EVENT: ${{ github.event_name }}
+          TARGET: ${{ inputs.target }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          if [ "$EVENT" != "pull_request" ]; then
+          emit_all() {
             echo "node=true" >> "$GITHUB_OUTPUT"
             echo "desktop=true" >> "$GITHUB_OUTPUT"
             echo "tui=true" >> "$GITHUB_OUTPUT"
+          }
+          emit_flags() {
+            local files=$1
+            echo "$files"
+            # Shared inputs: anything here runs every job.
+            shared='^(packages/shared/|package(-lock)?\.json$|\.github/workflows/ci\.yml$|scripts/|dist-workspace\.toml$|packaging/)'
+            all=false
+            grep -Eq "$shared" <<<"$files" && all=true
+            flag() { # name, regex
+              if [ "$all" = true ] || grep -Eq "$2" <<<"$files"; then
+                echo "$1=true" >> "$GITHUB_OUTPUT"
+              else
+                echo "$1=false" >> "$GITHUB_OUTPUT"
+              fi
+            }
+            flag node '^(packages/|tsconfig\.base\.json$)'
+            flag desktop '^desktop/'
+            flag tui '^tui/'
+          }
+          if [ "$EVENT" = "push" ]; then
+            emit_all
             exit 0
           fi
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            case "${TARGET:-all}" in
+              "" | all | linux)
+                emit_all
+                exit 0
+                ;;
+              node)
+                echo "node=true" >> "$GITHUB_OUTPUT"
+                echo "desktop=false" >> "$GITHUB_OUTPUT"
+                echo "tui=false" >> "$GITHUB_OUTPUT"
+                exit 0
+                ;;
+              desktop)
+                echo "node=false" >> "$GITHUB_OUTPUT"
+                echo "desktop=true" >> "$GITHUB_OUTPUT"
+                echo "tui=false" >> "$GITHUB_OUTPUT"
+                exit 0
+                ;;
+              tui)
+                echo "node=false" >> "$GITHUB_OUTPUT"
+                echo "desktop=false" >> "$GITHUB_OUTPUT"
+                echo "tui=true" >> "$GITHUB_OUTPUT"
+                exit 0
+                ;;
+              auto)
+                git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main || true
+                merge_base=$(git merge-base origin/main HEAD 2>/dev/null || true)
+                if [ -z "$merge_base" ]; then
+                  emit_all
+                  exit 0
+                fi
+                files=$(git diff --name-only "$merge_base...HEAD")
+                emit_flags "$files"
+                exit 0
+                ;;
+              *)
+                echo "Unknown workflow_dispatch target: $TARGET" >&2
+                exit 1
+                ;;
+            esac
+          fi
           files=$(git diff --name-only "$BASE...$HEAD")
-          echo "$files"
-          # Shared inputs: anything here runs every job.
-          shared='^(packages/shared/|package(-lock)?\.json$|\.github/workflows/ci\.yml$|scripts/|dist-workspace\.toml$|packaging/)'
-          all=false
-          grep -Eq "$shared" <<<"$files" && all=true
-          flag() { # name, regex
-            if [ "$all" = true ] || grep -Eq "$2" <<<"$files"; then
-              echo "$1=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "$1=false" >> "$GITHUB_OUTPUT"
-            fi
-          }
-          flag node '^(packages/|tsconfig\.base\.json$)'
-          flag desktop '^desktop/'
-          flag tui '^tui/'
+          emit_flags "$files"
 
   node:
     name: daemon + mobile (build, test)
@@ -126,7 +188,7 @@ jobs:
   # while its development is paused (#177). One job on purpose, to keep the number of runners low.
   macos:
     name: macOS (daemon test + SEA, Rust clippy/test)
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && (inputs.target == 'all' || inputs.target == '')
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -165,7 +227,7 @@ jobs:
   # while its development is paused (#178), like macOS.
   windows:
     name: Windows (daemon test + SEA, Rust clippy/test)
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && (inputs.target == 'all' || inputs.target == '')
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
