@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# Regenerates tillr app icons (desktop PNGs, Android mipmaps and splash screens)
-# from the wordmark geometry. Requires rsvg-convert and magick.
+# Regenerates tillr app icons (desktop PNGs, browser extension PNGs, Android
+# mipmaps and splash screens) from the wordmark geometry. Requires rsvg-convert and magick.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RES="$ROOT/packages/mobile/android/app/src/main/res"
 ASSETS="$ROOT/desktop/assets"
+EXT_ICONS="$ROOT/packages/extension/public/icons"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 BAR="#706F6B"
 ACCENT="#E5C07B"
-BG_FLAT="#171715"
+BG="#07080a" # bg-base in DESIGN.md; keep in sync with tillr-icon.svg and values/ic_launcher_background.xml
 
 # Wordmark (260x160 grid scaled to 56 wide, centred; inside the 66% safe zone) in the 108x108 adaptive-icon viewport (same as ic_launcher_foreground.xml).
 MARK="<g transform=\"translate(26 36.77) scale(0.21538)\">
@@ -22,17 +23,16 @@ MARK="<g transform=\"translate(26 36.77) scale(0.21538)\">
 <rect x=\"160\" y=\"0\" width=\"20\" height=\"160\" fill=\"$BAR\"/>
 <rect x=\"200\" y=\"46\" width=\"20\" height=\"114\" fill=\"$BAR\"/>
 <rect x=\"200\" y=\"46\" width=\"60\" height=\"22\" fill=\"$BAR\"/></g>"
-GRAD='<defs><linearGradient id="bg" x1="16" y1="10" x2="92" y2="98" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#282623"/><stop offset="1" stop-color="#111110"/></linearGradient></defs>'
 
 # Square icon (rounded), cropped to the 72dp safe zone.
 cat > "$TMP/square.svg" <<SVG
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="18 18 72 72" width="512" height="512">$GRAD
-<rect x="18" y="18" width="72" height="72" rx="16" fill="url(#bg)"/>$MARK</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="18 18 72 72" width="512" height="512">
+<rect x="18" y="18" width="72" height="72" rx="16" fill="$BG"/>$MARK</svg>
 SVG
 # Round icon.
 cat > "$TMP/round.svg" <<SVG
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="18 18 72 72" width="512" height="512">$GRAD
-<circle cx="54" cy="54" r="36" fill="url(#bg)"/>$MARK</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="18 18 72 72" width="512" height="512">
+<circle cx="54" cy="54" r="36" fill="$BG"/>$MARK</svg>
 SVG
 # Adaptive foreground: transparent, full 108 viewport.
 cat > "$TMP/fg.svg" <<SVG
@@ -45,6 +45,10 @@ render() { # svg size out
 
 render "$TMP/square.svg" 256 "$ASSETS/tillr-icon-256.png"
 render "$TMP/square.svg" 512 "$ASSETS/tillr-icon-512.png"
+
+for size in 16 32 48 128; do
+  render "$TMP/square.svg" "$size" "$EXT_ICONS/icon-$size.png"
+done
 
 declare -A LAUNCHER=([mdpi]=48 [hdpi]=72 [xhdpi]=96 [xxhdpi]=144 [xxxhdpi]=192)
 declare -A FOREGROUND=([mdpi]=108 [hdpi]=162 [xhdpi]=216 [xxhdpi]=324 [xxxhdpi]=432)
@@ -59,7 +63,7 @@ splash() { # dir width height
   local short=$(( $2 < $3 ? $2 : $3 ))
   local icon=$(( short / 4 ))
   render "$TMP/square.svg" "$icon" "$TMP/splash-icon.png"
-  magick -size "${2}x${3}" "xc:$BG_FLAT" "$TMP/splash-icon.png" -gravity center -composite \
+  magick -size "${2}x${3}" "xc:$BG" "$TMP/splash-icon.png" -gravity center -composite \
     -define png:color-type=2 "$RES/$1/splash.png"
 }
 splash drawable 480 320
