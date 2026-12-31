@@ -522,6 +522,19 @@ readline.createInterface({ input: process.stdin }).on('line', async () => {
   });
 
   // POSIX-only by nature: fake CLIs use shebang scripts, or the test asserts POSIX mode bits/bash/process groups/PTY
+  it.skipIf(process.platform === 'win32')('releases held turn_complete when task_notification finishes the last subagent without background_tasks_changed', async () => {
+    const { events, completions } = await playClaude('fake-claude-task-notif.mjs', [
+      [0, { type: 'system', subtype: 'task_started', task_id: 'a1', task_type: 'local_agent', description: 'BG helper' }],
+      [0, say('Launched.')],
+      [0, result],
+      [100, { type: 'system', subtype: 'task_notification', task_id: 'a1', status: 'completed' }],
+    ]);
+    expect(completions).toBe(1);
+    const subs = events.flatMap((e) => (e.type === 'subagents_updated' ? [e.subagents] : []));
+    expect(subs.some((list) => list.some((s) => s.id === 'a1' && s.status === 'done'))).toBe(true);
+  }, 8000);
+
+  // POSIX-only by nature: fake CLIs use shebang scripts, or the test asserts POSIX mode bits/bash/process groups/PTY
   it.skipIf(process.platform === 'win32')('speaks agy 1.5.30 event-keyed stream-json protocol on stdin and stdout', async () => {
     const fakeAgy = path.join(tmpDir, 'fake-agy.mjs');
     await fs.writeFile(

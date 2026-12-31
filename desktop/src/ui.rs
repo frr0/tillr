@@ -1826,7 +1826,7 @@ fn activity_total_elapsed_secs(
 }
 
 fn is_subagent_tool_name(name: &str) -> bool {
-    matches!(name, "Agent" | "invoke_subagent")
+    matches!(name, "Agent" | "invoke_subagent" | "Task")
 }
 
 /// True when `tool` is currently represented by a running entry in the Activity panel.
@@ -1872,15 +1872,18 @@ fn should_show_thinking_pill(
 }
 
 fn tool_card_preview(tool: &ToolCallBlock) -> Option<String> {
-    if is_subagent_tool_name(&tool.name)
-        && let Some(desc) = tool
-            .input
-            .get("description")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    {
-        return Some(elide_chars(desc, 56));
+    if is_subagent_tool_name(&tool.name) {
+        for key in ["description", "Role", "TypeName", "subagent_type"] {
+            if let Some(val) = tool
+                .input
+                .get(key)
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(elide_chars(val, 56));
+            }
+        }
     }
     summarize_tool_input(&tool.input).or_else(|| {
         tool.input
@@ -17604,6 +17607,54 @@ mod tests {
             &msgs_running_tool,
             &[]
         ));
+    }
+
+    #[test]
+    fn subagent_tool_name_and_preview_support_task_and_invoke_subagent_fields() {
+        use crate::protocol::{ToolCallBlock, ToolStatus};
+        assert!(super::is_subagent_tool_name("Task"));
+        assert!(super::is_subagent_tool_name("Agent"));
+        assert!(super::is_subagent_tool_name("invoke_subagent"));
+        assert!(!super::is_subagent_tool_name("Read"));
+
+        let role_tool = ToolCallBlock {
+            id: "tu-role".into(),
+            name: "invoke_subagent".into(),
+            input: serde_json::json!({ "Role": "Codebase Researcher", "TypeName": "research" }),
+            output: None,
+            status: ToolStatus::Running,
+            parent_tool_use_id: None,
+        };
+        assert_eq!(
+            super::tool_card_preview(&role_tool).as_deref(),
+            Some("Codebase Researcher")
+        );
+
+        let type_tool = ToolCallBlock {
+            id: "tu-type".into(),
+            name: "invoke_subagent".into(),
+            input: serde_json::json!({ "TypeName": "research" }),
+            output: None,
+            status: ToolStatus::Running,
+            parent_tool_use_id: None,
+        };
+        assert_eq!(
+            super::tool_card_preview(&type_tool).as_deref(),
+            Some("research")
+        );
+
+        let subagent_type_tool = ToolCallBlock {
+            id: "tu-stype".into(),
+            name: "Task".into(),
+            input: serde_json::json!({ "subagent_type": "Explore" }),
+            output: None,
+            status: ToolStatus::Running,
+            parent_tool_use_id: None,
+        };
+        assert_eq!(
+            super::tool_card_preview(&subagent_type_tool).as_deref(),
+            Some("Explore")
+        );
     }
 
     use super::*;
