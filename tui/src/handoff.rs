@@ -12,7 +12,6 @@ const HANDOFF_MAX_REQUEST_CHARS: usize = 2_000;
 const HANDOFF_MAX_REPLY_CHARS: usize = 4_000;
 const HANDOFF_REQUEST_HEADING: &str = "Last user request";
 const HANDOFF_REPLY_HEADING: &str = "Last assistant reply";
-const HANDOFF_HEADINGS: [&str; 2] = [HANDOFF_REQUEST_HEADING, HANDOFF_REPLY_HEADING];
 
 /// Longest next request the daemon accepts.
 pub const HANDOFF_MAX_NEXT_REQUEST_CHARS: usize = 20_000;
@@ -83,7 +82,6 @@ pub enum Tone {
     Muted,
     Dim,
     Selected,
-    Heading,
     Error,
 }
 
@@ -133,8 +131,6 @@ pub struct HandoffModal {
     pub next_request: String,
     /// The text came from the composer, so closing or sending the modal updates it.
     pub from_composer: bool,
-    /// First visible line of the carry-over preview.
-    pub scroll: usize,
     /// Model chosen for the new chat (`None`: the agent default) and its display label.
     pub model: Option<String>,
     pub model_label: String,
@@ -172,7 +168,6 @@ impl HandoffModal {
             focus: HandoffField::Agent,
             next_request,
             from_composer: true,
-            scroll: 0,
             model: None,
             model_label: DEFAULT_MODEL_LABEL.to_string(),
             models: Vec::new(),
@@ -288,22 +283,6 @@ impl HandoffModal {
             &self.context,
             self.next_request.trim(),
         )
-    }
-
-    /// Preview lines (is_heading, text), hard-wrapped to `width` columns so that the
-    /// scroll bounds match exactly what is drawn.
-    pub fn preview_lines(&self, width: usize) -> Vec<(bool, String)> {
-        let mut out = Vec::new();
-        for (heading, body) in parse_handoff_context(&self.context) {
-            if !heading.is_empty() {
-                out.extend(wrap_hard(&heading, width).into_iter().map(|l| (true, l)));
-            }
-            for line in body.lines() {
-                out.extend(wrap_hard(line, width).into_iter().map(|l| (false, l)));
-            }
-            out.push((false, String::new()));
-        }
-        out
     }
 
     /// Field rows and the range of them the focused field takes.
@@ -512,16 +491,6 @@ impl HandoffModal {
         )
     }
 
-    /// Preview rows left under the fields (quick carry-over only).
-    fn preview_height(&self, area: Rect) -> usize {
-        if self.list_open || self.mode != HandoffContext::Quick {
-            return 0;
-        }
-        let (height, width) = Self::body_size(area);
-        // One row separates the preview from the fields.
-        height.saturating_sub(self.field_rows(width).0.len() + 1)
-    }
-
     /// What is drawn inside the modal placed in `area`. On small terminals the fields
     /// scroll so that the focused one stays visible.
     pub fn view(&self, area: Rect) -> HandoffView {
@@ -533,22 +502,6 @@ impl HandoffModal {
             let offset = focused.end.saturating_sub(height).min(focused.start);
             rows.drain(..offset);
             rows.truncate(height);
-            let preview_h = self.preview_height(area);
-            if preview_h > 0 {
-                rows.push(Vec::new());
-                let preview = self.preview_lines(width);
-                let skip = self.scroll.min(preview.len().saturating_sub(preview_h));
-                rows.extend(preview.into_iter().skip(skip).take(preview_h).map(
-                    |(is_heading, text)| {
-                        let tone = if is_heading {
-                            Tone::Heading
-                        } else {
-                            Tone::Muted
-                        };
-                        vec![seg(text, tone)]
-                    },
-                ));
-            }
             rows
         };
         HandoffView {
@@ -574,23 +527,6 @@ impl HandoffModal {
                 col < end
             })
             .and_then(|s| s.hit)
-    }
-
-    /// Largest useful preview scroll offset when the modal is drawn in `area`.
-    pub fn max_scroll(&self, area: Rect) -> usize {
-        let visible = self.preview_height(area);
-        if visible == 0 {
-            return 0;
-        }
-        self.preview_lines(Self::body_size(area).1)
-            .len()
-            .saturating_sub(visible)
-    }
-
-    /// Scrolls the preview by `delta` lines, clamped to the drawn content.
-    pub fn scroll_by(&mut self, delta: isize, area: Rect) {
-        let max = self.max_scroll(area);
-        self.scroll = self.scroll.saturating_add_signed(delta).min(max);
     }
 }
 
@@ -673,41 +609,6 @@ pub fn build_handoff_context(request: &str, reply: &str) -> String {
     parts.join("\n\n")
 }
 
-/// Splits a handoff context into `(heading, body)` sections, for a readable preview.
-///
-/// Only the top-level headings written by [`build_handoff_context`] start a section, and
-/// each at most once, so markdown headings inside the reply stay part of its body.
-pub fn parse_handoff_context(context: &str) -> Vec<(String, String)> {
-    let mut sections: Vec<(String, String)> = Vec::new();
-    let mut heading = String::new();
-    let mut body = String::new();
-    let mut seen: Vec<&str> = Vec::new();
-    for line in context.lines() {
-        let known = HANDOFF_HEADINGS
-            .iter()
-            .find(|h| line.trim_end() == format!("## {h}"));
-        if let Some(h) = known
-            && !seen.contains(h)
-        {
-            seen.push(h);
-            let text = body.trim();
-            if !text.is_empty() {
-                sections.push((heading.clone(), text.to_string()));
-            }
-            heading = (*h).to_string();
-            body.clear();
-        } else {
-            body.push_str(line);
-            body.push('\n');
-        }
-    }
-    let text = body.trim();
-    if !text.is_empty() {
-        sections.push((heading, text.to_string()));
-    }
-    sections
-}
-
 /// Limit errors from the CLIs are a line or two; longer replies are normal answers.
 const USAGE_LIMIT_MAX_CHARS: usize = 400;
 
@@ -737,9 +638,20 @@ pub fn looks_like_usage_limit(text: &str) -> bool {
 }
 
 /// Handoff context of a chat: last user message + last non-empty, non-usage-limit reply.
+/// The daemon's handoff-note turn is not part of the conversation, so it is left out.
 pub fn handoff_context_from_messages(messages: &[ChatMessage]) -> String {
+    let mut note_turn = false;
+    let conversation: Vec<&ChatMessage> = messages
+        .iter()
+        .filter(|m| {
+            if m.role == MessageRole::User {
+                note_turn = m.source.as_deref() == Some("handoff");
+            }
+            !note_turn
+        })
+        .collect();
     let last = |role: MessageRole, skip_limit: bool| {
-        messages
+        conversation
             .iter()
             .rev()
             .filter(|m| m.role == role)
@@ -756,8 +668,8 @@ pub fn handoff_context_from_messages(messages: &[ChatMessage]) -> String {
 /// Builds the first message of a session that continues a chat started with another agent.
 pub fn build_handoff_prompt(from: AgentType, cwd: &str, context: &str, next: &str) -> String {
     let mut out = format!(
-        "[Handoff] This conversation was started with another coding agent ({from}) in `{cwd}`, \
-         which ran out of usage/credits. Only the last exchange is included below to save tokens. \
+        "[Handoff] This task was started in a previous chat with {from} in `{cwd}`. \
+         Only the last exchange is included below to save tokens. \
          Any file changes are already on disk: rebuild the rest of the context from the repository \
          (`git status`, `git diff`, `git log -5 --oneline`) instead of redoing work.\n",
         from = from.label()
@@ -795,6 +707,7 @@ mod tests {
             context_tokens: None,
             context_window: None,
             created_at: String::new(),
+            source: None,
         }
     }
 
@@ -813,23 +726,13 @@ mod tests {
     }
 
     #[test]
-    fn parse_roundtrip_keeps_reply_headings_in_body() {
-        let reply = "Done.\n\n## Changes\n\n- a\n- b";
-        let s = parse_handoff_context(&build_handoff_context("fix it", reply));
-        assert_eq!(s.len(), 2);
-        assert_eq!(
-            s[0],
-            ("Last user request".to_string(), "fix it".to_string())
-        );
-        assert_eq!(s[1].0, "Last assistant reply");
-        assert!(s[1].1.contains("## Changes"));
-    }
-
-    #[test]
     fn prompt_default_vs_next_request() {
         let ctx = build_handoff_context("a", "b");
         let p = build_handoff_prompt(AgentType::Claude, "/p", &ctx, "");
-        assert!(p.starts_with("[Handoff]") && p.contains("(claude) in `/p`"));
+        assert!(p.starts_with(
+            "[Handoff] This task was started in a previous chat with claude in `/p`. Only"
+        ));
+        assert!(!p.contains("usage/credits"));
         assert!(p.contains("<previous_conversation>\n## Last user request"));
         assert!(p.ends_with("wait for my next request."));
         let p = build_handoff_prompt(AgentType::Claude, "/p", &ctx, "go on");
@@ -848,6 +751,28 @@ mod tests {
         assert!(c.contains("more") && c.contains("real answer"));
         assert!(!c.contains("hit your limit"));
         assert_eq!(handoff_context_from_messages(&[]), "");
+    }
+
+    #[test]
+    fn context_skips_the_daemon_note_turn() {
+        let mut note = msg(MessageRole::User, "Write a handoff note");
+        note.source = Some("handoff".into());
+        let mut msgs = vec![
+            msg(MessageRole::User, "fix it"),
+            msg(MessageRole::Assistant, "fixed"),
+            note,
+            msg(MessageRole::Assistant, "# Note title"),
+        ];
+        assert_eq!(
+            handoff_context_from_messages(&msgs),
+            build_handoff_context("fix it", "fixed")
+        );
+        msgs.push(msg(MessageRole::User, "next"));
+        msgs.push(msg(MessageRole::Assistant, "done"));
+        assert_eq!(
+            handoff_context_from_messages(&msgs),
+            build_handoff_context("next", "done")
+        );
     }
 
     fn modal_with(context: &str) -> HandoffModal {
@@ -874,28 +799,6 @@ mod tests {
     }
 
     #[test]
-    fn scroll_clamps_to_wrapped_height() {
-        let area = modal_rect(Rect::new(0, 0, 80, 24));
-        // One reply line that wraps into many rows.
-        let reply = "x".repeat(70 * 40);
-        let mut m = modal_with(&build_handoff_context("req", &reply));
-        let max = m.max_scroll(area);
-        assert!(max >= 30);
-        m.scroll_by(10_000, area);
-        assert_eq!(m.scroll, max);
-        m.scroll_by(-5, area);
-        assert_eq!(m.scroll, max - 5);
-        m.scroll_by(-10_000, area);
-        assert_eq!(m.scroll, 0);
-        // Short context never scrolls, and the note mode has no preview.
-        let mut short = modal_with(&build_handoff_context("a", "b"));
-        short.scroll_by(5, area);
-        assert_eq!(short.scroll, 0);
-        m.set_mode(HandoffContext::Note);
-        assert_eq!(m.max_scroll(area), 0);
-    }
-
-    #[test]
     fn view_lists_the_fields_in_order() {
         let area = modal_rect(Rect::new(0, 0, 80, 24));
         let out = text(&modal_with("ctx").view(area));
@@ -909,6 +812,8 @@ mod tests {
         assert!(at("The agent writes a short note") < at("Quick carry-over"));
         assert!(at("Last request and reply, no extra tokens") < at("What to do next (optional)"));
         assert!(at("Enter continue") < at("Esc cancel"));
+        // No preview of the carried-over text.
+        assert!(!out.contains("ctx"), "{out}");
         for agent in AgentType::ALL {
             assert!(out.contains(agent.label()), "{out}");
         }

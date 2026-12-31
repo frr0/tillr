@@ -523,6 +523,7 @@ mod tests {
             context_tokens: None,
             context_window: None,
             created_at: String::new(),
+            source: None,
         };
         let segs = segments(&msg);
         assert_eq!(segs, vec![Segment::Tool(0)]);

@@ -3078,7 +3078,7 @@ fn draw_remote_modal(frame: &mut Frame, m: &crate::remote::RemoteModal) -> Rect 
     area
 }
 
-/// The single Handoff modal: fields, carry-over preview and key hints.
+/// The single Handoff modal: fields and key hints.
 fn draw_handoff_modal(frame: &mut Frame, m: &crate::handoff::HandoffModal) -> Rect {
     use crate::handoff::Tone;
 
@@ -3107,7 +3107,6 @@ fn draw_handoff_modal(frame: &mut Frame, m: &crate::handoff::HandoffModal) -> Re
                         Tone::Muted => style.fg(theme::TEXT_MUTED),
                         Tone::Dim => style.fg(theme::TEXT_DIM),
                         Tone::Selected => style.fg(theme::TEXT_PRIMARY).bg(theme::ACCENT_SOFT),
-                        Tone::Heading => style.fg(theme::ACCENT).add_modifier(Modifier::BOLD),
                         Tone::Error => style.fg(theme::RED),
                     };
                     Span::styled(s.text.clone(), style)
@@ -4017,6 +4016,7 @@ mod tests {
             context_tokens: Some(1000),
             context_window: Some(2000),
             created_at: String::new(),
+            source: None,
         };
         let mut b = a.clone();
         b.id = "b".into();
@@ -4045,6 +4045,7 @@ mod tests {
             context_tokens: Some(50_000),
             context_window: None,
             created_at: String::new(),
+            source: None,
         };
         assert_eq!(
             context_extra(std::slice::from_ref(&m), None).unwrap().0,
@@ -4421,6 +4422,7 @@ mod tests {
             context_tokens: None,
             context_window: None,
             created_at: String::new(),
+            source: None,
         }
     }
 
@@ -4737,6 +4739,7 @@ mod tests {
             context_tokens: None,
             context_window: None,
             created_at: String::new(),
+            source: None,
         };
         let msgs = vec![user("u1"), user("u2")];
         let toggled = HashSet::new();
@@ -4921,6 +4924,7 @@ mod tests {
             context_tokens: None,
             context_window: None,
             created_at: String::new(),
+            source: None,
         }];
         let toggled = HashSet::new();
         let view = ChatView {
@@ -5105,6 +5109,7 @@ mod tests {
             context_tokens: None,
             context_window: None,
             created_at: String::new(),
+            source: None,
         };
         let mut tracked = sub("Scan repo", SubagentStatus::Running, "2026-01-01T00:00:00Z");
         tracked.tool_use_id = Some("tu-agent".into());
@@ -5163,6 +5168,7 @@ mod tests {
                 context_tokens: None,
                 context_window: None,
                 created_at: "2026-12-26T10:00:00Z".into(),
+                source: None,
             },
             ChatMessage {
                 id: "m2".into(),
@@ -5177,6 +5183,7 @@ mod tests {
                 context_tokens: None,
                 context_window: None,
                 created_at: "2026-12-26T10:02:00Z".into(),
+                source: None,
             },
         ];
         let side_entries = vec![

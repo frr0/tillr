@@ -306,6 +306,9 @@ pub struct ChatMessage {
     /// Context window size of the model, when the agent reports it.
     #[serde(default)]
     pub context_window: Option<u64>,
+    /// Who sent a user message (`handoff`: the daemon's note prompt); `None` = the user.
+    #[serde(default)]
+    pub source: Option<String>,
     #[serde(default)]
     pub created_at: String,
 }

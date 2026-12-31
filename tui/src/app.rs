@@ -1486,7 +1486,6 @@ impl App {
     }
 
     fn handle_handoff_key(&mut self, mut m: HandoffModal, key: KeyEvent) {
-        let area = self.handoff_area();
         if m.list_open {
             match (key.code, key.modifiers) {
                 (KeyCode::Esc, _) | (KeyCode::Tab, _) | (KeyCode::BackTab, _) => m.close_list(),
@@ -1527,8 +1526,6 @@ impl App {
             }
             (KeyCode::Tab, _) => m.focus = m.focus.step(1),
             (KeyCode::BackTab, _) => m.focus = m.focus.step(-1),
-            (KeyCode::PageUp, _) => m.scroll_by(-5, area),
-            (KeyCode::PageDown, _) => m.scroll_by(5, area),
             (KeyCode::Left | KeyCode::Up, _) => self.handoff_arrow(&mut m, -1),
             (KeyCode::Right | KeyCode::Down, _) => self.handoff_arrow(&mut m, 1),
             (KeyCode::Char(' '), _) if m.focus == HandoffField::Model => m.open_list(),
@@ -1543,8 +1540,6 @@ impl App {
             }
             _ => {}
         }
-        // The fields may have grown or shrunk, changing the preview height.
-        m.scroll_by(0, area);
         self.modal = Some(Modal::Handoff(m));
     }
 
@@ -1582,7 +1577,6 @@ impl App {
             }
             None => {}
         }
-        m.scroll_by(0, area);
         self.modal = Some(Modal::Handoff(m));
     }
 
@@ -2201,6 +2195,7 @@ impl App {
             context_tokens: None,
             context_window: None,
             created_at: Utc::now().to_rfc3339(),
+            source: None,
         });
         self.start_new_assistant = true;
         session.status = SessionStatus::Running;
@@ -7797,7 +7792,6 @@ impl App {
     }
 
     fn scroll_modal(&mut self, dir: isize) {
-        let area = self.handoff_area();
         let code = if dir > 0 { KeyCode::Down } else { KeyCode::Up };
         let arrow = KeyEvent::new(code, KeyModifiers::NONE);
         match self.modal {
@@ -7807,7 +7801,8 @@ impl App {
             Some(Modal::SideDiff(ref mut m)) => {
                 m.scroll = m.scroll.saturating_add_signed(dir);
             }
-            Some(Modal::Handoff(ref mut m)) if !m.list_open => m.scroll_by(3 * dir, area),
+            // The wheel only moves the model list.
+            Some(Modal::Handoff(ref m)) if !m.list_open => {}
             Some(Modal::Question(ref m)) if m.typing.is_some() => {}
             Some(
                 Modal::Popup(_)
@@ -9956,6 +9951,7 @@ pub fn apply_stream_event(
                 context_tokens: None,
                 context_window: None,
                 created_at: ts.to_string(),
+                source: None,
             });
         }
         messages.last_mut().expect("assistant message just pushed")
@@ -9970,7 +9966,12 @@ pub fn apply_stream_event(
             }
             false
         }
-        StreamEventPayload::UserMessage { text, images, .. } => {
+        StreamEventPayload::UserMessage {
+            text,
+            images,
+            source,
+            ..
+        } => {
             *start_new_assistant = true;
             if let Some(s) = session {
                 s.interrupted = None;
@@ -10010,6 +10011,7 @@ pub fn apply_stream_event(
                 usage: None,
                 context_tokens: None,
                 context_window: None,
+                source: source.clone(),
                 created_at: ev.timestamp.clone(),
             });
             false
@@ -10756,6 +10758,7 @@ mod tests {
             context_tokens: None,
             context_window: None,
             created_at: String::new(),
+            source: None,
         }];
         app
     }
@@ -11813,6 +11816,7 @@ mod tests {
             context_tokens: None,
             context_window: None,
             created_at: String::new(),
+            source: None,
         };
         let msgs = vec![
             mk(MessageRole::User, "fix it", None),
@@ -12084,6 +12088,7 @@ mod tests {
                 context_tokens: None,
                 context_window: None,
                 created_at: String::new(),
+                source: None,
             }]),
         });
         assert!(app.messages.is_empty());
@@ -12104,6 +12109,7 @@ mod tests {
                 context_tokens: None,
                 context_window: None,
                 created_at: String::new(),
+                source: None,
             }]),
         });
         assert_eq!(app.messages.len(), 1);
@@ -12126,6 +12132,7 @@ mod tests {
                 context_tokens: None,
                 context_window: None,
                 created_at: String::new(),
+source: None,
             },
             ChatMessage {
                 id: "a1".into(),
@@ -12140,6 +12147,7 @@ mod tests {
                 context_tokens: None,
                 context_window: None,
                 created_at: String::new(),
+source: None,
             },
         ];
         let mut start_new = true;
@@ -12417,6 +12425,7 @@ mod tests {
             context_tokens: None,
             context_window: None,
             created_at: String::new(),
+            source: None,
         });
     }
 
@@ -12633,7 +12642,7 @@ mod tests {
         assert_eq!(imgs[0].name, "a.png");
         assert!(app.pending_images.is_empty());
         let text = &app.messages[0].text;
-        assert!(text.starts_with("[Handoff]") && text.contains("(claude)"));
+        assert!(text.starts_with("[Handoff]") && text.contains("previous chat with claude"));
         assert!(text.ends_with("My next request:\n\ncontinue now\nok"));
         let body = serde_json::to_value(s.create_request()).unwrap();
         assert_eq!(body["handoffFromSessionId"], old_id.as_str());
@@ -12670,7 +12679,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn handoff_paste_scroll_and_click_outside() {
+    async fn handoff_paste_wheel_and_click_outside() {
         let mut app = app_with_started_chat().await;
         open_quick_handoff(&mut app, AgentType::Agy);
         app.handle_paste("line1\r\nline2".into());
@@ -12678,18 +12687,16 @@ mod tests {
             panic!("expected handoff modal");
         };
         assert_eq!(m.next_request, "line1\nline2");
-        // Wheel and PageUp on a short preview never move past the bounds.
+        // The wheel leaves the fields alone.
         app.handle_mouse(MouseEvent {
             kind: MouseEventKind::ScrollDown,
             column: 40,
             row: 12,
             modifiers: KeyModifiers::NONE,
         });
-        app.handle_key(key(KeyCode::PageUp));
-        let Some(Modal::Handoff(m)) = &app.modal else {
-            panic!("expected handoff modal");
-        };
-        assert_eq!(m.scroll, 0);
+        let m = handoff_modal(&app);
+        assert_eq!(m.target, Some(AgentType::Agy));
+        assert_eq!(m.mode, HandoffContext::Quick);
         // Click outside closes the modal but keeps the text in the composer.
         app.layout.modal = Some(Rect::new(20, 5, 40, 10));
         app.handle_mouse(MouseEvent {
@@ -15170,6 +15177,7 @@ mod tests {
             context_tokens: None,
             context_window: None,
             created_at: at.into(),
+            source: None,
         }
     }
 
@@ -15856,6 +15864,7 @@ mod tests {
             created_at: String::new(),
             context_tokens: None,
             context_window: None,
+            source: None,
         });
         app
     }
@@ -16575,6 +16584,7 @@ mod tests {
             context_tokens: None,
             context_window: None,
             created_at: Utc::now().to_rfc3339(),
+            source: None,
         });
         app
     }
