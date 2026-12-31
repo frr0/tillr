@@ -24,9 +24,9 @@ case "$1 \${2:-}" in
         request_id=*) request_id=\${arg#request_id=} ;;
       esac
     done
-    echo "$request_id" > "$FAKE_DATA/request_id"
     echo "$request_id" > "$FAKE_DATA/.tmp.$$"
     mv "$FAKE_DATA/.tmp.$$" "$FAKE_DATA/request_id.$target"
+    echo "$request_id" > "$FAKE_DATA/request_id"
     # Hold each dispatch until FAKE_BARRIER invocations have dispatched.
     if [ -n "\${FAKE_BARRIER:-}" ]; then
       for _ in $(seq 200); do
@@ -94,6 +94,7 @@ case "$url" in
     if [ -f "$FAKE_DATA/request_id" ]; then
       json=\${json//__REQUEST_ID__/$(cat "$FAKE_DATA/request_id")}
       for saved in "$FAKE_DATA"/request_id.*; do
+        [ -f "$saved" ] || continue
         json=\${json//__REQUEST_ID_\${saved##*.}__/$(cat "$saved")}
       done
     fi
