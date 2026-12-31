@@ -93,19 +93,19 @@ function formatExpandedHeader(subagents: SubagentInfo[]): string {
 }
 
 function StatusIcon({ status }: { status: SubagentInfo['status'] }) {
-  if (status === 'running') return <Loader2 aria-label="running" className="w-3.5 h-3.5 text-zinc-200 animate-spin shrink-0" />;
-  if (status === 'error') return <AlertTriangle aria-label="failed" className="w-3.5 h-3.5 text-red-400 shrink-0" />;
-  return <Check aria-label="done" className="w-3.5 h-3.5 text-emerald-400 shrink-0" />;
+  if (status === 'running') return <Loader2 aria-label="running" className="w-3.5 h-3.5 text-body animate-spin shrink-0" />;
+  if (status === 'error') return <AlertTriangle aria-label="failed" className="w-3.5 h-3.5 text-danger shrink-0" />;
+  return <Check aria-label="done" className="w-3.5 h-3.5 text-success shrink-0" />;
 }
 
 function ToolStatusDot({ status }: { status: ActivityToolSummary['status'] }) {
   if (status === 'error') {
-    return <span className="h-1.5 w-1.5 rounded-full bg-red-400 shrink-0" aria-label="error" />;
+    return <span className="h-1.5 w-1.5 rounded-full bg-danger shrink-0" aria-label="error" />;
   }
   if (status === 'done') {
-    return <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" aria-label="done" />;
+    return <span className="h-1.5 w-1.5 rounded-full bg-success shrink-0" aria-label="done" />;
   }
-  return <span className="h-1.5 w-1.5 rounded-full bg-zinc-400 shrink-0" aria-label="running" />;
+  return <span className="h-1.5 w-1.5 rounded-full bg-(--text-color-muted) shrink-0" aria-label="running" />;
 }
 
 interface SubagentsPanelProps {
@@ -157,7 +157,7 @@ export function SubagentsPanel({ subagents, onCancelDelegation }: SubagentsPanel
   return (
     <div
       data-testid="activity-panel"
-      className="w-full max-w-full rounded-2xl bg-[#17171a] border border-white/[0.06] text-xs text-zinc-300 overflow-hidden"
+      className="w-full max-w-full rounded-card bg-subtle border border-default text-xs text-body overflow-hidden"
     >
       <button
         type="button"
@@ -165,44 +165,44 @@ export function SubagentsPanel({ subagents, onCancelDelegation }: SubagentsPanel
         aria-controls={listId}
         data-testid="activity-panel-header"
         onClick={() => setExpanded((v) => !v)}
-        className="w-full flex items-center gap-2 px-3.5 py-2 text-left hover:bg-white/[0.03] transition-colors"
+        className="w-full flex items-center gap-2 px-3.5 py-2 text-left hover:bg-elevated transition-colors"
       >
         {expanded ? (
-          <span className="flex-1 min-w-0 truncate font-medium text-zinc-200">
+          <span className="flex-1 min-w-0 truncate font-medium text-body">
             {formatExpandedHeader(subagents)}
           </span>
         ) : (
           <>
             {hasRunning ? (
-              <Loader2 aria-hidden="true" className="w-[13px] h-[13px] text-zinc-200 animate-spin shrink-0" />
+              <Loader2 aria-hidden="true" className="w-[13px] h-[13px] text-body animate-spin shrink-0" />
             ) : hasError ? (
-              <AlertTriangle aria-label="failed" className="w-[13px] h-[13px] text-red-400 shrink-0" />
+              <AlertTriangle aria-label="failed" className="w-[13px] h-[13px] text-danger shrink-0" />
             ) : (
-              <Check aria-label="done" className="w-[13px] h-[13px] text-emerald-400 shrink-0" />
+              <Check aria-label="done" className="w-[13px] h-[13px] text-success shrink-0" />
             )}
-            <span className="min-w-0 truncate text-zinc-200">{groupedSummary}</span>
+            <span className="min-w-0 truncate text-body">{groupedSummary}</span>
             {primaryActive ? (
-              <span className="hidden sm:inline min-w-0 truncate text-zinc-500">
+              <span className="hidden sm:inline min-w-0 truncate text-dim">
                 {' · '}
                 {primaryActive.name}
               </span>
             ) : (
               collapsedElapsed && (
-                <span className="shrink-0 tabular-nums text-zinc-500">
+                <span className="shrink-0 tabular-nums text-dim">
                   {' · '}
                   {collapsedElapsed}
                 </span>
               )
             )}
             {primaryActive && collapsedElapsed && (
-              <span className="ml-auto shrink-0 tabular-nums text-zinc-500">
+              <span className="ml-auto shrink-0 tabular-nums text-dim">
                 {collapsedElapsed}
               </span>
             )}
           </>
         )}
         <ChevronDown
-          className={`w-3.5 h-3.5 text-zinc-500 shrink-0 transition-transform ${expanded ? 'rotate-180' : ''} ${expanded || !collapsedElapsed || !primaryActive ? 'ml-auto' : ''}`}
+          className={`w-3.5 h-3.5 text-dim shrink-0 transition-transform ${expanded ? 'rotate-180' : ''} ${expanded || !collapsedElapsed || !primaryActive ? 'ml-auto' : ''}`}
         />
       </button>
 
@@ -218,34 +218,34 @@ export function SubagentsPanel({ subagents, onCancelDelegation }: SubagentsPanel
               <li
                 key={agent.id}
                 data-testid="subagent-row"
-                className="rounded-xl overflow-hidden"
+                className="rounded-box overflow-hidden"
               >
                 <button
                   type="button"
                   aria-expanded={isRowExpanded}
                   aria-controls={detailId}
                   onClick={() => toggleRow(agent.id)}
-                  className="w-full px-1.5 py-1.5 text-left hover:bg-white/[0.03] transition-colors grid grid-cols-[auto_auto_minmax(0,1fr)_auto] sm:grid-cols-[auto_auto_minmax(0,1fr)_minmax(0,1.2fr)_auto_auto] items-center gap-x-2 gap-y-0.5 rounded-xl"
+                  className="w-full px-1.5 py-1.5 text-left hover:bg-elevated transition-colors grid grid-cols-[auto_auto_minmax(0,1fr)_auto] sm:grid-cols-[auto_auto_minmax(0,1fr)_minmax(0,1.2fr)_auto_auto] items-center gap-x-2 gap-y-0.5 rounded-box"
                 >
                   <StatusIcon status={agent.status} />
-                  <span className="shrink-0 rounded-full bg-white/[0.06] border border-white/[0.06] px-1.5 py-0.5 text-[10px] text-zinc-300">
+                  <span className="shrink-0 rounded-full bg-elevated border border-default px-1.5 py-0.5 text-[10px] text-body">
                     {badge}
                   </span>
-                  <span className="min-w-0 truncate text-zinc-200" title={agent.name}>{agent.name}</span>
+                  <span className="min-w-0 truncate text-body" title={agent.name}>{agent.name}</span>
                   <span
-                    className="min-w-0 col-start-3 row-start-2 sm:col-start-4 sm:row-start-1 truncate text-zinc-500"
+                    className="min-w-0 col-start-3 row-start-2 sm:col-start-4 sm:row-start-1 truncate text-dim"
                     title={statusText(agent)}
                   >
                     {statusText(agent)}
                   </span>
                   {(agent.toolCount ?? 0) > 0 ? (
-                    <span className="hidden sm:inline sm:col-start-5 sm:row-start-1 shrink-0 rounded-full bg-white/[0.05] px-1.5 py-0.5 text-[10px] tabular-nums text-zinc-400">
+                    <span className="hidden sm:inline sm:col-start-5 sm:row-start-1 shrink-0 rounded-full bg-elevated px-1.5 py-0.5 text-[10px] tabular-nums text-muted">
                       {agent.toolCount} {agent.toolCount === 1 ? 'tool' : 'tools'}
                     </span>
                   ) : (
                     <span className="hidden sm:inline sm:col-start-5 sm:row-start-1" />
                   )}
-                  <span className="col-start-4 row-start-1 sm:col-start-6 sm:w-12 shrink-0 text-right tabular-nums text-zinc-500">
+                  <span className="col-start-4 row-start-1 sm:col-start-6 sm:w-12 shrink-0 text-right tabular-nums text-dim">
                     {elapsedFor(agent, now)}
                   </span>
                 </button>
@@ -254,27 +254,27 @@ export function SubagentsPanel({ subagents, onCancelDelegation }: SubagentsPanel
                   <div
                     id={detailId}
                     data-testid="activity-row-details"
-                    className="ml-6 mr-1.5 mb-1.5 mt-0.5 rounded-xl border border-white/[0.06] bg-[#0e0e11] px-2.5 py-2 space-y-2 text-[11px]"
+                    className="ml-6 mr-1.5 mb-1.5 mt-0.5 rounded-box border border-default bg-subtle px-2.5 py-2 space-y-2 text-[11px]"
                   >
                     {(agent.toolCount ?? 0) > 0 && (
-                      <div className="sm:hidden text-[10px] text-zinc-400 tabular-nums">
+                      <div className="sm:hidden text-[10px] text-muted tabular-nums">
                         {agent.toolCount} {agent.toolCount === 1 ? 'tool' : 'tools'}
                       </div>
                     )}
 
                     {isDelegation && (
-                      <div className="space-y-1 text-zinc-300">
+                      <div className="space-y-1 text-body">
                         {agent.branch && (
-                          <div className="font-mono text-[10.5px] text-zinc-400 truncate">
+                          <div className="font-mono text-[10.5px] text-muted truncate">
                             branch: {agent.branch}
                           </div>
                         )}
                         {agent.changedFiles && agent.changedFiles.length > 0 && (
                           <div>
-                            <div className="text-[10px] uppercase tracking-wider text-zinc-500">
+                            <div className="text-[10px] uppercase tracking-wider text-dim">
                               Changed files ({agent.changedFiles.length})
                             </div>
-                            <ul className="mt-0.5 space-y-0.5 font-mono text-[10.5px] text-zinc-400">
+                            <ul className="mt-0.5 space-y-0.5 font-mono text-[10.5px] text-muted">
                               {agent.changedFiles.map((file) => (
                                 <li key={file} className="truncate">{file}</li>
                               ))}
@@ -282,10 +282,10 @@ export function SubagentsPanel({ subagents, onCancelDelegation }: SubagentsPanel
                           </div>
                         )}
                         {agent.summary && (
-                          <div className="text-zinc-300 whitespace-pre-wrap break-words"><Linkify text={agent.summary} /></div>
+                          <div className="text-body whitespace-pre-wrap break-words"><Linkify text={agent.summary} /></div>
                         )}
                         {agent.error && (
-                          <div className="text-red-300 whitespace-pre-wrap break-words"><Linkify text={agent.error} /></div>
+                          <div className="text-danger whitespace-pre-wrap break-words"><Linkify text={agent.error} /></div>
                         )}
                         {agent.status === 'running' && onCancelDelegation && (
                           <div className="pt-1 flex justify-end">
@@ -295,7 +295,7 @@ export function SubagentsPanel({ subagents, onCancelDelegation }: SubagentsPanel
                                 e.stopPropagation();
                                 onCancelDelegation(agent.id);
                               }}
-                              className="rounded-full border border-white/[0.12] px-2.5 py-1 text-[11px] text-zinc-100 hover:bg-white/[0.06]"
+                              className="rounded-full border border-default px-2.5 py-1 text-[11px] text-primary hover:bg-elevated"
                             >
                               Cancel
                             </button>
@@ -305,23 +305,23 @@ export function SubagentsPanel({ subagents, onCancelDelegation }: SubagentsPanel
                     )}
 
                     {!isDelegation && (agent.summary || agent.error) && (
-                      <div className={agent.error ? 'text-red-300 whitespace-pre-wrap break-words' : 'text-zinc-300 whitespace-pre-wrap break-words'}>
+                      <div className={agent.error ? 'text-danger whitespace-pre-wrap break-words' : 'text-body whitespace-pre-wrap break-words'}>
                         <Linkify text={agent.error || agent.summary || ''} />
                       </div>
                     )}
 
                     {recentTools.length > 0 && (
                       <div>
-                        <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-1">
+                        <div className="text-[10px] uppercase tracking-wider text-dim mb-1">
                           Recent tools
                         </div>
                         <ul className="space-y-1 max-h-40 overflow-y-auto">
                           {recentTools.map((tool) => (
-                            <li key={tool.id} className="flex items-center gap-2 text-zinc-300">
+                            <li key={tool.id} className="flex items-center gap-2 text-body">
                               <ToolStatusDot status={tool.status} />
-                              <span className="font-medium text-zinc-200 shrink-0">{tool.name}</span>
+                              <span className="font-medium text-body shrink-0">{tool.name}</span>
                               {tool.summary && (
-                                <span className="min-w-0 font-mono text-zinc-500 truncate">{tool.summary}</span>
+                                <span className="min-w-0 font-mono text-dim truncate">{tool.summary}</span>
                               )}
                             </li>
                           ))}
@@ -330,7 +330,7 @@ export function SubagentsPanel({ subagents, onCancelDelegation }: SubagentsPanel
                     )}
 
                     {recentTools.length === 0 && !agent.branch && !(agent.changedFiles && agent.changedFiles.length > 0) && !agent.summary && !agent.error && !(isDelegation && agent.status === 'running' && onCancelDelegation) && (
-                      <div className="text-zinc-500">No additional details</div>
+                      <div className="text-dim">No additional details</div>
                     )}
                   </div>
                 )}

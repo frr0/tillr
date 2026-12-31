@@ -109,8 +109,8 @@ export interface OptionsContentProps {
 const pillClass = (active: boolean) =>
   `px-3 py-1.5 rounded-full text-[11px] font-medium border text-center transition-colors disabled:opacity-50 ${
     active
-      ? 'bg-accent/15 border-accent/40 text-accent-soft'
-      : 'bg-surface-card border-white/[0.08] text-zinc-300 hover:text-zinc-100'
+      ? 'bg-accent-soft border-strong text-primary'
+      : 'bg-surface border-default text-body hover:text-primary'
   }`;
 
 function BrowserGrantRow({ browser }: { browser: SessionBrowser }) {
@@ -124,13 +124,13 @@ function BrowserGrantRow({ browser }: { browser: SessionBrowser }) {
         : 'Chrome not connected';
 
   return (
-    <div className="rounded-xl bg-[#0a0a0b] border border-white/[0.06] px-3.5 py-2.5 space-y-1.5">
+    <div className="rounded-box bg-base border border-default px-3.5 py-2.5 space-y-1.5">
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <p className="text-xs font-medium text-zinc-200">Browser</p>
-          <p className="mt-0.5 text-[11px] text-zinc-500">{description}</p>
+          <p className="text-xs font-medium text-body">Browser</p>
+          <p className="mt-0.5 text-[11px] text-dim">{description}</p>
           {status?.approvalsRequired && (
-            <p className="mt-0.5 text-[11px] text-amber-300">This chat runs with approvals.</p>
+            <p className="mt-0.5 text-[11px] text-warning">This chat runs with approvals.</p>
           )}
         </div>
         <ToggleSwitch
@@ -141,7 +141,7 @@ function BrowserGrantRow({ browser }: { browser: SessionBrowser }) {
         />
       </div>
       {error && (
-        <p role="alert" className="break-words text-xs text-red-300">
+        <p role="alert" className="break-words text-xs text-danger">
           {error}
         </p>
       )}
@@ -220,7 +220,7 @@ export function OptionsContent({
       {error && (
         <div
           role="alert"
-          className="rounded-xl bg-red-500/12 border border-red-500/25 px-3 py-2 text-xs text-red-300"
+          className="rounded-box bg-danger/12 border border-danger/25 px-3 py-2 text-xs text-danger"
         >
           {error}
         </div>
@@ -229,10 +229,10 @@ export function OptionsContent({
       {summary}
 
       {mode === 'new' && onToggleWorktree && (
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-[#111113] px-3 py-2.5">
+        <div className="flex items-center justify-between gap-3 rounded-box border border-default bg-base px-3 py-2.5">
           <div>
-            <p className="text-xs font-medium text-zinc-200">Isolated worktree</p>
-            <p className="mt-0.5 text-[10px] text-zinc-500">Run this chat in a separate Git worktree.</p>
+            <p className="text-xs font-medium text-body">Isolated worktree</p>
+            <p className="mt-0.5 text-[10px] text-dim">Run this chat in a separate Git worktree.</p>
           </div>
           <ToggleSwitch checked={worktree} label="Isolated worktree" disabled={locked} onClick={onToggleWorktree} />
         </div>
@@ -241,9 +241,9 @@ export function OptionsContent({
       {/* Preset row: Full | Lite + conditional Custom badge */}
       <div className="space-y-1">
         <div className="flex items-center gap-2">
-          <span className="text-xs font-medium text-zinc-400">Preset</span>
+          <span className="text-xs font-medium text-muted">Preset</span>
           {preset === 'custom' && (
-            <span className="text-[11px] text-zinc-500">
+            <span className="text-[11px] text-dim">
               Custom
             </span>
           )}
@@ -261,10 +261,10 @@ export function OptionsContent({
       </div>
 
       {/* Chat controls (no duplicate MCP pill) */}
-      <div className="rounded-xl bg-[#0a0a0b] border border-white/[0.06] divide-y divide-white/[0.04]">
+      <div className="rounded-box bg-base border border-default divide-y divide-default">
         {showEffort && efforts.length > 0 && (
         <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-          <span className="text-xs font-medium text-zinc-200">Effort</span>
+          <span className="text-xs font-medium text-body">Effort</span>
           <button
             type="button"
             onClick={onCycleEffort}
@@ -278,7 +278,7 @@ export function OptionsContent({
         )}
 
         <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-          <span className="text-xs font-medium text-zinc-200">Skills</span>
+          <span className="text-xs font-medium text-body">Skills</span>
           <ToggleSwitch
             checked={skillsEnabled}
             label="Skills"
@@ -289,7 +289,7 @@ export function OptionsContent({
 
         {!isOpencode && (
         <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-          <span className="text-xs font-medium text-zinc-200">Safe mode</span>
+          <span className="text-xs font-medium text-body">Safe mode</span>
           <ToggleSwitch
             checked={safeMode}
             label="Safe mode"
@@ -302,12 +302,12 @@ export function OptionsContent({
         {showChrome && onToggleChrome && (
           <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-200">
-                <Globe className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+              <div className="flex items-center gap-1.5 text-xs font-medium text-body">
+                <Globe className="w-3.5 h-3.5 text-muted shrink-0" />
                 <span>Chrome {chrome ? 'on' : 'off'}</span>
               </div>
               {chrome && (
-                <p className="text-[11px] text-amber-300 mt-0.5">Uses your logins</p>
+                <p className="text-[11px] text-warning mt-0.5">Uses your logins</p>
               )}
             </div>
             <ToggleSwitch
@@ -321,7 +321,7 @@ export function OptionsContent({
 
         {showPermissionMode && onSelectPermissionMode && (
           <div className="px-3.5 py-2.5 space-y-1">
-            <span className="block text-xs font-medium text-zinc-200">Permission mode</span>
+            <span className="block text-xs font-medium text-body">Permission mode</span>
             <ChoiceList
               label="Permission mode"
               value={permissionMode}
@@ -339,12 +339,12 @@ export function OptionsContent({
       {browser && <BrowserGrantRow browser={browser} />}
 
       {/* Single MCPs section */}
-      <div className="rounded-xl bg-[#0a0a0b] border border-white/[0.06] p-3 space-y-2.5">
+      <div className="rounded-box bg-base border border-default p-3 space-y-2.5">
         <div className="space-y-1">
           <div className="flex items-center gap-2 min-w-0">
-            <span className="text-xs font-medium text-zinc-200">MCPs</span>
+            <span className="text-xs font-medium text-body">MCPs</span>
             {mcpMode === 'custom' && (
-              <span className="text-[11px] text-zinc-500">{selectedMcps.length} selected</span>
+              <span className="text-[11px] text-dim">{selectedMcps.length} selected</span>
             )}
           </div>
           <ChoiceList
@@ -362,25 +362,25 @@ export function OptionsContent({
         {hasExtensions && (
           <>
             {extensionsError && !extensions && (
-              <p role="alert" className="text-xs text-red-400">
+              <p role="alert" className="text-xs text-danger">
                 {extensionsError}
               </p>
             )}
             {loadingExtensions && !extensions ? (
-              <p className="text-xs text-zinc-500 py-1">Loading MCP servers...</p>
+              <p className="text-xs text-dim py-1">Loading MCP servers...</p>
             ) : extensions && mcps.length === 0 ? (
               <div className="py-1">
-                <p className="text-xs text-zinc-500">
+                <p className="text-xs text-dim">
                   {isOpencode ? 'No MCP servers configured in OpenCode' : 'No MCP servers configured'}
                 </p>
                 {isOpencode && (
-                  <p className="text-[11px] text-zinc-600 mt-0.5">
+                  <p className="text-[11px] text-dim mt-0.5">
                     Add one with: <code className="font-mono">opencode mcp add --global</code>
                   </p>
                 )}
               </div>
             ) : mcps.length > 0 ? (
-              <ul className="divide-y divide-white/[0.05]">
+              <ul className="divide-y divide-default">
                 {mcps.map((m) => {
                   const isSelected =
                     mcpMode === 'custom'
@@ -398,9 +398,9 @@ export function OptionsContent({
                   return (
                     <li key={m.id} className="flex items-center justify-between gap-3 py-2">
                       <div className="min-w-0">
-                        <p className="text-xs font-medium text-zinc-200 truncate">{m.name}</p>
+                        <p className="text-xs font-medium text-body truncate">{m.name}</p>
                         {description && (
-                          <p className="text-[11px] text-zinc-500 truncate">{description}</p>
+                          <p className="text-[11px] text-dim truncate">{description}</p>
                         )}
                       </div>
                       <ToggleSwitch
@@ -420,56 +420,56 @@ export function OptionsContent({
 
       {/* Collapsible Global defaults disclosure (collapsed by default) */}
       {hasExtensions && (
-        <div className="rounded-xl bg-[#0a0a0b] border border-white/[0.06] overflow-hidden">
+        <div className="rounded-box bg-base border border-default overflow-hidden">
           <button
             type="button"
             aria-expanded={globalExpanded}
             onClick={() => setGlobalExpanded(!globalExpanded)}
-            className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-white/[0.03] transition-colors"
+            className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-elevated transition-colors"
           >
-            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-200">
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-body">
               {globalExpanded ? (
-                <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                <ChevronDown className="w-3.5 h-3.5 text-muted shrink-0" />
               ) : (
-                <ChevronRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                <ChevronRight className="w-3.5 h-3.5 text-muted shrink-0" />
               )}
               <span>Global defaults</span>
             </span>
-            <span className="text-[11px] text-zinc-500 shrink-0">{globalSummary}</span>
+            <span className="text-[11px] text-dim shrink-0">{globalSummary}</span>
           </button>
 
           {globalExpanded && (
-            <div className="px-3.5 pb-3 pt-1 border-t border-white/[0.06] space-y-3">
+            <div className="px-3.5 pb-3 pt-1 border-t border-default space-y-3">
               {extensionsError && extensions && (
-                <p role="alert" className="text-xs text-red-400">
+                <p role="alert" className="text-xs text-danger">
                   {extensionsError}
                 </p>
               )}
 
               {loadingExtensions && !extensions ? (
-                <p className="text-xs text-zinc-500 py-2 text-center">
+                <p className="text-xs text-dim py-2 text-center">
                   Loading global defaults...
                 </p>
               ) : extensions ? (
                 <>
                   {!isOpencode && (
                   <div className="space-y-1.5">
-                    <p className="text-[11px] font-medium text-zinc-400">Global Plugins</p>
+                    <p className="text-[11px] font-medium text-muted">Global Plugins</p>
                     {plugins.length === 0 ? (
-                      <p className="text-xs text-zinc-500">No plugins configured</p>
+                      <p className="text-xs text-dim">No plugins configured</p>
                     ) : (
-                      <div className="rounded-lg bg-surface-card border border-white/[0.06] divide-y divide-white/[0.04]">
+                      <div className="rounded-box bg-surface border border-default divide-y divide-default">
                         {plugins.map((item) => (
                           <div
                             key={item.id}
                             className="flex items-center justify-between gap-2 px-3 py-2"
                           >
                             <div className="min-w-0">
-                              <p className="text-xs font-medium text-zinc-200 truncate">
+                              <p className="text-xs font-medium text-body truncate">
                                 {item.name}
                               </p>
                               {item.summary && (
-                                <p className="text-[11px] text-zinc-500 truncate">
+                                <p className="text-[11px] text-dim truncate">
                                   {item.summary}
                                 </p>
                               )}
@@ -492,25 +492,25 @@ export function OptionsContent({
                   )}
 
                   <div className="space-y-1.5">
-                    <p className="text-[11px] font-medium text-zinc-400">Global MCP Servers</p>
+                    <p className="text-[11px] font-medium text-muted">Global MCP Servers</p>
                     {mcps.length === 0 ? (
-                      <p className="text-xs text-zinc-500">No MCP servers configured</p>
+                      <p className="text-xs text-dim">No MCP servers configured</p>
                     ) : (
-                      <div className="rounded-lg bg-surface-card border border-white/[0.06] divide-y divide-white/[0.04]">
+                      <div className="rounded-box bg-surface border border-default divide-y divide-default">
                         {mcps.map((item) => (
                           <div
                             key={item.id}
                             className="flex items-center justify-between gap-2 px-3 py-2"
                           >
                             <div className="min-w-0">
-                              <p className="text-xs font-medium text-zinc-200 truncate">
+                              <p className="text-xs font-medium text-body truncate">
                                 {item.name}
                                 {item.managed && (
-                                  <span className="ml-1.5 text-[10px] text-zinc-500">tillr</span>
+                                  <span className="ml-1.5 text-[10px] text-dim">tillr</span>
                                 )}
                               </p>
                               {item.summary && (
-                                <p className="text-[11px] text-zinc-500 truncate">
+                                <p className="text-[11px] text-dim truncate">
                                   {item.summary}
                                 </p>
                               )}

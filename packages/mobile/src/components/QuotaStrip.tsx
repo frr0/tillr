@@ -5,24 +5,24 @@ import { AgentIcon } from './AgentIcon';
 import { BottomSheet } from './BottomSheet';
 
 function strokeColor(pct: number | null): string {
-  if (pct === null) return '#3f3f46';
-  if (pct <= 15) return '#ef4444';
-  if (pct <= 40) return '#fbbf24';
-  return '#34d399';
+  if (pct === null) return 'var(--border-color-strong)';
+  if (pct <= 15) return 'var(--color-danger)';
+  if (pct <= 40) return 'var(--color-warning)';
+  return 'var(--color-success)';
 }
 
 function barColor(pct: number | null): string {
-  if (pct === null) return 'bg-zinc-700';
-  if (pct <= 15) return 'bg-red-500';
-  if (pct <= 40) return 'bg-amber-400';
-  return 'bg-emerald-400';
+  if (pct === null) return 'bg-accent-soft';
+  if (pct <= 15) return 'bg-danger';
+  if (pct <= 40) return 'bg-warning';
+  return 'bg-success';
 }
 
 function textColor(pct: number | null): string {
-  if (pct === null) return 'text-zinc-500';
-  if (pct <= 15) return 'text-red-400';
-  if (pct <= 40) return 'text-amber-300';
-  return 'text-emerald-300';
+  if (pct === null) return 'text-dim';
+  if (pct <= 15) return 'text-danger';
+  if (pct <= 40) return 'text-warning';
+  return 'text-success';
 }
 
 function clampPct(pct: number | null): number {
@@ -67,7 +67,7 @@ function DualQuotaRing({
             cy="16"
             r={outerR}
             fill="none"
-            stroke="rgba(255,255,255,0.08)"
+            stroke="var(--border-color-default)"
             strokeWidth="2.2"
           />
           <circle
@@ -86,7 +86,7 @@ function DualQuotaRing({
             cy="16"
             r={innerR}
             fill="none"
-            stroke="rgba(255,255,255,0.08)"
+            stroke="var(--border-color-default)"
             strokeWidth="2.1"
           />
           <circle
@@ -114,8 +114,8 @@ function DualQuotaRing({
 function MeterRow({ label, value }: { label: string; value: number | null }) {
   return (
     <div className="flex items-center gap-1.5 text-[11px]">
-      <span className="text-zinc-500 w-5 shrink-0">{label}</span>
-      <div className="flex-1 h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+      <span className="text-dim w-5 shrink-0">{label}</span>
+      <div className="flex-1 h-1.5 rounded-full bg-elevated overflow-hidden">
         <div
           className={`h-full rounded-full transition-all ${barColor(value)}`}
           style={{ width: `${value ?? 0}%` }}
@@ -156,27 +156,27 @@ function QuotaDetailsPopover({
       <div
         role="dialog"
         aria-label={`${agent.toUpperCase()} quota details`}
-        className="absolute right-3 top-full mt-1.5 z-40 w-60 rounded-[24px] bg-[#17171a] border border-white/[0.08] px-4 py-3.5 shadow-2xl shadow-black/60 space-y-2"
+        className="absolute right-3 top-full mt-1.5 z-40 w-60 rounded-box bg-surface border border-default px-4 py-3.5 shadow-2xl shadow-black/60 space-y-2"
       >
         <div className="flex items-center justify-between">
           <span className={`text-[11px] font-semibold uppercase tracking-wide ${badgeClass}`}>
             {agent}
           </span>
-          <span className="text-[10px] text-zinc-500">left</span>
+          <span className="text-[10px] text-dim">left</span>
         </div>
         <MeterRow label="5h" value={data.fiveHourRemaining} />
         <MeterRow label="7d" value={data.weeklyRemaining} />
         {formatShortReset(data.weeklyResets) && (
-          <div className="text-[10px] text-zinc-500 truncate pt-0.5">
-            Resets: <span className="text-zinc-400">{formatShortReset(data.weeklyResets)}</span>
+          <div className="text-[10px] text-dim truncate pt-0.5">
+            Resets: <span className="text-muted">{formatShortReset(data.weeklyResets)}</span>
           </div>
         )}
         {hasSecondaryQuota(data) && data.secondary && (
           <div
-            className="flex items-center justify-between gap-1 pt-1.5 mt-1 border-t border-white/[0.06] text-[10px]"
+            className="flex items-center justify-between gap-1 pt-1.5 mt-1 border-t border-default text-[10px]"
             title={`${data.secondary.label} (5h / 7d)`}
           >
-            <span className="text-zinc-200/85 font-medium truncate">
+            <span className="text-body font-medium truncate">
               + {data.secondary.label}
             </span>
             <span className="font-mono shrink-0">
@@ -185,7 +185,7 @@ function QuotaDetailsPopover({
                   ? '--'
                   : `${data.secondary.fiveHourRemaining}%`}
               </span>
-              <span className="text-zinc-600 mx-1">·</span>
+              <span className="text-dim mx-1">·</span>
               <span className={textColor(data.secondary.weeklyRemaining)}>
                 {data.secondary.weeklyRemaining === null
                   ? '--'
@@ -218,8 +218,8 @@ function SubscriptionRingsButton({
       onClick={onClick}
       aria-label={`${agent.toUpperCase()} quota`}
       aria-expanded={isOpen}
-      className={`flex items-center gap-1 rounded-full bg-[#17171a] border p-1 active:scale-95 transition-all ${
-        isOpen ? 'border-white/25 bg-[#222226]' : 'border-white/[0.07]'
+      className={`flex items-center gap-1 rounded-full bg-surface border p-1 active:scale-95 transition-all ${
+        isOpen ? 'border-strong bg-elevated' : 'border-default'
       }`}
     >
       <DualQuotaRing
@@ -337,8 +337,8 @@ export function ChatQuotaSummary({
         agent={agent}
       />
       <span className="min-w-0">
-        <span className="block text-sm font-medium text-zinc-100">{label}</span>
-        <span className="block text-xs text-zinc-400 font-mono truncate">
+        <span className="block text-sm font-medium text-primary">{label}</span>
+        <span className="block text-xs text-muted font-mono truncate">
           5h {pctLabel(data.fiveHourRemaining)} · 7d {pctLabel(data.weeklyRemaining)}
         </span>
       </span>
@@ -364,18 +364,18 @@ export function QuotaDetailsSheet({
       <MeterRow label="5h" value={data.fiveHourRemaining} />
       <MeterRow label="7d" value={data.weeklyRemaining} />
       {reset && (
-        <div className="text-xs text-zinc-500 truncate pt-0.5">
-          Resets: <span className="text-zinc-400">{reset}</span>
+        <div className="text-xs text-dim truncate pt-0.5">
+          Resets: <span className="text-muted">{reset}</span>
         </div>
       )}
       {hasSecondaryQuota(data) && data.secondary && (
-        <div className="flex items-center justify-between gap-1 pt-2 mt-1 border-t border-white/[0.06] text-xs">
-          <span className="text-zinc-200/85 font-medium truncate">+ {data.secondary.label}</span>
+        <div className="flex items-center justify-between gap-1 pt-2 mt-1 border-t border-default text-xs">
+          <span className="text-body font-medium truncate">+ {data.secondary.label}</span>
           <span className="font-mono shrink-0">
             <span className={textColor(data.secondary.fiveHourRemaining)}>
               {pctLabel(data.secondary.fiveHourRemaining)}
             </span>
-            <span className="text-zinc-600 mx-1">·</span>
+            <span className="text-dim mx-1">·</span>
             <span className={textColor(data.secondary.weeklyRemaining)}>
               {pctLabel(data.secondary.weeklyRemaining)}
             </span>

@@ -23,18 +23,18 @@ export function InterruptedNotice({
     <div
       role="status"
       data-testid="interrupted-notice"
-      className="mx-3 mb-2 flex items-center gap-3 rounded-2xl bg-amber-500/10 border border-amber-500/25 px-3.5 py-2.5"
+      className="mx-3 mb-2 flex items-center gap-3 rounded-box bg-warning/10 border border-warning/25 px-3.5 py-2.5"
     >
-      <AlertTriangle className="w-4 h-4 shrink-0 text-amber-300" aria-hidden="true" />
+      <AlertTriangle className="w-4 h-4 shrink-0 text-warning" aria-hidden="true" />
       <div className="min-w-0 flex-1">
-        <div className="text-xs font-medium text-amber-100">Session interrupted</div>
-        <div className="text-xs text-amber-100/80">{interruptionText(interruption.reason)}</div>
+        <div className="text-xs font-medium text-warning">Session interrupted</div>
+        <div className="text-xs text-warning">{interruptionText(interruption.reason)}</div>
       </div>
       <button
         type="button"
         onClick={onResume}
         disabled={busy}
-        className="shrink-0 rounded-full bg-zinc-100 text-[#0a0a0b] text-xs font-medium px-3 py-1.5 active:scale-95 disabled:opacity-60 transition-all"
+        className="shrink-0 rounded-full bg-accent text-on-accent text-xs font-medium px-3 py-1.5 active:scale-95 disabled:opacity-60 transition-all"
       >
         Resume
       </button>

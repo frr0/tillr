@@ -506,19 +506,19 @@ export function NewChatPage({
   }, [usageAgent, activeUsageQuota]);
 
   return (
-    <div className="h-full flex flex-col bg-surface-base safe-top">
-      <header className="relative z-20 flex items-center justify-between gap-2 px-3.5 pt-3 pb-2.5 border-b border-white/[0.06] bg-[#111113]/90 backdrop-blur-md">
+    <div className="h-full flex flex-col bg-base safe-top">
+      <header className="relative z-20 flex items-center justify-between gap-2 px-3.5 pt-3 pb-2.5 border-b border-default bg-surface/90 backdrop-blur-md">
         <button
           type="button"
           onClick={onOpenDrawer}
           aria-label="Open chats"
-          className="relative shrink-0 rounded-xl active:scale-95 transition-transform"
+          className="relative shrink-0 rounded-full active:scale-95 transition-transform"
         >
-          <TillrWordmark className="text-zinc-400 text-[2.25rem]" />
+          <TillrWordmark className="text-muted text-[2.25rem]" />
           {unreadCount > 0 && (
             <span
               aria-label={`${unreadCount} unread chats`}
-              className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-zinc-200 ring-2 ring-[#111113]"
+              className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-accent ring-2 ring-(--background-color-surface)"
             />
           )}
         </button>
@@ -528,15 +528,15 @@ export function NewChatPage({
             type="button"
             onClick={onRefresh}
             aria-label="Refresh"
-            className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all"
+            className="w-8 h-8 flex items-center justify-center rounded-full text-muted hover:text-primary hover:bg-elevated active:scale-95 transition-all"
           >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-zinc-300' : ''}`} />
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-body' : ''}`} />
           </button>
           <button
             type="button"
             onClick={() => onOpenSettings()}
             aria-label="Settings"
-            className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all"
+            className="w-8 h-8 flex items-center justify-center rounded-full text-muted hover:text-primary hover:bg-elevated active:scale-95 transition-all"
           >
             <Settings className="w-4 h-4" />
           </button>
@@ -546,7 +546,7 @@ export function NewChatPage({
             aria-label="More options"
             aria-haspopup="dialog"
             aria-expanded={activeSheet === 'menu'}
-            className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all"
+            className="w-8 h-8 flex items-center justify-center rounded-full text-muted hover:text-primary hover:bg-elevated active:scale-95 transition-all"
           >
             <MoreVertical className="w-4 h-4" />
           </button>
@@ -558,7 +558,7 @@ export function NewChatPage({
           <TillrWordmark />
         </h1>
         {error && (
-          <div className="max-w-md rounded-xl bg-red-500/10 border border-red-500/20 px-3 py-1.5 text-xs text-red-300">
+          <div className="max-w-md rounded-box bg-danger/10 border border-danger/20 px-3 py-1.5 text-xs text-danger">
             {error}
           </div>
         )}
@@ -599,11 +599,11 @@ export function NewChatPage({
                   onClick={openFolderSheet}
                   aria-label="Select project folder"
                   title={cwd ? shortenPath(cwd) : 'Select folder'}
-                  className="min-w-0 shrink max-w-[9.5rem] h-9 inline-flex items-center gap-1 rounded-full px-2 text-xs font-medium text-zinc-300 hover:bg-white/[0.06] hover:text-zinc-100 transition-colors overflow-hidden"
+                  className="min-w-0 shrink max-w-[9.5rem] h-9 inline-flex items-center gap-1 rounded-full px-2 text-xs font-medium text-body hover:bg-elevated hover:text-primary transition-colors overflow-hidden"
                 >
-                  <Folder className="w-3.5 h-3.5 text-amber-300/80 shrink-0" />
+                  <Folder className="w-3.5 h-3.5 text-muted shrink-0" />
                   <span className="truncate">{folderNameFromPath(cwd)}</span>
-                  <ChevronDown className="w-3 h-3 text-zinc-500 shrink-0" />
+                  <ChevronDown className="w-3 h-3 text-dim shrink-0" />
                 </button>
 
                 <button
@@ -611,10 +611,10 @@ export function NewChatPage({
                   aria-label={`Subscription: ${agentMeta(agent).label}`}
                   title={agentMeta(agent).label}
                   onClick={() => setActiveSheet('provider')}
-                  className="h-9 inline-flex items-center gap-0.5 px-2 rounded-full text-zinc-100 hover:bg-white/[0.06] transition-all active:scale-95 shrink-0"
+                  className="h-9 inline-flex items-center gap-0.5 px-2 rounded-full text-primary hover:bg-elevated transition-all active:scale-95 shrink-0"
                 >
                   <AgentIcon agent={agent} className={`w-3.5 h-3.5 ${agentMeta(agent).text}`} />
-                  <ChevronDown className="w-3 h-3 text-zinc-500 shrink-0" />
+                  <ChevronDown className="w-3 h-3 text-dim shrink-0" />
                 </button>
 
                 {onListModels && (
@@ -624,12 +624,12 @@ export function NewChatPage({
                     aria-label={`Model: ${selectedModelLabel}`}
                     className={`${CHIP} min-w-0 shrink max-w-[10.5rem] overflow-hidden ${
                       selectedModel
-                        ? 'text-[#f4f4f5] hover:text-white'
-                        : 'text-zinc-400 hover:text-zinc-100'
+                        ? 'text-primary hover:text-primary'
+                        : 'text-muted hover:text-primary'
                     }`}
                   >
                     <span className="truncate">{selectedModelLabel}</span>
-                    <ChevronDown className="w-3 h-3 text-zinc-500 shrink-0" />
+                    <ChevronDown className="w-3 h-3 text-dim shrink-0" />
                   </button>
                 )}
 
@@ -647,7 +647,7 @@ export function NewChatPage({
                 />
               </div>
               {nativeBlocked && (
-                <p role="alert" className="px-1 text-[11px] text-amber-300">
+                <p role="alert" className="px-1 text-[11px] text-warning">
                   <button
                     type="button"
                     onClick={() => setActiveSheet('options')}
@@ -672,7 +672,7 @@ export function NewChatPage({
         subtitle="Choose which agent runs this chat"
         bodyClassName="space-y-1.5"
       >
-        <div className="rounded-[24px] bg-surface-base border border-white/[0.06] divide-y divide-white/[0.04] overflow-hidden">
+        <div className="rounded-box bg-base border border-default divide-y divide-default overflow-hidden">
           {AGENT_ORDER.map((a) => {
             const isSelected = agent === a;
             return (
@@ -686,18 +686,18 @@ export function NewChatPage({
                 }}
                 className={`w-full flex items-center gap-3 px-4 py-3 text-left transition-colors ${
                   isSelected
-                    ? 'bg-white/[0.09] text-[#f4f4f5]'
-                    : 'text-zinc-300 hover:bg-white/[0.04]'
+                    ? 'bg-accent-soft text-primary'
+                    : 'text-body hover:bg-elevated'
                 }`}
               >
-                <span className="w-8 h-8 rounded-lg bg-white/[0.06] flex items-center justify-center shrink-0 text-zinc-100">
+                <span className="w-8 h-8 rounded-full bg-elevated flex items-center justify-center shrink-0 text-primary">
                   <AgentIcon agent={a} className="w-4 h-4" />
                 </span>
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-medium truncate">{agentMeta(a).label}</p>
-                  <p className="text-xs text-zinc-500 truncate">{agentSubscription(a)}</p>
+                  <p className="text-xs text-muted truncate">{agentSubscription(a)}</p>
                 </div>
-                {isSelected && <Check className="w-4 h-4 text-zinc-100 shrink-0" />}
+                {isSelected && <Check className="w-4 h-4 text-primary shrink-0" />}
               </button>
             );
           })}
@@ -714,7 +714,7 @@ export function NewChatPage({
             <div
               role="group"
               aria-label="Billing"
-              className="inline-flex shrink-0 items-center p-0.5 h-9 self-start rounded-full bg-white/[0.06] border border-white/[0.08] whitespace-nowrap"
+              className="inline-flex shrink-0 items-center p-0.5 h-9 self-start rounded-full bg-elevated border border-default whitespace-nowrap"
             >
               {(['api-key', 'local'] as const).map((mode) => (
                 <button
@@ -724,8 +724,8 @@ export function NewChatPage({
                   onClick={() => handleBillingModeChange(mode)}
                   className={`h-8 rounded-full px-2 text-[11px] font-medium whitespace-nowrap transition-colors ${
                     nativeBillingMode === mode
-                      ? 'bg-accent/20 text-accent-soft ring-1 ring-accent/40'
-                      : 'text-zinc-400 hover:text-zinc-200'
+                      ? 'bg-accent-soft text-primary ring-1 ring-(--border-color-strong)'
+                      : 'text-muted hover:text-body'
                   }`}
                 >
                   {nativeBillingLabel(mode)}
@@ -793,7 +793,7 @@ export function NewChatPage({
                 setShowCreateInput((v) => !v);
                 setFolderError(null);
               }}
-              className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:text-white hover:bg-white/[0.06] transition-colors"
+              className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-medium text-body hover:text-primary hover:bg-elevated transition-colors"
             >
               <FolderPlus className="w-3.5 h-3.5" />
               <span>{showCreateInput ? 'Cancel' : 'New folder'}</span>
@@ -811,20 +811,20 @@ export function NewChatPage({
               placeholder="my-new-project"
               autoCapitalize="none"
               autoCorrect="off"
-              className="flex-1 rounded-xl bg-surface-base border border-white/[0.2] px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+              className="flex-1 rounded-full bg-base border border-strong px-3 py-2 text-sm text-primary placeholder:text-dim focus:outline-none"
             />
             <button
               type="button"
               disabled={creatingFolder || !newFolderName.trim()}
               onClick={() => handleCreateFolder(newFolderName)}
-              className="rounded-xl bg-zinc-100 hover:bg-white disabled:opacity-50 px-3.5 py-2 text-xs font-semibold text-surface-base shrink-0"
+              className="rounded-full bg-accent hover:bg-accent-hover disabled:opacity-50 px-3.5 py-2 text-xs font-semibold text-on-accent shrink-0"
             >
               {creatingFolder ? '...' : 'Create'}
             </button>
           </div>
         )}
 
-        {folderError && <p className="text-xs text-red-400">{folderError}</p>}
+        {folderError && <p className="text-xs text-danger">{folderError}</p>}
 
         <ProjectFolderList
           projects={projects}
@@ -840,7 +840,7 @@ export function NewChatPage({
           }}
           onCreateFolder={onCreateProject ? handleCreateFolder : undefined}
           creatingFolder={creatingFolder}
-          listClassName="rounded-[24px]"
+          listClassName="rounded-box"
         />
       </BottomSheet>
 
@@ -852,7 +852,7 @@ export function NewChatPage({
         subtitle={agentModels?.plan ?? `Available to your ${agent} account`}
         bodyClassName="space-y-3"
       >
-        {modelsError && <p className="text-xs text-red-400">{modelsError}</p>}
+        {modelsError && <p className="text-xs text-danger">{modelsError}</p>}
 
         <button
           type="button"
@@ -862,34 +862,34 @@ export function NewChatPage({
           }}
           className={`w-full flex items-center justify-between gap-2 rounded-full px-4 py-2.5 text-left border transition-colors ${
             !selectedModel
-              ? 'bg-white/[0.1] border-white/[0.2] text-[#f4f4f5]'
-              : 'bg-surface-base border-white/[0.06] text-zinc-300 hover:bg-white/[0.03]'
+              ? 'bg-accent-soft border-strong text-primary'
+              : 'bg-base border-default text-body hover:bg-elevated'
           }`}
         >
           <div className="min-w-0">
             <p className="text-sm font-medium">{DEFAULT_MODEL_TITLE}</p>
-            <p className="text-xs text-zinc-500">
+            <p className="text-xs text-muted">
               {defaultModelDescription(
                 agentModels,
                 agent === 'native' ? nativeDefaultModel : undefined,
               )}
             </p>
           </div>
-          {!selectedModel && <Check className="w-4 h-4 text-zinc-300 shrink-0" />}
+          {!selectedModel && <Check className="w-4 h-4 text-primary shrink-0" />}
         </button>
 
         {loadingModels && !agentModels ? (
-          <p className="text-xs text-zinc-500 text-center py-4">Loading models...</p>
+          <p className="text-xs text-dim text-center py-4">Loading models...</p>
         ) : agentModels ? (
           <div className="space-y-3">
             {modelGroups.map((group) => (
               <div key={group} className="space-y-1.5">
                 {group && (
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500 px-1">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-dim px-1">
                     {group}
                   </p>
                 )}
-                <div className="rounded-[24px] bg-surface-base border border-white/[0.06] divide-y divide-white/[0.04] overflow-hidden">
+                <div className="rounded-box bg-base border border-default divide-y divide-default overflow-hidden">
                   {shownModels
                     .filter((m) => m.group === group)
                     .map((opt) => {
@@ -904,19 +904,19 @@ export function NewChatPage({
                           }}
                           className={`w-full flex items-center justify-between gap-2 px-4 py-3 text-left transition-colors ${
                             isSelected
-                              ? 'bg-white/[0.1] text-[#f4f4f5]'
-                              : 'text-zinc-300 hover:bg-white/[0.03]'
+                              ? 'bg-accent-soft text-primary'
+                              : 'text-body hover:bg-elevated'
                           }`}
                         >
                           <div className="min-w-0">
                             <p className="text-sm font-medium truncate">{opt.label}</p>
                             {opt.description && (
-                              <p className="text-xs text-zinc-500 line-clamp-2">
+                              <p className="text-xs text-muted line-clamp-2">
                                 {opt.description}
                               </p>
                             )}
                           </div>
-                          {isSelected && <Check className="w-4 h-4 text-zinc-300 shrink-0" />}
+                          {isSelected && <Check className="w-4 h-4 text-primary shrink-0" />}
                         </button>
                       );
                     })}
@@ -935,19 +935,19 @@ export function NewChatPage({
         <button
           type="button"
           onClick={() => setActiveSheet('options')}
-          className="mb-2 w-full min-h-[52px] flex items-center gap-3.5 rounded-xl px-3 py-3 text-left text-[15px] text-zinc-100 hover:bg-white/[0.04] active:bg-white/[0.07] transition-colors"
+          className="mb-2 w-full min-h-[52px] flex items-center gap-3.5 rounded-full px-3 py-3 text-left text-[15px] text-primary hover:bg-elevated active:bg-elevated transition-colors"
         >
-          <SlidersHorizontal className="w-5 h-5 text-zinc-400 shrink-0" />
+          <SlidersHorizontal className="w-5 h-5 text-muted shrink-0" />
           <span>Options</span>
         </button>
         {quotaEntries.length > 0 ? (
-          <div className="-mx-5 -my-4 divide-y divide-white/[0.04]">
+          <div className="-mx-5 -my-4 divide-y divide-default">
             {quotaEntries.map((entry) => (
               <button
                 key={entry.agent}
                 type="button"
                 onClick={() => setActiveSheet(entry.agent === 'agy' ? 'usage-agy' : 'usage-claude')}
-                className="w-full min-h-[52px] flex items-center gap-3.5 px-5 py-3 text-left text-[15px] text-zinc-100 hover:bg-white/[0.04] active:bg-white/[0.07] transition-colors"
+                className="w-full min-h-[52px] flex items-center gap-3.5 px-5 py-3 text-left text-[15px] text-primary hover:bg-elevated active:bg-elevated transition-colors"
               >
                 <ChatQuotaSummary
                   agent={entry.agent}
@@ -958,7 +958,7 @@ export function NewChatPage({
             ))}
           </div>
         ) : (
-          <p className="text-sm text-zinc-400 py-2">No usage data available.</p>
+          <p className="text-sm text-muted py-2">No usage data available.</p>
         )}
       </BottomSheet>
 

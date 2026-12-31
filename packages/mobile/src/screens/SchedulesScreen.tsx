@@ -168,8 +168,8 @@ export function SchedulesScreen({
   };
 
   return (
-    <div className="h-full flex flex-col bg-surface-base safe-top">
-      <header className="relative z-20 flex items-center justify-between gap-2 px-3.5 pt-3 pb-2.5 border-b border-white/[0.06] bg-[#111113]/90 backdrop-blur-md">
+    <div className="h-full flex flex-col bg-base safe-top">
+      <header className="relative z-20 flex items-center justify-between gap-2 px-3.5 pt-3 pb-2.5 border-b border-default bg-surface/90 backdrop-blur-md">
         <div className="flex items-center gap-2.5 min-w-0">
           <button
             type="button"
@@ -177,10 +177,10 @@ export function SchedulesScreen({
             aria-label="Open chats"
             className={`shrink-0 inline-flex items-center justify-center ${CONTROL} active:scale-95 transition-transform`}
           >
-            <TillrWordmark className="text-zinc-400 text-[1.75rem]" />
+            <TillrWordmark className="text-muted text-[1.75rem]" />
           </button>
-          <span className="text-zinc-700">/</span>
-          <h1 className="text-sm font-semibold text-zinc-100 truncate">Schedules</h1>
+          <span className="text-dim">/</span>
+          <h1 className="text-sm font-semibold text-primary truncate">Schedules</h1>
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
@@ -188,9 +188,9 @@ export function SchedulesScreen({
             type="button"
             onClick={() => void onRefresh()}
             aria-label="Refresh schedules"
-            className={`flex items-center justify-center ${CONTROL} text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all`}
+            className={`flex items-center justify-center ${CONTROL} text-muted hover:text-primary hover:bg-elevated active:scale-95 transition-all`}
           >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-zinc-300' : ''}`} />
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-body' : ''}`} />
           </button>
           <button
             type="button"
@@ -204,7 +204,7 @@ export function SchedulesScreen({
         </div>
       </header>
 
-      <div className="px-3.5 pt-3 pb-2 border-b border-white/[0.05]">
+      <div className="px-3.5 pt-3 pb-2 border-b border-default">
         <div role="tablist" aria-label="Schedule filter" className="flex items-center gap-1.5 overflow-x-auto">
           {(
             [
@@ -225,7 +225,7 @@ export function SchedulesScreen({
                 className={`${tabClass(active)} inline-flex items-center justify-center gap-1.5`}
               >
                 <span>{tab.label}</span>
-                <span className="text-[11px] tabular-nums text-zinc-500">{counts[tab.id]}</span>
+                <span className="text-[11px] tabular-nums text-dim">{counts[tab.id]}</span>
               </button>
             );
           })}
@@ -239,7 +239,7 @@ export function SchedulesScreen({
         {error && !feedback && (
           <div
             role="alert"
-            className="mb-3 rounded-xl bg-red-500/15 border border-red-500/30 px-3 py-2 text-xs text-red-200"
+            className="mb-3 rounded-box bg-danger/15 border border-danger/30 px-3 py-2 text-xs text-danger"
           >
             {error}
           </div>
@@ -247,14 +247,14 @@ export function SchedulesScreen({
 
         {visibleJobs.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-16 px-4 text-center space-y-3">
-            <div className="w-12 h-12 rounded-2xl bg-white/[0.05] border border-white/[0.08] flex items-center justify-center text-zinc-400">
+            <div className="w-12 h-12 rounded-full bg-elevated border border-default flex items-center justify-center text-muted">
               <CalendarClock className="w-6 h-6" />
             </div>
             <div className="space-y-1">
-              <p className="text-sm font-medium text-zinc-200">
+              <p className="text-sm font-medium text-body">
                 No {filter === 'all' ? '' : `${filter} `}schedules
               </p>
-              <p className="text-xs text-zinc-500 max-w-xs">
+              <p className="text-xs text-dim max-w-xs">
                 Queue prompts for quota resets, one-shot times, intervals, cron expressions, or shell commands.
               </p>
             </div>
@@ -275,7 +275,7 @@ export function SchedulesScreen({
               return (
                 <article
                   key={job.id}
-                  className={`${CARD_RADIUS} flex items-start bg-surface-card border border-white/[0.06] hover:border-white/[0.15] transition-colors`}
+                  className={`${CARD_RADIUS} flex items-start bg-surface border border-default hover:border-strong transition-colors`}
                 >
                   <button
                     type="button"
@@ -287,7 +287,7 @@ export function SchedulesScreen({
                         <span
                           className={`w-2 h-2 rounded-full shrink-0 ${scheduleStatusDotClass(job.status)}`}
                         />
-                        <h2 className="text-sm font-semibold text-zinc-100 truncate">{job.name}</h2>
+                        <h2 className="text-sm font-semibold text-primary truncate">{job.name}</h2>
                       </div>
                       <span
                         className={`shrink-0 inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${scheduleStatusBadgeClass(job.status)}`}
@@ -296,18 +296,18 @@ export function SchedulesScreen({
                       </span>
                     </div>
 
-                    <p className="text-xs text-zinc-300 line-clamp-2 break-words">{formatCardTrigger(job)}</p>
+                    <p className="text-xs text-body line-clamp-2 break-words">{formatCardTrigger(job)}</p>
                     <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-                      <p className="text-[11px] text-zinc-500 truncate">{formatActionSummary(job.action)}</p>
+                      <p className="text-[11px] text-dim truncate">{formatActionSummary(job.action)}</p>
                       {isIssueWorkerActionEnabled(job.action) && (
-                        <span className="shrink-0 inline-flex items-center rounded-full border border-indigo-500/30 bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-300">
+                        <span className="shrink-0 inline-flex items-center rounded-full border border-default bg-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-muted">
                           Issue worker
                         </span>
                       )}
                     </div>
 
                     {job.lastError && (
-                      <p className="text-[11px] text-red-300 truncate">Error: {humanizeLastError(job.lastError)}</p>
+                      <p className="text-[11px] text-danger truncate">Error: {humanizeLastError(job.lastError)}</p>
                     )}
                   </button>
 

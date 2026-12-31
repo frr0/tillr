@@ -123,8 +123,8 @@ export function ChatsDrawer({
           onClose();
           onOpenConversation(conv);
         }}
-        className={`w-full min-h-10 flex items-center gap-2.5 text-left rounded-lg px-2 py-1.5 transition-colors active:bg-white/[0.08] ${
-          isActive ? 'bg-white/[0.09]' : 'hover:bg-white/[0.05]'
+        className={`w-full min-h-10 flex items-center gap-2.5 text-left rounded-full px-2 py-1.5 transition-colors active:bg-elevated ${
+          isActive ? 'bg-accent-soft' : 'hover:bg-elevated'
         }`}
       >
         <span
@@ -136,7 +136,7 @@ export function ChatsDrawer({
         </span>
         <span
           className={`flex-1 min-w-0 overflow-hidden whitespace-nowrap text-sm leading-snug ${
-            isActive ? 'text-[#f4f4f5]' : 'text-zinc-300'
+            isActive ? 'text-primary' : 'text-body'
           }`}
           style={{
             WebkitMaskImage: 'linear-gradient(to right, #000 calc(100% - 28px), transparent)',
@@ -155,7 +155,7 @@ export function ChatsDrawer({
               <span
                 role="img"
                 aria-label="Unread response"
-                className="w-2 h-2 rounded-full bg-zinc-200"
+                className="w-2 h-2 rounded-full bg-accent"
               />
             )}
             {(conv.running || Boolean(conv.runningSubagents)) && (
@@ -168,9 +168,9 @@ export function ChatsDrawer({
                 }
                 className="flex items-center gap-1"
               >
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" />
                 {conv.runningSubagents ? (
-                  <span className="text-[10px] leading-none text-emerald-400 tabular-nums">
+                  <span className="text-[10px] leading-none text-success tabular-nums">
                     {conv.runningSubagents}
                   </span>
                 ) : null}
@@ -180,7 +180,7 @@ export function ChatsDrawer({
               <span
                 role="img"
                 aria-label={`Waiting on ${conv.backgroundTasks} background ${conv.backgroundTasks === 1 ? 'task' : 'tasks'}`}
-                className="w-1.5 h-1.5 rounded-full bg-amber-400"
+                className="w-1.5 h-1.5 rounded-full bg-warning"
               />
             )}
           </span>
@@ -203,11 +203,11 @@ export function ChatsDrawer({
         role="dialog"
         aria-label="Chats"
         aria-hidden={!open}
-        className={`fixed inset-y-0 left-0 z-50 w-[86vw] max-w-[340px] flex flex-col bg-[#111113] border-r border-white/[0.08] shadow-2xl shadow-black/70 safe-top safe-bottom transition-transform duration-200 ease-out ${
+        className={`fixed inset-y-0 left-0 z-50 w-[86vw] max-w-[340px] flex flex-col bg-sidebar border-r border-default shadow-2xl shadow-black/70 safe-top safe-bottom transition-transform duration-200 ease-out ${
           open ? 'translate-x-0' : '-translate-x-full pointer-events-none'
         }`}
       >
-        <div className="flex items-center justify-between gap-2 px-3.5 pt-3 pb-2.5 border-b border-white/[0.06]">
+        <div className="flex items-center justify-between gap-2 px-3.5 pt-3 pb-2.5 border-b border-default">
           <button
             type="button"
             onClick={() => {
@@ -215,7 +215,7 @@ export function ChatsDrawer({
               onClose();
             }}
             aria-label="Home"
-            className="flex items-center gap-2.5 rounded-xl pr-2 py-0.5 active:scale-95 transition-transform"
+            className="flex items-center gap-2.5 rounded-full pr-2 py-0.5 active:scale-95 transition-transform"
           >
             <TillrWordmark className="text-lg leading-none" />
           </button>
@@ -225,9 +225,9 @@ export function ChatsDrawer({
               type="button"
               onClick={onRefresh}
               aria-label="Refresh chats"
-              className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all"
+              className="w-8 h-8 flex items-center justify-center rounded-full text-muted hover:text-primary hover:bg-elevated active:scale-95 transition-all"
             >
-              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-zinc-300' : ''}`} />
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-body' : ''}`} />
             </button>
             <button
               type="button"
@@ -236,7 +236,7 @@ export function ChatsDrawer({
                 onOpenSettings();
               }}
               aria-label="Settings"
-              className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all"
+              className="w-8 h-8 flex items-center justify-center rounded-full text-muted hover:text-primary hover:bg-elevated active:scale-95 transition-all"
             >
               <Settings className="w-4 h-4" />
             </button>
@@ -244,7 +244,7 @@ export function ChatsDrawer({
               type="button"
               onClick={onClose}
               aria-label="Close chats"
-              className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all"
+              className="w-8 h-8 flex items-center justify-center rounded-full text-muted hover:text-primary hover:bg-elevated active:scale-95 transition-all"
             >
               <X className="w-4 h-4" />
             </button>
@@ -254,13 +254,13 @@ export function ChatsDrawer({
         <div className="px-3 pt-3 pb-2 space-y-2.5">
           <div className="flex items-center gap-2">
             <div className="relative flex-1 min-w-0">
-              <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-3.5 h-3.5 text-dim absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Search chats or projects..."
-                className="w-full rounded-full bg-[#070708] border border-white/[0.06] pl-9 pr-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-white/[0.2] transition-colors"
+                className="w-full rounded-full bg-base border border-default pl-9 pr-3 py-2 text-xs text-primary placeholder:text-dim focus:outline-none focus:border-strong transition-colors"
               />
             </div>
             <button
@@ -271,7 +271,7 @@ export function ChatsDrawer({
                 onNewChat();
                 onClose();
               }}
-              className="w-9 h-9 shrink-0 inline-flex items-center justify-center rounded-full bg-zinc-100 hover:bg-white active:scale-95 text-[#0a0a0b] shadow-sm shadow-black/30 transition-all"
+              className="w-9 h-9 shrink-0 inline-flex items-center justify-center rounded-full bg-accent hover:bg-accent-hover active:scale-95 text-on-accent transition-all"
             >
               <Plus className="w-4 h-4 stroke-[2.5]" />
             </button>
@@ -279,7 +279,7 @@ export function ChatsDrawer({
         </div>
 
         {error && (
-          <div className="mx-3 mb-2 rounded-xl bg-red-500/12 border border-red-500/25 px-3 py-2 text-[11px] text-red-300">
+          <div className="mx-3 mb-2 rounded-box bg-danger/12 border border-danger/25 px-3 py-2 text-[11px] text-danger">
             {error}
           </div>
         )}
@@ -291,25 +291,25 @@ export function ChatsDrawer({
         )}
 
         {showSchedulesSection && (
-          <div className="mx-2.5 mb-1 pb-2 border-b border-white/[0.06] space-y-1">
+          <div className="mx-2.5 mb-1 pb-2 border-b border-default space-y-1">
             <div className="flex items-center justify-between gap-1">
               <button
                 type="button"
                 aria-expanded={schedulesExpanded}
                 onClick={() => setSchedulesExpanded((v) => !v)}
-                className="flex-1 min-h-9 flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.05] transition-colors"
+                className="flex-1 min-h-9 flex items-center gap-1.5 rounded-full px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-muted hover:text-body hover:bg-elevated transition-colors"
               >
                 {schedulesExpanded ? (
                   <ChevronDown className="w-3.5 h-3.5 shrink-0" />
                 ) : (
                   <ChevronRight className="w-3.5 h-3.5 shrink-0" />
                 )}
-                <CalendarClock className="w-3.5 h-3.5 text-accent-soft shrink-0" />
+                <CalendarClock className="w-3.5 h-3.5 text-muted shrink-0" />
                 <span>Schedules</span>
                 {activeSchedules.length > 0 && (
                   <span
                     aria-label={`${activeSchedules.length} active schedules`}
-                    className="ml-1 inline-flex items-center justify-center rounded-full bg-accent/20 px-1.5 py-0.5 text-[10px] font-semibold text-accent-soft tabular-nums"
+                    className="ml-1 inline-flex items-center justify-center rounded-full bg-accent-soft px-1.5 py-0.5 text-[10px] font-semibold text-primary tabular-nums"
                   >
                     {activeSchedules.length}
                   </span>
@@ -324,7 +324,7 @@ export function ChatsDrawer({
                     onClose();
                     onCreateSchedule();
                   }}
-                  className="w-9 h-9 shrink-0 flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all"
+                  className="w-9 h-9 shrink-0 flex items-center justify-center rounded-full text-muted hover:text-primary hover:bg-elevated active:scale-95 transition-all"
                 >
                   <Plus className="w-4 h-4" />
                 </button>
@@ -334,12 +334,12 @@ export function ChatsDrawer({
             {schedulesExpanded && (
               <div className="space-y-0.5">
                 {activeSchedules.length === 0 ? (
-                  <p className="px-2 py-1 text-[11px] text-zinc-500">No active schedules</p>
+                  <p className="px-2 py-1 text-[11px] text-dim">No active schedules</p>
                 ) : (
                   activeSchedules.slice(0, 5).map((job) => (
                     <div
                       key={job.id}
-                      className="flex items-center gap-1 rounded-lg hover:bg-white/[0.05] transition-colors pr-1"
+                      className="flex items-center gap-1 rounded-full hover:bg-elevated transition-colors pr-1"
                     >
                       <button
                         type="button"
@@ -354,10 +354,10 @@ export function ChatsDrawer({
                           className={`w-2 h-2 rounded-full shrink-0 ${scheduleStatusDotClass(job.status)}`}
                         />
                         <span className="min-w-0 flex-1">
-                          <span className="block text-xs font-medium text-zinc-200 truncate">
+                          <span className="block text-xs font-medium text-body truncate">
                             {job.name}
                           </span>
-                          <span className="block text-[10px] text-zinc-500 truncate">
+                          <span className="block text-[10px] text-dim truncate">
                             {formatScheduleSubtitle(job)}
                           </span>
                         </span>
@@ -371,7 +371,7 @@ export function ChatsDrawer({
                             e.stopPropagation();
                             onRunScheduleNow(job);
                           }}
-                          className="w-9 h-9 shrink-0 flex items-center justify-center rounded-lg text-zinc-400 hover:text-accent-soft hover:bg-white/[0.06] active:scale-95 transition-all"
+                          className="w-9 h-9 shrink-0 flex items-center justify-center rounded-full text-muted hover:text-accent hover:bg-elevated active:scale-95 transition-all"
                         >
                           <Zap className="w-3.5 h-3.5" />
                         </button>
@@ -387,11 +387,11 @@ export function ChatsDrawer({
                       onClose();
                       onOpenSchedules();
                     }}
-                    className="w-full min-h-9 flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-[11px] font-medium text-accent-soft hover:bg-white/[0.05] transition-colors"
+                    className="w-full min-h-9 flex items-center justify-between gap-2 rounded-full px-2 py-1 text-[11px] font-medium text-accent hover:bg-elevated transition-colors"
                   >
                     <span>View all schedules →</span>
                     {totalSchedules > 0 && (
-                      <span className="text-[10px] text-zinc-500 tabular-nums">
+                      <span className="text-[10px] text-dim tabular-nums">
                         {totalSchedules}
                       </span>
                     )}
@@ -405,11 +405,11 @@ export function ChatsDrawer({
         <div className="flex-1 overflow-y-auto px-2.5 pt-1 pb-4 space-y-0.5">
           {visible.length === 0 && automated.length === 0 ? (
             <div className="text-center py-14 px-3 space-y-1.5">
-              <p className="text-zinc-400 text-xs font-medium">
+              <p className="text-muted text-xs font-medium">
                 {loading ? 'Loading chats...' : 'No chats found'}
               </p>
               {!loading && (
-                <p className="text-zinc-600 text-[11px]">Start a new chat from the home page.</p>
+                <p className="text-dim text-[11px]">Start a new chat from the home page.</p>
               )}
             </div>
           ) : (
@@ -420,14 +420,14 @@ export function ChatsDrawer({
             <button
               type="button"
               onClick={() => setShowAllHistory(true)}
-              className="w-full py-2 rounded-xl bg-[#1c1c20] hover:bg-[#222226] border border-white/[0.06] text-[11px] font-medium text-zinc-400 transition-colors"
+              className="w-full py-2 rounded-full bg-elevated hover:bg-accent-soft border border-default text-[11px] font-medium text-muted transition-colors"
             >
               Show older ({hiddenCount} more)
             </button>
           )}
 
           {automated.length > 0 && (
-            <div className="pt-2 mt-2 border-t border-white/[0.06] space-y-0.5">
+            <div className="pt-2 mt-2 border-t border-default space-y-0.5">
               <button
                 type="button"
                 aria-expanded={automatedOpen}
@@ -435,7 +435,7 @@ export function ChatsDrawer({
                 onClick={() => {
                   if (!q) setShowAutomated((v) => !v);
                 }}
-                className="w-full flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium text-zinc-500 hover:text-zinc-300 hover:bg-white/[0.05] transition-colors"
+                className="w-full flex items-center gap-1.5 rounded-full px-2 py-1.5 text-[11px] font-medium text-dim hover:text-body hover:bg-elevated transition-colors"
               >
                 {automatedOpen ? (
                   <ChevronDown className="w-3.5 h-3.5" />
@@ -449,7 +449,7 @@ export function ChatsDrawer({
                 <button
                   type="button"
                   onClick={() => setShowAllAutomated(true)}
-                  className="w-full py-2 rounded-xl bg-[#1c1c20] hover:bg-[#222226] border border-white/[0.06] text-[11px] font-medium text-zinc-400 transition-colors"
+                  className="w-full py-2 rounded-full bg-elevated hover:bg-accent-soft border border-default text-[11px] font-medium text-muted transition-colors"
                 >
                   Show older ({automatedHidden} more)
                 </button>

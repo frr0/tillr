@@ -75,12 +75,12 @@ export function QuestionCard({
     <section
       data-testid="question-card"
       aria-label={title}
-      className="mx-3 mb-2 rounded-2xl border border-white/[0.06] bg-[#222226] px-3.5 py-3"
+      className="mx-3 mb-2 rounded-card border border-default bg-surface px-3.5 py-3"
     >
-      <h2 className="text-sm font-medium text-[#f4f4f5]">❓ {title}</h2>
-      <p className="mt-1 whitespace-pre-wrap text-sm text-[#f4f4f5]">{request.question}</p>
+      <h2 className="text-sm font-medium text-primary">❓ {title}</h2>
+      <p className="mt-1 whitespace-pre-wrap text-sm text-primary">{request.question}</p>
       {error && (
-        <p role="alert" className="mt-2 text-xs text-red-300">
+        <p role="alert" className="mt-2 text-xs text-danger">
           {error}
         </p>
       )}
@@ -93,10 +93,10 @@ export function QuestionCard({
               onClick={() => (multi ? toggle(option) : void answer(option))}
               disabled={busy}
               {...(multi ? { 'aria-pressed': selected.includes(option) } : {})}
-              className={`min-h-11 rounded-xl border px-3 text-left text-sm font-medium text-[#f4f4f5] transition-colors disabled:opacity-60 ${
+              className={`min-h-11 rounded-box border px-3 text-left text-sm font-medium text-primary transition-colors disabled:opacity-60 ${
                 multi && selected.includes(option)
-                  ? 'border-white/30 bg-white/[0.14] hover:bg-white/[0.18]'
-                  : 'border-white/[0.06] bg-white/[0.04] hover:bg-white/[0.08]'
+                  ? 'border-strong bg-accent-soft hover:bg-(--border-color-strong)'
+                  : 'border-default bg-elevated hover:bg-accent-soft'
               }`}
             >
               {multi && <span aria-hidden="true" className="mr-2">{selected.includes(option) ? '✓' : '○'}</span>}
@@ -119,13 +119,13 @@ export function QuestionCard({
           placeholder="Other answer…"
           aria-label="Other answer"
           disabled={busy}
-          className="min-h-11 min-w-0 flex-1 rounded-xl border border-white/[0.06] bg-black/20 px-3 text-sm text-[#f4f4f5] placeholder:text-zinc-500 disabled:opacity-60"
+          className="min-h-11 min-w-0 flex-1 rounded-full border border-default bg-base px-3 text-sm text-primary placeholder:text-dim disabled:opacity-60"
         />
         <button
           type="submit"
           aria-label="Send answer"
           disabled={busy || !canSend}
-          className="min-h-11 shrink-0 rounded-xl border border-white/[0.06] bg-white/[0.04] px-4 text-sm font-medium text-[#f4f4f5] transition-colors hover:bg-white/[0.08] disabled:opacity-60"
+          className="min-h-11 shrink-0 rounded-full border border-default bg-elevated px-4 text-sm font-medium text-primary transition-colors hover:bg-accent-soft disabled:opacity-60"
         >
           Send
         </button>

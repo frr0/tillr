@@ -114,7 +114,7 @@ function OutputTail({ text }: { text: string }) {
     <pre
       tabIndex={0}
       aria-label="Command output"
-      className="max-h-56 overflow-auto rounded-lg border border-white/[0.06] bg-black/40 p-2 font-mono text-[11px] leading-snug text-zinc-300 whitespace-pre"
+      className="max-h-56 overflow-auto rounded-box border border-default bg-code p-2 font-mono text-[11px] leading-snug text-body whitespace-pre"
     >
       {text.trim() ? text : '(no output)'}
     </pre>
@@ -127,9 +127,9 @@ function ResultRow({ result, narrow }: { result: VerificationResult; narrow: boo
   const expandable = failed;
   const label = (
     <>
-      <span className="min-w-0 flex-1 truncate font-mono text-zinc-200">{result.command}</span>
-      {failed && <span className="shrink-0 text-red-300">exit {result.exitCode}</span>}
-      <span className="shrink-0 text-zinc-500">{formatDuration(result.durationMs)}</span>
+      <span className="min-w-0 flex-1 truncate font-mono text-body">{result.command}</span>
+      {failed && <span className="shrink-0 text-danger">exit {result.exitCode}</span>}
+      <span className="shrink-0 text-dim">{formatDuration(result.durationMs)}</span>
       {expandable && (open ? <ChevronDown className="w-3.5 h-3.5 shrink-0" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0" />)}
     </>
   );
@@ -141,12 +141,12 @@ function ResultRow({ result, narrow }: { result: VerificationResult; narrow: boo
           aria-expanded={open}
           aria-label={`${open ? 'Hide' : 'Show'} output of ${result.command}`}
           onClick={() => setOpen((v) => !v)}
-          className="flex w-full items-center gap-2 py-1 text-left text-xs text-zinc-400"
+          className="flex w-full items-center gap-2 py-1 text-left text-xs text-muted"
         >
           {label}
         </button>
       ) : (
-        <div className="flex w-full items-center gap-2 py-1 text-xs text-zinc-400">{label}</div>
+        <div className="flex w-full items-center gap-2 py-1 text-xs text-muted">{label}</div>
       )}
       {expandable && open && !narrow && <OutputTail text={result.outputTail} />}
       {expandable && narrow && (
@@ -158,7 +158,7 @@ function ResultRow({ result, narrow }: { result: VerificationResult; narrow: boo
   );
 }
 
-const SHELL = 'rounded-2xl border bg-[#111113] px-3.5 py-2.5 text-sm';
+const SHELL = 'rounded-card border bg-surface px-3.5 py-2.5 text-sm';
 
 interface VerificationCardProps {
   entry: VerificationEntry;
@@ -172,7 +172,7 @@ export function VerificationCard({ entry, sessionId, client }: VerificationCardP
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const counter = entry.attempt > 0 ? (
-    <span className="shrink-0 text-[11px] text-zinc-500" title="Retries sent to the agent">
+    <span className="shrink-0 text-[11px] text-dim" title="Retries sent to the agent">
       retry {entry.attempt}/{entry.maxRetries}
     </span>
   ) : null;
@@ -193,9 +193,9 @@ export function VerificationCard({ entry, sessionId, client }: VerificationCardP
     const failedResults = entry.results.filter((r) => r.exitCode !== 0);
     const shown = failedResults.length ? failedResults : entry.results;
     return (
-      <div role="status" className={`${SHELL} border-amber-400/25`} data-testid="verification-card" data-phase="gave_up">
+      <div role="status" className={`${SHELL} border-warning/25`} data-testid="verification-card" data-phase="gave_up">
         <div className="flex items-center gap-2">
-          <span className="min-w-0 flex-1 text-amber-200">⚠ Supervisor stopped: {gaveUpReasonText(entry.reason)}</span>
+          <span className="min-w-0 flex-1 text-warning">⚠ Supervisor stopped: {gaveUpReasonText(entry.reason)}</span>
           {counter}
         </div>
         <div className="mt-2 flex flex-wrap gap-2">
@@ -203,7 +203,7 @@ export function VerificationCard({ entry, sessionId, client }: VerificationCardP
             type="button"
             disabled={busy}
             onClick={() => void act(() => client.runSupervisor(sessionId))}
-            className="rounded-full border border-white/[0.1] px-3 py-1 text-xs text-zinc-100 hover:bg-white/[0.06] disabled:opacity-50"
+            className="rounded-full border border-default px-3 py-1 text-xs text-primary hover:bg-elevated disabled:opacity-50"
           >
             Retry now
           </button>
@@ -212,18 +212,18 @@ export function VerificationCard({ entry, sessionId, client }: VerificationCardP
               type="button"
               aria-expanded={expanded}
               onClick={() => setExpanded((v) => !v)}
-              className="rounded-full border border-white/[0.1] px-3 py-1 text-xs text-zinc-300 hover:bg-white/[0.06]"
+              className="rounded-full border border-default px-3 py-1 text-xs text-body hover:bg-elevated"
             >
               {expanded ? 'Hide output' : 'Show output'}
             </button>
           )}
         </div>
-        {error && <p role="alert" className="mt-2 text-xs text-red-300">{error}</p>}
+        {error && <p role="alert" className="mt-2 text-xs text-danger">{error}</p>}
         {expanded && !narrow && (
           <div className="mt-2 space-y-2">
             {shown.map((r, i) => (
               <div key={`${r.command}-${i}`}>
-                <div className="mb-1 font-mono text-xs text-zinc-400">{r.command}</div>
+                <div className="mb-1 font-mono text-xs text-muted">{r.command}</div>
                 <OutputTail text={r.outputTail} />
               </div>
             ))}
@@ -234,7 +234,7 @@ export function VerificationCard({ entry, sessionId, client }: VerificationCardP
             <div className="space-y-3 p-3">
               {shown.map((r, i) => (
                 <div key={`${r.command}-${i}`}>
-                  <div className="mb-1 font-mono text-xs text-zinc-400">{r.command}</div>
+                  <div className="mb-1 font-mono text-xs text-muted">{r.command}</div>
                   <OutputTail text={r.outputTail} />
                 </div>
               ))}
@@ -247,8 +247,8 @@ export function VerificationCard({ entry, sessionId, client }: VerificationCardP
 
   if (entry.phase === 'running') {
     return (
-      <div role="status" className={`${SHELL} border-white/[0.06]`} data-testid="verification-card" data-phase="running">
-        <div className="flex items-center gap-2 text-zinc-300">
+      <div role="status" className={`${SHELL} border-default`} data-testid="verification-card" data-phase="running">
+        <div className="flex items-center gap-2 text-body">
           <Loader2 className="w-4 h-4 shrink-0 animate-spin" aria-hidden="true" />
           <span className="min-w-0 flex-1">⏳ Verifying…</span>
           {counter}
@@ -258,19 +258,19 @@ export function VerificationCard({ entry, sessionId, client }: VerificationCardP
             type="button"
             disabled={busy}
             onClick={() => void act(() => client.cancelSupervisor(sessionId))}
-            className="rounded-full border border-white/[0.1] px-3 py-1 text-xs text-zinc-100 hover:bg-white/[0.06] disabled:opacity-50"
+            className="rounded-full border border-default px-3 py-1 text-xs text-primary hover:bg-elevated disabled:opacity-50"
           >
             Cancel
           </button>
         </div>
-        {error && <p role="alert" className="mt-2 text-xs text-red-300">{error}</p>}
+        {error && <p role="alert" className="mt-2 text-xs text-danger">{error}</p>}
       </div>
     );
   }
 
   if (entry.phase === 'cancelled') {
     return (
-      <div role="status" className={`${SHELL} border-white/[0.06] text-xs text-zinc-500`} data-testid="verification-card" data-phase="cancelled">
+      <div role="status" className={`${SHELL} border-default text-xs text-dim`} data-testid="verification-card" data-phase="cancelled">
         Verification cancelled
       </div>
     );
@@ -279,7 +279,7 @@ export function VerificationCard({ entry, sessionId, client }: VerificationCardP
   if (entry.phase === 'passed') {
     const summary = entry.results.map((r) => `${r.command} ${formatDuration(r.durationMs)} ✔`).join(' · ');
     return (
-      <div className={`${SHELL} border-emerald-400/25`} data-testid="verification-card" data-phase="passed">
+      <div className={`${SHELL} border-success/25`} data-testid="verification-card" data-phase="passed">
         <button
           type="button"
           aria-expanded={expanded}
@@ -287,32 +287,32 @@ export function VerificationCard({ entry, sessionId, client }: VerificationCardP
           onClick={() => setExpanded((v) => !v)}
           className="flex w-full items-center gap-2 text-left"
         >
-          <span className="min-w-0 flex-1 text-emerald-300">✔ Verification passed</span>
+          <span className="min-w-0 flex-1 text-success">✔ Verification passed</span>
           {counter}
-          {expanded ? <ChevronDown className="w-3.5 h-3.5 shrink-0 text-zinc-500" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0 text-zinc-500" />}
+          {expanded ? <ChevronDown className="w-3.5 h-3.5 shrink-0 text-dim" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0 text-dim" />}
         </button>
         {expanded ? (
-          <div className="mt-1.5 divide-y divide-white/[0.04]">
+          <div className="mt-1.5 divide-y divide-default">
             {entry.results.map((r, i) => <ResultRow key={`${r.command}-${i}`} result={r} narrow={narrow} />)}
           </div>
         ) : (
-          summary && <p className="mt-1 truncate text-xs text-zinc-500">{summary}</p>
+          summary && <p className="mt-1 truncate text-xs text-dim">{summary}</p>
         )}
       </div>
     );
   }
 
   return (
-    <div className={`${SHELL} border-red-400/25`} data-testid="verification-card" data-phase="failed">
+    <div className={`${SHELL} border-danger/25`} data-testid="verification-card" data-phase="failed">
       <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1 text-red-300">✖ Verification failed</span>
+        <span className="min-w-0 flex-1 text-danger">✖ Verification failed</span>
         {counter}
       </div>
-      <div className="mt-1.5 divide-y divide-white/[0.04]">
+      <div className="mt-1.5 divide-y divide-default">
         {entry.results.map((r, i) => <ResultRow key={`${r.command}-${i}`} result={r} narrow={narrow} />)}
       </div>
       {entry.sentToAgent && (
-        <p className="mt-1.5 text-xs text-zinc-500">
+        <p className="mt-1.5 text-xs text-dim">
           ↻ Sent to the agent (attempt {entry.attempt + 1}/{entry.maxRetries})
         </p>
       )}

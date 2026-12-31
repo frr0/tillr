@@ -23,7 +23,7 @@ export function RootPage({ form }: { form: ScheduleForm }) {
         <div
           role="alert"
           ref={alertRef}
-          className="rounded-md bg-red-500/10 border border-red-500/20 px-3.5 py-2.5 text-sm text-red-300"
+          className="rounded-box bg-danger/10 border border-danger/20 px-3.5 py-2.5 text-sm text-danger"
         >
           {form.error.message}
         </div>
@@ -47,18 +47,18 @@ export function RootPage({ form }: { form: ScheduleForm }) {
             key={page}
             type="button"
             onClick={() => form.setPage(page)}
-            className={`w-full flex items-center justify-between gap-3 ${CARD_RADIUS} bg-surface-card hover:bg-[#222226] border border-white/[0.06] px-4 py-3.5 text-left active:scale-[0.99] transition-all`}
+            className={`w-full flex items-center justify-between gap-3 ${CARD_RADIUS} bg-surface hover:bg-elevated border border-default px-4 py-3.5 text-left active:scale-[0.99] transition-all`}
           >
             <span className="flex items-center gap-3 min-w-0">
-              <span className="w-8 h-8 rounded-lg bg-white/[0.08] text-zinc-200 flex items-center justify-center shrink-0">
+              <span className="w-8 h-8 rounded-full bg-elevated text-body flex items-center justify-center shrink-0">
                 <Icon className="w-4 h-4" />
               </span>
               <span className="min-w-0">
-                <span className="block text-sm font-medium text-[#f4f4f5] truncate">{label}</span>
-                <span className="block text-xs text-zinc-500 truncate">{summary(form)}</span>
+                <span className="block text-sm font-medium text-primary truncate">{label}</span>
+                <span className="block text-xs text-dim truncate">{summary(form)}</span>
               </span>
             </span>
-            <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" />
+            <ChevronRight className="w-4 h-4 text-dim shrink-0" />
           </button>
         ))}
       </nav>

@@ -12,7 +12,7 @@ export type { ScheduleFormInitial } from './schedules/formModel';
 export type ScheduleFormSheetProps = ScheduleFormOptions;
 
 const PAGE_TITLES = { trigger: 'Trigger', action: 'Action', options: 'Options' } as const;
-const ICON_BUTTON = `inline-flex shrink-0 items-center justify-center ${CONTROL} text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100`;
+const ICON_BUTTON = `inline-flex shrink-0 items-center justify-center ${CONTROL} text-muted hover:bg-elevated hover:text-primary`;
 
 export function ScheduleFormSheet(props: ScheduleFormSheetProps) {
   const form = useScheduleForm(props);
@@ -31,8 +31,8 @@ export function ScheduleFormSheet(props: ScheduleFormSheetProps) {
         page === 'root' ? (
           <>
             <div className="min-w-0">
-              <h2 className="text-lg font-semibold text-[#f4f4f5] truncate">{title}</h2>
-              <p className="text-xs text-zinc-400">Run an agent prompt, shell command or orch automatically</p>
+              <h2 className="text-lg font-semibold text-primary truncate">{title}</h2>
+              <p className="text-xs text-muted">Run an agent prompt, shell command or orch automatically</p>
             </div>
             <button type="button" onClick={onClose} aria-label="Close" className={ICON_BUTTON}>
               <X className="w-5 h-5" />
@@ -43,9 +43,9 @@ export function ScheduleFormSheet(props: ScheduleFormSheetProps) {
             type="button"
             onClick={() => form.setPage('root')}
             aria-label="Back to schedule"
-            className={`-ml-1.5 inline-flex items-center gap-2 px-1.5 ${CONTROL} text-[#f4f4f5] hover:bg-white/[0.06]`}
+            className={`-ml-1.5 inline-flex items-center gap-2 px-1.5 ${CONTROL} text-primary hover:bg-elevated`}
           >
-            <ArrowLeft className="w-5 h-5 text-zinc-300" />
+            <ArrowLeft className="w-5 h-5 text-body" />
             <span className="text-lg font-semibold">{PAGE_TITLES[page]}</span>
           </button>
         )

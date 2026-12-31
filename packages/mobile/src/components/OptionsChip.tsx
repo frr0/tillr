@@ -17,8 +17,8 @@ export function OptionsChip({ customized = false, disabled = false, ariaLabel = 
       disabled={disabled}
       aria-label={ariaLabel}
       title="Options"
-      className={`rounded-full h-9 shrink-0 inline-flex items-center px-2 transition-colors hover:bg-white/[0.06] active:scale-95 disabled:opacity-50 ${
-        customized ? 'text-[#f4f4f5]' : 'text-zinc-400'
+      className={`rounded-full h-9 shrink-0 inline-flex items-center px-2 transition-colors hover:bg-elevated active:scale-95 disabled:opacity-50 ${
+        customized ? 'text-primary' : 'text-muted'
       }`}
     >
       <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />

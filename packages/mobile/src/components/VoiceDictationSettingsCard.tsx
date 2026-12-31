@@ -112,7 +112,7 @@ export function VoiceDictationSettingsCard({ config, client: injected }: VoiceDi
   }, [client, info, pollTick]);
 
   if (!client) {
-    return <p className="text-sm text-zinc-400">Connect to your daemon to configure voice dictation.</p>;
+    return <p className="text-sm text-muted">Connect to your daemon to configure voice dictation.</p>;
   }
 
   const state = info?.state;
@@ -129,19 +129,19 @@ export function VoiceDictationSettingsCard({ config, client: injected }: VoiceDi
   return (
     <div data-testid="voice-settings-card" className="space-y-4">
       <div>
-        <h3 className="text-sm font-semibold text-[#f4f4f5]">Voice dictation</h3>
-        <p className="mt-1 text-xs text-zinc-400">
+        <h3 className="text-sm font-semibold text-primary">Voice dictation</h3>
+        <p className="mt-1 text-xs text-muted">
           Audio is transcribed locally on your PC and deleted afterwards.
         </p>
         {state && (
-          <p className="mt-2 text-xs text-zinc-300">
+          <p className="mt-2 text-xs text-body">
             Status: <span className="font-semibold">{STATE_LABEL[state]}</span>
           </p>
         )}
       </div>
 
       {state === 'unsupported' && (
-        <p className="text-sm text-zinc-400">
+        <p className="text-sm text-muted">
           No local speech engine is available for your PC's platform, so dictation cannot be used.
         </p>
       )}
@@ -157,22 +157,22 @@ export function VoiceDictationSettingsCard({ config, client: injected }: VoiceDi
                   aria-valuemin={0}
                   aria-valuemax={100}
                   aria-valuenow={percent}
-                  className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden"
+                  className="h-1.5 rounded-full bg-elevated overflow-hidden"
                 >
-                  <div className="h-full bg-zinc-100" style={{ width: `${percent}%` }} />
+                  <div className="h-full bg-accent" style={{ width: `${percent}%` }} />
                 </div>
-                <p className="text-xs text-zinc-500">
+                <p className="text-xs text-dim">
                   {size(info.downloadedBytes)} of {size(info.downloadBytes)} ({percent}%)
                 </p>
               </>
             )}
-            {state === 'failed' && info.error && <p className="text-xs text-red-400 break-words">{info.error}</p>}
+            {state === 'failed' && info.error && <p className="text-xs text-danger break-words">{info.error}</p>}
             {(state === 'not_installed' || state === 'failed') && (
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => void run(() => client.installTranscription())}
-                className={`${action} bg-zinc-100 text-[#0a0a0b]`}
+                className={`${action} bg-accent text-on-accent`}
               >
                 {state === 'failed' ? 'Retry download' : 'Download'}
                 {info.downloadBytes > 0 && ` (${size(info.downloadBytes)})`}
@@ -183,15 +183,15 @@ export function VoiceDictationSettingsCard({ config, client: injected }: VoiceDi
                 type="button"
                 disabled={busy}
                 onClick={() => void run(() => client.removeTranscription())}
-                className={`${action} border border-white/[0.1] text-zinc-200`}
+                className={`${action} border border-default text-body`}
               >
                 {downloading ? 'Cancel download' : 'Remove download'}
               </button>
             )}
           </div>
 
-          <div className="space-y-2 border-t border-white/[0.06] pt-4">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">Model</p>
+          <div className="space-y-2 border-t border-default pt-4">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted">Model</p>
             <div role="radiogroup" aria-label="Speech model" className="grid grid-cols-2 gap-2">
               {MODELS.map((m) => (
                 <button
@@ -207,13 +207,13 @@ export function VoiceDictationSettingsCard({ config, client: injected }: VoiceDi
                 </button>
               ))}
             </div>
-            <p className="text-xs text-zinc-500">{MODELS.find((m) => m.id === info.model)?.hint}</p>
+            <p className="text-xs text-dim">{MODELS.find((m) => m.id === info.model)?.hint}</p>
           </div>
 
-          <div className="space-y-2 border-t border-white/[0.06] pt-4">
+          <div className="space-y-2 border-t border-default pt-4">
             <label
               htmlFor="voice-language"
-              className="block text-[11px] font-semibold uppercase tracking-wider text-zinc-400"
+              className="block text-[11px] font-semibold uppercase tracking-wider text-muted"
             >
               Language
             </label>
@@ -234,9 +234,9 @@ export function VoiceDictationSettingsCard({ config, client: injected }: VoiceDi
               ))}
             </select>
           </div>
-          <div className="space-y-1.5 border-t border-white/[0.06] pt-4">
+          <div className="space-y-1.5 border-t border-default pt-4">
             <div className="flex items-center justify-between gap-3">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
                 Send immediately after dictation
               </span>
               <ToggleSwitch
@@ -250,14 +250,14 @@ export function VoiceDictationSettingsCard({ config, client: injected }: VoiceDi
                 }
               />
             </div>
-            <p className="text-xs text-zinc-500">
+            <p className="text-xs text-dim">
               Sends or queues right after you stop recording. Falls back to the draft if text or images are present, or if the time limit is reached.
             </p>
           </div>
         </>
       )}
 
-      {error && <p role="alert" className="text-xs text-red-400">{error}</p>}
+      {error && <p role="alert" className="text-xs text-danger">{error}</p>}
     </div>
   );
 }

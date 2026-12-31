@@ -7,7 +7,7 @@ const KIND_LABEL: Record<SharedExtensionItem['kind'], string> = { mcp: 'MCP', sk
 
 export function KindBadge({ children }: { children: string }) {
   return (
-    <span className="shrink-0 rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-medium text-zinc-400">
+    <span className="shrink-0 rounded-full bg-elevated px-1.5 py-0.5 text-[10px] font-medium text-muted">
       {children}
     </span>
   );
@@ -23,7 +23,7 @@ function Availability({ item, engines }: { item: SharedExtensionItem; engines: r
     return item.enabled ? !state.active : state.active;
   });
   const all = item.enabled ? 'all engines' : 'off for all engines';
-  if (listed.length === 0) return <p className="text-[11px] text-zinc-500">{all}</p>;
+  if (listed.length === 0) return <p className="text-[11px] text-dim">{all}</p>;
   const label = `${item.enabled ? 'not on' : 'still on'} ${listed.join(', ')}`;
   return (
     <div>
@@ -32,13 +32,13 @@ function Availability({ item, engines }: { item: SharedExtensionItem; engines: r
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         aria-label={`${item.name}: ${label}`}
-        className="min-h-8 text-left text-[11px] text-amber-300/80 underline decoration-dotted underline-offset-2"
+        className="min-h-8 text-left text-[11px] text-warning underline decoration-dotted underline-offset-2"
       >
         {label}
       </button>
       {open &&
         listed.map((a) => (
-          <p key={a} className="text-[11px] text-zinc-400">
+          <p key={a} className="text-[11px] text-muted">
             {a}
             {item.engines[a].reason ? `: ${item.engines[a].reason}` : item.engines[a].active ? '' : ': no reason given'}
           </p>
@@ -64,16 +64,16 @@ export function SharedExtensionsList({
 }) {
   return (
     <section aria-label="Shared">
-      <h2 className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">Shared</h2>
-      <ul aria-label="Extensions" className="divide-y divide-white/[0.06]">
+      <h2 className="text-[11px] font-semibold uppercase tracking-wide text-dim">Shared</h2>
+      <ul aria-label="Extensions" className="divide-y divide-default">
         {data.items.map((item) => (
           <li key={`${item.kind}:${item.id}`} data-testid={`shared-${item.kind}-${item.id}`} className="flex items-center gap-3 py-2">
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 min-w-0">
-                <span className="text-sm text-[#f4f4f5] truncate">{item.name}</span>
+                <span className="text-sm text-primary truncate">{item.name}</span>
                 <KindBadge>{KIND_LABEL[item.kind]}</KindBadge>
               </div>
-              {item.summary && <p className="text-[11px] text-zinc-400 truncate">{item.summary}</p>}
+              {item.summary && <p className="text-[11px] text-muted truncate">{item.summary}</p>}
               <Availability item={item} engines={engines} />
             </div>
             {item.kind === 'mcp' && canEdit(item) && (
@@ -82,7 +82,7 @@ export function SharedExtensionsList({
                 onClick={() => onEdit(item)}
                 aria-label={`Edit ${item.name}`}
                 disabled={busy}
-                className={`${COMPACT_BUTTON} border-transparent bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300`}
+                className={`${COMPACT_BUTTON} border-transparent bg-elevated hover:bg-accent-soft text-body`}
               >
                 Edit
               </button>
@@ -97,16 +97,16 @@ export function SharedExtensionsList({
         ))}
         <li data-testid="shared-browser" className="py-2">
           <div className="flex items-center gap-2">
-            <span className="text-sm text-[#f4f4f5]">Browser</span>
+            <span className="text-sm text-primary">Browser</span>
             <KindBadge>tillr</KindBadge>
-            <span className={`ml-auto text-[11px] ${data.browser.connected ? 'text-emerald-300' : 'text-zinc-500'}`}>
+            <span className={`ml-auto text-[11px] ${data.browser.connected ? 'text-success' : 'text-dim'}`}>
               {data.browser.connected ? 'Connected' : 'Not connected'}
             </span>
           </div>
-          <p className="text-[11px] text-zinc-500">Its tools are available in chats where Browser is turned on, including Chrome side panel chats.</p>
+          <p className="text-[11px] text-dim">Its tools are available in chats where Browser is turned on, including Chrome side panel chats.</p>
         </li>
       </ul>
-      {data.items.length === 0 && <p className="text-xs text-zinc-500">No shared extensions yet.</p>}
+      {data.items.length === 0 && <p className="text-xs text-dim">No shared extensions yet.</p>}
     </section>
   );
 }

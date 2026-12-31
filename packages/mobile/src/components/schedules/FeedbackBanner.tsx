@@ -15,10 +15,10 @@ export function FeedbackBanner({
   return (
     <div
       role={isError ? 'alert' : 'status'}
-      className={`flex items-start gap-2 rounded-md border px-3.5 py-2.5 text-sm ${
+      className={`flex items-start gap-2 rounded-box border px-3.5 py-2.5 text-sm ${
         isError
-          ? 'bg-red-500/10 border-red-500/20 text-red-300'
-          : 'bg-amber-500/10 border-amber-500/20 text-amber-200'
+          ? 'bg-danger/10 border-danger/20 text-danger'
+          : 'bg-warning/10 border-warning/20 text-warning'
       } ${className}`}
     >
       <span className="min-w-0 flex-1 break-words">{feedback.message}</span>

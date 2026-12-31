@@ -95,4 +95,4 @@ Do not add other radii. A pill radius on a multi-line box turns it into an oval;
 
 When a token changes, update this file and all four clients together. Literal colours are allowed only for terminal ANSI palettes and logos.
 
-Mobile, the extension and parts of `desktop/src/ui.rs` still contain literal values from before this file. Replace them when you touch that code, and do not add new ones.
+The extension and parts of `desktop/src/ui.rs` still contain literal values from before this file. Replace them when you touch that code, and do not add new ones.

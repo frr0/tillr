@@ -91,10 +91,10 @@ export function useProjectVerify(api: VerifyApi | undefined, path: string | unde
 // ---------------------------------------------------------------------------
 
 const PHASE_STYLE: Record<LiveVerification['phase'], string> = {
-  running: 'text-amber-300 bg-amber-500/10 ring-1 ring-amber-400/25',
-  passed: 'text-emerald-300 bg-emerald-500/10 ring-1 ring-emerald-400/25',
-  failed: 'text-red-300 bg-red-500/10 ring-1 ring-red-400/25',
-  gave_up: 'text-amber-300 bg-amber-500/10 ring-1 ring-amber-400/25',
+  running: 'text-warning bg-warning/10 ring-1 ring-warning/25',
+  passed: 'text-success bg-success/10 ring-1 ring-success/25',
+  failed: 'text-danger bg-danger/10 ring-1 ring-danger/25',
+  gave_up: 'text-warning bg-warning/10 ring-1 ring-warning/25',
 };
 
 export function VerifyChip({ live, onClick }: { live: LiveVerification | null; onClick?: () => void }) {
@@ -105,8 +105,8 @@ export function VerifyChip({ live, onClick }: { live: LiveVerification | null; o
   const phaseText = phase === 'gave_up' ? 'gave up' : phase;
   const label = live ? `Verification: ${phaseText}${counter}` : 'Verification on';
   const className = `rounded-full h-9 inline-flex items-center gap-1 px-2 text-xs font-medium shrink-0 transition-colors ${
-    phase ? PHASE_STYLE[phase] : 'text-zinc-300'
-  }${onClick ? ' hover:text-zinc-100 hover:bg-white/[0.06]' : ''}`;
+    phase ? PHASE_STYLE[phase] : 'text-body'
+  }${onClick ? ' hover:text-primary hover:bg-elevated' : ''}`;
   const content = (
     <>
       {phase === 'running' ? (
@@ -163,7 +163,7 @@ export interface SupervisorSectionProps {
 }
 
 const selectClass =
-  'min-h-10 rounded-lg bg-[#17171a] border border-white/[0.08] px-2 text-xs text-zinc-100 disabled:opacity-50';
+  'min-h-10 rounded-full bg-surface border border-default px-2 text-xs text-primary disabled:opacity-50';
 
 export function SupervisorSection({
   agent,
@@ -202,12 +202,12 @@ export function SupervisorSection({
   return (
     <div
       data-testid="supervisor-section"
-      className="rounded-xl bg-[#0a0a0b] border border-white/[0.06] divide-y divide-white/[0.04]"
+      className="rounded-box bg-base border border-default divide-y divide-default"
     >
       <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 min-h-[44px]">
         <div className="min-w-0">
-          <p className="text-xs font-medium text-zinc-200">Verification after each turn</p>
-          <p className="mt-0.5 text-[10px] text-zinc-500">
+          <p className="text-xs font-medium text-body">Verification after each turn</p>
+          <p className="mt-0.5 text-[10px] text-dim">
             Run your checks when a turn changes files, and retry on failure.
           </p>
         </div>
@@ -231,13 +231,13 @@ export function SupervisorSection({
       </div>
 
       {error && (
-        <div role="alert" className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs text-red-300">
+        <div role="alert" className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs text-danger">
           <span>{error}</span>
           {onRetryLoad && (
             <button
               type="button"
               onClick={onRetryLoad}
-              className="shrink-0 min-h-10 px-3 rounded-lg text-xs font-medium text-accent-soft hover:bg-white/[0.06]"
+              className="shrink-0 min-h-10 px-3 rounded-full text-xs font-medium text-accent hover:bg-elevated"
             >
               Retry
             </button>
@@ -245,13 +245,13 @@ export function SupervisorSection({
         </div>
       )}
       {verifyError && (
-        <div role="alert" className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs text-red-300">
+        <div role="alert" className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs text-danger">
           <span>{verifyError}</span>
           {onVerifyRetry && (
             <button
               type="button"
               onClick={onVerifyRetry}
-              className="shrink-0 min-h-10 px-3 rounded-lg text-xs font-medium text-accent-soft hover:bg-white/[0.06]"
+              className="shrink-0 min-h-10 px-3 rounded-full text-xs font-medium text-accent hover:bg-elevated"
             >
               Retry
             </button>
@@ -261,8 +261,8 @@ export function SupervisorSection({
 
       <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 min-h-[44px]">
         <div className="min-w-0">
-          <p className="text-xs font-medium text-zinc-200">Checks (project: {projectName})</p>
-          <p className="mt-0.5 text-[11px] text-zinc-500 truncate" data-testid="supervisor-commands">
+          <p className="text-xs font-medium text-body">Checks (project: {projectName})</p>
+          <p className="mt-0.5 text-[11px] text-dim truncate" data-testid="supervisor-commands">
             {verifyLoading ? 'Loading…' : hasChecks ? commands.join(' · ') : verify ? 'No checks configured' : '—'}
           </p>
         </div>
@@ -271,7 +271,7 @@ export function SupervisorSection({
           onClick={() => setEditing(true)}
           disabled={!verify}
           aria-label={hasChecks ? 'Edit verification checks' : 'Configure checks'}
-          className="shrink-0 inline-flex items-center gap-0.5 min-h-10 px-2 rounded-lg text-xs font-medium text-accent-soft hover:bg-white/[0.06] disabled:opacity-40"
+          className="shrink-0 inline-flex items-center gap-0.5 min-h-10 px-2 rounded-full text-xs font-medium text-accent hover:bg-elevated disabled:opacity-40"
         >
           {hasChecks ? 'Edit' : 'Configure checks'}
           <ChevronRight className="w-3.5 h-3.5" />
@@ -279,7 +279,7 @@ export function SupervisorSection({
       </div>
 
       <div className="flex items-center justify-between gap-3 px-3.5 py-1.5">
-        <label htmlFor="supervisor-max-retries" className="text-xs font-medium text-zinc-200">
+        <label htmlFor="supervisor-max-retries" className="text-xs font-medium text-body">
           Max retries
         </label>
         <select
@@ -299,7 +299,7 @@ export function SupervisorSection({
       </div>
 
       <div className="flex items-center justify-between gap-3 px-3.5 py-1.5">
-        <label htmlFor="supervisor-quota" className="text-xs font-medium text-zinc-200">
+        <label htmlFor="supervisor-quota" className="text-xs font-medium text-body">
           Stop when 5h quota below
         </label>
         {quotaApplies ? (
@@ -318,7 +318,7 @@ export function SupervisorSection({
             ))}
           </select>
         ) : (
-          <span className="text-[11px] text-zinc-500">Only for Claude and agy</span>
+          <span className="text-[11px] text-dim">Only for Claude and agy</span>
         )}
       </div>
 
@@ -428,7 +428,7 @@ export function VerifyChecksSheet({
   };
 
   const iconButton =
-    'w-10 h-10 inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] disabled:opacity-30';
+    'w-10 h-10 inline-flex items-center justify-center rounded-full text-muted hover:text-primary hover:bg-elevated disabled:opacity-30';
 
   return (
     <BottomSheet
@@ -440,7 +440,7 @@ export function VerifyChecksSheet({
           <button
             type="button"
             onClick={onClose}
-            className="min-h-10 px-4 rounded-lg text-sm text-zinc-300 hover:bg-white/[0.06]"
+            className="min-h-10 px-4 rounded-full text-sm text-body hover:bg-elevated"
           >
             Cancel
           </button>
@@ -448,7 +448,7 @@ export function VerifyChecksSheet({
             type="button"
             onClick={() => void save()}
             disabled={saving}
-            className="min-h-10 px-4 rounded-lg text-sm font-medium bg-accent/25 text-accent-soft ring-1 ring-accent/40 disabled:opacity-50"
+            className="min-h-10 px-4 rounded-full text-sm font-medium bg-accent hover:bg-accent-hover text-on-accent disabled:opacity-50"
           >
             {saving ? 'Saving…' : 'Save'}
           </button>
@@ -457,16 +457,16 @@ export function VerifyChecksSheet({
     >
       <div className="space-y-3">
         {saveError && (
-          <div role="alert" className="rounded-xl bg-red-500/12 border border-red-500/25 px-3 py-2 text-xs text-red-300">
+          <div role="alert" className="rounded-box bg-danger/12 border border-danger/25 px-3 py-2 text-xs text-danger">
             {saveError}
           </div>
         )}
 
-        {items.length === 0 && <p className="text-xs text-zinc-500">No checks yet. Add a command below.</p>}
+        {items.length === 0 && <p className="text-xs text-dim">No checks yet. Add a command below.</p>}
 
         <ul className="space-y-1" aria-label="Checks">
           {items.map((item, i) => (
-            <li key={item.command} className="flex items-center gap-1 rounded-lg bg-[#0a0a0b] border border-white/[0.06] pl-2">
+            <li key={item.command} className="flex items-center gap-1 rounded-box bg-base border border-default pl-2">
               <input
                 type="checkbox"
                 checked={item.enabled}
@@ -476,9 +476,9 @@ export function VerifyChecksSheet({
                 }
                 className="w-5 h-5 shrink-0 accent-accent"
               />
-              <span className="min-w-0 flex-1 px-1 py-2 text-xs text-zinc-100 font-mono break-all">
+              <span className="min-w-0 flex-1 px-1 py-2 text-xs text-primary font-mono break-all">
                 {item.command}
-                {item.suggested && <span className="ml-1.5 font-sans text-[10px] text-zinc-500">(suggested)</span>}
+                {item.suggested && <span className="ml-1.5 font-sans text-[10px] text-dim">(suggested)</span>}
               </span>
               <button
                 type="button"
@@ -527,24 +527,24 @@ export function VerifyChecksSheet({
               }}
               placeholder="cargo test"
               aria-label="New check command"
-              className="min-h-10 min-w-0 flex-1 rounded-lg bg-[#0a0a0b] border border-white/[0.08] px-3 text-xs font-mono text-zinc-100 placeholder:text-zinc-600"
+              className="min-h-10 min-w-0 flex-1 rounded-full bg-base border border-default px-3 text-xs font-mono text-primary placeholder:text-dim"
             />
             <button
               type="button"
               onClick={addCommand}
-              className="shrink-0 min-h-10 px-3 rounded-lg text-xs font-medium text-accent-soft hover:bg-white/[0.06]"
+              className="shrink-0 min-h-10 px-3 rounded-full text-xs font-medium text-accent hover:bg-elevated"
             >
               + Add command
             </button>
           </div>
           {draftError && (
-            <p role="alert" className="mt-1 text-xs text-red-300">
+            <p role="alert" className="mt-1 text-xs text-danger">
               {draftError}
             </p>
           )}
         </div>
 
-        <label className="flex items-center gap-2 min-h-10 text-xs text-zinc-200">
+        <label className="flex items-center gap-2 min-h-10 text-xs text-body">
           <input
             type="checkbox"
             checked={defaultEnabled}
