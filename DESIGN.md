@@ -67,7 +67,7 @@ Only the browser extension has a light theme. It follows the system setting and 
 | `pill` | fully round | Single-row controls: buttons, chips, inputs, menu rows |
 | `box` | 12 px | Multi-line boxes: text areas, previews, code blocks, popups |
 | `card` | 20 px | Cards, modals, the composer |
-| `check` | 3 px | Checkbox squares only, so they do not read as radio buttons |
+| `check` | 3 px | Desktop only: checkbox squares, so they do not read as radio buttons |
 
 Do not add other radii. A pill radius on a multi-line box turns it into an oval; use `box`. The TUI has no radii.
 

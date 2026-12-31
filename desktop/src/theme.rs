@@ -339,15 +339,30 @@ mod tests {
                     continue;
                 }
                 let source = std::fs::read_to_string(&path).expect("source file");
-                let mut markers = vec![("CornerRadius::same(", true), ("corner_radius(", true)];
+                let mut named = Vec::new();
+                let mut markers = vec![
+                    ("CornerRadius::same(", true),
+                    ("corner_radius(", true),
+                    ("nw: ", true),
+                    ("ne: ", true),
+                    ("sw: ", true),
+                    ("se: ", true),
+                ];
                 if !EXEMPT_COLORS.contains(&name.as_str()) {
                     markers.push(("Color32::from_rgb", false));
-                    markers.push(("Color32::from_rgba", false));
+                    for name in ["from_gray", "from_black", "from_white", "WHITE", "BLACK"] {
+                        named.push(format!("Color32::{name}"));
+                    }
                 }
+                markers.extend(named.iter().map(|m| (m.as_str(), false)));
                 for (marker, only_numbers) in markers {
                     for (at, _) in source.match_indices(marker) {
+                        // "se: " must not match the end of a longer name such as "pulse: ".
+                        if source[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+                            continue;
+                        }
                         let arg = source[at + marker.len()..].trim_start();
-                        if !only_numbers || arg.starts_with(|c: char| c.is_ascii_digit()) {
+                        if !only_numbers || arg.starts_with(|c: char| ('1'..='9').contains(&c)) {
                             let line = source[..at].matches('\n').count() + 1;
                             found.push(format!("{name}:{line}: {marker}"));
                         }
