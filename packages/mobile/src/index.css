@@ -64,9 +64,9 @@ input[type='datetime-local'] {
 
   --color-brand-gold: #e5c07b;
 
-  --color-success: #34d399;
-  --color-warning: #fbbf24;
-  --color-danger: #f87171;
+  --color-success: #7fb59a;
+  --color-warning: #cdb27a;
+  --color-danger: #cf8a86;
 
   /* Agent identity only, same values as desktop/src/theme.rs. */
   --color-agent-agy: #7dd3fc;
@@ -79,6 +79,7 @@ input[type='datetime-local'] {
   --color-agent-mistral: #f59e0b;
   --color-agent-native: #c4b5fd;
 
+  --radius-field: 8px;
   --radius-box: 12px;
   --radius-card: 20px;
 }

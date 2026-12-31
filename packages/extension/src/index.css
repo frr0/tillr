@@ -25,10 +25,11 @@
   --color-accent-soft: #e4e5e7;
   --color-on-accent: #ffffff;
 
-  --color-success: #047857;
-  --color-warning: #92400e;
-  --color-danger: #b91c1c;
+  --color-success: #3f6b57;
+  --color-warning: #75592c;
+  --color-danger: #97484a;
 
+  --radius-field: 8px;
   --radius-box: 12px;
   --radius-card: 20px;
 }
@@ -58,9 +59,9 @@
     --color-accent-soft: #242728;
     --color-on-accent: #07080a;
 
-    --color-success: #34d399;
-    --color-warning: #fbbf24;
-    --color-danger: #f87171;
+    --color-success: #7fb59a;
+    --color-warning: #cdb27a;
+    --color-danger: #cf8a86;
   }
 }
 

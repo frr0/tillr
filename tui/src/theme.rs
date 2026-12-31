@@ -24,13 +24,13 @@ pub const TEXT_PRIMARY: Color = Color::Rgb(244, 244, 246); // #f4f4f6
 pub const TEXT_BODY: Color = Color::Rgb(205, 205, 205); // #cdcdcd
 pub const TEXT_MUTED: Color = Color::Rgb(156, 156, 157); // #9c9c9d
 pub const TEXT_DIM: Color = Color::Rgb(131, 132, 134); // #838486
-pub const EMERALD: Color = Color::Rgb(52, 211, 153); // emerald-400
-pub const EMERALD_SOFT: Color = Color::Rgb(110, 231, 183); // emerald-300
-pub const AMBER: Color = Color::Rgb(251, 191, 36); // amber-400
-pub const AMBER_SOFT: Color = Color::Rgb(252, 211, 77); // amber-300
+pub const EMERALD: Color = Color::Rgb(127, 181, 154); // #7fb59a success
+pub const EMERALD_SOFT: Color = EMERALD;
+pub const AMBER: Color = Color::Rgb(205, 178, 122); // #cdb27a warning
+pub const AMBER_SOFT: Color = AMBER;
 pub const AMBER_MUTED: Color = Color::Rgb(138, 110, 48); // #8a6e30 vim INSERT composer border
 pub const GRAY_MODE: Color = Color::Rgb(113, 113, 122); // #71717a vim NORMAL composer border
-pub const RED: Color = Color::Rgb(248, 113, 113); // red-400
+pub const RED: Color = Color::Rgb(207, 138, 134); // #cf8a86 danger
 
 use crate::protocol::AgentType;
 

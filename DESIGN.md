@@ -46,11 +46,13 @@ The visual language is adapted from the [Raycast analysis](https://github.com/Vo
 
 | Token | Value | Light | Use |
 |---|---|---|---|
-| `success` | `#34d399` | `#047857` | Done, connected |
-| `warning` | `#fbbf24` | `#92400e` | Waiting for the user, low quota |
-| `danger` | `#f87171` | `#b91c1c` | Errors, destructive actions |
+| `success` | `#7fb59a` | `#3f6b57` | Done, connected, healthy quota |
+| `warning` | `#cdb27a` | `#75592c` | Waiting for the user, low quota |
+| `danger` | `#cf8a86` | `#97484a` | Errors, destructive actions, exhausted quota |
 
-Never rely on colour alone: pair status colours with a label or an icon.
+Status colours are deliberately desaturated so percentages and dots stay readable without glowing. Use these three values only: no brighter or softer variants.
+
+Never rely on colour alone: pair status colours with a label or an icon. Show a status as a small coloured dot next to neutral text; percentages may take the colour themselves. Do not tint whole cards, banners or chips.
 
 ### Agents
 
@@ -64,12 +66,13 @@ Only the browser extension has a light theme. It follows the system setting, tak
 
 | Token | Value | Use |
 |---|---|---|
-| `pill` | fully round | Single-row controls: buttons, chips, inputs, menu rows |
-| `box` | 12 px | Multi-line boxes: text areas, previews, code blocks, popups |
-| `card` | 20 px | Cards, modals, the composer |
+| `pill` | fully round | Buttons, chips and switches only |
+| `field` | 8 px | Single-line inputs, selects, selectable rows in lists and menus |
+| `box` | 12 px | Boxes inside a modal or card, popups, text areas, previews, code blocks |
+| `card` | 20 px | Modals, the composer, cards placed directly on the canvas |
 | `check` | 3 px (desktop) | Desktop only: checkbox squares, so they do not read as radio buttons |
 
-Do not add other radii. A pill radius on a multi-line box turns it into an oval; use `box`. The TUI has no radii.
+Do not add other radii. Radii shrink as elements nest: `card`, then `box`, then `field`. Never put a `card` inside a `card`, or a `pill` row inside a `box`. The TUI has no radii.
 
 ## Typography
 
@@ -82,6 +85,10 @@ Do not add other radii. A pill radius on a multi-line box turns it into an oval;
 - **Primary button:** `accent` fill, `on-accent` text, `pill`.
 - **Secondary button:** transparent or `bg-surface`, `border` hairline, `text-body`; `bg-elevated` on hover.
 - **Destructive button:** `danger` text or tinted fill, never solid white.
+- **Field and select:** `bg-elevated` fill, `field` radius, no border at rest, `border-strong` on hover, `accent` stroke on focus, `text-dim` placeholder. Never fill a field with `bg-base`. The composer is the exception: it is a `card`.
+- **Selectable row:** `field` radius; `accent-soft` fill when selected, `bg-elevated` on hover, no outline except for keyboard focus.
+- **Chip:** `bg-elevated` fill, `text-muted` text, `pill`, no border. Chips are always neutral, including agent and issue chips.
+- **Settings list:** one column, label (and optional hint) on the left, control on the right. On/off choices use a switch.
 - **Card and modal:** `bg-surface`, one hairline, `card` radius. Only floating elements cast a shadow.
 - **Code block:** `bg-code`, `border` hairline, `box` radius.
 
