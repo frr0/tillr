@@ -8010,6 +8010,17 @@ fn draw_handoff_context_options(app: &TillrApp, ui: &mut Ui, handoff: &mut Hando
             });
         });
     }
+    let modes = [HandoffContextMode::Summary, HandoffContextMode::Quick];
+    if !modes
+        .iter()
+        .any(|m| app.handoff_mode_available(handoff, *m))
+    {
+        ui.label(
+            RichText::new("A handoff note is already being prepared")
+                .size(11.0)
+                .color(theme::TEXT_MUTED),
+        );
+    }
 }
 
 fn draw_handoff_next_request(ui: &mut Ui, handoff: &mut HandoffModal) {
@@ -9713,6 +9724,14 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                     ));
                                     ui.add_space(4.0);
                                     let needle = handoff.model_filter.trim().to_lowercase();
+                                    // The default row says what picking it would send,
+                                    // whatever is selected now.
+                                    let mut default_choice = handoff.clone();
+                                    default_choice.model_choice = Some(None);
+                                    let default_keeps =
+                                        app.handoff_keeps_session_model(&default_choice);
+                                    let default_label =
+                                        app.handoff_model_label(&default_choice, target);
                                     let current_value = match &handoff.model_choice {
                                         _ if keeps_session_model => None,
                                         Some(Some(opt)) => Some(opt.value.clone()),
@@ -9760,12 +9779,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                                     for row in rows {
                                                         let (label, is_cur) = match row {
                                                             None => (
-                                                                // What picking this row sends.
-                                                                if keeps_session_model {
-                                                                    model_label.clone()
-                                                                } else {
-                                                                    DEFAULT_MODEL_LABEL.to_string()
-                                                                },
+                                                                default_label.clone(),
                                                                 current_value.is_none(),
                                                             ),
                                                             Some(m) => (
@@ -9783,7 +9797,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                                                 theme::TEXT_PRIMARY,
                                                             ),
                                                         );
-                                                        if row.is_none() && !keeps_session_model {
+                                                        if row.is_none() && !default_keeps {
                                                             let desc = default_model_description(
                                                                 handoff.default_model.as_ref(),
                                                             );

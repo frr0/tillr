@@ -19,6 +19,8 @@ pub const HANDOFF_MAX_NEXT_REQUEST_CHARS: usize = 20_000;
 
 const NEXT_REQUEST_ROWS: usize = 4;
 
+const CURRENT_CHAT_MODEL_LABEL: &str = "Current chat model";
+
 /// How the chat is carried over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandoffContext {
@@ -135,6 +137,10 @@ pub struct HandoffModal {
     /// Model chosen for the new chat (`None`: the agent default) and its display label.
     pub model: Option<String>,
     pub model_label: String,
+    /// Model of the chat being handed off (`None`: not known).
+    pub current_model: Option<String>,
+    /// A summary note is already being prepared for this chat.
+    pub note_pending: bool,
     /// Models of the target subscription (without the default entry), once loaded.
     pub models: Vec<ModelOption>,
     pub models_loading: bool,
@@ -171,6 +177,8 @@ impl HandoffModal {
             from_composer: true,
             model: None,
             model_label: DEFAULT_MODEL_LABEL.to_string(),
+            current_model: None,
+            note_pending: false,
             models: Vec::new(),
             models_loading: false,
             models_error: None,
@@ -185,9 +193,56 @@ impl HandoffModal {
         !self.context.is_empty()
     }
 
+    pub fn mode_available(&self, mode: HandoffContext) -> bool {
+        match mode {
+            HandoffContext::Note => !self.note_pending,
+            HandoffContext::Quick => self.can_carry_over(),
+        }
+    }
+
     pub fn set_mode(&mut self, mode: HandoffContext) {
-        if mode == HandoffContext::Note || self.can_carry_over() {
+        if self.mode_available(mode) {
             self.mode = mode;
+        }
+    }
+
+    /// Never leaves the summary note selected while one is being prepared.
+    pub fn set_note_pending(&mut self, pending: bool) {
+        self.note_pending = pending;
+        if pending {
+            self.mode = HandoffContext::Quick;
+        }
+    }
+
+    /// A summary note to the current agent sends no model by default, so the daemon keeps
+    /// the one of this chat.
+    fn default_keeps_chat_model(&self) -> bool {
+        self.mode == HandoffContext::Note && self.target == Some(self.source)
+    }
+
+    /// Label of the "no model picked" choice.
+    fn default_label(&self) -> String {
+        if !self.default_keeps_chat_model() {
+            return DEFAULT_MODEL_LABEL.to_string();
+        }
+        match self.current_model.as_deref() {
+            Some(value) => {
+                let name = self
+                    .models
+                    .iter()
+                    .find(|m| m.value == value)
+                    .map_or(value, |m| m.label.as_str());
+                format!("{CURRENT_CHAT_MODEL_LABEL} ({name})")
+            }
+            None => CURRENT_CHAT_MODEL_LABEL.to_string(),
+        }
+    }
+
+    /// Model label of the closed control.
+    pub fn shown_model_label(&self) -> String {
+        match self.model {
+            Some(_) => self.model_label.clone(),
+            None => self.default_label(),
         }
     }
 
@@ -227,7 +282,9 @@ impl HandoffModal {
     /// Each row is `(value, label)`; an empty value means the agent default.
     pub fn model_rows(&self) -> Vec<(String, String)> {
         let q = self.filter.trim().to_lowercase();
-        let mut rows = vec![(String::new(), DEFAULT_MODEL_LABEL.to_string())];
+        let default_label = self.default_label();
+        let matches_default = q.is_empty() || default_label.to_lowercase().contains(&q);
+        let mut rows = vec![(String::new(), default_label)];
         rows.extend(
             self.models
                 .iter()
@@ -241,7 +298,7 @@ impl HandoffModal {
                 })
                 .map(|m| (m.value.clone(), m.label.clone())),
         );
-        if q.is_empty() || DEFAULT_MODEL_LABEL.to_lowercase().contains(&q) {
+        if matches_default {
             rows
         } else {
             rows.split_off(1)
@@ -338,7 +395,7 @@ impl HandoffModal {
         let mut model = vec![label(HandoffField::Model, "Model  ")];
         if self.target.is_some() {
             model.push(hit(
-                format!("{} ▾", self.model_label),
+                format!("{} ▾", self.shown_model_label()),
                 Tone::Text,
                 HandoffHit::Model,
             ));
@@ -361,7 +418,7 @@ impl HandoffModal {
         rows.push(vec![label(HandoffField::Context, "Context")]);
         for mode in [HandoffContext::Note, HandoffContext::Quick] {
             let target = HandoffHit::Context(mode);
-            let disabled = mode == HandoffContext::Quick && !self.can_carry_over();
+            let disabled = !self.mode_available(mode);
             let chosen = self.mode == mode;
             let tone = if disabled {
                 Tone::Dim
@@ -372,10 +429,10 @@ impl HandoffModal {
             };
             let mark = if chosen { "(•)" } else { "( )" };
             let name = format!("{mark} {}", mode.label());
-            let help = if disabled {
-                "Nothing to carry over yet"
-            } else {
-                mode.hint()
+            let help = match mode {
+                _ if !disabled => mode.hint(),
+                HandoffContext::Note => "A handoff note is already being prepared",
+                HandoffContext::Quick => "Nothing to carry over yet",
             };
             let inline = 2 + name.chars().count() + 2 + help.chars().count() <= width;
             let mut row = vec![seg("  ", Tone::Text), hit(name, tone, target)];
@@ -430,7 +487,8 @@ impl HandoffModal {
             lines.push(vec![seg("Loading models…", Tone::Dim)]);
         }
         // The default entry (empty value) takes a second line for its description.
-        let extra = usize::from(rows.first().is_some_and(|(v, _)| v.is_empty()));
+        let describe = !self.default_keeps_chat_model();
+        let extra = usize::from(describe && rows.first().is_some_and(|(v, _)| v.is_empty()));
         let mut visible = height.saturating_sub(lines.len() + extra).max(1);
         let sel = self.selected.min(rows.len().saturating_sub(1));
         let mut start = sel.saturating_sub(visible - 1);
@@ -450,7 +508,7 @@ impl HandoffModal {
                 tone,
                 HandoffHit::ModelRow(i),
             )]);
-            if value.is_empty() {
+            if value.is_empty() && describe {
                 let desc = default_model_description(self.default_model.as_ref());
                 lines.push(vec![hit(
                     format!("   {desc}"),
@@ -470,10 +528,12 @@ impl HandoffModal {
                 hit("Esc/Tab close list", Tone::Dim, HandoffHit::Cancel),
             ];
         }
-        let enter = if self.target.is_some() {
+        let enter = if self.target.is_none() {
+            seg("Choose an agent", Tone::Muted)
+        } else if self.mode_available(self.mode) || self.mode == HandoffContext::Note {
             hit("Enter continue", Tone::Muted, HandoffHit::Submit)
         } else {
-            seg("Choose an agent", Tone::Muted)
+            seg("Nothing to continue yet", Tone::Muted)
         };
         let field = match self.focus {
             HandoffField::Agent => " · ←/→ agent",
@@ -983,5 +1043,64 @@ mod tests {
         assert_eq!(values(&m), ["", "opus"]);
         m.model = Some("default".into());
         assert_eq!(values(&m), ["", "default", "opus"]);
+    }
+
+    #[test]
+    fn summary_note_with_the_current_agent_names_the_chat_model() {
+        let mut m = modal_with("ctx");
+        m.current_model = Some("chat-model".into());
+        m.set_mode(HandoffContext::Note);
+        assert_eq!(m.shown_model_label(), DEFAULT_MODEL_LABEL);
+
+        m.set_target(AgentType::Claude);
+        assert_eq!(m.shown_model_label(), "Current chat model (chat-model)");
+        m.set_models(Ok(vec![ModelOption {
+            value: "chat-model".into(),
+            label: "Chat Model".into(),
+            description: None,
+            group: String::new(),
+            efforts: None,
+        }]));
+        assert_eq!(m.shown_model_label(), "Current chat model (Chat Model)");
+
+        m.set_mode(HandoffContext::Quick);
+        assert_eq!(m.shown_model_label(), DEFAULT_MODEL_LABEL);
+        m.set_mode(HandoffContext::Note);
+        m.current_model = None;
+        assert_eq!(m.shown_model_label(), "Current chat model");
+    }
+
+    #[test]
+    fn the_default_row_keeps_its_meaning_with_a_model_picked() {
+        let mut m = modal_with("ctx");
+        m.current_model = Some("chat-model".into());
+        m.default_model = Some(DefaultModelInfo {
+            description: "Currently Opus".into(),
+            equivalent_value: None,
+        });
+        m.set_target(AgentType::Claude);
+        m.set_models(Ok(Vec::new()));
+        m.set_mode(HandoffContext::Note);
+        m.model = Some("opus".into());
+        m.model_label = "Opus".into();
+        m.open_list();
+        assert_eq!(m.model_rows()[0].1, "Current chat model (chat-model)");
+        let area = modal_rect(Rect::new(0, 0, 80, 24));
+        assert!(!text(&m.view(area)).contains("Currently Opus"));
+        m.pick_selected();
+        assert_eq!(m.shown_model_label(), "Current chat model (chat-model)");
+    }
+
+    #[test]
+    fn a_pending_note_disables_the_summary_note() {
+        for context in ["ctx", ""] {
+            let mut m = modal_with(context);
+            m.set_note_pending(true);
+            assert_eq!(m.mode, HandoffContext::Quick);
+            m.set_mode(HandoffContext::Note);
+            assert_eq!(m.mode, HandoffContext::Quick);
+            let area = modal_rect(Rect::new(0, 0, 80, 24));
+            assert!(text(&m.view(area)).contains("already being prepared"));
+        }
     }
 }

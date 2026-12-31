@@ -1429,6 +1429,10 @@ impl App {
                     .to_string();
             return;
         }
+        if mode == HandoffContext::Note && self.handoff_busy {
+            self.status_banner = "Preparing handoff note...".to_string();
+            return;
+        }
         let mut m = HandoffModal::new(
             session.agent,
             session.cwd.clone(),
@@ -1436,6 +1440,8 @@ impl App {
             mode,
             self.composer.trim().to_string(),
         );
+        m.current_model = session.model.clone();
+        m.set_note_pending(self.handoff_busy);
         if let Some(target) = target {
             self.set_handoff_target(&mut m, target);
             m.focus = HandoffField::Next;
@@ -1613,6 +1619,8 @@ impl App {
             return;
         };
         match m.mode {
+            // Nothing to carry over while the note is pending: there is no other way yet.
+            HandoffContext::Quick if !m.can_carry_over() => self.modal = Some(Modal::Handoff(m)),
             HandoffContext::Quick => self.confirm_handoff(&m, target),
             HandoffContext::Note => {
                 let too_long = m.next_request.trim().chars().count()
@@ -1730,6 +1738,9 @@ impl App {
     /// Reports a failed handoff. The quick carry-over is only offered, never started.
     fn fail_handoff(&mut self, error: &str) {
         self.handoff_busy = false;
+        if let Some(Modal::Handoff(m)) = self.modal.as_mut() {
+            m.note_pending = false;
+        }
         self.status_banner = format!("Handoff failed: {error}");
         let Some(request) = self.handoff_request.take() else {
             return;
@@ -16815,6 +16826,33 @@ mod tests {
             panic!("expected HandoffStarted");
         };
         assert!(res.is_ok());
+    }
+
+    #[tokio::test]
+    async fn summary_note_cannot_be_chosen_while_one_is_being_prepared() {
+        let mut app = app_with_started_chat().await;
+        app.handoff_busy = true;
+        app.execute_tillr_command(TillrCommand::Handoff);
+        assert!(app.modal.is_none());
+        assert_eq!(app.status_banner, "Preparing handoff note...");
+        app.execute_tillr_command(TillrCommand::Sub);
+        let m = handoff_modal_mut(&mut app);
+        assert!(m.note_pending && m.mode == HandoffContext::Quick);
+        m.focus = HandoffField::Context;
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(handoff_modal(&app).mode, HandoffContext::Quick);
+    }
+
+    #[tokio::test]
+    async fn handoff_modal_names_the_model_of_the_chat() {
+        let mut app = app_with_started_chat().await;
+        app.models_cache.insert(AgentType::Claude, Vec::new());
+        app.active_session.as_mut().unwrap().model = Some("chat-model".into());
+        app.execute_tillr_command(TillrCommand::Handoff);
+        assert_eq!(
+            handoff_modal(&app).shown_model_label(),
+            "Current chat model (chat-model)"
+        );
     }
 
     #[tokio::test]

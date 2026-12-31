@@ -1,8 +1,8 @@
 [
   {"name": "model", "description": "Change model", "clients": ["tui", "desktop", "mobile"]},
-  {"name": "sub", "description": "Change subscription or hand off chat", "clients": ["tui", "desktop", "mobile"]},
-  {"name": "handoff", "description": "Switch subscription, carrying context over", "clients": ["tui", "desktop", "mobile"]},
-  {"name": "handoff-note", "description": "New chat with a handoff note", "clients": ["tui", "desktop", "mobile"]},
+  {"name": "sub", "description": "Change subscription (opens Handoff in an active chat)", "clients": ["tui", "desktop", "mobile"]},
+  {"name": "handoff", "description": "Continue in a new chat with context", "clients": ["tui", "desktop", "mobile"]},
+  {"name": "handoff-note", "description": "New chat with a handoff note", "clients": ["tui", "desktop", "mobile"], "hidden": true},
   {"name": "copy", "description": "Copy chat, reply or code block", "clients": ["tui", "desktop", "mobile"]},
   {"name": "chats", "description": "Switch chat", "clients": ["tui", "desktop", "mobile"]},
   {"name": "options", "description": "Effort, MCP, skills and presets", "clients": ["tui", "desktop", "mobile"]},
