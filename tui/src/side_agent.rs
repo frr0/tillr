@@ -247,6 +247,7 @@ mod tests {
             context_tokens: None,
             context_window: None,
             created_at: created_at.into(),
+            source: None,
         }
     }
 

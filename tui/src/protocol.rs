@@ -306,6 +306,9 @@ pub struct ChatMessage {
     /// Context window size of the model, when the agent reports it.
     #[serde(default)]
     pub context_window: Option<u64>,
+    /// Who sent a user message (`handoff`: the daemon's note prompt); `None` = the user.
+    #[serde(default)]
+    pub source: Option<String>,
     #[serde(default)]
     pub created_at: String,
 }
@@ -542,6 +545,9 @@ pub struct HandoffRequest {
     pub billing_mode: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// What the new chat should do next, appended to the note.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_request: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1159,6 +1165,9 @@ pub struct CreateSessionRequest {
     /// Run the session in an isolated git worktree (new chats only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree: Option<bool>,
+    /// Source session of a quick carry-over: the new one inherits its approval restrictions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handoff_from_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
