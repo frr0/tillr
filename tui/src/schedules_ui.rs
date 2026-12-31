@@ -36,7 +36,7 @@ fn status_color(status: ScheduleJobStatus) -> Color {
         ScheduleJobStatus::WaitingQuota | ScheduleJobStatus::Running => theme::AMBER_SOFT,
         ScheduleJobStatus::Failed => theme::RED,
         ScheduleJobStatus::Paused | ScheduleJobStatus::Cancelled | ScheduleJobStatus::Unknown => {
-            theme::TEXT_DIM
+            theme::TEXT_MUTED
         }
     }
 }
@@ -46,7 +46,7 @@ fn run_status_color(status: ScheduleRunStatus) -> Color {
         ScheduleRunStatus::Completed => theme::EMERALD_SOFT,
         ScheduleRunStatus::Running => theme::AMBER_SOFT,
         ScheduleRunStatus::Failed => theme::RED,
-        ScheduleRunStatus::Cancelled | ScheduleRunStatus::Unknown => theme::TEXT_DIM,
+        ScheduleRunStatus::Cancelled | ScheduleRunStatus::Unknown => theme::TEXT_MUTED,
     }
 }
 
@@ -139,7 +139,7 @@ fn draw_list(frame: &mut Frame, area: Rect, modal: &SchedulesModalState, state: 
         let style = if active {
             Style::default()
                 .fg(theme::TEXT_PRIMARY)
-                .bg(theme::BG_SURFACE)
+                .bg(theme::ACCENT_SOFT)
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(theme::TEXT_MUTED)
@@ -184,7 +184,7 @@ fn draw_list(frame: &mut Frame, area: Rect, modal: &SchedulesModalState, state: 
         for (i, job) in jobs.iter().enumerate().skip(start).take(visible_rows) {
             let is_sel = i == sel;
             let row_bg = if is_sel {
-                theme::BG_SURFACE
+                theme::ACCENT_SOFT
             } else {
                 theme::BG_POPUP
             };
@@ -211,7 +211,10 @@ fn draw_list(frame: &mut Frame, area: Rect, modal: &SchedulesModalState, state: 
                     format!("  [{}]  ", job.status.label()),
                     Style::default().fg(status_color(job.status)).bg(row_bg),
                 ),
-                Span::styled(short_id, Style::default().fg(theme::TEXT_DIM).bg(row_bg)),
+                Span::styled(
+                    short_id,
+                    Style::default().fg(theme::row_dim(is_sel)).bg(row_bg),
+                ),
             ]);
             let subtitle = format!(
                 "   {} · {} · {}",
@@ -261,7 +264,7 @@ fn draw_form(
         }
         let is_edit_text = is_sel && modal.form_editing && field.is_text();
         let bg = if is_sel {
-            theme::BG_SURFACE
+            theme::ACCENT_SOFT
         } else {
             theme::BG_POPUP
         };
@@ -565,7 +568,7 @@ fn draw_history(
         for (i, run) in runs.iter().enumerate().skip(start).take(vis) {
             let is_sel = i == sel;
             let bg = if is_sel {
-                theme::BG_SURFACE
+                theme::ACCENT_SOFT
             } else {
                 theme::BG_POPUP
             };

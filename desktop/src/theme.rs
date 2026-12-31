@@ -5,20 +5,20 @@ use egui::{
 use std::sync::Arc;
 
 /// Deep neutral obsidian palette (black & neutral gray, monochrome accents).
-pub const BG_BASE: Color32 = Color32::from_rgb(10, 10, 11); // #0a0a0b main chat canvas
-pub const BG_SIDEBAR: Color32 = Color32::from_rgb(17, 17, 19); // #111113 sidebar
-pub const BG_SURFACE: Color32 = Color32::from_rgb(23, 23, 26); // #17171a cards / composer / modals
-pub const BG_ELEVATED: Color32 = Color32::from_rgb(34, 34, 38); // #222226 hover / user bubble
-pub const BG_SUBTLE: Color32 = Color32::from_rgb(20, 20, 23); // #141417 thinking/tool disclosure
-pub const BG_CODE: Color32 = Color32::from_rgb(7, 7, 8); // #070708 code blocks
-pub const BG_CODE_HEADER: Color32 = Color32::from_rgb(17, 17, 19); // #111113 code block header
+pub const BG_BASE: Color32 = Color32::from_rgb(7, 8, 10); // #07080a main chat canvas
+pub const BG_SIDEBAR: Color32 = Color32::from_rgb(13, 13, 13); // #0d0d0d sidebar
+pub const BG_SURFACE: Color32 = Color32::from_rgb(18, 18, 18); // #121212 cards / composer / modals
+pub const BG_ELEVATED: Color32 = Color32::from_rgb(28, 29, 31); // #1c1d1f hover / user bubble
+pub const BG_SUBTLE: Color32 = Color32::from_rgb(13, 13, 13); // #0d0d0d thinking/tool disclosure
+pub const BG_CODE: Color32 = Color32::from_rgb(13, 13, 13); // #0d0d0d code blocks
+pub const BG_CODE_HEADER: Color32 = Color32::from_rgb(18, 18, 18); // #121212 code block header
 
-pub const BORDER: Color32 = Color32::from_rgb(39, 39, 42); // #27272a
-pub const BORDER_STRONG: Color32 = Color32::from_rgb(63, 63, 70); // #3f3f46
+pub const BORDER: Color32 = Color32::from_rgb(36, 39, 40); // #242728
+pub const BORDER_STRONG: Color32 = Color32::from_rgb(58, 61, 63); // #3a3d3f
 
-pub const ACCENT: Color32 = Color32::from_rgb(228, 228, 231); // #e4e4e7 monochrome accent
-pub const ACCENT_HOVER: Color32 = Color32::from_rgb(255, 255, 255); // #ffffff hover accent
-pub const ACCENT_SOFT: Color32 = Color32::from_rgb(39, 39, 42); // #27272a subtle neutral highlight
+pub const ACCENT: Color32 = Color32::from_rgb(255, 255, 255); // #ffffff monochrome accent
+pub const ACCENT_HOVER: Color32 = Color32::from_rgb(232, 232, 232); // #e8e8e8 hover accent
+pub const ACCENT_SOFT: Color32 = Color32::from_rgb(36, 39, 40); // #242728 subtle neutral highlight
 pub const AGY: Color32 = Color32::from_rgb(125, 211, 252); // sky-300 #7dd3fc
 pub const AGY_BG: Color32 = Color32::from_rgb(19, 36, 46);
 pub const CLAUDE: Color32 = Color32::from_rgb(232, 150, 122); // #e8967a
@@ -39,17 +39,17 @@ pub const NATIVE: Color32 = Color32::from_rgb(196, 181, 253); // violet-300
 pub const NATIVE_BG: Color32 = Color32::from_rgb(38, 30, 62);
 pub const RING_SUBTLE: Color32 = Color32::from_rgba_premultiplied(26, 26, 26, 26);
 
-pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(245, 244, 239); // #f5f4ef
-pub const TEXT_BODY: Color32 = Color32::from_rgb(228, 227, 221); // #e4e3dd
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(156, 155, 150); // warm zinc-400
-pub const TEXT_DIM: Color32 = Color32::from_rgb(112, 111, 107); // warm zinc-500
+pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(244, 244, 246); // #f4f4f6
+pub const TEXT_BODY: Color32 = Color32::from_rgb(205, 205, 205); // #cdcdcd
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(156, 156, 157); // #9c9c9d
+pub const TEXT_DIM: Color32 = Color32::from_rgb(131, 132, 134); // #838486
 pub const TEXT_ACCENT: Color32 = Color32::from_rgb(217, 119, 87); // #d97757 Tillr terracotta for markdown links/headings
 pub const BRAND_GOLD: Color32 = Color32::from_rgb(0xe5, 0xc0, 0x7b); // #e5c07b Tillr logo crossbar
 // Inline `code`: low-contrast chip, readable but not shouting
-pub const BG_INLINE_CODE: Color32 = Color32::from_rgb(35, 34, 32); // #232220
+pub const BG_INLINE_CODE: Color32 = Color32::from_rgb(28, 29, 31); // #1c1d1f
 pub const TEXT_INLINE_CODE: Color32 = Color32::from_rgb(0xfd, 0xe6, 0x8a); // amber-200 #fde68a
 
-// Single accent (terracotta) for toggles, selection and primary actions.
+// Brand terracotta; primary actions use the monochrome `ACCENT` (see `DESIGN.md`).
 pub const TERRACOTTA: Color32 = Color32::from_rgb(217, 119, 87); // #d97757
 pub const TERRACOTTA_SOFT: Color32 = Color32::from_rgb(229, 143, 114); // #e58f72 hover
 pub const EMERALD: Color32 = Color32::from_rgb(52, 211, 153);
@@ -251,7 +251,8 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     visuals.widgets.active.corner_radius = CornerRadius::same(RADIUS_PILL);
 
-    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(228, 228, 231, 60);
+    visuals.selection.bg_fill =
+        Color32::from_rgba_unmultiplied(ACCENT.r(), ACCENT.g(), ACCENT.b(), 60);
     visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
 
     style.visuals = visuals;
@@ -282,4 +283,33 @@ pub fn apply_theme(ctx: &egui::Context) {
     .into();
 
     ctx.set_style(style);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn luminance(c: Color32) -> f64 {
+        let [r, g, b, _] = c.to_array();
+        let lin = |v: u8| {
+            let s = f64::from(v) / 255.0;
+            if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+    }
+
+    #[test]
+    fn text_colors_meet_wcag_aa_on_backgrounds() {
+        for fg in [TEXT_PRIMARY, TEXT_BODY, TEXT_MUTED, TEXT_DIM] {
+            for bg in [BG_BASE, BG_SIDEBAR, BG_SURFACE, BG_ELEVATED] {
+                let (a, b) = (luminance(fg), luminance(bg));
+                let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                assert!(ratio >= 4.5, "{fg:?} on {bg:?}: {ratio:.2}");
+            }
+        }
+    }
 }
