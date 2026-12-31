@@ -15009,9 +15009,7 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                                         ui.spacing_mut().item_spacing.x = 6.0;
                                         theme::status_dot(ui, theme::RED);
                                         ui.label(
-                                            RichText::new(err)
-                                                .size(11.0)
-                                                .color(theme::TEXT_BODY),
+                                            RichText::new(err).size(11.0).color(theme::TEXT_BODY),
                                         );
                                     });
                                 });
