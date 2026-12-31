@@ -34,9 +34,26 @@ esac
 jq -r "$filter" "$FAKE_DATA/$file.json"
 `;
 
+// Logs every call; `devices` and `install` answer as configured by the test.
+const FAKE_ADB = `#!/usr/bin/env bash
+echo "$*" >> "$FAKE_DATA/adb.log"
+case "$1" in
+  devices) printf 'List of devices attached\\n%b' "\${FAKE_DEVICES-emulator-5554\\tdevice\\n}" ;;
+  install) echo "\${FAKE_INSTALL:-Success}"; [ -z "\${FAKE_INSTALL:-}" ] ;;
+  *) exit 1 ;;
+esac
+`;
+
 const tmpDirs: string[] = [];
 
-function fixture({ headRepo = 1, badChecksum = false, artifact = true, runPath = 'main-binaries' } = {}) {
+function fixture({
+  target = 'tui',
+  headRepo = 1,
+  badChecksum = false,
+  artifact = true,
+  runPath = 'main-binaries',
+} = {}) {
+  const file = target === 'apk' ? 'tillr-debug.apk' : 'lazytillr';
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tillr-prebuilt-'));
   tmpDirs.push(dir);
   const repo = path.join(dir, 'repo');
@@ -52,6 +69,9 @@ function fixture({ headRepo = 1, badChecksum = false, artifact = true, runPath =
   }
   write('repo/tui/main.rs', 'fn main() {}\n');
   write(`repo/${COMMANDS}`, '[]\n');
+  for (const f of ['packages/mobile/main.ts', 'package.json', 'package-lock.json', 'tsconfig.base.json']) {
+    write(`repo/${f}`, '{}\n');
+  }
   const git = (...args: string[]) =>
     execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], {
       cwd: repo,
@@ -68,15 +88,17 @@ function fixture({ headRepo = 1, badChecksum = false, artifact = true, runPath =
   const sum = createHash('sha256')
     .update(badChecksum ? 'other' : content)
     .digest('hex');
-  write('data/download/lazytillr', content);
-  write('data/download/lazytillr.sha256', `${sum}  lazytillr\n`);
+  write(`data/download/${file}`, content);
+  write(`data/download/${file}.sha256`, `${sum}  ${file}\n`);
   write('path/gh', FAKE_GH, 0o755);
+  write('path/adb', FAKE_ADB, 0o755);
   write('bin/lazytillr', 'old\n');
 
   const install = (env: Record<string, string> = {}) =>
-    spawnSync(path.join(repo, 'scripts/install-prebuilt.sh'), ['tui'], {
+    spawnSync(path.join(repo, 'scripts/install-prebuilt.sh'), [target], {
       env: {
         ...process.env,
+        ANDROID_SERIAL: '',
         PATH: `${path.join(dir, 'path')}:${process.env.PATH}`,
         FAKE_DATA: data,
         TILLR_BIN_DIR: bin,
@@ -89,7 +111,11 @@ function fixture({ headRepo = 1, badChecksum = false, artifact = true, runPath =
       timeout: 20_000,
     });
   const installed = () => fs.readFileSync(path.join(bin, 'lazytillr'), 'utf8');
-  return { repo, bin, content, install, installed, write };
+  const adbLog = () => {
+    const log = path.join(data, 'adb.log');
+    return fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
+  };
+  return { repo, bin, content, install, installed, write, adbLog };
 }
 
 afterAll(() => {
@@ -134,9 +160,55 @@ describe.skipIf(process.platform !== 'linux' || process.arch !== 'x64')('install
     expect(f.installed()).toBe('old\n');
   });
 
+  it('installs the verified APK on the only connected device', () => {
+    const f = fixture({ target: 'apk' });
+    const res = f.install();
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain('on emulator-5554');
+    expect(f.adbLog()).toEqual(['devices', expect.stringMatching(/^install -r \S+\/tillr-debug\.apk$/)]);
+    expect(f.installed()).toBe('old\n');
+  });
+
+  it.each([
+    ['no device', ''],
+    ['an unauthorized device', 'abc\\tunauthorized\\n'],
+    ['two devices', 'a\\tdevice\\nb\\tdevice\\n'],
+  ])('stops before querying CI with %s', (_name, devices) => {
+    const f = fixture({ target: 'apk', artifact: false });
+    const res = f.install({ FAKE_DEVICES: devices });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('expected one device');
+    expect(f.adbLog()).toEqual(['devices']);
+  });
+
+  it('does not install an APK with a bad checksum', () => {
+    const f = fixture({ target: 'apk', badChecksum: true });
+    const res = f.install();
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('checksum mismatch');
+    expect(f.adbLog()).toEqual(['devices']);
+  });
+
+  it.each([
+    ['Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]', 'signature mismatch'],
+    ['Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]', 'adb install failed'],
+  ])('reports %s without uninstalling', (output, message) => {
+    const f = fixture({ target: 'apk' });
+    const res = f.install({ FAKE_INSTALL: output });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain(message);
+    expect(f.adbLog()).toEqual(['devices', expect.stringMatching(/^install -r /)]);
+  });
+
+  it('names the local APK build when CI has no artifact', () => {
+    const res = fixture({ target: 'apk', artifact: false }).install();
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain("'npm run build:apk'");
+  });
+
   it('lists only inputs that the workflow path filter covers', () => {
     const workflow = fs.readFileSync(path.join(repoRoot, '.github/workflows/main-binaries.yml'), 'utf8');
-    for (const target of ['desktop', 'tui']) {
+    for (const target of ['desktop', 'tui', 'apk']) {
       const inputs = execFileSync(path.join(repoRoot, 'scripts/prebuilt-key.sh'), [target, '--inputs'], {
         encoding: 'utf8',
       });

@@ -12,8 +12,8 @@ When running as an agent inside tillr (`agy` or `claude` spawned by `tillr-daemo
 
 - `npm run build` — compiles `@tillr/shared`, `@tillr/daemon`, and `@tillr/mobile`.
 - `npm test` — runs Vitest across all three workspaces.
-- `npm run build:apk` — builds all workspaces, syncs Capacitor, and assembles the Android debug APK (`packages/mobile/android/app/build/outputs/apk/debug/app-debug.apk`). Note: this only builds the APK; it does not install it on the phone.
-- After merging to `main`, install with `npm run install:desktop:prebuilt` / `npm run install:tui:prebuilt` (binaries built by `.github/workflows/main-binaries.yml`); do not compile release binaries locally.
+- `npm run build:apk` — builds all workspaces, syncs Capacitor, and assembles the Android debug APK (`packages/mobile/android/app/build/outputs/apk/debug/app-debug.apk`). Note: this only builds the APK; it does not install it on the phone. Run it only for unmerged code or when CI is unavailable.
+- After merging to `main`, install with `npm run install:desktop:prebuilt` / `npm run install:tui:prebuilt` / `npm run install:apk:prebuilt` (phone via `adb`), built by `.github/workflows/main-binaries.yml`; do not compile release binaries or run Gradle locally.
 - Use `npm run install:desktop` / `install:tui` only for unmerged code or when CI is unavailable.
 
 ## Design

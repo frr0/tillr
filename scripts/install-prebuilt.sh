@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Install the release binary built by CI on main instead of compiling it here.
+# Install the release binary or debug APK built by CI on main instead of
+# building it here. The APK goes to the phone with `adb install -r`.
 #
-# Usage: install-prebuilt.sh <desktop|tui>
-# Env:   TILLR_BIN_DIR       destination directory (default: ~/.local/bin)
+# Usage: install-prebuilt.sh <desktop|tui|apk>
+# Env:   TILLR_BIN_DIR       destination directory of binaries (default: ~/.local/bin)
+#        ANDROID_SERIAL      device for the APK, needed if several are connected
 #        TILLR_POLL_SECONDS  delay between checks while CI is running (default: 15)
 #        TILLR_GRACE_SECONDS time for GitHub to register a run after a merge (default: 60)
 #        TILLR_WAIT_SECONDS  longest wait for CI (default: 900)
@@ -15,10 +17,11 @@ max_wait=${TILLR_WAIT_SECONDS:-900}
 grace=${TILLR_GRACE_SECONDS:-60}
 
 case "${1:-}" in
-  desktop) binary=tillr prefix=tillr-desktop ;;
-  tui) binary=lazytillr prefix=lazytillr ;;
+  desktop) binary=tillr prefix=tillr-desktop-linux-x86_64 local_cmd='npm run install:desktop' ;;
+  tui) binary=lazytillr prefix=lazytillr-linux-x86_64 local_cmd='npm run install:tui' ;;
+  apk) binary=tillr-debug.apk prefix=tillr-debug-apk local_cmd='npm run build:apk' ;;
   *)
-    echo "usage: $0 <desktop|tui>" >&2
+    echo "usage: $0 <desktop|tui|apk>" >&2
     exit 2
     ;;
 esac
@@ -30,22 +33,36 @@ die() {
 }
 
 give_up() {
-  die "$* Build locally with 'npm run install:$target', or start the workflow with 'gh workflow run main-binaries.yml --ref main'."
+  die "$* Build locally with '$local_cmd', or start the workflow with 'gh workflow run main-binaries.yml --ref main'."
 }
 
 [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] ||
-  die "prebuilt binaries exist for Linux x86_64 only. Build locally with 'npm run install:$target'."
-command -v gh >/dev/null || die "the GitHub CLI (gh) is required. Build locally with 'npm run install:$target'."
+  die "prebuilt binaries exist for Linux x86_64 only. Build locally with '$local_cmd'."
+command -v gh >/dev/null || die "the GitHub CLI (gh) is required. Build locally with '$local_cmd'."
+
+# Fail on a missing phone now rather than after waiting for CI.
+if [ "$target" = apk ]; then
+  command -v adb >/dev/null || die "adb is required (Android platform-tools)."
+  if [ -n "${ANDROID_SERIAL:-}" ]; then
+    [ "$(adb get-state)" = device ] || die "device $ANDROID_SERIAL is not ready; check 'adb devices'."
+  else
+    devices=$(adb devices) || die "'adb devices' failed."
+    mapfile -t serials < <(awk '$2 == "device" { print $1 }' <<<"$devices")
+    [ "${#serials[@]}" -eq 1 ] ||
+      die "expected one device, found ${#serials[@]}; connect and authorize one, or set ANDROID_SERIAL."
+    export ANDROID_SERIAL=${serials[0]}
+  fi
+fi
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 mapfile -t inputs < <(scripts/prebuilt-key.sh "$target" --inputs)
 dirty=$(git status --porcelain --untracked-files=all -- "${inputs[@]}")
 [ -z "$dirty" ] ||
-  die "uncommitted changes in the $target inputs; commit them, or build locally with 'npm run install:$target'."
+  die "uncommitted changes in the $target inputs; commit them, or build locally with '$local_cmd'."
 
 key=$(scripts/prebuilt-key.sh "$target") || die "cannot compute the key of HEAD."
-artifact="$prefix-linux-x86_64-$key"
+artifact="$prefix-$key"
 
 # Print the id of the newest trusted run that holds the artifact, if any.
 # SECURITY: fork pull requests can upload artifacts under any name, so only runs
@@ -97,6 +114,19 @@ gh run download "$run_id" --name "$artifact" --dir "$tmp" || give_up "download o
 read -r expected _ <"$tmp/$binary.sha256" || expected=
 actual=$(sha256sum "$tmp/$binary")
 [ "$expected" = "${actual%% *}" ] || die "checksum mismatch for $binary; nothing was installed."
+
+if [ "$target" = apk ]; then
+  # SECURITY: never uninstall or clear data to get past an error, that would
+  # delete the app's pairing and settings.
+  if ! output=$(adb install -r "$tmp/$binary" 2>&1) || [[ $output == *"Failure ["* ]]; then
+    echo "$output" >&2
+    [[ $output != *INSTALL_FAILED_UPDATE_INCOMPATIBLE* ]] ||
+      die "signature mismatch: the installed app was signed with another key. Nothing was changed."
+    die "adb install failed; nothing was uninstalled."
+  fi
+  echo "Installed $binary on $ANDROID_SERIAL from run $run_id ($artifact)."
+  exit 0
+fi
 
 mkdir -p "$bin_dir"
 # Stage next to the destination so that mv replaces the old binary atomically.
