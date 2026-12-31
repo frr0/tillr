@@ -8010,11 +8010,7 @@ fn draw_handoff_context_options(app: &TillrApp, ui: &mut Ui, handoff: &mut Hando
             });
         });
     }
-    let modes = [HandoffContextMode::Summary, HandoffContextMode::Quick];
-    if !modes
-        .iter()
-        .any(|m| app.handoff_mode_available(handoff, *m))
-    {
+    if !app.handoff_mode_available(handoff, HandoffContextMode::Summary) {
         ui.label(
             RichText::new("A handoff note is already being prepared")
                 .size(11.0)
@@ -9759,11 +9755,16 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                                             .models
                                                             .iter()
                                                             .filter(|m| {
-                                                                !hides_model(
-                                                                    handoff.default_model.as_ref(),
-                                                                    &m.value,
-                                                                    current_value.as_deref(),
-                                                                )
+                                                                // Hidden only when the default
+                                                                // row already stands for it.
+                                                                default_keeps
+                                                                    || !hides_model(
+                                                                        handoff
+                                                                            .default_model
+                                                                            .as_ref(),
+                                                                        &m.value,
+                                                                        current_value.as_deref(),
+                                                                    )
                                                             })
                                                             .filter(|m| {
                                                                 needle.is_empty()

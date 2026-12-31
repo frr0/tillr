@@ -119,7 +119,9 @@ export function HandoffSheet({
       : 'Current chat model';
   const modelLabel = model ? nameOf(model) : defaultLabel;
   const needle = modelFilter.trim().toLowerCase();
-  const filteredModels = visibleModels(models, model).filter(
+  // The launch default's twin is hidden only when the default row already stands for it.
+  const listedModels = keepsChatModel ? (models?.models ?? []) : visibleModels(models, model);
+  const filteredModels = listedModels.filter(
     (m) =>
       !needle ||
       m.label.toLowerCase().includes(needle) ||

@@ -289,7 +289,13 @@ impl HandoffModal {
             self.models
                 .iter()
                 .filter(|m| {
-                    !hides_model(self.default_model.as_ref(), &m.value, self.model.as_deref())
+                    // Hidden only when the default row already stands for it.
+                    self.default_keeps_chat_model()
+                        || !hides_model(
+                            self.default_model.as_ref(),
+                            &m.value,
+                            self.model.as_deref(),
+                        )
                 })
                 .filter(|m| {
                     q.is_empty()
@@ -530,7 +536,7 @@ impl HandoffModal {
         }
         let enter = if self.target.is_none() {
             seg("Choose an agent", Tone::Muted)
-        } else if self.mode_available(self.mode) || self.mode == HandoffContext::Note {
+        } else if self.mode_available(self.mode) {
             hit("Enter continue", Tone::Muted, HandoffHit::Submit)
         } else {
             seg("Nothing to continue yet", Tone::Muted)
