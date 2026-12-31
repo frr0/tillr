@@ -484,21 +484,21 @@ pub fn draw_controls(ui: &mut Ui, app: &mut TillrApp) {
                             .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG)),
                         )
                         .clicked();
-                    ui.add(
+                    ui.add(theme::Field(
                         settings_field(egui::TextEdit::singleline(&mut c.pairing))
                             .hint_text("tillr://host:7890?token=... or tillrs://host?token=...")
                             .desired_width(f32::INFINITY),
-                    );
+                    ));
                 });
             });
             ui.add_space(6.0);
             ui.label(RichText::new("URL").size(10.5).color(theme::TEXT_MUTED));
             ui.add_space(2.0);
-            ui.add(
+            ui.add(theme::Field(
                 settings_field(egui::TextEdit::singleline(&mut c.url))
                     .hint_text("http://host:7890")
                     .desired_width(f32::INFINITY),
-            );
+            ));
             if is_unencrypted_url(&c.url) {
                 ui.add_space(4.0);
                 ui.add(
@@ -529,11 +529,11 @@ pub fn draw_controls(ui: &mut Ui, app: &mut TillrApp) {
                     {
                         c.show_token = !c.show_token;
                     }
-                    ui.add(
+                    ui.add(theme::Field(
                         settings_field(egui::TextEdit::singleline(&mut c.token))
                             .password(!c.show_token)
                             .desired_width(f32::INFINITY),
-                    );
+                    ));
                 });
             });
         }
@@ -608,7 +608,7 @@ pub fn draw_controls(ui: &mut Ui, app: &mut TillrApp) {
         );
     } else if let Some((ok, msg)) = &c.result {
         ui.add_space(6.0);
-        let col = if *ok { theme::EMERALD_SOFT } else { theme::RED };
+        let col = if *ok { theme::EMERALD } else { theme::RED };
         ui.add(egui::Label::new(RichText::new(msg).size(11.0).color(col)).wrap());
     }
     ui.add_space(6.0);

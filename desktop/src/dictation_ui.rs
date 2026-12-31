@@ -45,7 +45,7 @@ fn square_button(ui: &mut Ui, label: &str, fill: Color32) -> (egui::Response, eg
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     ui.painter()
-        .rect_filled(rect, CornerRadius::same(theme::RADIUS_MD), fill);
+        .rect_filled(rect, CornerRadius::same(theme::RADIUS_PILL), fill);
     (resp, rect)
 }
 
@@ -108,7 +108,7 @@ pub(crate) fn draw_notice(app: &mut TillrApp, ui: &mut Ui) {
     let (mut dismiss, mut open) = (false, false);
     egui::Frame::new()
         .fill(theme::BG_SUBTLE)
-        .stroke(Stroke::new(1.0_f32, theme::AMBER_SOFT))
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
         .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
         .inner_margin(Margin::symmetric(12, 6))
         .show(ui, |ui| {
@@ -151,7 +151,7 @@ pub(crate) fn draw_mic_button(app: &mut TillrApp, ui: &mut Ui) {
         let p = ui.painter();
         p.rect_filled(
             rect,
-            CornerRadius::same(theme::RADIUS_MD),
+            CornerRadius::same(theme::RADIUS_PILL),
             if hovered {
                 theme::BORDER
             } else {
@@ -160,7 +160,7 @@ pub(crate) fn draw_mic_button(app: &mut TillrApp, ui: &mut Ui) {
         );
         p.rect_stroke(
             rect,
-            CornerRadius::same(theme::RADIUS_MD),
+            CornerRadius::same(theme::RADIUS_PILL),
             Stroke::new(1.0_f32, theme::BORDER_STRONG),
             StrokeKind::Inside,
         );
@@ -237,11 +237,11 @@ pub(crate) fn draw_active_row(app: &mut TillrApp, ui: &mut Ui) -> bool {
                         fill
                     };
                     let p = ui.painter();
-                    p.rect_filled(rect, CornerRadius::same(theme::RADIUS_MD), fill);
+                    p.rect_filled(rect, CornerRadius::same(theme::RADIUS_PILL), fill);
                     if let Some(stroke) = border {
                         p.rect_stroke(
                             rect,
-                            CornerRadius::same(theme::RADIUS_MD),
+                            CornerRadius::same(theme::RADIUS_PILL),
                             stroke,
                             StrokeKind::Inside,
                         );
@@ -281,7 +281,7 @@ pub(crate) fn draw_active_row(app: &mut TillrApp, ui: &mut Ui) -> bool {
                     egui::Button::new(RichText::new("Cancel").size(11.5).color(theme::TEXT_BODY))
                         .fill(theme::BG_ELEVATED)
                         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
                         .min_size(vec2(60.0, 32.0)),
                 );
                 named(&resp, "Cancel transcription");
@@ -473,20 +473,23 @@ pub(crate) fn draw_settings_card(app: &mut TillrApp, ui: &mut Ui) {
             .find(|(code, _)| *code == info.language)
             .map_or(info.language.as_str(), |(_, name)| name);
         ui.add_enabled_ui(enabled, |ui| {
-            egui::ComboBox::from_id_salt("dictation_language")
-                .selected_text(current)
-                .width(180.0)
-                .show_ui(ui, |ui| {
-                    for (code, name) in LANGUAGES {
-                        if ui.selectable_label(info.language == code, name).clicked()
-                            && info.language != code
-                        {
-                            update.language = Some(code.to_string());
+            theme::with_field_style(ui, |ui| {
+                egui::ComboBox::from_id_salt("dictation_language")
+                    .selected_text(current)
+                    .width(180.0)
+                    .show_ui(ui, |ui| {
+                        theme::apply_row_style(ui);
+                        for (code, name) in LANGUAGES {
+                            if ui.selectable_label(info.language == code, name).clicked()
+                                && info.language != code
+                            {
+                                update.language = Some(code.to_string());
+                            }
                         }
-                    }
-                })
-                .response
-                .labelled_by(label.id);
+                    })
+                    .response
+                    .labelled_by(label.id);
+            });
         });
         ui.add_space(10.0);
         let mut auto_send = info.auto_send;

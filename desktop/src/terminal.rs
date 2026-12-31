@@ -986,7 +986,7 @@ pub fn draw_terminal_drawer(
                     egui::Align2::LEFT_BOTTOM,
                     "[process exited — press Enter to restart]",
                     font.clone(),
-                    theme::AMBER_SOFT,
+                    theme::AMBER,
                 );
                 if out.contains(&b'\r') {
                     term.restart();

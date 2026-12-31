@@ -1053,7 +1053,7 @@ pub fn render_markdown(ui: &mut Ui, md: &str) -> Option<MarkdownAction> {
                 Frame::new()
                     .fill(theme::BG_SURFACE)
                     .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
                     .inner_margin(Margin::symmetric(10, 6))
                     .show(ui, |ui| {
                         ui.set_max_width(ui.available_width());

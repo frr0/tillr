@@ -4,7 +4,7 @@ use super::list::{card_trigger_line, menu_id};
 use super::trigger::draw_bucket;
 use super::widgets::{
     bucket_brand_color, combo, field, header_icon_button, primary_button, secondary_button,
-    tab_button, tinted_fill, toggle_row,
+    toggle_row,
 };
 use super::*;
 use crate::protocol::{AgentType, ClaudePermissionMode};
@@ -264,8 +264,7 @@ fn modal_controls_share_one_shape() {
             let mut on = false;
             ui.horizontal(|ui| {
                 let input = ui.add(field(TextEdit::singleline(&mut text)));
-                let tab = tab_button(ui, "Cron", true);
-                let action = secondary_button(ui, "Add window", theme::SKY, true);
+                let action = secondary_button(ui, "Add window", theme::TEXT_BODY, true);
                 let primary = primary_button(ui, "Save changes", false);
                 let icon = header_icon_button(ui, "Actions", |_, _, _| {});
                 let dropdown = ui.scope(|ui| {
@@ -274,7 +273,6 @@ fn modal_controls_share_one_shape() {
                 // A TextEdit response reports the area inside its top+bottom margin (2+2).
                 for height in [
                     input.rect.height() + 4.0,
-                    tab.rect.height(),
                     action.rect.height(),
                     primary.rect.height(),
                     icon.rect.height(),
@@ -286,37 +284,10 @@ fn modal_controls_share_one_shape() {
             let before = ui.visuals().widgets.inactive;
             toggle_row(ui, "Safe mode", &mut on);
             primary_button(ui, "Save changes", true);
-            tab_button(ui, "Quota paced", true);
             // Local style overrides do not leak into the following widgets.
             assert_eq!(ui.visuals().widgets.inactive, before);
         });
     });
-}
-
-#[test]
-fn tinted_fills_stay_dark_and_translucent() {
-    let composite_luma = |bg: Color32, fg: Color32| {
-        let a = f32::from(fg.a()) / 255.0;
-        let mix = |b: u8, f: u8| f32::from(f) * a + f32::from(b) * (1.0 - a);
-        0.2126 * mix(bg.r(), fg.r()) + 0.7152 * mix(bg.g(), fg.g()) + 0.0722 * mix(bg.b(), fg.b())
-    };
-    for (color, alpha) in [
-        (theme::AMBER, 0.14),
-        (theme::SKY, 0.10),
-        (theme::AMBER, 0.05),
-    ] {
-        let fill = tinted_fill(color, alpha);
-        // Gamma-space alpha stays genuinely translucent, never near-opaque mustard/olive.
-        assert!(
-            fill.a() > 0 && fill.a() <= 60,
-            "unexpected alpha: {}",
-            fill.a()
-        );
-        let luma = composite_luma(theme::BG_SUBTLE, fill);
-        assert!(luma < 65.0, "composited fill too bright (luma={luma:.1})");
-    }
-    // Banner tint stays far darker than opaque amber.
-    assert!(tinted_fill(theme::AMBER, 0.05).a() < 25);
 }
 
 #[test]
@@ -417,7 +388,7 @@ fn decision_banner_wraps_long_skip_reason() {
     let mut found = false;
     for clipped in &out.shapes {
         if let egui::Shape::Text(t) = &clipped.shape
-            && t.galley.text().starts_with("Quota unavailable")
+            && t.galley.text().contains("Quota unavailable")
         {
             found = true;
             let rect = t.galley.rect.translate(t.pos.to_vec2());
@@ -528,7 +499,7 @@ fn cards_open_pages_and_form_state_survives_navigation() {
     h.click("Trigger");
     h.click("Recurring");
     assert_eq!(h.app.schedules.form.trigger_kind, TriggerKind::Interval);
-    h.click("Cron");
+    h.click("Cron expression");
     assert_eq!(h.app.schedules.form.trigger_kind, TriggerKind::Cron);
     h.click("← Trigger");
     assert!(h.shows("Recurring · Cron 0 9 * * 1-5"));
@@ -902,4 +873,74 @@ fn nothing_overflows_at_the_minimum_modal_size() {
         h.app.schedules.nav.page = FormPage::Action;
         assert_fits(&mut h, kind.label());
     }
+}
+
+#[test]
+fn run_details_state_agent_quotas_and_cap_once() {
+    let run: crate::schedules::ScheduleRun = serde_json::from_value(serde_json::json!({
+        "id": "r1",
+        "jobId": "j1",
+        "status": "completed",
+        "triggeredAt": "2026-12-29T18:07:00Z",
+        "triggerReason": "quota_paced",
+        "exitCode": 0,
+        "selectedBucket": "claude",
+        "computedMaxDurationMs": 2_700_000,
+        "decisionSummary": "claude (5h 62%, wk 91%, cap 45m)",
+        "decision": {
+            "shouldRun": true,
+            "selectedBucket": "claude",
+            "reason": "ok",
+            "activeWindowName": "Off-peak",
+            "candidates": [{
+                "bucket": "claude",
+                "eligible": true,
+                "fiveHourRemaining": 62.0,
+                "weeklyRemaining": 91.0
+            }]
+        }
+    }))
+    .unwrap();
+    let parts: Vec<String> = super::detail::run_details(&run)
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect();
+    assert_eq!(
+        parts,
+        ["claude", "5h 62%", "week 91%", "cap 45m", "Off-peak"]
+    );
+
+    let mut manual = run;
+    manual.trigger_reason = "manual".into();
+    manual.exit_code = Some(2);
+    manual.timed_out = Some(true);
+    let line = super::detail::run_details(&manual)
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect::<Vec<_>>()
+        .join(" · ");
+    assert!(
+        line.ends_with("reason: manual · exit 2 · timed out"),
+        "{line}"
+    );
+}
+
+#[test]
+fn why_waiting_splits_the_check_counts_out_of_the_reason() {
+    let mut h = Harness::new();
+    h.screen = vec2(900.0, 900.0);
+    let mut job = waiting_job();
+    job.quota_status = Some(crate::schedules::ScheduleQuotaStatus {
+        reason: Some("No eligible open issues (checked 6, skipped 5)".to_string()),
+        next_check_at: Some((Utc::now() + chrono::Duration::minutes(55)).to_rfc3339()),
+        ..Default::default()
+    });
+    h.add_job(job);
+    {
+        let _guard = h._rt.enter();
+        h.app.open_schedule_detail("j1", DetailTab::Config);
+    }
+    assert!(h.shows("No eligible open issues"));
+    assert!(h.shows("Checked 6, skipped 5 · next check in 55m"));
+    assert!(!h.shows("(checked"));
 }

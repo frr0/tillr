@@ -136,6 +136,18 @@ impl TillrApp {
         }
     }
 
+    /// Picks a level for the open chat from a menu; earlier queued presses are dropped.
+    pub fn select_session_effort(&mut self, effort: Option<EffortLevel>) {
+        let Some(session) = self.active_session.as_ref() else {
+            return;
+        };
+        if session.effort != effort {
+            let session_id = session.session_id.clone();
+            self.effort_sync.queued = None;
+            self.choose_effort(session_id, effort);
+        }
+    }
+
     fn queue_effort_press(&mut self, session_id: String, agent: AgentType) {
         match &mut self.effort_sync.queued {
             Some((id, presses)) if *id == session_id => *presses += 1,
@@ -637,5 +649,24 @@ mod tests {
             app.cycle_effort();
             assert_eq!(session(&mut app).effort, expected);
         }
+    }
+
+    #[tokio::test]
+    async fn select_session_effort_updates_and_drops_queued_presses() {
+        let mut app = app(AgentType::Kimi, SessionStatus::Idle);
+        session(&mut app).model = Some("m1".into());
+        // Queue a press while the model list is still unloaded.
+        app.cycle_effort();
+        assert!(app.effort_sync.queued.is_some());
+
+        // Selecting the same value (None) leaves queued press untouched and sends nothing.
+        app.select_session_effort(None);
+        assert!(app.effort_sync.queued.is_some());
+        assert_eq!(session(&mut app).effort, None);
+
+        // Selecting a new value updates effort immediately and drops the queued press.
+        app.select_session_effort(Some(High));
+        assert!(app.effort_sync.queued.is_none());
+        assert_eq!(session(&mut app).effort, Some(High));
     }
 }
