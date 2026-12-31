@@ -6,6 +6,7 @@ import {
   classifyGithubCall,
   ExternalGithubGuard,
   FileExternalDecisionStore,
+  oneLine,
   type GuardRequest,
 } from '../src/githubGuard/index.js';
 import { TillrMcpHost } from '../src/tillrMcp/host.js';
@@ -14,6 +15,10 @@ import type { McpResolution } from '../src/tillrMcp/requestRegistry.js';
 const bash = (command: string) => classifyGithubCall('Bash', { command });
 const brief = (command: string) =>
   bash(command).map((m) => [m.push ? 'push' : m.kind, m.ref, m.repo].filter(Boolean).join(' '));
+
+it('strips control and bidi characters from untrusted text', () => {
+  expect(oneLine('a\u202Eb\u200B\nc')).toBe('ab c');
+});
 
 describe('classifyGithubCall', () => {
   it.each<[string, string[]]>([

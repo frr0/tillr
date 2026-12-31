@@ -27,6 +27,7 @@ export function ExternalApprovalSection({
   onFeedback,
 }: ExternalApprovalSectionProps) {
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -37,7 +38,8 @@ export function ExternalApprovalSection({
   }, []);
 
   const decide = async (decision: DecideExternalApprovalRequest['decision']) => {
-    if (!onDecide) return;
+    if (!onDecide || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     onFeedback(null);
     try {
@@ -46,6 +48,7 @@ export function ExternalApprovalSection({
       // Reported even if the reload after a 409 already removed this card.
       onFeedback(describeActionFailure(err, `Failed to ${decision} #${pending.number}.`));
     } finally {
+      busyRef.current = false;
       if (mountedRef.current) setBusy(false);
     }
   };

@@ -630,8 +630,8 @@ function analyzeHttp(ctx: Context, program: string, args: Word[]): void {
     : parseArgs(args, wget ? WGET_VALUES : CURL_VALUES, wget ? WGET_FLAGS : CURL_FLAGS);
   const get = (...names: string[]) => names.flatMap((n) => parsed.values.get(n) ?? []);
   // A config file can change the URL and the method.
-  const hidden = httpie ? [] : wget ? get('-e', '--execute', '-i', '--input-file') : get('-K', '--config');
-  if (parsed.unknown || hidden.length > 0) return unknown(ctx, action);
+  const config = httpie ? [] : wget ? get('-e', '--execute', '-i', '--input-file') : get('-K', '--config');
+  if (parsed.unknown || config.length > 0) return unknown(ctx, action);
   const targets = [...parsed.positionals, ...get('--url')].filter((w) => API_URL_RE.test(w.v));
   const urls = httpie ? targets.slice(0, 1) : targets;
   if (urls.length === 0) return;

@@ -606,11 +606,6 @@ fn asks_before_external_github(action: &ScheduleAction) -> bool {
     )
 }
 
-/// Untrusted GitHub text, kept on one line.
-fn plain_text(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control()).collect()
-}
-
 fn draw_external_approval(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
     let mut open_url: Option<String> = None;
     let mut decide: Option<(String, bool)> = None;
@@ -625,7 +620,7 @@ fn draw_external_approval(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
     if let Some(item) = &job.pending_external_approval {
         let enabled = app.schedules.approval_busy.is_none() && !app.schedules.busy;
         let noun = if item.kind == "pr" { "PR" } else { "Issue" };
-        let author = item.author.as_deref().map(plain_text);
+        let author = item.author.as_deref().map(crate::browse::clean);
         card_frame(Margin::symmetric(12, 9)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -638,7 +633,7 @@ fn draw_external_approval(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
                     RichText::new(format!(
                         "{noun} #{}: {}",
                         item.number,
-                        plain_text(&item.title)
+                        crate::browse::clean(&item.title)
                     ))
                     .size(12.0)
                     .strong()
@@ -658,7 +653,7 @@ fn draw_external_approval(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
             if let Some(url) = web_url(Some(&item.url)) {
                 let link = ui.add(
                     egui::Label::new(
-                        RichText::new(plain_text(url))
+                        RichText::new(crate::browse::clean(url))
                             .size(11.5)
                             .color(theme::TEXT_ACCENT),
                     )
