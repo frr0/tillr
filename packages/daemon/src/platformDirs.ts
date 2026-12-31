@@ -39,11 +39,12 @@ export function dataBase(opts?: DirOptions): string {
   return r.p.join(r.home, '.local', 'share');
 }
 
-/** Generic cache root: `%LOCALAPPDATA%\tillr\cache` on Windows, `$XDG_CACHE_HOME` or `~/.cache` elsewhere. */
+/** Generic cache root: `%LOCALAPPDATA%\tillr\cache` on Windows, `$XDG_CACHE_HOME` (when absolute) or `~/.cache` elsewhere. */
 export function cacheBase(opts?: DirOptions): string {
   const r = resolve(opts);
   if (r.platform === 'win32') return r.p.join(dataBase(opts), 'tillr', 'cache');
-  return r.env.XDG_CACHE_HOME || r.p.join(r.home, '.cache');
+  const xdg = r.env.XDG_CACHE_HOME;
+  return xdg && r.p.isAbsolute(xdg) ? xdg : r.p.join(r.home, '.cache');
 }
 
 /** Per-user temporary image uploads directory: `%LOCALAPPDATA%\tillr\cache\uploads` on Windows, `<cacheBase>/tillr/uploads` elsewhere. */
@@ -60,6 +61,14 @@ export function claudeQuotaFile(opts?: DirOptions): string {
   return r.platform === 'win32'
     ? r.p.join(cacheBase(opts), 'claude-quota.json')
     : r.p.join(cacheBase(opts), 'tillr', 'claude-quota.json');
+}
+
+/** Cached prebuilt Android debug APK downloaded from CI. */
+export function prebuiltApkFile(opts?: DirOptions): string {
+  const r = resolve(opts);
+  return r.platform === 'win32'
+    ? r.p.join(cacheBase(opts), 'tillr-debug.apk')
+    : r.p.join(cacheBase(opts), 'tillr', 'tillr-debug.apk');
 }
 
 /** Where the dist installers / self-update put binaries (`install-path = "~/.local/bin"` in dist-workspace.toml), on every OS. */

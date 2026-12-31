@@ -15,7 +15,6 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { TerminalManager } from './terminals.js';
 import Fastify, { type FastifyError, type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
@@ -104,7 +103,7 @@ import { VerifyStore } from './verifyStore.js';
 import { Supervisor, SupervisorConflictError } from './supervisor.js';
 import { HandoffConflictError, HandoffManager } from './handoff.js';
 import { isAgentType } from './agents.js';
-import { createRemoteAccessController, RemoteAccessError, type RemoteAccessController } from './remoteAccess.js';
+import { createRemoteAccessController, RemoteAccessError, resolveApkPath, type RemoteAccessController } from './remoteAccess.js';
 import { TunnelError, type TunnelManager } from './tunnel.js';
 import { NativeConfigError, resolveNativeConfig } from './native/nativeAdapter.js';
 import { createDefaultModelFetchers, ModelService, ModelsUnavailableError, NATIVE_MODEL_ID_RE } from './models.js';
@@ -178,6 +177,9 @@ export interface ServerDeps {
   onExit?: () => void;
   /** Overrides the remote-access controller (tests). */
   remoteAccess?: RemoteAccessController;
+  /** Override APK candidate path(s) checked by remote access and served by `/api/apk` (tests). */
+  apkPath?: string;
+  apkPaths?: readonly string[];
   /** Shared with `serve`, which starts it on startup and closes it on shutdown. */
   tunnel?: TunnelManager;
   quotaService?: QuotaService;
@@ -1119,6 +1121,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       localOnly: deps.localOnly ?? false,
       onExit: deps.onExit,
       tunnel: deps.tunnel,
+      apkPath: deps.apkPath,
+      apkPaths: deps.apkPaths,
       port: () => {
         const address = app.server.address();
         return address && typeof address === 'object' ? address.port : config.port;
@@ -1134,10 +1138,18 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   const APK_LINK_TTL_MS = 10 * 60_000;
   const APK_LINK_MIN_REMAINING_MS = 2 * 60_000;
+  const isLocalApkUrl = (raw: string): boolean => {
+    try {
+      const parsed = new URL(raw);
+      return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.pathname === '/api/apk';
+    } catch {
+      return false;
+    }
+  };
   let apkLink: { ticket: string; expiresAt: number } | null = null;
   app.get('/api/remote-access', async () => {
     const status = await remoteAccess.status();
-    if (!status.apkUrl) return status;
+    if (!status.apkAvailable || !status.apkUrl || !isLocalApkUrl(status.apkUrl)) return status;
     const now = Date.now();
     if (!apkLink || apkLink.expiresAt - now <= APK_LINK_MIN_REMAINING_MS) {
       const issued = ticketStore.issue('apk', undefined, { ttlMs: APK_LINK_TTL_MS, reusable: true });
@@ -1191,11 +1203,10 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   });
 
   app.get('/api/apk', async (_request, reply) => {
-    const here = path.dirname(fileURLToPath(import.meta.url));
-    const apkPath = path.resolve(
-      here,
-      '../../mobile/android/app/build/outputs/apk/debug/app-debug.apk',
-    );
+    const apkPath = resolveApkPath(deps.apkPath ? [deps.apkPath] : deps.apkPaths);
+    if (!apkPath) {
+      return reply.code(404).send({ error: 'APK not built yet on PC' });
+    }
     try {
       const data = await fs.readFile(apkPath);
       return reply

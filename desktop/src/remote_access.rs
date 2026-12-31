@@ -680,20 +680,37 @@ pub fn pairing_visible_for(s: &RemoteAccessStatus, selected_transport: Option<&s
     true
 }
 
-pub fn apk_line(s: &RemoteAccessStatus) -> Option<Result<String, &'static str>> {
+/// Fallback download link shown when no local APK is available on this PC.
+pub const APK_FALLBACK_URL: &str = "https://github.com/frr0/tillr/releases/latest";
+
+/// Android APK download link to display in the Remote Access settings card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApkLink {
+    pub url: String,
+    pub is_fallback: bool,
+}
+
+pub fn apk_line(s: &RemoteAccessStatus) -> Option<ApkLink> {
     if !pairing_visible(s) {
         return None;
     }
-    if !s.apk_available {
-        return Some(Err("APK not built — run npm run build:apk"));
+    if s.apk_available
+        && let Some(url) = s.apk_url.as_deref()
+        && !url.trim().is_empty()
+        && !is_loopback_host(url)
+    {
+        return Some(ApkLink {
+            url: url.trim().to_string(),
+            is_fallback: false,
+        });
     }
-    s.apk_url.clone().map(Ok)
+    Some(ApkLink {
+        url: APK_FALLBACK_URL.to_string(),
+        is_fallback: true,
+    })
 }
 
-pub fn apk_line_for(
-    s: &RemoteAccessStatus,
-    selected_transport: Option<&str>,
-) -> Option<Result<String, &'static str>> {
+pub fn apk_line_for(s: &RemoteAccessStatus, selected_transport: Option<&str>) -> Option<ApkLink> {
     if !pairing_visible_for(s, selected_transport) {
         return None;
     }
@@ -991,10 +1008,53 @@ mod tests {
         assert!(pairing_visible(&s));
         assert_eq!(
             apk_line(&s),
-            Some(Err("APK not built — run npm run build:apk"))
+            Some(ApkLink {
+                url: APK_FALLBACK_URL.to_string(),
+                is_fallback: true,
+            })
         );
         s.apk_available = true;
-        assert_eq!(apk_line(&s), Some(Ok("http://a/api/apk".to_string())));
+        assert_eq!(
+            apk_line(&s),
+            Some(ApkLink {
+                url: "http://a/api/apk".to_string(),
+                is_fallback: false,
+            })
+        );
+        s.apk_url = None;
+        assert_eq!(
+            apk_line(&s),
+            Some(ApkLink {
+                url: APK_FALLBACK_URL.to_string(),
+                is_fallback: true,
+            })
+        );
+        for bad in [
+            "",
+            "   ",
+            "http://127.0.0.1:4123/api/apk",
+            "https://localhost/api/apk",
+            "http://[::1]:4123/api/apk",
+        ] {
+            s.apk_url = Some(bad.to_string());
+            assert_eq!(
+                apk_line(&s),
+                Some(ApkLink {
+                    url: APK_FALLBACK_URL.to_string(),
+                    is_fallback: true,
+                }),
+                "{bad}"
+            );
+        }
+        s.apk_url = Some("  http://a/api/apk  ".to_string());
+        assert_eq!(
+            apk_line(&s),
+            Some(ApkLink {
+                url: "http://a/api/apk".to_string(),
+                is_fallback: false,
+            })
+        );
+        s.apk_url = Some("http://a/api/apk".to_string());
         // Externally managed service: reports enabled=false but still serves pairing data.
         s.enabled = false;
         s.service = ServiceState::External;
@@ -1306,7 +1366,10 @@ mod tests {
         assert!(pairing_visible_for(&s, None));
         assert_eq!(
             apk_line_for(&s, None),
-            Some(Ok("https://abc.trycloudflare.com/api/apk".into()))
+            Some(ApkLink {
+                url: "https://abc.trycloudflare.com/api/apk".into(),
+                is_fallback: false,
+            })
         );
         assert!(header_lines_for(&s, None, false).is_empty());
     }

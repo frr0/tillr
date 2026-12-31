@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { DaemonConfig } from '../src/config.js';
 import {
+  APK_FALLBACK_URL,
   createRemoteAccessController,
   RemoteAccessError,
+  resolveApkPath,
   syncTunnel,
   type RemoteAccessDeps,
 } from '../src/remoteAccess.js';
@@ -113,6 +115,12 @@ describe('remote access status', () => {
       port: 7890, qrPng: 'PNG64', qrText: 'QRTXT', apkUrl: 'http://100.64.0.5:7890/api/apk', apkAvailable: true, localOnly: false,
     });
     expect(s.pairingUri).toContain('100.64.0.5');
+  });
+
+  it('returns the fallback releases URL when no APK is available', async () => {
+    const { ctl } = setup({ unit: null, apkAvailable: () => false });
+    const s = await ctl.status();
+    expect(s).toMatchObject({ apkAvailable: false, apkUrl: APK_FALLBACK_URL });
   });
 
   it('omits pairing data without tailscale', async () => {
@@ -887,5 +895,44 @@ describe('/api/remote-access tunnel routes', () => {
     expect((await post('/api/remote-access/tunnel', { action: 'install' })).statusCode).toBe(409);
     expect((await app.inject({ method: 'POST', url: '/api/remote-access/tunnel', payload: {} })).statusCode).toBe(401);
     await app.close();
+  });
+});
+
+describe('resolveApkPath', () => {
+  it('picks the existing file with the newest mtime or returns null', () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'tillr-apk-res-'));
+    try {
+      const prebuilt = path.join(dir, 'prebuilt.apk');
+      const local = path.join(dir, 'local.apk');
+      expect(resolveApkPath([prebuilt, local])).toBeNull();
+
+      writeFileSync(prebuilt, 'prebuilt');
+      expect(resolveApkPath([prebuilt, local])).toBe(prebuilt);
+
+      writeFileSync(local, 'local');
+      utimesSync(prebuilt, new Date(1_700_000_000_000), new Date(1_700_000_000_000));
+      utimesSync(local, new Date(1_700_000_010_000), new Date(1_700_000_010_000));
+      expect(resolveApkPath([prebuilt, local])).toBe(local);
+
+      utimesSync(prebuilt, new Date(1_700_000_020_000), new Date(1_700_000_020_000));
+      expect(resolveApkPath([prebuilt, local])).toBe(prebuilt);
+
+      utimesSync(local, new Date(1_700_000_020_000), new Date(1_700_000_020_000));
+      expect(resolveApkPath([prebuilt, local])).toBe(prebuilt);
+      expect(resolveApkPath([local, prebuilt])).toBe(local);
+
+      const subdir = path.join(dir, 'dir.apk');
+      mkdirSync(subdir);
+      utimesSync(subdir, new Date(1_700_000_090_000), new Date(1_700_000_090_000));
+      expect(resolveApkPath([subdir, prebuilt, local])).toBe(prebuilt);
+
+      rmSync(prebuilt);
+      expect(resolveApkPath([prebuilt, local])).toBe(local);
+
+      rmSync(local);
+      expect(resolveApkPath([prebuilt, local])).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -24,6 +24,7 @@ import type { CommandRunner, DetachedSpawner, ServiceManager } from './platform/
 import type { DarwinServiceOptions } from './platform/darwin.js';
 import type { LinuxServiceOptions } from './platform/linux.js';
 import { decodeText, type Win32ServiceOptions } from './platform/win32.js';
+import { prebuiltApkFile } from './platformDirs.js';
 
 export type RemoteServiceState = 'not-installed' | 'active' | 'inactive' | 'external';
 export type RemoteTransport = 'tailscale' | 'custom' | 'cloudflare';
@@ -51,7 +52,7 @@ export interface RemoteAccessStatus {
   qrPng: string | null;
   /** QR code of `pairingUri` rendered with unicode block characters. */
   qrText: string | null;
-  /** APK download URL; the HTTP route appends a reusable `ticket` query param. Null without a remote address or a Tailscale IP. */
+  /** APK download URL (or fallback releases page when unavailable); the HTTP route appends a reusable `ticket` query param to `/api/apk` URLs. Null without a remote address or a Tailscale IP. */
   apkUrl: string | null;
   /** Set by the HTTP route when apkUrl carries a ticket: ms until that link expires. */
   apkUrlExpiresInMs?: number;
@@ -116,6 +117,7 @@ export interface RemoteAccessDeps {
   installUnit?: (execStart: string[]) => Promise<void>;
   execStart?: () => string[];
   apkPath?: string;
+  apkPaths?: readonly string[];
   apkAvailable?: () => boolean;
   makeQr?: (uri: string) => Promise<{ png: string; text: string }>;
   /** Terminates this process shortly after the HTTP response (default: `onExit`, else `process.exit(0)` on Windows or SIGTERM on POSIX). */
@@ -149,10 +151,31 @@ export async function syncTunnel(config: DaemonConfig, tunnel: TunnelControl, po
   }
 }
 
+export const APK_FALLBACK_URL = 'https://github.com/frr0/tillr/releases/latest';
+
 const DEFAULT_APK = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '../../mobile/android/app/build/outputs/apk/debug/app-debug.apk',
 );
+
+/** Returns the most recently modified existing regular file among `candidates` (defaults to cached prebuilt APK and local debug build), or null. */
+export function resolveApkPath(candidates?: readonly string[]): string | null {
+  const list = candidates ?? [prebuiltApkFile(), DEFAULT_APK];
+  let best: string | null = null;
+  let bestMtime = -Infinity;
+  for (const p of list) {
+    try {
+      const st = fs.statSync(p);
+      if (st.isFile() && st.mtimeMs > bestMtime) {
+        best = p;
+        bestMtime = st.mtimeMs;
+      }
+    } catch {
+      // Missing or unreadable candidate.
+    }
+  }
+  return best;
+}
 
 async function defaultQr(uri: string): Promise<{ png: string; text: string }> {
   const { default: QRCode } = await import('qrcode');
@@ -188,8 +211,8 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
   };
   const readUnit = deps.readUnit ?? readUnitFile;
   const save = deps.saveConfig ?? saveConfigAtomic;
-  const apkPath = deps.apkPath ?? DEFAULT_APK;
-  const apkAvailable = deps.apkAvailable ?? (() => fs.existsSync(apkPath));
+  const apkAvailable =
+    deps.apkAvailable ?? (() => resolveApkPath(deps.apkPath ? [deps.apkPath] : deps.apkPaths) !== null);
   const makeQr = deps.makeQr ?? defaultQr;
   const scheduleExit =
     deps.scheduleExit ??
@@ -360,6 +383,7 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
           : null;
       const pairingUri = endpoint ? formatPairingUri({ ...endpoint, token: config.authToken }) : null;
       const qr = pairingUri ? await makeQr(pairingUri) : null;
+      const available = apkAvailable();
       return {
         supported,
         service: state,
@@ -373,8 +397,8 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
         pairingUri,
         qrPng: qr?.png ?? null,
         qrText: qr?.text ?? null,
-        apkUrl: endpoint ? `${endpointUrl(endpoint)}/api/apk` : null,
-        apkAvailable: apkAvailable(),
+        apkUrl: endpoint ? (available ? `${endpointUrl(endpoint)}/api/apk` : APK_FALLBACK_URL) : null,
+        apkAvailable: available,
         localOnly: deps.localOnly,
       };
     },

@@ -15,6 +15,7 @@ import { CheckpointStore } from '../src/checkpoints.js';
 import { SystemMonitor } from '../src/systemMonitor.js';
 import { ModelService } from '../src/models.js';
 import { HarnessEventLog } from '../src/harnessLog.js';
+import { APK_FALLBACK_URL } from '../src/remoteAccess.js';
 import { buildServer } from '../src/server.js';
 import { TerminalManager } from '../src/terminals.js';
 
@@ -202,18 +203,18 @@ describe('daemon HTTP/WS server', () => {
   });
 
   it('adds a reusable APK ticket to the remote access status', async () => {
-    const mk = (apkUrl: string | null) => ({
+    const mk = (apkUrl: string | null, apkAvailable = true) => ({
       supported: true, service: 'active', enabled: true, tailscaleIp: apkUrl ? '100.1.2.3' : null,
       host: '127.0.0.1', port: 0, pairingUri: null, qrPng: null, qrText: null,
-      apkUrl, apkAvailable: false, localOnly: false,
+      apkUrl, apkAvailable, localOnly: false,
     });
-    let url: string | null = 'http://100.1.2.3:1/api/apk';
+    let current: { apkUrl: string | null; apkAvailable: boolean } = { apkUrl: 'http://100.1.2.3:1/api/apk', apkAvailable: true };
     const raApp = buildServer({
       config: { host: '127.0.0.1', port: 0, authToken: token, projectsRoot: tmpDir },
       configPath: path.join(tmpDir, 'config.json'),
       sessionManager: new SessionManager({} as never),
       systemMonitor: new SystemMonitor({ statePath: path.join(tmpDir, 'energy3.json') }),
-      remoteAccess: { status: async () => mk(url) as never, enable: async () => ({ accepted: true, enabled: true }), disable: async () => ({ accepted: true, enabled: false }) },
+      remoteAccess: { status: async () => mk(current.apkUrl, current.apkAvailable) as never, enable: async () => ({ accepted: true, enabled: true }), disable: async () => ({ accepted: true, enabled: false }) },
     });
     const headers = { authorization: `Bearer ${token}` };
     const get = () => raApp.inject({ method: 'GET', url: '/api/remote-access', headers });
@@ -227,10 +228,20 @@ describe('daemon HTTP/WS server', () => {
       const res = await raApp.inject({ method: 'GET', url: `/api/apk?ticket=${ticket}` });
       expect(res.statusCode).not.toBe(401);
     }
-    url = null;
+    current = { apkUrl: APK_FALLBACK_URL, apkAvailable: false };
+    const fallback = (await get()).json();
+    expect(fallback.apkUrl).toBe(APK_FALLBACK_URL);
+    expect(fallback.apkUrlExpiresInMs).toBeUndefined();
+    current = { apkUrl: null, apkAvailable: false };
     const none = (await get()).json();
     expect(none.apkUrl).toBeNull();
     expect(none.apkUrlExpiresInMs).toBeUndefined();
+    for (const badUrl of ['https://example.com/releases', 'https://evil.example/foo/api/apk', 'ftp://100.1.2.3/api/apk']) {
+      current = { apkUrl: badUrl, apkAvailable: true };
+      const external = (await get()).json();
+      expect(external.apkUrl).toBe(badUrl);
+      expect(external.apkUrlExpiresInMs).toBeUndefined();
+    }
     await raApp.close();
   });
 
@@ -238,7 +249,7 @@ describe('daemon HTTP/WS server', () => {
     const status = {
       supported: true, service: 'active', enabled: true, tailscaleIp: '100.1.2.3',
       host: '127.0.0.1', port: 0, pairingUri: null, qrPng: null, qrText: null,
-      apkUrl: 'http://100.1.2.3:1/api/apk', apkAvailable: false, localOnly: false,
+      apkUrl: 'http://100.1.2.3:1/api/apk', apkAvailable: true, localOnly: false,
     };
     const raApp = buildServer({
       config: { host: '127.0.0.1', port: 0, authToken: token, projectsRoot: tmpDir },
@@ -268,6 +279,38 @@ describe('daemon HTTP/WS server', () => {
       vi.useRealTimers();
       await raApp.close();
     }
+  });
+
+  it('serves the newest available APK from /api/apk or returns 404 when none exist', async () => {
+    const prebuilt = path.join(tmpDir, 'prebuilt.apk');
+    const local = path.join(tmpDir, 'local.apk');
+    const apkApp = buildServer({
+      config: { host: '127.0.0.1', port: 0, authToken: token, projectsRoot: tmpDir },
+      configPath: path.join(tmpDir, 'config.json'),
+      sessionManager: new SessionManager({} as never),
+      systemMonitor: new SystemMonitor({ statePath: path.join(tmpDir, 'energy-apk.json') }),
+      apkPaths: [prebuilt, local],
+    });
+    const headers = { authorization: `Bearer ${token}` };
+    const missing = await apkApp.inject({ method: 'GET', url: '/api/apk', headers });
+    expect(missing.statusCode).toBe(404);
+
+    await fs.writeFile(local, 'local-apk');
+    await fs.utimes(local, new Date(1_700_000_000_000), new Date(1_700_000_000_000));
+    await fs.writeFile(prebuilt, 'prebuilt-apk');
+    await fs.utimes(prebuilt, new Date(1_700_000_010_000), new Date(1_700_000_010_000));
+
+    const res = await apkApp.inject({ method: 'GET', url: '/api/apk', headers });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['content-type']).toBe('application/vnd.android.package-archive');
+    expect(res.headers['content-disposition']).toBe('attachment; filename="tillr.apk"');
+    expect(res.body).toBe('prebuilt-apk');
+
+    await fs.utimes(local, new Date(1_700_000_020_000), new Date(1_700_000_020_000));
+    const newer = await apkApp.inject({ method: 'GET', url: '/api/apk', headers });
+    expect(newer.statusCode).toBe(200);
+    expect(newer.body).toBe('local-apk');
+    await apkApp.close();
   });
 
   it('serves the harness event log with validation', async () => {
