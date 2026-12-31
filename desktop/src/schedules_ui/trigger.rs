@@ -2,7 +2,7 @@
 
 use super::widgets::{
     INPUT_FONT, bucket_brand_color, combo, field, form_label, group, muted_hint, notice_banner,
-    pointer_on_hover, row, secondary_button, segmented_control, text_row, toggle_row,
+    pointer_on_hover, row, secondary_button, text_row, toggle_row,
 };
 use crate::schedules::{
     ActionKind, CRON_PRESETS, INTERVAL_PRESETS, IntervalUnit, KNOWN_QUOTA_BUCKETS,
@@ -150,11 +150,14 @@ fn draw_one_shot(ui: &mut Ui, f: &mut ScheduleForm) {
 
 fn draw_recurring(ui: &mut Ui, f: &mut ScheduleForm) {
     group(ui, "Repeat", false);
-    if let Some(kind) = segmented_control(
-        ui,
-        [TriggerKind::Interval, TriggerKind::Cron].map(|k| (k, k.label())),
-        f.trigger_kind,
-    ) {
+    let mut cron = f.trigger_kind == TriggerKind::Cron;
+    toggle_row(ui, "Cron expression", &mut cron);
+    let kind = if cron {
+        TriggerKind::Cron
+    } else {
+        TriggerKind::Interval
+    };
+    if kind != f.trigger_kind {
         f.set_trigger_kind(kind);
     }
     ui.add_space(6.0);

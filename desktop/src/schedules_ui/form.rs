@@ -2,7 +2,7 @@
 
 use super::widgets::{
     combo, group, header_icon_button, muted_hint, notice_banner, primary_button, row, scroll_body,
-    secondary_button, segmented_control, text_area, text_row, toggle_row,
+    secondary_button, text_area, text_row, toggle_row,
 };
 use super::{FOOTER_HEIGHT, leave_form, paint_clock, trigger};
 use crate::protocol::{
@@ -422,10 +422,19 @@ fn draw_action_page(
         &ActionKind::ALL
     };
     group(ui, "Action type", true);
-    if let Some(kind) = segmented_control(ui, kinds.iter().map(|&k| (k, k.label())), f.action_kind)
-    {
-        f.action_kind = kind;
-    }
+    let mut kind = f.action_kind;
+    combo(
+        ui,
+        ComboBox::from_id_salt("schedule_action_kind")
+            .selected_text(kind.label())
+            .width(200.0),
+        |ui| {
+            for &option in kinds {
+                ui.selectable_value(&mut kind, option, option.label());
+            }
+        },
+    );
+    f.action_kind = kind;
 
     match f.action_kind {
         ActionKind::NewSession => draw_session_fields(ui, f, nav, is_paced),

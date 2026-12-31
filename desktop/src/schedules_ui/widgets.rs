@@ -196,63 +196,6 @@ pub(super) fn underline_tab_button(ui: &mut Ui, label: &str, selected: bool) -> 
     pointer_on_hover(ui, resp)
 }
 
-/// Segment inside a cohesive `segmented_control` track.
-pub(super) fn tab_button(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
-    let widgets = ui.visuals().widgets.clone();
-    let w = &mut ui.visuals_mut().widgets;
-    if selected {
-        w.inactive.bg_fill = theme::BG_ELEVATED;
-        w.inactive.weak_bg_fill = theme::BG_ELEVATED;
-        w.inactive.bg_stroke = Stroke::new(1.0_f32, theme::BORDER_STRONG);
-        w.hovered.bg_fill = theme::BG_ELEVATED;
-        w.hovered.weak_bg_fill = theme::BG_ELEVATED;
-        w.hovered.bg_stroke = Stroke::new(1.0_f32, theme::BORDER_STRONG);
-    } else {
-        w.inactive.bg_fill = Color32::TRANSPARENT;
-        w.inactive.weak_bg_fill = Color32::TRANSPARENT;
-        w.inactive.bg_stroke = Stroke::NONE;
-        w.hovered.bg_fill = theme::BG_SURFACE;
-        w.hovered.weak_bg_fill = theme::BG_SURFACE;
-        w.hovered.bg_stroke = Stroke::NONE;
-    }
-    let text = if selected {
-        RichText::new(label)
-            .size(11.5)
-            .strong()
-            .color(theme::TEXT_PRIMARY)
-    } else {
-        RichText::new(label).size(11.5).color(theme::TEXT_MUTED)
-    };
-    let resp = ui.add(settings_button(text));
-    ui.visuals_mut().widgets = widgets;
-    pointer_on_hover(ui, resp)
-}
-
-/// Cohesive segmented control track for Trigger and Action selectors.
-pub(super) fn segmented_control<T: Copy + PartialEq>(
-    ui: &mut Ui,
-    options: impl IntoIterator<Item = (T, &'static str)>,
-    current: T,
-) -> Option<T> {
-    let mut picked = None;
-    egui::Frame::new()
-        .fill(theme::BG_BASE)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
-        .inner_margin(Margin::same(3))
-        .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 3.0;
-                for (val, label) in options {
-                    if tab_button(ui, label, current == val).clicked() {
-                        picked = Some(val);
-                    }
-                }
-            });
-        });
-    picked
-}
-
 pub(super) fn text_area(edit: TextEdit<'_>) -> TextEdit<'_> {
     edit.font(egui::FontId::proportional(INPUT_FONT))
         .text_color(theme::TEXT_PRIMARY)

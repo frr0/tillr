@@ -628,11 +628,11 @@ pub fn format_duration_ms(ms: u64) -> String {
     }
 }
 
-/// `w 14% · resets 2d 11h · pace 0.40x`; unknown parts are omitted.
+/// `week 14% · resets 2d 11h · pace 0.40x`; unknown parts are omitted.
 pub fn format_candidate_weekly(c: &QuotaPacedBucketDecision, now: DateTime<Utc>) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(weekly) = c.weekly_remaining {
-        parts.push(format!("w {}%", weekly.round()));
+        parts.push(format!("week {}%", weekly.round()));
     }
     let left_min = c
         .weekly_resets_at
@@ -1107,16 +1107,6 @@ pub enum TriggerKind {
 }
 
 impl TriggerKind {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::QuotaReady => "Quota reset",
-            Self::QuotaPaced => "Quota paced",
-            Self::At => "One-shot",
-            Self::Interval => "Interval",
-            Self::Cron => "Cron",
-        }
-    }
-
     pub fn default_missed_policy(self) -> ScheduleMissedPolicy {
         match self {
             Self::At => ScheduleMissedPolicy::RunNow,
@@ -4631,10 +4621,13 @@ mod tests {
         .unwrap();
         assert_eq!(
             format_candidate_weekly(&c, now).as_deref(),
-            Some("w 14% · resets 2d 11h · pace 0.40x")
+            Some("week 14% · resets 2d 11h · pace 0.40x")
         );
         c.weekly_resets_at = Some("2026-12-14T09:00:00Z".to_string());
         c.weekly_pace_ratio = None;
-        assert_eq!(format_candidate_weekly(&c, now).as_deref(), Some("w 14%"));
+        assert_eq!(
+            format_candidate_weekly(&c, now).as_deref(),
+            Some("week 14%")
+        );
     }
 }

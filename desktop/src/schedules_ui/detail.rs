@@ -7,10 +7,11 @@ use super::widgets::{
 };
 use super::{job_status_color, run_status_color};
 use crate::schedules::{
-    OrchRunItem, OrchTone, ScheduleJob, ScheduleJobStatus, ScheduleModalView, ScheduleRun,
-    ScheduleRunStatus, format_action_summary, format_candidate_weekly, format_clock_time,
-    format_duration_ms, format_pct_compact, format_relative_time_from_now, format_timestamp,
-    format_trigger_summary, format_wakeup_reason, humanize_last_error, orch_outcome_style, web_url,
+    OrchRunItem, OrchTone, QuotaPacedBucketDecision, ScheduleJob, ScheduleJobStatus,
+    ScheduleModalView, ScheduleRun, ScheduleRunStatus, format_action_summary,
+    format_candidate_weekly, format_clock_time, format_duration_ms, format_pct_compact,
+    format_relative_time_from_now, format_timestamp, format_trigger_summary, format_wakeup_reason,
+    humanize_last_error, orch_outcome_style, web_url,
 };
 use crate::state::TillrApp;
 use crate::ui::{draw_collapsible_header, ext_separator, settings_back_button};
@@ -297,7 +298,7 @@ pub(super) fn draw_decision_banner(ui: &mut Ui, job: &ScheduleJob) {
         ui.spacing_mut().interact_size.y = 18.0;
         ui.spacing_mut().item_spacing.y = 3.0;
         // Top row: headline leading the banner (no duplicate status pill from the header).
-        let headline = reason.unwrap_or(job.status.label());
+        let (headline, counts) = split_check_counts(reason.unwrap_or(job.status.label()));
         ui.horizontal(|ui| {
             theme::status_dot(ui, accent);
             ui.add(
@@ -313,7 +314,8 @@ pub(super) fn draw_decision_banner(ui: &mut Ui, job: &ScheduleJob) {
 
         let has_meta = decision.is_some_and(|d| {
             d.active_window_name.is_some() || d.reserve_floor_five_hour_pct.is_some()
-        }) || wakeup.is_some();
+        }) || wakeup.is_some()
+            || counts.is_some();
         if has_meta {
             ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
@@ -327,22 +329,28 @@ pub(super) fn draw_decision_banner(ui: &mut Ui, job: &ScheduleJob) {
                 } else if let Some(floor) = decision.and_then(|d| d.reserve_floor_five_hour_pct) {
                     info_pill(ui, &format!("Floor {}%", format_pct_compact(floor)));
                 }
-                if let Some(at) = wakeup {
+                let next = wakeup.and_then(|at| {
                     let rel = format_relative_time_from_now(at, now);
-                    if !rel.is_empty() {
-                        let clock = format_clock_time(at)
-                            .map(|c| format!(" ({c})"))
-                            .unwrap_or_default();
-                        let why = decision
-                            .and_then(|d| d.next_wakeup_reason.as_deref())
-                            .map(|r| format!(" · {}", format_wakeup_reason(r)))
-                            .unwrap_or_default();
-                        ui.label(
-                            RichText::new(format!("Next wake-up: {rel}{clock}{why}"))
-                                .size(11.0)
-                                .color(theme::TEXT_MUTED),
-                        );
+                    if rel.is_empty() {
+                        return None;
                     }
+                    let clock = format_clock_time(at)
+                        .map(|c| format!(" ({c})"))
+                        .unwrap_or_default();
+                    let why = decision
+                        .and_then(|d| d.next_wakeup_reason.as_deref())
+                        .map(|r| format!(" · {}", format_wakeup_reason(r)))
+                        .unwrap_or_default();
+                    Some(format!("next check {rel}{clock}{why}"))
+                });
+                let line = match (counts, next) {
+                    (Some(counts), Some(next)) => Some(format!("{counts} · {next}")),
+                    (Some(counts), None) => Some(counts),
+                    (None, Some(next)) => Some(next.replacen('n', "N", 1)),
+                    (None, None) => None,
+                };
+                if let Some(line) = line {
+                    ui.label(RichText::new(line).size(11.0).color(theme::TEXT_MUTED));
                 }
             });
         }
@@ -383,62 +391,8 @@ pub(super) fn draw_decision_banner(ui: &mut Ui, job: &ScheduleJob) {
                         );
                     });
 
-                    // Column 2: aligned 5h percentage
-                    fixed_col(ui, 56.0, 18.0, |ui| {
-                        if let Some(five_h) = c.five_hour_remaining {
-                            ui.label(
-                                RichText::new(format!("5h {}%", format_pct_compact(five_h)))
-                                    .monospace()
-                                    .size(10.5)
-                                    .color(theme::quota_color(c.five_hour_remaining)),
-                            );
-                        } else {
-                            ui.label(
-                                RichText::new("5h —")
-                                    .monospace()
-                                    .size(10.5)
-                                    .color(theme::TEXT_DIM),
-                            );
-                        }
-                    });
-
-                    // Column 3: weekly budget, state / skip reason + optional expiring pill (wraps within card).
-                    let rem_w = ui.available_width().max(60.0);
-                    ui.allocate_ui_with_layout(
-                        vec2(rem_w, 18.0),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            ui.set_max_width(rem_w);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                if let Some(weekly) = format_candidate_weekly(c, Utc::now()) {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(weekly)
-                                                .monospace()
-                                                .size(10.5)
-                                                .color(theme::TEXT_MUTED),
-                                        )
-                                        .wrap(),
-                                    );
-                                }
-                                if c.expiring_surplus == Some(true) {
-                                    info_pill(ui, "expiring");
-                                }
-                                let state = if c.eligible {
-                                    "eligible"
-                                } else {
-                                    c.reason.as_deref().unwrap_or("skipped")
-                                };
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(state).size(11.0).color(theme::TEXT_MUTED),
-                                    )
-                                    .wrap(),
-                                );
-                            });
-                        },
-                    );
+                    // The rest of the line wraps within the box.
+                    ui.add(egui::Label::new(dotted_line(candidate_line(c))).wrap());
                 });
             }
         }
@@ -507,6 +461,62 @@ fn run_time_range(start: &str, end: Option<&str>) -> String {
     format!("{start} → {end}")
 }
 
+/// Parts joined by dim " · " separators, each in its own colour.
+fn dotted_line(parts: Vec<(String, Color32)>) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let font = egui::FontId::proportional(11.0);
+    for (idx, (text, color)) in parts.into_iter().enumerate() {
+        if idx > 0 {
+            let format = egui::TextFormat::simple(font.clone(), theme::TEXT_DIM);
+            job.append(" · ", 0.0, format);
+        }
+        job.append(&text, 0.0, egui::TextFormat::simple(font.clone(), color));
+    }
+    job
+}
+
+/// Splits "No eligible open issues (checked 6, skipped 6)" into the headline and
+/// "Checked 6, skipped 6".
+fn split_check_counts(reason: &str) -> (String, Option<String>) {
+    let parsed = reason.split_once(" (checked ").and_then(|(head, rest)| {
+        let (counts, tail) = rest.split_once(')')?;
+        Some((format!("{head}{tail}"), format!("Checked {counts}")))
+    });
+    match parsed {
+        Some((headline, counts)) => (headline, Some(counts)),
+        None => (reason.to_string(), None),
+    }
+}
+
+/// One paced candidate: quotas, weekly reset and pace, then why it can or cannot run.
+fn candidate_line(c: &QuotaPacedBucketDecision) -> Vec<(String, Color32)> {
+    let five = match c.five_hour_remaining {
+        Some(v) => format!("5h {}%", format_pct_compact(v)),
+        None => "5h —".to_string(),
+    };
+    let mut parts = vec![(five, theme::quota_color(c.five_hour_remaining))];
+    if let Some(weekly) = format_candidate_weekly(c, Utc::now()) {
+        for part in weekly.split(" · ") {
+            let color = if part.starts_with("week ") {
+                theme::quota_color(c.weekly_remaining)
+            } else {
+                theme::TEXT_DIM
+            };
+            parts.push((part.to_string(), color));
+        }
+    }
+    if c.expiring_surplus == Some(true) {
+        parts.push(("expiring".to_string(), theme::TEXT_DIM));
+    }
+    let state = if c.eligible {
+        "eligible"
+    } else {
+        c.reason.as_deref().unwrap_or("skipped")
+    };
+    parts.push((state.to_string(), theme::TEXT_DIM));
+    parts
+}
+
 /// The dim line of a run: agent, quotas, cap and whatever else is not shown elsewhere.
 pub(super) fn run_details(run: &ScheduleRun) -> Vec<(String, Color32)> {
     let dim = theme::TEXT_DIM;
@@ -519,27 +529,25 @@ pub(super) fn run_details(run: &ScheduleRun) -> Vec<(String, Color32)> {
     if let Some(bucket) = bucket {
         parts.push((bucket.to_string(), dim));
     }
-    if let Some(d) = decision {
-        if let Some(c) = d
-            .candidates
+    if let Some(c) = decision.and_then(|d| {
+        d.candidates
             .iter()
             .find(|c| Some(c.bucket.as_str()) == bucket)
-        {
-            for (label, pct) in [("5h", c.five_hour_remaining), ("week", c.weekly_remaining)] {
-                if let Some(v) = pct {
-                    parts.push((
-                        format!("{label} {}%", format_pct_compact(v)),
-                        theme::quota_color(pct),
-                    ));
-                }
+    }) {
+        for (label, pct) in [("5h", c.five_hour_remaining), ("week", c.weekly_remaining)] {
+            if let Some(v) = pct {
+                parts.push((
+                    format!("{label} {}%", format_pct_compact(v)),
+                    theme::quota_color(pct),
+                ));
             }
-        }
-        if let Some(window) = d.active_window_name.as_deref() {
-            parts.push((window.to_string(), dim));
         }
     }
     if let Some(cap_ms) = run.computed_max_duration_ms {
         parts.push((format!("cap {}", format_duration_ms(cap_ms)), dim));
+    }
+    if let Some(window) = decision.and_then(|d| d.active_window_name.as_deref()) {
+        parts.push((window.to_string(), dim));
     }
     if run.trigger_reason != "quota_paced" {
         parts.push((format!("reason: {}", run.trigger_reason), dim));
@@ -632,19 +640,7 @@ fn draw_runs(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
             let details = run_details(&run);
             if !details.is_empty() {
                 ui.add_space(2.0);
-                let mut job = egui::text::LayoutJob::default();
-                let font = egui::FontId::proportional(11.0);
-                for (idx, (text, color)) in details.into_iter().enumerate() {
-                    if idx > 0 {
-                        job.append(
-                            " · ",
-                            0.0,
-                            egui::TextFormat::simple(font.clone(), theme::TEXT_DIM),
-                        );
-                    }
-                    job.append(&text, 0.0, egui::TextFormat::simple(font.clone(), color));
-                }
-                ui.add(egui::Label::new(job).wrap());
+                ui.add(egui::Label::new(dotted_line(details)).wrap());
             }
             // The daemon builds the summary from the decision, so it only adds
             // something when the run carries no decision to read from.

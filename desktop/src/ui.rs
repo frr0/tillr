@@ -9778,7 +9778,6 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                 };
                                 let mut picked: Option<Option<ModelOption>> = None;
                                 egui::Frame::new()
-                                    .fill(theme::BG_BASE)
                                     .stroke(Stroke::new(1.0_f32, theme::BORDER))
                                     .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
                                     .inner_margin(Margin::symmetric(6, 6))
@@ -11369,7 +11368,7 @@ pub(crate) fn draw_toggle_switch(ui: &mut Ui, on: bool, tooltip: &str) -> egui::
     resp.on_hover_text(tooltip)
 }
 
-/// A select that opens or cycles on click, drawn like every other field.
+/// A select whose list opens inline below it, drawn like every ComboBox.
 fn draw_select_button(ui: &mut Ui, label: &str, width: f32, open: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(width, SELECT_HEIGHT), Sense::click());
     let enabled = ui.is_enabled();
@@ -11399,16 +11398,21 @@ fn draw_select_button(ui: &mut Ui, label: &str, width: f32, open: bool) -> egui:
             FontId::proportional(12.0),
             theme::TEXT_PRIMARY,
         );
-        let chevron = egui::Rect::from_center_size(
-            pos2(rect.right() - 13.0, rect.center().y),
-            Vec2::splat(10.0),
+        // The same triangle egui paints on a ComboBox.
+        let icon = egui::Rect::from_center_size(
+            pos2(rect.right() - 16.0, rect.center().y),
+            vec2(14.0 * 0.7, 14.0 * 0.45),
         );
-        let paint = if open {
-            icons::paint_chevron_up
+        let color = if resp.hovered() {
+            theme::TEXT_PRIMARY
         } else {
-            icons::paint_chevron_down
+            theme::TEXT_BODY
         };
-        paint(ui.painter(), chevron, theme::TEXT_DIM);
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![icon.left_top(), icon.right_top(), icon.center_bottom()],
+            color,
+            Stroke::NONE,
+        ));
     }
     resp
 }
@@ -12567,6 +12571,7 @@ fn draw_unified_options_card(
 
 const SWITCH_SLOT_W: f32 = 44.0;
 const EFFORT_SELECT_W: f32 = 130.0;
+const PERMISSION_SELECT_W: f32 = 160.0;
 
 /// One settings row: label and optional hints on the left, control on the right.
 fn draw_option_row(
@@ -12610,6 +12615,30 @@ fn draw_option_row(
     });
 }
 
+/// An Options select: field style, with the shared rows in its menu.
+fn draw_option_select(
+    ui: &mut Ui,
+    id: egui::Id,
+    width: f32,
+    selected: &str,
+    menu: impl FnOnce(&mut Ui),
+) {
+    theme::with_field_style(ui, |ui| {
+        ui.spacing_mut().interact_size.y = SELECT_HEIGHT;
+        egui::ComboBox::from_id_salt(id)
+            .width(width)
+            .selected_text(
+                RichText::new(selected)
+                    .size(12.0)
+                    .color(theme::TEXT_PRIMARY),
+            )
+            .show_ui(ui, |ui| {
+                theme::apply_row_style(ui);
+                menu(ui);
+            });
+    });
+}
+
 /// The effort select; returns the level picked from its menu.
 fn draw_effort_select(
     ui: &mut Ui,
@@ -12618,33 +12647,23 @@ fn draw_effort_select(
 ) -> Option<Option<EffortLevel>> {
     let mut picked = None;
     let selected = view.effort.map_or("Auto", |e| e.label());
-    theme::with_field_style(ui, |ui| {
-        ui.spacing_mut().interact_size.y = SELECT_HEIGHT;
-        egui::ComboBox::from_id_salt(base_id.with("effort_select"))
-            .width(EFFORT_SELECT_W)
-            .selected_text(
-                RichText::new(selected)
-                    .size(12.0)
-                    .color(theme::TEXT_PRIMARY),
-            )
-            .show_ui(ui, |ui| {
-                theme::apply_row_style(ui);
-                let Some(efforts) = &view.efforts else {
-                    draw_section_note(ui, "Loading effort levels…");
-                    return;
-                };
-                if efforts.is_empty() {
-                    draw_section_note(ui, "This model has no effort levels");
-                    return;
-                }
-                let levels = efforts.iter().map(|&e| Some(e));
-                for level in std::iter::once(None).chain(levels) {
-                    let label = level.map_or("Auto", |e| e.label());
-                    if ui.selectable_label(view.effort == level, label).clicked() {
-                        picked = Some(level);
-                    }
-                }
-            });
+    let id = base_id.with("effort_select");
+    draw_option_select(ui, id, EFFORT_SELECT_W, selected, |ui| {
+        let Some(efforts) = &view.efforts else {
+            draw_section_note(ui, "Loading effort levels…");
+            return;
+        };
+        if efforts.is_empty() {
+            draw_section_note(ui, "This model has no effort levels");
+            return;
+        }
+        let levels = efforts.iter().map(|&e| Some(e));
+        for level in std::iter::once(None).chain(levels) {
+            let label = level.map_or("Auto", |e| e.label());
+            if ui.selectable_label(view.effort == level, label).clicked() {
+                picked = Some(level);
+            }
+        }
     });
     picked
 }
@@ -12706,85 +12725,16 @@ fn draw_unified_options_body(
             out.action = Some(SessionOptionsAction::ToggleWorktree);
         }
 
-        // Optional Row 3 (Claude new chat only): Permission mode selector
-        if let Some(current_perm) = view.permission_mode {
-            ui.add_space(8.0);
-            let size = vec2(ui.available_width(), SECTION_ROW_H);
-            ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
-                ui.set_min_height(SECTION_ROW_H);
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.add(
-                    egui::Label::new(
-                        RichText::new("Permission mode")
-                            .size(12.0)
-                            .color(theme::TEXT_BODY),
-                    )
-                    .wrap_mode(egui::TextWrapMode::Extend)
-                    .selectable(false),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    egui::Frame::new()
-                        .fill(theme::BG_BASE)
-                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-                        .inner_margin(Margin::same(2))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 2.0;
-                                for mode in ClaudePermissionMode::ALL {
-                                    let active = current_perm == mode;
-                                    let seg_id = base_id.with(("perm_seg", mode.label()));
-                                    let hovered = ui.rect_contains_pointer(
-                                        ui.ctx()
-                                            .data(|d| d.get_temp::<egui::Rect>(seg_id))
-                                            .unwrap_or(egui::Rect::NOTHING),
-                                    );
-                                    let fill = if active {
-                                        theme::ACCENT_SOFT
-                                    } else {
-                                        Color32::TRANSPARENT
-                                    };
-                                    let text_col = if active {
-                                        theme::TEXT_PRIMARY
-                                    } else if hovered {
-                                        theme::TEXT_BODY
-                                    } else {
-                                        theme::TEXT_MUTED
-                                    };
-                                    let resp = egui::Frame::new()
-                                        .fill(fill)
-                                        .stroke(if active {
-                                            Stroke::new(1.0_f32, theme::BORDER_STRONG)
-                                        } else {
-                                            Stroke::NONE
-                                        })
-                                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-                                        .inner_margin(Margin::symmetric(9, 2))
-                                        .show(ui, |ui| {
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(mode.label())
-                                                        .size(10.5)
-                                                        .strong()
-                                                        .color(text_col),
-                                                )
-                                                .wrap_mode(egui::TextWrapMode::Extend)
-                                                .selectable(false),
-                                            );
-                                        })
-                                        .response
-                                        .interact(Sense::click());
-                                    ui.ctx().data_mut(|d| d.insert_temp(seg_id, resp.rect));
-                                    if resp.hovered() {
-                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                    }
-                                    if resp.clicked() {
-                                        out.action =
-                                            Some(SessionOptionsAction::SetPermissionMode(mode));
-                                    }
-                                }
-                            });
-                        });
+        // Claude new chats only.
+        if let Some(current) = view.permission_mode {
+            draw_option_row(ui, "Permission mode", &[], PERMISSION_SELECT_W, |ui| {
+                let id = base_id.with("permission_select");
+                draw_option_select(ui, id, PERMISSION_SELECT_W, current.label(), |ui| {
+                    for mode in ClaudePermissionMode::ALL {
+                        if ui.selectable_label(current == mode, mode.label()).clicked() {
+                            out.action = Some(SessionOptionsAction::SetPermissionMode(mode));
+                        }
+                    }
                 });
             });
         }
@@ -13955,56 +13905,20 @@ fn ext_scope_select(ui: &mut Ui, scope: &mut String) {
     });
 }
 
-/// Two equal-width segments in one bordered container.
+/// stdio when off, http when on.
 fn ext_transport_control(ui: &mut Ui, http: &mut bool) {
-    egui::Frame::new()
-        .fill(theme::BG_BASE)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-        .inner_margin(Margin::same(2))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                let width = ((ui.available_width() - 2.0) * 0.5).max(0.0);
-                for (label, value) in [("stdio", false), ("http", true)] {
-                    let selected = *http == value;
-                    let (rect, resp) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click());
-                    resp.widget_info(|| {
-                        egui::WidgetInfo::selected(
-                            egui::WidgetType::RadioButton,
-                            true,
-                            selected,
-                            label,
-                        )
-                    });
-                    if selected {
-                        ui.painter().rect_filled(
-                            rect,
-                            CornerRadius::same(theme::RADIUS_PILL),
-                            theme::BG_ELEVATED,
-                        );
-                    }
-                    let color = if selected || resp.hovered() {
-                        theme::TEXT_PRIMARY
-                    } else {
-                        theme::TEXT_MUTED
-                    };
-                    ui.painter().text(
-                        rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        label,
-                        FontId::proportional(11.5),
-                        color,
-                    );
-                    if resp.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if resp.clicked() {
-                        *http = value;
-                    }
-                }
-            });
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("HTTP server")
+                .size(12.0)
+                .color(theme::TEXT_BODY),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if draw_toggle_switch(ui, *http, "HTTP server (off: stdio command)").clicked() {
+                *http = !*http;
+            }
         });
+    });
 }
 
 enum ExtAction {
@@ -19052,7 +18966,7 @@ mod options_panel_tests {
         panel.texts();
         let (texts, _) = panel.frame(vec![]);
         let y = |label: &str| texts.iter().find(|(t, _)| t == label).unwrap().1.center().y;
-        assert!((y("Permission mode") - y("plan")).abs() <= 1.5);
+        assert!((y("Permission mode") - y("auto")).abs() <= 1.5);
         let switches: Vec<f32> = panel.switches.iter().map(|r| r.center().y).collect();
         for label in [
             "Safe mode",
