@@ -301,6 +301,8 @@ pub enum ScheduleAction {
         worktree: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         browser_tools: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        require_approval_for_external_github: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         disable_skills: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -312,7 +314,12 @@ pub enum ScheduleAction {
         extra: serde_json::Map<String, serde_json::Value>,
     },
     #[serde(rename_all = "camelCase")]
-    FollowUp { session_id: String, prompt: String },
+    FollowUp {
+        session_id: String,
+        prompt: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        require_approval_for_external_github: Option<bool>,
+    },
     #[serde(rename_all = "camelCase")]
     Shell {
         cwd: String,
@@ -423,6 +430,24 @@ pub struct ScheduleRun {
     pub telemetry: Box<RunTelemetry>,
 }
 
+/// A GitHub item opened by someone else, waiting for the user's decision.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingExternalApproval {
+    pub key: String,
+    /// "issue" or "pr".
+    pub kind: String,
+    pub number: u64,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub requested_at: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleJob {
@@ -446,6 +471,8 @@ pub struct ScheduleJob {
     pub quota_status: Option<Box<ScheduleQuotaStatus>>,
     #[serde(default)]
     pub run_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_external_approval: Option<Box<PendingExternalApproval>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -550,12 +577,25 @@ pub enum ScheduleStreamEvent {
 }
 
 #[derive(Debug)]
+pub enum ApprovalFailure {
+    /// HTTP 409: already decided or replaced; `fresh` is the refetched job, when available.
+    NoLongerPending {
+        fresh: Option<Box<ScheduleJob>>,
+    },
+    Error(String),
+}
+
+#[derive(Debug)]
 pub enum ScheduleAppAction {
     StreamEvent(ScheduleStreamEvent),
     ListLoaded(Result<ScheduleListResponse, String>),
     RunsLoaded {
         job_id: String,
         result: Result<Vec<ScheduleRun>, String>,
+    },
+    ApprovalDecided {
+        job_id: String,
+        result: Result<Box<ScheduleJob>, ApprovalFailure>,
     },
     Created {
         req_id: u64,
@@ -1542,6 +1582,7 @@ fn parse_add_args(
             return Err("Prompt is required for --follow-up.".to_string());
         }
         ScheduleAction::FollowUp {
+            require_approval_for_external_github: None,
             session_id: session_id.trim().to_string(),
             prompt,
         }
@@ -1566,6 +1607,7 @@ fn parse_add_args(
         };
         let permission_mode = permission_opt.unwrap_or(ClaudePermissionMode::Auto);
         ScheduleAction::NewSession {
+            require_approval_for_external_github: None,
             cwd: cwd.trim().to_string(),
             agent: ScheduleAgent::Known(agent),
             prompt,
@@ -1808,6 +1850,7 @@ struct ActionSnapshot {
     safe_mode: bool,
     worktree: bool,
     browser_tools: bool,
+    require_approval_for_external_github: bool,
     disable_skills: bool,
     billing_mode: Option<String>,
     session_id: String,
@@ -1862,6 +1905,7 @@ pub struct ScheduleForm {
     pub safe_mode: bool,
     pub worktree: bool,
     pub browser_tools: bool,
+    pub require_approval_for_external_github: bool,
     pub disable_skills: bool,
     pub billing_mode: Option<String>,
     // Action: follow_up (ONLY ever prefilled with live active_session.session_id)
@@ -1904,6 +1948,7 @@ impl ScheduleForm {
             safe_mode: false,
             worktree: false,
             browser_tools: false,
+            require_approval_for_external_github: false,
             disable_skills: false,
             billing_mode: None,
             session_id: defaults.live_session_id.clone().unwrap_or_default(),
@@ -1985,6 +2030,7 @@ impl ScheduleForm {
                 safe_mode,
                 worktree,
                 browser_tools,
+                require_approval_for_external_github,
                 disable_skills,
                 billing_mode,
                 ..
@@ -1999,11 +2045,19 @@ impl ScheduleForm {
                 form.safe_mode = safe_mode.unwrap_or(false);
                 form.worktree = worktree.unwrap_or(false);
                 form.browser_tools = browser_tools.unwrap_or(false);
+                form.require_approval_for_external_github =
+                    require_approval_for_external_github.unwrap_or(false);
                 form.disable_skills = disable_skills.unwrap_or(false);
                 form.billing_mode = billing_mode.clone();
                 form.session_id.clear();
             }
-            ScheduleAction::FollowUp { session_id, prompt } => {
+            ScheduleAction::FollowUp {
+                session_id,
+                prompt,
+                require_approval_for_external_github,
+            } => {
+                form.require_approval_for_external_github =
+                    require_approval_for_external_github.unwrap_or(false);
                 form.action_kind = ActionKind::FollowUp;
                 form.session_id = session_id.clone();
                 form.prompt = prompt.clone();
@@ -2100,6 +2154,7 @@ impl ScheduleForm {
                 safe_mode: self.safe_mode,
                 worktree: self.worktree,
                 browser_tools: self.browser_tools,
+                require_approval_for_external_github: self.require_approval_for_external_github,
                 disable_skills: self.disable_skills,
                 billing_mode: self.billing_mode.clone(),
                 session_id: String::new(),
@@ -2117,6 +2172,7 @@ impl ScheduleForm {
                 safe_mode: false,
                 worktree: false,
                 browser_tools: false,
+                require_approval_for_external_github: self.require_approval_for_external_github,
                 disable_skills: false,
                 billing_mode: None,
                 session_id: self.session_id.trim().to_string(),
@@ -2134,6 +2190,7 @@ impl ScheduleForm {
                 safe_mode: false,
                 worktree: false,
                 browser_tools: false,
+                require_approval_for_external_github: false,
                 disable_skills: false,
                 billing_mode: None,
                 session_id: String::new(),
@@ -2310,6 +2367,9 @@ impl ScheduleForm {
                     safe_mode: self.safe_mode.then_some(true),
                     worktree: self.worktree.then_some(true),
                     browser_tools: self.browser_tools.then_some(true),
+                    require_approval_for_external_github: self
+                        .require_approval_for_external_github
+                        .then_some(true),
                     disable_skills: self.disable_skills.then_some(true),
                     billing_mode: self.billing_mode.clone(),
                     issue_worker: None,
@@ -2328,6 +2388,9 @@ impl ScheduleForm {
                 Ok(ScheduleAction::FollowUp {
                     session_id: session_id.to_string(),
                     prompt: prompt.to_string(),
+                    require_approval_for_external_github: self
+                        .require_approval_for_external_github
+                        .then_some(true),
                 })
             }
             ActionKind::Shell => {
@@ -2404,6 +2467,8 @@ pub struct SchedulesState {
     pub submit_req_id: u64,
     pub submit_busy: bool,
     pub op_busy: bool,
+    /// Job whose external approval decision is in flight.
+    pub approval_busy: Option<String>,
     pub list_loading: bool,
     pub list_error: Option<String>,
 }
@@ -2417,6 +2482,7 @@ impl SchedulesState {
         self.submit_req_id = self.submit_req_id.wrapping_add(1);
         self.submit_busy = false;
         self.op_busy = false;
+        self.approval_busy = None;
         self.list_loading = false;
         self.list_error = None;
     }
@@ -2538,6 +2604,7 @@ pub enum FormField {
     Model,
     Effort,
     PermissionMode,
+    ExternalApproval,
     SessionId,
     Prompt,
     ShellCommand,
@@ -2598,11 +2665,13 @@ pub fn visible_form_fields(form: &ScheduleForm) -> Vec<FormField> {
                 f.push(FormField::Effort);
             }
             f.push(FormField::PermissionMode);
+            f.push(FormField::ExternalApproval);
             f.push(FormField::Prompt);
         }
         ActionKind::FollowUp => {
             f.push(FormField::SessionId);
             f.push(FormField::Prompt);
+            f.push(FormField::ExternalApproval);
         }
         ActionKind::Shell => {
             f.push(FormField::Cwd);
@@ -2649,6 +2718,11 @@ pub enum Effect {
     Resume(String),
     RunNow(String),
     Delete(String),
+    DecideApproval {
+        job_id: String,
+        key: String,
+        approve: bool,
+    },
     OpenSession {
         session_id: String,
         job_id: String,
@@ -3042,8 +3116,29 @@ impl SchedulesModalState {
                 state.op_busy = true;
                 Effect::RunNow(job_id)
             }
+            KeyCode::Char('y') => Self::decide_approval(state, job_id, true),
+            KeyCode::Char('n') => Self::decide_approval(state, job_id, false),
             KeyCode::Char('R') => Effect::FetchRuns(job_id),
             _ => Effect::None,
+        }
+    }
+
+    fn decide_approval(state: &mut SchedulesState, job_id: String, approve: bool) -> Effect {
+        if state.approval_busy.is_some() {
+            return Effect::None;
+        }
+        let Some(key) = state
+            .job_by_id(&job_id)
+            .and_then(|j| j.pending_external_approval.as_ref())
+            .map(|p| p.key.clone())
+        else {
+            return Effect::None;
+        };
+        state.approval_busy = Some(job_id.clone());
+        Effect::DecideApproval {
+            job_id,
+            key,
+            approve,
         }
     }
 
@@ -3251,6 +3346,10 @@ impl SchedulesModalState {
                 };
                 self.form.permission_mode = all[next];
             }
+            FormField::ExternalApproval => {
+                self.form.require_approval_for_external_github =
+                    !self.form.require_approval_for_external_github;
+            }
             FormField::MissedPolicy => {
                 self.form.missed_policy = self.form.missed_policy.toggle();
                 self.form.missed_policy_touched = true;
@@ -3405,6 +3504,30 @@ pub fn apply_schedule_action(
                     None
                 }
             }
+        }
+        ScheduleAppAction::ApprovalDecided { job_id, result } => {
+            if state.approval_busy.as_deref() != Some(job_id.as_str()) {
+                return None;
+            }
+            state.approval_busy = None;
+            let (msg, is_error) = match result {
+                Ok(job) => {
+                    state.upsert_job(*job);
+                    ("Decision saved.".to_string(), false)
+                }
+                Err(ApprovalFailure::NoLongerPending { fresh }) => {
+                    if let Some(job) = fresh {
+                        state.upsert_job(*job);
+                    }
+                    ("This request is no longer pending.".to_string(), true)
+                }
+                Err(ApprovalFailure::Error(e)) => (format!("Failed to send decision: {e}"), true),
+            };
+            if let Some(m) = modal {
+                m.error = is_error.then(|| msg.clone());
+                m.notice = (!is_error).then(|| msg.clone());
+            }
+            Some(msg)
         }
         ScheduleAppAction::Created { req_id, result } => {
             let is_current = req_id == state.submit_req_id;
@@ -3567,6 +3690,7 @@ mod tests {
         action: ScheduleAction,
     ) -> ScheduleJob {
         ScheduleJob {
+            pending_external_approval: None,
             id: id.into(),
             name: name.into(),
             trigger,
@@ -3611,6 +3735,7 @@ mod tests {
                 wait_for_reset: Some(true),
             },
             ScheduleAction::NewSession {
+                require_approval_for_external_github: None,
                 cwd: "/repo".into(),
                 agent: ScheduleAgent::Known(AgentType::Claude),
                 prompt: "Review PR".into(),
@@ -3700,6 +3825,7 @@ mod tests {
                 wait_for_reset: None,
             },
             ScheduleAction::FollowUp {
+                require_approval_for_external_github: None,
                 session_id: "sess-1".into(),
                 prompt: "Continue".into(),
             },
@@ -3894,6 +4020,7 @@ mod tests {
         assert_eq!(
             req_quota.action,
             ScheduleAction::FollowUp {
+                require_approval_for_external_github: None,
                 session_id: "live-42".into(),
                 prompt: "resume now".into(),
             }
@@ -3907,6 +4034,7 @@ mod tests {
         assert_eq!(
             req_fu_explicit.action,
             ScheduleAction::FollowUp {
+                require_approval_for_external_github: None,
                 session_id: "sess-99".into(),
                 prompt: "check tests".into(),
             }
@@ -3920,6 +4048,7 @@ mod tests {
         assert_eq!(
             req_fu_eq.action,
             ScheduleAction::FollowUp {
+                require_approval_for_external_github: None,
                 session_id: "customid".into(),
                 prompt: "check".into(),
             }
@@ -4406,6 +4535,107 @@ mod tests {
                 "No eligible open issues",
                 Some("Checked 6, skipped 6".to_string())
             )
+        );
+    }
+
+    #[test]
+    fn external_approval_field_toggles_and_serializes() {
+        for action in [
+            serde_json::json!({"kind": "new_session", "cwd": "/r", "agent": "claude", "prompt": "p"}),
+            serde_json::json!({"kind": "follow_up", "sessionId": "s", "prompt": "p"}),
+        ] {
+            let mut job = sample_job(
+                "j",
+                "n",
+                ScheduleJobStatus::Scheduled,
+                ScheduleTrigger::Interval {
+                    every_ms: 3_600_000,
+                },
+                serde_json::from_value(action).unwrap(),
+            );
+            assert!(job.edit_blocker().is_none());
+            let mut modal = SchedulesModalState::new_list(&defaults());
+            modal.form = ScheduleForm::from_job(&job);
+            assert!(visible_form_fields(&modal.form).contains(&FormField::ExternalApproval));
+            modal.cycle_field(FormField::ExternalApproval, true);
+            let on = modal.form.build_update_request().unwrap().action.unwrap();
+            let json = serde_json::to_value(&on).unwrap();
+            assert_eq!(json["requireApprovalForExternalGithub"], true);
+
+            job.action = on;
+            assert!(job.edit_blocker().is_none());
+            modal.form = ScheduleForm::from_job(&job);
+            assert!(modal.form.require_approval_for_external_github);
+            modal.cycle_field(FormField::ExternalApproval, true);
+            let off = modal.form.build_update_request().unwrap().action.unwrap();
+            let json = serde_json::to_value(&off).unwrap();
+            assert!(json.get("requireApprovalForExternalGithub").is_none());
+        }
+    }
+
+    #[test]
+    fn y_and_n_decide_only_a_pending_approval() {
+        let mut job = sample_job(
+            "j",
+            "n",
+            ScheduleJobStatus::Scheduled,
+            ScheduleTrigger::Interval {
+                every_ms: 3_600_000,
+            },
+            ScheduleAction::FollowUp {
+                session_id: "s".into(),
+                prompt: "p".into(),
+                require_approval_for_external_github: Some(true),
+            },
+        );
+        let mut state = SchedulesState::default();
+        state.jobs.push(job.clone());
+        let mut modal = SchedulesModalState::new_list(&defaults());
+        modal.view = ScheduleModalView::History {
+            job_id: "j".into(),
+            selected_run: 0,
+            output_scroll: 0,
+        };
+        let effect = modal.handle_key(key(KeyCode::Char('y')), &mut state, &defaults());
+        assert_eq!(effect, Effect::None);
+
+        job.pending_external_approval = Some(Box::new(PendingExternalApproval {
+            key: "issue:1".into(),
+            kind: "issue".into(),
+            number: 1,
+            title: "t".into(),
+            author: None,
+            url: String::new(),
+            requested_at: String::new(),
+        }));
+        state.jobs[0] = job.clone();
+        for (c, approve) in [('y', true), ('n', false)] {
+            state.approval_busy = None;
+            let effect = modal.handle_key(key(KeyCode::Char(c)), &mut state, &defaults());
+            assert_eq!(
+                effect,
+                Effect::DecideApproval {
+                    job_id: "j".into(),
+                    key: "issue:1".into(),
+                    approve,
+                }
+            );
+            let again = modal.handle_key(key(KeyCode::Char(c)), &mut state, &defaults());
+            assert_eq!(again, Effect::None);
+        }
+
+        apply_schedule_action(
+            &mut state,
+            Some(&mut modal),
+            ScheduleAppAction::ApprovalDecided {
+                job_id: "j".into(),
+                result: Err(ApprovalFailure::NoLongerPending { fresh: None }),
+            },
+        );
+        assert!(state.approval_busy.is_none());
+        assert_eq!(
+            modal.error.as_deref(),
+            Some("This request is no longer pending.")
         );
     }
 }

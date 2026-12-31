@@ -18,6 +18,16 @@ export function OptionsPage({ form }: { form: ScheduleForm }) {
       </select>
     </Field>
   );
+  const externalGithubToggle = (
+    <ToggleRow
+      label="Ask before touching others' GitHub issues and PRs"
+      description="Needs your approval first. Claude and native agents are also blocked at run time; other agents only get instructions."
+      checked={a.requireApprovalForExternalGithub}
+      onClick={() =>
+        patchAction({ requireApprovalForExternalGithub: !a.requireApprovalForExternalGithub })
+      }
+    />
+  );
   return (
     <>
       {/* A group divider only makes sense with a second group to separate from. */}
@@ -55,7 +65,15 @@ export function OptionsPage({ form }: { form: ScheduleForm }) {
             checked={Boolean(a.worktree)}
             onClick={() => patchAction({ worktree: !a.worktree })}
           />
+          {externalGithubToggle}
         </Group>
+      )}
+
+      {!form.isSession && a.actionTab === 'follow_up' && externalGithubToggle}
+      {form.isOrch && (
+        <p className="text-[11px] text-muted">
+          Not supported by orch schedules: it can work on issues opened by anyone.
+        </p>
       )}
     </>
   );

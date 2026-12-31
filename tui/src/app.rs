@@ -1932,7 +1932,7 @@ impl App {
         if s.draft {
             return false;
         }
-        if s.session_id == item.session_id {
+        if !item.session_id.is_empty() && s.session_id == item.session_id {
             return true;
         }
         if let (Some(active_cid), Some(item_cid)) = (&s.conversation_id, &item.conversation_id) {
@@ -1949,7 +1949,7 @@ impl App {
             return;
         }
         let has_matching = self.unread_notifications.iter().any(|n| {
-            n.session_id == s.session_id
+            (!n.session_id.is_empty() && n.session_id == s.session_id)
                 || (s.conversation_id.is_some() && n.conversation_id == s.conversation_id)
         });
         if !has_matching {
@@ -4483,6 +4483,22 @@ impl App {
                 tokio::spawn(async move {
                     let result = client.run_schedule(&id).await.map_err(|e| e.to_string());
                     let _ = tx.send(AppAction::Schedule(ScheduleAppAction::RanNow(result)));
+                });
+            }
+            Effect::DecideApproval {
+                job_id,
+                key,
+                approve,
+            } => {
+                tokio::spawn(async move {
+                    let result = client
+                        .decide_external_approval(&job_id, &key, approve)
+                        .await
+                        .map(Box::new);
+                    let _ = tx.send(AppAction::Schedule(ScheduleAppAction::ApprovalDecided {
+                        job_id,
+                        result,
+                    }));
                 });
             }
             Effect::Delete(id) => {
@@ -11706,10 +11722,12 @@ mod tests {
             read: false,
         }];
         let job = ScheduleJob {
+            pending_external_approval: None,
             id: "j1".into(),
             name: "Nightly".into(),
             trigger: schedules::ScheduleTrigger::Interval { every_ms: 60_000 },
             action: ScheduleAction::NewSession {
+                require_approval_for_external_github: None,
                 cwd: "/work/from-job".into(),
                 agent: schedules::ScheduleAgent::Known(AgentType::Agy),
                 prompt: "go".into(),

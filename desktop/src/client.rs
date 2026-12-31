@@ -1001,6 +1001,35 @@ impl DaemonClient {
         Self::parse_response(resp).await
     }
 
+    /// Approves or rejects the pending external GitHub item of a schedule.
+    pub async fn decide_external_approval(
+        &self,
+        id: &str,
+        key: &str,
+        approve: bool,
+    ) -> std::result::Result<ScheduleJob, ExternalApprovalFailure> {
+        let fail = |e: anyhow::Error| ExternalApprovalFailure::Error(e.to_string());
+        let url = self
+            .api_url(&["api", "schedules", id, "external-approval"])
+            .map_err(fail)?;
+        let decision = if approve { "approve" } else { "reject" };
+        let resp = self
+            .http
+            .post(url)
+            .json(&serde_json::json!({ "key": key, "decision": decision }))
+            .send()
+            .await
+            .map_err(|e| fail(e.into()))?;
+        let conflict = resp.status().as_u16() == 409;
+        Self::parse_response(resp).await.map_err(|e| {
+            if conflict {
+                ExternalApprovalFailure::NoLongerPending
+            } else {
+                fail(e)
+            }
+        })
+    }
+
     /// Triggers a schedule. A benign preflight outcome (nothing eligible to run) is
     /// reported as [`RunNowFailure::NothingToRun`] rather than as an error.
     pub async fn run_schedule(&self, id: &str) -> std::result::Result<ScheduleRun, RunNowFailure> {
@@ -1264,6 +1293,13 @@ pub fn build_schedules_ws_url(base_url: &str) -> Result<String> {
     url.set_path("/api/schedules/stream");
     url.set_query(None);
     Ok(url.to_string())
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExternalApprovalFailure {
+    /// HTTP 409: the item was already decided or replaced.
+    NoLongerPending,
+    Error(String),
 }
 
 /// Why an issue is currently held by an issue-worker run.

@@ -116,6 +116,8 @@ describe('classifyGithubCall', () => {
     ['curl -d https://api.github.com/repos/me/mine/issues/1 -X POST https://api.github.com/repos/a/b/issues/2', ['issue 2 a/b']],
     ['curl --new-flag x https://api.github.com/repos/a/b/issues/1', ['unknown-item']],
     ['curl -K cfg https://api.github.com/repos/a/b/issues/1', ['unknown-item']],
+    ['wget -e method=DELETE https://api.github.com/repos/a/b/issues/1', ['unknown-item']],
+    ['wget -i urls https://api.github.com/repos/a/b/issues/1', ['unknown-item']],
     ['wget -q -O out --method=PATCH --body-data x https://api.github.com/repos/a/b/issues/1', ['issue 1 a/b']],
   ])('flag values: %s', (command, expected) => {
     expect(brief(command)).toEqual(expected);

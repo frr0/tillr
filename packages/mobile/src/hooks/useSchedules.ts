@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type {
   CreateScheduleRequest,
+  DecideExternalApprovalRequest,
   HeldIssue,
   ReleaseHeldIssueResponse,
   ScheduleJob,
@@ -24,6 +25,10 @@ export interface UseSchedulesResult {
   pauseSchedule: (id: string) => Promise<ScheduleJob>;
   resumeSchedule: (id: string) => Promise<ScheduleJob>;
   runScheduleNow: (id: string) => Promise<ScheduleRun>;
+  decideExternalApproval: (
+    id: string,
+    body: DecideExternalApprovalRequest,
+  ) => Promise<ScheduleJob>;
   getScheduleRuns: (id: string) => Promise<ScheduleRun[]>;
   getScheduleHeldIssues: (id: string) => Promise<HeldIssue[]>;
   releaseScheduleHeldIssue: (
@@ -211,6 +216,22 @@ export function useSchedules(client: TillrClient | null): UseSchedulesResult {
     [client],
   );
 
+  const decideExternalApproval = useCallback(
+    async (id: string, body: DecideExternalApprovalRequest): Promise<ScheduleJob> => {
+      if (!client) throw new Error('Not connected');
+      try {
+        const updated = await client.decideExternalApproval(id, body);
+        setJobs((prev) => sortJobs(upsertJob(prev, updated)));
+        return updated;
+      } catch (err) {
+        // No longer pending: reload so that the card matches the daemon.
+        if ((err as { status?: number }).status === 409) await refresh();
+        throw err;
+      }
+    },
+    [client, refresh],
+  );
+
   const getScheduleRuns = useCallback(
     async (id: string): Promise<ScheduleRun[]> => {
       if (!client) throw new Error('Not connected');
@@ -263,6 +284,7 @@ export function useSchedules(client: TillrClient | null): UseSchedulesResult {
     pauseSchedule,
     resumeSchedule,
     runScheduleNow,
+    decideExternalApproval,
     getScheduleRuns,
     getScheduleHeldIssues,
     releaseScheduleHeldIssue,

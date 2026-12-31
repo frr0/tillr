@@ -6,6 +6,7 @@ import type {
   ModelsResponse,
   ProjectInfo,
   ReleaseHeldIssueResponse,
+  DecideExternalApprovalRequest,
   ScheduleJob,
   ScheduleRun,
   UpdateScheduleRequest,
@@ -64,6 +65,10 @@ export interface SchedulesScreenProps {
     issueNumber: number,
     confirmUnpublished?: boolean,
   ) => Promise<ReleaseHeldIssueResponse>;
+  onDecideExternalApproval?: (
+    id: string,
+    body: DecideExternalApprovalRequest,
+  ) => Promise<ScheduleJob>;
   onOpenSession: (sessionId: string, job: ScheduleJob) => void;
 }
 
@@ -92,6 +97,7 @@ export function SchedulesScreen({
   onLoadRuns,
   onLoadHeldIssues,
   onReleaseHeldIssue,
+  onDecideExternalApproval,
   onOpenSession,
 }: SchedulesScreenProps) {
   const [filter, setFilter] = useState<FilterTab>('active');
@@ -390,6 +396,12 @@ export function SchedulesScreen({
                       )}
                     </div>
 
+                    {job.pendingExternalApproval &&
+                      !(job.trigger.kind === 'quota_paced' && job.quotaStatus?.reason) && (
+                        <p className="text-[11px] text-body dot before:bg-warning">
+                          Waiting for your approval
+                        </p>
+                      )}
                     {job.lastError && (
                       <p className="text-[11px] text-danger truncate">Error: {humanizeLastError(job.lastError)}</p>
                     )}
@@ -436,6 +448,7 @@ export function SchedulesScreen({
         onClose={() => setSelectedJobId(null)}
         onLoadRuns={handleLoadRuns}
         onReleaseHeldIssue={onReleaseHeldIssue ? handleReleaseHeldIssue : undefined}
+        onDecideExternalApproval={onDecideExternalApproval}
         onEdit={openEdit}
         onPause={onPause}
         onResume={onResume}
