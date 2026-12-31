@@ -2748,7 +2748,7 @@ fn header_menu_row(
 ) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(HEADER_MENU_W, 30.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-    if resp.hovered() {
+    if resp.enabled() && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let (fg, fill) = accent.unwrap_or((theme::TEXT_PRIMARY, Color32::TRANSPARENT));
@@ -2927,7 +2927,7 @@ fn draw_header_menu(app: &mut TillrApp, ui: &mut Ui) {
 fn draw_open_sidebar_wordmark(ui: &mut Ui) -> egui::Response {
     let resp = icons::draw_wordmark(ui, 20.0).on_hover_text("Show sidebar (Ctrl+B / Alt+B)");
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Open sidebar"));
-    if resp.hovered() {
+    if resp.enabled() && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
@@ -3067,7 +3067,7 @@ fn draw_quota_pill(
         .response
         .interact(Sense::click())
         .on_hover_text("Click to compare all subscriptions & quotas (Alt+Shift+U)");
-    if resp.hovered() {
+    if resp.enabled() && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp.clicked()
@@ -4339,17 +4339,14 @@ fn draw_question_card(
                                         dim(theme::row_fill(selected, hovered)),
                                     );
                                 }
-                                let border = if hovered {
-                                    theme::BORDER_STRONG
-                                } else {
-                                    theme::BORDER
-                                };
-                                p.rect_stroke(
-                                    rect,
-                                    CornerRadius::same(theme::RADIUS_FIELD),
-                                    Stroke::new(1.0_f32, dim(border)),
-                                    egui::StrokeKind::Inside,
-                                );
+                                if resp.has_focus() {
+                                    p.rect_stroke(
+                                        rect,
+                                        CornerRadius::same(theme::RADIUS_FIELD),
+                                        Stroke::new(1.0_f32, dim(theme::TEXT_PRIMARY)),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                }
                                 let text_pos = pos2(
                                     rect.left() + 8.0,
                                     rect.center().y - galley.size().y * 0.5,
@@ -5440,12 +5437,16 @@ pub(crate) fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 1.0;
-                                ui.label(
-                                    RichText::new("Session interrupted")
-                                        .size(12.0)
-                                        .strong()
-                                        .color(theme::AMBER),
-                                );
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    theme::status_dot(ui, theme::AMBER);
+                                    ui.label(
+                                        RichText::new("Session interrupted")
+                                            .size(12.0)
+                                            .strong()
+                                            .color(theme::TEXT_PRIMARY),
+                                    );
+                                });
                                 ui.label(
                                     RichText::new(reason.explanation())
                                         .size(12.0)
@@ -9848,11 +9849,19 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                                     }
                                                     let resp = ui.add(
                                                         egui::Button::new(text)
-                                                        .selected(is_cur)
-                                                        .min_size(vec2(
-                                                            ui.available_width(),
-                                                            26.0,
-                                                        )),
+                                                            .corner_radius(CornerRadius::same(
+                                                                theme::RADIUS_FIELD,
+                                                            ))
+                                                            .fill(if is_cur {
+                                                                theme::ACCENT_SOFT
+                                                            } else {
+                                                                Color32::TRANSPARENT
+                                                            })
+                                                            .stroke(Stroke::NONE)
+                                                            .min_size(vec2(
+                                                                ui.available_width(),
+                                                                26.0,
+                                                            )),
                                                     );
                                                     if resp.hovered() {
                                                         ui.ctx().set_cursor_icon(
@@ -10767,7 +10776,7 @@ fn remote_button(ui: &mut Ui, label: &str) -> egui::Response {
             .fill(theme::BG_ELEVATED)
             .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG)),
     );
-    if resp.hovered() {
+    if resp.enabled() && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
@@ -11373,7 +11382,7 @@ fn draw_select_button(ui: &mut Ui, label: &str, width: f32, open: bool) -> egui:
     let (rect, resp) = ui.allocate_exact_size(vec2(width, SELECT_HEIGHT), Sense::click());
     let enabled = ui.is_enabled();
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
-    if resp.hovered() {
+    if resp.enabled() && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if ui.is_rect_visible(rect) {
@@ -11391,13 +11400,20 @@ fn draw_select_button(ui: &mut Ui, label: &str, width: f32, open: bool) -> egui:
             Stroke::new(1.0_f32, stroke),
             egui::StrokeKind::Inside,
         );
-        ui.painter().text(
-            pos2(rect.left() + 10.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            label,
-            FontId::proportional(12.0),
-            theme::TEXT_PRIMARY,
+        let text_rect = egui::Rect::from_min_max(
+            pos2(rect.left() + 10.0, rect.top()),
+            pos2((rect.right() - 24.0).max(rect.left() + 10.0), rect.bottom()),
         );
+        let mut job = egui::text::LayoutJob::single_section(
+            label.to_string(),
+            TextFormat::simple(FontId::proportional(12.0), theme::TEXT_PRIMARY),
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(text_rect.width());
+        let galley = ui.painter().layout_job(job);
+        let text_pos = pos2(text_rect.left(), rect.center().y - galley.size().y * 0.5);
+        ui.painter()
+            .with_clip_rect(text_rect.intersect(ui.clip_rect()))
+            .galley(text_pos, galley, theme::TEXT_PRIMARY);
         // The same triangle egui paints on a ComboBox.
         let icon = egui::Rect::from_center_size(
             pos2(rect.right() - 16.0, rect.center().y),
@@ -11821,7 +11837,7 @@ fn draw_quick_command_tile(
         .on_hover_text(tooltip);
 
     ui.ctx().data_mut(|d| d.insert_temp(id, resp.rect));
-    if resp.hovered() {
+    if resp.enabled() && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
@@ -12102,7 +12118,7 @@ fn draw_reset_button(ui: &mut Ui, tooltip: &str) -> bool {
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
         .corner_radius(CornerRadius::same(theme::RADIUS_PILL));
     let resp = ui.add(button).on_hover_text(tooltip);
-    if resp.hovered() {
+    if resp.enabled() && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp.clicked()
@@ -13000,7 +13016,7 @@ pub(crate) fn settings_nav_card(
         .interact(Sense::click());
 
     ui.ctx().data_mut(|d| d.insert_temp(card_id, resp.rect));
-    if resp.hovered() {
+    if resp.enabled() && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
@@ -13036,7 +13052,7 @@ pub(crate) fn settings_back_button(ui: &mut Ui, id_salt: &str, title: &str, size
         .response
         .interact(Sense::click());
     ui.ctx().data_mut(|d| d.insert_temp(back_id, resp.rect));
-    if resp.hovered() {
+    if resp.enabled() && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp.clicked()
@@ -13311,7 +13327,7 @@ fn draw_subscription_row(ui: &mut Ui, agent: AgentType, plan: Option<&str>) -> b
         .response
         .interact(Sense::click());
     ui.ctx().data_mut(|d| d.insert_temp(card_id, resp.rect));
-    if resp.hovered() {
+    if resp.enabled() && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp.clicked()
@@ -13723,7 +13739,7 @@ pub(crate) fn draw_collapsible_header(ui: &mut Ui, title: &str, open: bool) -> b
         })
         .response
         .interact(Sense::click());
-    if resp.hovered() {
+    if resp.enabled() && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp.clicked()
@@ -13813,7 +13829,7 @@ fn ext_install_button(ui: &mut Ui) -> egui::Response {
             theme::TEXT_PRIMARY,
         );
     }
-    if resp.hovered() {
+    if resp.enabled() && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
@@ -13847,7 +13863,7 @@ fn ext_add_button(ui: &mut Ui, label: &str, width: f32) -> egui::Response {
             theme::TEXT_BODY,
         );
     }
-    if resp.hovered() {
+    if resp.enabled() && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
@@ -14995,7 +15011,15 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                                 .inner_margin(Margin::symmetric(8, 5))
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
-                                    ui.label(RichText::new(err).size(11.0).color(theme::RED));
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        theme::status_dot(ui, theme::RED);
+                                        ui.label(
+                                            RichText::new(err)
+                                                .size(11.0)
+                                                .color(theme::TEXT_BODY),
+                                        );
+                                    });
                                 });
                             ui.add_space(6.0);
                         }

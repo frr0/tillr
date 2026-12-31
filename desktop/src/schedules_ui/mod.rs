@@ -128,7 +128,7 @@ pub(crate) fn draw_sidebar_section(app: &mut TillrApp, ui: &mut Ui) {
                     ui.painter().rect_filled(
                         rect,
                         CornerRadius::same(theme::RADIUS_FIELD),
-                        theme::BG_SURFACE,
+                        theme::BG_ELEVATED,
                     );
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }

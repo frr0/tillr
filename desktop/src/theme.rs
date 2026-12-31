@@ -188,6 +188,9 @@ pub fn row_fill(selected: bool, hovered: bool) -> Color32 {
 pub fn apply_row_style(ui: &mut Ui) {
     let v = ui.visuals_mut();
     set_radius(&mut v.widgets, RADIUS_FIELD);
+    v.widgets.noninteractive.bg_stroke = Stroke::NONE;
+    v.widgets.noninteractive.bg_fill = Color32::TRANSPARENT;
+    v.widgets.noninteractive.weak_bg_fill = Color32::TRANSPARENT;
     v.widgets.inactive.bg_stroke = Stroke::NONE;
     v.widgets.hovered.bg_stroke = Stroke::NONE;
     v.widgets.hovered.weak_bg_fill = BG_ELEVATED;
@@ -555,5 +558,27 @@ mod tests {
         let mut found = Vec::new();
         scan(&root, &root, &mut found);
         assert!(found.is_empty(), "use a theme token: {found:#?}");
+    }
+
+    #[test]
+    fn apply_row_style_clears_disabled_row_chrome() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                apply_row_style(ui);
+                let w = &ui.visuals().widgets;
+                assert_eq!(w.noninteractive.bg_stroke, Stroke::NONE);
+                assert_eq!(w.noninteractive.bg_fill, Color32::TRANSPARENT);
+                assert_eq!(w.noninteractive.weak_bg_fill, Color32::TRANSPARENT);
+                assert_eq!(
+                    w.noninteractive.corner_radius,
+                    CornerRadius::same(RADIUS_FIELD)
+                );
+                assert_eq!(w.inactive.bg_stroke, Stroke::NONE);
+                assert_eq!(w.hovered.bg_stroke, Stroke::NONE);
+                assert_eq!(w.hovered.weak_bg_fill, BG_ELEVATED);
+                assert_eq!(w.open.bg_stroke, Stroke::NONE);
+            });
+        });
     }
 }
