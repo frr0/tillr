@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Install the release binary or debug APK built by CI on main instead of
-# building it here. The APK goes to the phone with `adb install -r`.
+# building it here. The APK is always saved locally (for /api/apk) and also
+# installed on the phone with `adb install -r` when a ready device is attached.
 #
 # Usage: install-prebuilt.sh <desktop|tui|apk>
 # Env:   TILLR_BIN_DIR       destination directory of binaries (default: ~/.local/bin)
+#        TILLR_APK_DIR       destination directory of cached APK (default: $XDG_CACHE_HOME/tillr or ~/.cache/tillr)
 #        ANDROID_SERIAL      device for the APK, needed if several are connected
 #        TILLR_POLL_SECONDS  delay between checks while CI is running (default: 15)
 #        TILLR_GRACE_SECONDS time for GitHub to register a run after a merge (default: 60)
@@ -12,6 +14,7 @@ set -euo pipefail
 
 workflow=.github/workflows/main-binaries.yml
 bin_dir=${TILLR_BIN_DIR:-$HOME/.local/bin}
+apk_dir=${TILLR_APK_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/tillr}
 poll=${TILLR_POLL_SECONDS:-15}
 max_wait=${TILLR_WAIT_SECONDS:-900}
 grace=${TILLR_GRACE_SECONDS:-60}
@@ -40,17 +43,24 @@ give_up() {
   die "prebuilt binaries exist for Linux x86_64 only. Build locally with '$local_cmd'."
 command -v gh >/dev/null || die "the GitHub CLI (gh) is required. Build locally with '$local_cmd'."
 
-# Fail on a missing phone now rather than after waiting for CI.
+# Save the APK locally either way; check adb before querying CI so explicit or
+# ambiguous device selection fails fast.
+install_adb=0
 if [ "$target" = apk ]; then
-  command -v adb >/dev/null || die "adb is required (Android platform-tools)."
   if [ -n "${ANDROID_SERIAL:-}" ]; then
-    [ "$(adb get-state)" = device ] || die "device $ANDROID_SERIAL is not ready; check 'adb devices'."
-  else
+    command -v adb >/dev/null || die "adb is required (Android platform-tools)."
+    state=$(adb get-state 2>/dev/null) || state=
+    [ "$state" = device ] || die "device $ANDROID_SERIAL is not ready; check 'adb devices'."
+    install_adb=1
+  elif command -v adb >/dev/null; then
     devices=$(adb devices) || die "'adb devices' failed."
     mapfile -t serials < <(awk '$2 == "device" { print $1 }' <<<"$devices")
-    [ "${#serials[@]}" -eq 1 ] ||
-      die "expected one device, found ${#serials[@]}; connect and authorize one, or set ANDROID_SERIAL."
-    export ANDROID_SERIAL=${serials[0]}
+    if [ "${#serials[@]}" -gt 1 ]; then
+      die "expected one device, found ${#serials[@]}; set ANDROID_SERIAL."
+    elif [ "${#serials[@]}" -eq 1 ]; then
+      export ANDROID_SERIAL=${serials[0]}
+      install_adb=1
+    fi
   fi
 fi
 
@@ -116,15 +126,26 @@ actual=$(sha256sum "$tmp/$binary")
 [ "$expected" = "${actual%% *}" ] || die "checksum mismatch for $binary; nothing was installed."
 
 if [ "$target" = apk ]; then
-  # SECURITY: never uninstall or clear data to get past an error, that would
-  # delete the app's pairing and settings.
-  if ! output=$(adb install -r "$tmp/$binary" 2>&1) || [[ $output == *"Failure ["* ]]; then
-    echo "$output" >&2
-    [[ $output != *INSTALL_FAILED_UPDATE_INCOMPATIBLE* ]] ||
-      die "signature mismatch: the installed app was signed with another key. Nothing was changed."
-    die "adb install failed; nothing was uninstalled."
+  mkdir -p "$apk_dir"
+  # Stage next to the destination without -p so the cached APK gets a fresh mtime.
+  staged=$(mktemp "$apk_dir/.$binary.XXXXXX")
+  cp "$tmp/$binary" "$staged"
+  chmod 644 "$staged"
+  mv -f "$staged" "$apk_dir/$binary"
+  staged=
+  if [ "$install_adb" -eq 1 ]; then
+    # SECURITY: never uninstall or clear data to get past an error, that would
+    # delete the app's pairing and settings.
+    if ! output=$(adb install -r "$apk_dir/$binary" 2>&1) || [[ $output == *"Failure ["* ]]; then
+      echo "$output" >&2
+      [[ $output != *INSTALL_FAILED_UPDATE_INCOMPATIBLE* ]] ||
+        die "signature mismatch: the installed app was signed with another key. Nothing was changed."
+      die "adb install failed; nothing was uninstalled."
+    fi
+    echo "Saved $apk_dir/$binary and installed on $ANDROID_SERIAL from run $run_id ($artifact)."
+  else
+    echo "Saved $apk_dir/$binary from run $run_id ($artifact); skipped phone install (no ready adb device)."
   fi
-  echo "Installed $binary on $ANDROID_SERIAL from run $run_id ($artifact)."
   exit 0
 fi
 

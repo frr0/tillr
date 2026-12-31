@@ -10858,45 +10858,47 @@ fn draw_remote_pairing(ui: &mut Ui, qr: Option<&egui::TextureHandle>, uri: &str)
 }
 
 /// "Android app" row with the truncated APK link. Returns true when Copy was clicked.
-fn draw_remote_apk_row(ui: &mut Ui, apk: &Result<String, &str>) -> bool {
+fn draw_remote_apk_row(ui: &mut Ui, apk: &crate::remote_access::ApkLink) -> bool {
     let mut copy = false;
-    let title = |ui: &mut Ui| {
-        ui.label(
-            RichText::new("Android app")
-                .size(12.0)
-                .color(theme::TEXT_BODY),
-        );
+    let button_label = if apk.is_fallback {
+        "Copy releases link"
+    } else {
+        "Copy APK link"
     };
-    match apk {
-        Ok(url) => {
-            ui.scope(|ui| {
-                // Same height as the button, so both labels center on it.
-                ui.spacing_mut().interact_size.y = SETTINGS_CONTROL_HEIGHT;
-                ui.horizontal(|ui| {
-                    title(ui);
-                    // Button on the right; the link takes the remaining width and truncates.
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        copy = remote_button(ui, "Copy APK link").clicked();
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(url)
-                                    .size(10.5)
-                                    .monospace()
-                                    .color(theme::TEXT_MUTED),
-                            )
-                            .truncate(),
-                        )
-                        .on_hover_text(url);
-                    });
-                });
-            });
-        }
-        Err(msg) => {
-            title(ui);
-            ui.add(
-                egui::Label::new(RichText::new(*msg).size(11.0).color(theme::TEXT_MUTED)).wrap(),
+    ui.scope(|ui| {
+        // Same height as the button, so both labels center on it.
+        ui.spacing_mut().interact_size.y = SETTINGS_CONTROL_HEIGHT;
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Android app")
+                    .size(12.0)
+                    .color(theme::TEXT_BODY),
             );
-        }
+            // Button on the right; the link takes the remaining width and truncates.
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                copy = remote_button(ui, button_label).clicked();
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&apk.url)
+                            .size(10.5)
+                            .monospace()
+                            .color(theme::TEXT_MUTED),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(&apk.url);
+            });
+        });
+    });
+    if apk.is_fallback {
+        ui.add(
+            egui::Label::new(
+                RichText::new("No local APK on this PC — download from GitHub Releases")
+                    .size(11.0)
+                    .color(theme::TEXT_DIM),
+            )
+            .wrap(),
+        );
     }
     copy
 }
@@ -11108,10 +11110,13 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
         }
         if let Some(apk) = ra::apk_line_for(st, selected_transport.as_deref()) {
             divider(ui);
-            if draw_remote_apk_row(ui, &apk)
-                && let Ok(url) = apk
-            {
-                copy = Some((url, "APK link"));
+            if draw_remote_apk_row(ui, &apk) {
+                let label = if apk.is_fallback {
+                    "releases link"
+                } else {
+                    "APK link"
+                };
+                copy = Some((apk.url, label));
             }
         }
     });

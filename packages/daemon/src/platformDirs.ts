@@ -62,6 +62,14 @@ export function claudeQuotaFile(opts?: DirOptions): string {
     : r.p.join(cacheBase(opts), 'tillr', 'claude-quota.json');
 }
 
+/** Cached prebuilt Android debug APK downloaded from CI. */
+export function prebuiltApkFile(opts?: DirOptions): string {
+  const r = resolve(opts);
+  return r.platform === 'win32'
+    ? r.p.join(cacheBase(opts), 'tillr-debug.apk')
+    : r.p.join(cacheBase(opts), 'tillr', 'tillr-debug.apk');
+}
+
 /** Where the dist installers / self-update put binaries (`install-path = "~/.local/bin"` in dist-workspace.toml), on every OS. */
 export function binDir(opts?: DirOptions): string {
   const r = resolve(opts);

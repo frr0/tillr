@@ -34,11 +34,12 @@ esac
 jq -r "$filter" "$FAKE_DATA/$file.json"
 `;
 
-// Logs every call; `devices` and `install` answer as configured by the test.
+// Logs every call; `devices`, `get-state` and `install` answer as configured by the test.
 const FAKE_ADB = `#!/usr/bin/env bash
 echo "$*" >> "$FAKE_DATA/adb.log"
 case "$1" in
   devices) printf 'List of devices attached\\n%b' "\${FAKE_DEVICES-emulator-5554\\tdevice\\n}" ;;
+  get-state) echo "\${FAKE_STATE:-device}" ;;
   install) echo "\${FAKE_INSTALL:-Success}"; [ -z "\${FAKE_INSTALL:-}" ] ;;
   *) exit 1 ;;
 esac
@@ -59,6 +60,9 @@ function fixture({
   const repo = path.join(dir, 'repo');
   const data = path.join(dir, 'data');
   const bin = path.join(dir, 'bin');
+  const cache = path.join(dir, 'cache');
+  const apkDir = path.join(cache, 'tillr');
+  const apkPath = path.join(apkDir, 'tillr-debug.apk');
   const write = (file: string, content: string, mode = 0o644) => {
     fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
     fs.writeFileSync(path.join(dir, file), content, { mode });
@@ -102,6 +106,8 @@ function fixture({
         PATH: `${path.join(dir, 'path')}:${process.env.PATH}`,
         FAKE_DATA: data,
         TILLR_BIN_DIR: bin,
+        TILLR_APK_DIR: '',
+        XDG_CACHE_HOME: cache,
         TILLR_POLL_SECONDS: '0',
         TILLR_GRACE_SECONDS: '0',
         TILLR_WAIT_SECONDS: '0',
@@ -115,7 +121,7 @@ function fixture({
     const log = path.join(data, 'adb.log');
     return fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
   };
-  return { repo, bin, content, install, installed, write, adbLog };
+  return { dir, repo, bin, cache, apkDir, apkPath, content, install, installed, write, adbLog };
 }
 
 afterAll(() => {
@@ -160,32 +166,84 @@ describe.skipIf(process.platform !== 'linux' || process.arch !== 'x64')('install
     expect(f.installed()).toBe('old\n');
   });
 
-  it('installs the verified APK on the only connected device', () => {
+  it('saves and installs the verified APK on the only connected device', () => {
     const f = fixture({ target: 'apk' });
     const res = f.install();
     expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain(f.apkPath);
     expect(res.stdout).toContain('on emulator-5554');
-    expect(f.adbLog()).toEqual(['devices', expect.stringMatching(/^install -r \S+\/tillr-debug\.apk$/)]);
+    expect(fs.readFileSync(f.apkPath, 'utf8')).toBe(f.content);
+    expect(fs.statSync(f.apkPath).mode & 0o777).toBe(0o644);
+    expect(fs.readdirSync(f.apkDir)).toEqual(['tillr-debug.apk']);
+    expect(f.adbLog()).toEqual(['devices', `install -r ${f.apkPath}`]);
     expect(f.installed()).toBe('old\n');
   });
 
   it.each([
     ['no device', ''],
     ['an unauthorized device', 'abc\\tunauthorized\\n'],
-    ['two devices', 'a\\tdevice\\nb\\tdevice\\n'],
-  ])('stops before querying CI with %s', (_name, devices) => {
-    const f = fixture({ target: 'apk', artifact: false });
+  ])('saves the verified APK and skips adb install with %s', (_name, devices) => {
+    const f = fixture({ target: 'apk' });
     const res = f.install({ FAKE_DEVICES: devices });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain(f.apkPath);
+    expect(res.stdout).toContain('skipped phone install');
+    expect(fs.readFileSync(f.apkPath, 'utf8')).toBe(f.content);
+    expect(fs.statSync(f.apkPath).mode & 0o777).toBe(0o644);
+    expect(fs.readdirSync(f.apkDir)).toEqual(['tillr-debug.apk']);
+    expect(f.adbLog()).toEqual(['devices']);
+  });
+
+  it('saves the verified APK when adb is not installed and ANDROID_SERIAL is unset', () => {
+    const f = fixture({ target: 'apk' });
+    const noAdbDir = path.join(f.dir, 'no-adb');
+    fs.mkdirSync(noAdbDir, { recursive: true });
+    fs.copyFileSync(path.join(f.dir, 'path', 'gh'), path.join(noAdbDir, 'gh'));
+    fs.chmodSync(path.join(noAdbDir, 'gh'), 0o755);
+    const filtered: string[] = [noAdbDir];
+    for (const entry of (process.env.PATH ?? '').split(path.delimiter)) {
+      if (!entry) continue;
+      if (fs.existsSync(path.join(entry, 'adb'))) {
+        const shadow = path.join(f.dir, `shadow-${filtered.length}`);
+        fs.mkdirSync(shadow, { recursive: true });
+        for (const name of fs.readdirSync(entry)) {
+          if (name !== 'adb') fs.symlinkSync(path.join(entry, name), path.join(shadow, name));
+        }
+        filtered.push(shadow);
+      } else {
+        filtered.push(entry);
+      }
+    }
+    const res = f.install({ PATH: filtered.join(path.delimiter) });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain('skipped phone install');
+    expect(fs.readFileSync(f.apkPath, 'utf8')).toBe(f.content);
+    expect(f.adbLog()).toEqual([]);
+  });
+
+  it('stops before querying CI when explicit ANDROID_SERIAL is not ready', () => {
+    const f = fixture({ target: 'apk', artifact: false });
+    const res = f.install({ ANDROID_SERIAL: 'emu-missing', FAKE_STATE: 'offline' });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('not ready');
+    expect(f.adbLog()).toEqual(['get-state']);
+  });
+
+  it('stops before querying CI with two devices and no ANDROID_SERIAL', () => {
+    const f = fixture({ target: 'apk', artifact: false });
+    const res = f.install({ FAKE_DEVICES: 'a\\tdevice\\nb\\tdevice\\n' });
     expect(res.status).toBe(1);
     expect(res.stderr).toContain('expected one device');
     expect(f.adbLog()).toEqual(['devices']);
   });
 
-  it('does not install an APK with a bad checksum', () => {
+  it('does not save or install an APK with a bad checksum', () => {
     const f = fixture({ target: 'apk', badChecksum: true });
+    f.write('cache/tillr/tillr-debug.apk', 'old-apk\n');
     const res = f.install();
     expect(res.status).toBe(1);
     expect(res.stderr).toContain('checksum mismatch');
+    expect(fs.readFileSync(f.apkPath, 'utf8')).toBe('old-apk\n');
     expect(f.adbLog()).toEqual(['devices']);
   });
 

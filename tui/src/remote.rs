@@ -339,6 +339,7 @@ fn shows_pairing(s: &RemoteAccessStatus) -> bool {
 }
 
 const ADDRESS_LABEL: &str = "Address: ";
+const APK_FALLBACK_URL: &str = "https://github.com/frr0/tillr/releases/latest";
 
 /// Single row with the stored address, cut at the end when it does not fit.
 fn address_row(value: &str, width: usize) -> String {
@@ -379,7 +380,7 @@ fn push_pairing_section(
             s.apk_url.as_deref().and_then(non_loopback_url),
         ) {
             (true, Some(u)) => format!("APK:      {u}"),
-            _ => "APK not built - run npm run build:apk".to_string(),
+            _ => format!("APK:      {APK_FALLBACK_URL}"),
         },
     ));
     if !pairing_filtered && let Some(qr) = s.qr_text.as_deref().filter(|q| !q.trim().is_empty()) {
@@ -718,7 +719,7 @@ impl RemoteModal {
         }
         let s = self.status.as_ref()?;
         if !s.apk_available {
-            return None;
+            return Some(APK_FALLBACK_URL);
         }
         s.apk_url.as_deref().and_then(non_loopback_url)
     }
@@ -968,12 +969,28 @@ mod tests {
         let mut s = status();
         s.apk_available = false;
         let b = body_lines(&s, 40, 30);
-        assert!(b.iter().any(|(_, l)| l.contains("npm run build:apk")));
+        assert!(
+            b.iter()
+                .any(|(_, l)| l == &format!("APK:      {APK_FALLBACK_URL}"))
+        );
+        assert!(!b.iter().any(|(_, l)| l.contains("npm run build:apk")));
+        let mut m = RemoteModal::new((vec![], 0));
+        m.status = Some(s.clone());
+        assert_eq!(m.copyable_apk_url(), Some(APK_FALLBACK_URL));
+        let mut with_t = s.clone();
+        with_t.transport = Some("tailscale".into());
+        with_t.tunnel = Some(tunnel("stopped"));
+        m.status = Some(with_t);
+        assert_eq!(m.copyable_apk_url(), Some(APK_FALLBACK_URL));
+        assert!(m.footer().contains("a copy APK"));
         s.enabled = false;
         s.pairing_uri = None;
         let b = body_lines(&s, 40, 30);
         assert_eq!(b.len(), 1);
         assert!(b[0].1.starts_with("Local only (127.0.0.1)"));
+        m.status = Some(s);
+        assert_eq!(m.copyable_apk_url(), None);
+        assert!(!m.footer().contains("a copy APK"));
     }
 
     #[test]
