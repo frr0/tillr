@@ -2980,6 +2980,14 @@ export class SchedulerService {
     active.settleTimer = undefined;
   }
 
+  /** True when a handoff of this chat stops everything still running in it. */
+  stopsChatOnHandoff(sessionId: string): boolean {
+    for (const active of this.activeQuotaPacedRuns.values()) {
+      if (!active.settled && active.unsubEvent && active.sessionId === sessionId) return true;
+    }
+    return false;
+  }
+
   /** The work goes on in a new chat: the run follows it, so its issue and repo stay taken. */
   private followQuotaPacedHandoff(
     active: ActiveQuotaPacedRun,
@@ -3000,8 +3008,13 @@ export class SchedulerService {
     if (previousSessionId) {
       try {
         // Anything still running in the old chat would work next to the new one.
-        if (this.sessionManager?.hasPendingWork?.(previousSessionId)) this.sessionManager.cancelTurn?.(previousSessionId);
-        else this.sessionManager?.retireSessionProcess?.(previousSessionId, 'scheduled run handed off');
+        // A long-running background task is not pending work, but it does keep the process from being retired.
+        if (
+          this.sessionManager?.hasPendingWork?.(previousSessionId) ||
+          !this.sessionManager?.retireSessionProcess?.(previousSessionId, 'scheduled run handed off')
+        ) {
+          this.sessionManager?.cancelTurn?.(previousSessionId);
+        }
       } catch (err) {
         console.warn('[scheduler] Failed to retire handed-off session process:', (err as Error).message);
       }
@@ -3047,6 +3060,8 @@ export class SchedulerService {
       active.stopTimer = undefined;
       if (active.settled || !this.started || !active.sessionId) return;
       const sessionId = active.sessionId;
+      // A handoff still waiting for background tasks is dropped here: it is not unfinished work.
+      this.abortHandoff?.(sessionId);
       // The last turn did complete: only background work is left, and it is stopped below.
       const turnCompleted = active.settleTimer !== undefined && !this.hasPendingFollowUp?.(sessionId);
       // Detach timers and hooks BEFORE cancelTurn so its synchronous idle event cannot pre-settle the run.

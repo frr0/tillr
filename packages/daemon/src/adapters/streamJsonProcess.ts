@@ -518,10 +518,12 @@ export function spawnStreamJsonProcess(
         for (const block of msg.content as Record<string, unknown>[]) {
           if (block.type === 'tool_result' && typeof block.tool_use_id === 'string') {
             const isError = Boolean(block.is_error);
+            const output = stringifyContent(block.content);
+            subagents.recordOutputFile(block.tool_use_id, output);
             emit({
               type: 'tool_result',
               id: block.tool_use_id,
-              output: stringifyContent(block.content),
+              output,
               isError,
               ...(parentToolUseId ? { parentToolUseId } : {}),
             });

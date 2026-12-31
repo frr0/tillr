@@ -8,6 +8,9 @@ export const MAX_RECENT_TOOLS = 20;
 
 const MAX_PENDING_PARENTS = 64;
 
+/** Claude's result for a command that runs in the background. */
+const OUTPUT_FILE_RE = /\bOutput is being written to: ([^\r\n]+?\.output)\b/;
+
 type Obj = Record<string, unknown>;
 
 interface PendingChildTools {
@@ -101,6 +104,8 @@ export class SubagentTracker {
   private readonly backgroundIds = new Set<string>();
   /** Child tool calls seen before their parent's task_started/sync attached `toolUseId`. */
   private readonly pendingChildTools = new Map<string, PendingChildTools>();
+  /** Output files reported before their task was listed, by tool use id. */
+  private readonly pendingOutputFiles = new Map<string, string>();
   private timer: NodeJS.Timeout | null = null;
   private lastEmitAt = 0;
 
@@ -223,6 +228,24 @@ export class SubagentTracker {
     }
   }
 
+  /** Reads the output file of a background command from the result of the tool call that started it. */
+  recordOutputFile(toolUseId: string, result: string): void {
+    const file = OUTPUT_FILE_RE.exec(result)?.[1];
+    if (!file) return;
+    const a = this.list.find((x) => x.toolUseId === toolUseId);
+    if (!a) {
+      if (this.pendingOutputFiles.size >= MAX_PENDING_PARENTS) {
+        const oldest = this.pendingOutputFiles.keys().next().value;
+        if (oldest !== undefined) this.pendingOutputFiles.delete(oldest);
+      }
+      this.pendingOutputFiles.set(toolUseId, file);
+      return;
+    }
+    if (a.kind !== 'background' || a.outputFile === file) return;
+    a.outputFile = file;
+    this.flush();
+  }
+
   /** Drops non-running entries when a new turn starts, keeping running ones. */
   clearCompleted(): void {
     const kept = this.list.filter((a) => a.status === 'running');
@@ -241,12 +264,18 @@ export class SubagentTracker {
     this.cancelTimer();
     this.backgroundIds.clear();
     this.pendingChildTools.clear();
+    this.pendingOutputFiles.clear();
     if (this.list.length === 0) return;
     this.list = [];
     this.flush();
   }
 
   private attachPending(target: SubagentInfo, toolUseId: string): void {
+    const outputFile = this.pendingOutputFiles.get(toolUseId);
+    if (outputFile) {
+      this.pendingOutputFiles.delete(toolUseId);
+      if (target.kind === 'background') target.outputFile = outputFile;
+    }
     const pending = this.pendingChildTools.get(toolUseId);
     if (!pending) return;
     this.pendingChildTools.delete(toolUseId);
