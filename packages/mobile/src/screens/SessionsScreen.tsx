@@ -175,7 +175,7 @@ export function SessionsScreen({
       </div>
 
       {error && (
-        <div className="mx-4 mb-2 rounded-full bg-danger/12 border border-danger/25 px-3.5 py-2.5 text-xs text-danger">
+        <div className="mx-4 mb-2 rounded-box bg-danger/12 border border-danger/25 px-3.5 py-2.5 text-xs text-danger">
           {error}
         </div>
       )}

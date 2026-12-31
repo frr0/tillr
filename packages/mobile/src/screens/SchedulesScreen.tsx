@@ -225,7 +225,7 @@ export function SchedulesScreen({
                 className={`${tabClass(active)} inline-flex items-center justify-center gap-1.5`}
               >
                 <span>{tab.label}</span>
-                <span className="text-[11px] tabular-nums text-dim">{counts[tab.id]}</span>
+                <span className="text-[11px] tabular-nums text-muted">{counts[tab.id]}</span>
               </button>
             );
           })}

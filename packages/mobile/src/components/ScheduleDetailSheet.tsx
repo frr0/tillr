@@ -68,7 +68,7 @@ function OrchLink({ url, label }: { url?: string; label: string }) {
       href={url}
       target="_blank"
       rel="noopener noreferrer"
-      className="inline-flex min-h-11 min-w-11 items-center justify-center font-medium text-warning underline"
+      className="inline-flex min-h-11 min-w-11 items-center justify-center font-medium text-accent underline"
     >
       {label}
     </a>

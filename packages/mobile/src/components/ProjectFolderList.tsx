@@ -89,10 +89,10 @@ export function ProjectFolderList({
           onClick={() => onSelect(project.path)}
           className="min-w-0 flex-1 flex items-center gap-2.5 px-3.5 py-3 text-left"
         >
-          <Icon className={`w-4 h-4 shrink-0 ${selected ? 'text-body' : 'text-dim'}`} />
+          <Icon className={`w-4 h-4 shrink-0 ${selected ? 'text-body' : 'text-muted'}`} />
           <span className="truncate flex-1">
             {project.name}
-            {isGeneral && <span className="ml-2 text-[11px] text-dim">No project</span>}
+            {isGeneral && <span className="ml-2 text-[11px] text-muted">No project</span>}
           </span>
           {selected && <Check className="w-4 h-4 text-primary shrink-0" />}
         </button>
@@ -103,7 +103,7 @@ export function ProjectFolderList({
             disabled={pinningPath !== null}
             aria-label={`${project.pinned ? 'Unpin' : 'Pin'} project ${project.name}`}
             className={`w-11 h-11 flex items-center justify-center shrink-0 disabled:opacity-50 ${
-              project.pinned ? 'text-body' : 'text-dim hover:text-body'
+              project.pinned ? 'text-body' : 'text-muted hover:text-body'
             }`}
           >
             <Pin className={`w-4 h-4 ${project.pinned ? 'fill-current' : ''}`} />

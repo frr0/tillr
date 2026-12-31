@@ -323,7 +323,7 @@ export function NewChatSheet({
             >
               <div className="min-w-0">
                 <p className="text-sm font-medium">{DEFAULT_MODEL_TITLE}</p>
-                <p className="text-xs text-dim">
+                <p className="text-xs text-muted">
                   {defaultModelDescription(
                     agentModels,
                     agent === 'native' ? nativeDefaultModel : undefined,
@@ -366,7 +366,7 @@ export function NewChatSheet({
                               <div className="min-w-0">
                                 <p className="text-sm font-medium truncate">{opt.label}</p>
                                 {opt.description && (
-                                  <p className="text-xs text-dim line-clamp-2">
+                                  <p className="text-xs text-muted line-clamp-2">
                                     {opt.description}
                                   </p>
                                 )}

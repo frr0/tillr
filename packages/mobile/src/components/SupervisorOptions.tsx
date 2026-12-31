@@ -237,7 +237,7 @@ export function SupervisorSection({
             <button
               type="button"
               onClick={onRetryLoad}
-              className="shrink-0 min-h-10 px-3 rounded-full text-xs font-medium text-accent hover:bg-elevated"
+              className="shrink-0 min-h-10 px-3 rounded-full text-xs font-medium text-body hover:text-primary hover:bg-elevated"
             >
               Retry
             </button>
@@ -251,7 +251,7 @@ export function SupervisorSection({
             <button
               type="button"
               onClick={onVerifyRetry}
-              className="shrink-0 min-h-10 px-3 rounded-full text-xs font-medium text-accent hover:bg-elevated"
+              className="shrink-0 min-h-10 px-3 rounded-full text-xs font-medium text-body hover:text-primary hover:bg-elevated"
             >
               Retry
             </button>
@@ -271,7 +271,7 @@ export function SupervisorSection({
           onClick={() => setEditing(true)}
           disabled={!verify}
           aria-label={hasChecks ? 'Edit verification checks' : 'Configure checks'}
-          className="shrink-0 inline-flex items-center gap-0.5 min-h-10 px-2 rounded-full text-xs font-medium text-accent hover:bg-elevated disabled:opacity-40"
+          className="shrink-0 inline-flex items-center gap-0.5 min-h-10 px-2 rounded-full text-xs font-medium text-body hover:text-primary hover:bg-elevated disabled:opacity-40"
         >
           {hasChecks ? 'Edit' : 'Configure checks'}
           <ChevronRight className="w-3.5 h-3.5" />
@@ -532,7 +532,7 @@ export function VerifyChecksSheet({
             <button
               type="button"
               onClick={addCommand}
-              className="shrink-0 min-h-10 px-3 rounded-full text-xs font-medium text-accent hover:bg-elevated"
+              className="shrink-0 min-h-10 px-3 rounded-full text-xs font-medium text-body hover:text-primary hover:bg-elevated"
             >
               + Add command
             </button>

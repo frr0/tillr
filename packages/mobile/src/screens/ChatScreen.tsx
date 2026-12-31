@@ -1494,14 +1494,14 @@ export function ChatScreen({
       </header>
 
       {streamStatus === 'reconnecting' && (
-        <div className="mx-3 mt-2 flex items-center justify-center gap-2 rounded-full bg-warning/15 text-warning text-xs py-1.5 px-3.5 border border-warning/20">
+        <div className="mx-3 mt-2 flex items-center justify-center gap-2 rounded-box bg-warning/15 text-warning text-xs py-1.5 px-3.5 border border-warning/20">
           <WifiOff className="w-3.5 h-3.5" />
           Reconnecting to PC over Tailscale...
         </div>
       )}
 
       {errorBanner && (
-        <div className="mx-3 mt-2 rounded-full bg-danger/15 text-danger text-xs py-2 px-4 border border-danger/20">
+        <div className="mx-3 mt-2 rounded-box bg-danger/15 text-danger text-xs py-2 px-4 border border-danger/20">
           {errorBanner}
         </div>
       )}

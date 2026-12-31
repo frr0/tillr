@@ -339,7 +339,7 @@ export function ChatsDrawer({
                   activeSchedules.slice(0, 5).map((job) => (
                     <div
                       key={job.id}
-                      className="flex items-center gap-1 rounded-full hover:bg-elevated transition-colors pr-1"
+                      className="flex items-center gap-1 rounded-box hover:bg-elevated transition-colors pr-1"
                     >
                       <button
                         type="button"
@@ -371,7 +371,7 @@ export function ChatsDrawer({
                             e.stopPropagation();
                             onRunScheduleNow(job);
                           }}
-                          className="w-9 h-9 shrink-0 flex items-center justify-center rounded-full text-muted hover:text-accent hover:bg-elevated active:scale-95 transition-all"
+                          className="w-9 h-9 shrink-0 flex items-center justify-center rounded-full text-muted hover:text-primary hover:bg-elevated active:scale-95 transition-all"
                         >
                           <Zap className="w-3.5 h-3.5" />
                         </button>
