@@ -877,6 +877,62 @@ mod tests {
         assert_eq!(m.hit_at(area, area.x, area.y), None);
     }
 
+    fn modal_with_models(labels: &[String]) -> HandoffModal {
+        let mut m = modal_with("ctx");
+        m.set_models(Ok(labels
+            .iter()
+            .map(|l| ModelOption {
+                value: l.clone(),
+                label: l.clone(),
+                description: None,
+                group: String::new(),
+                efforts: None,
+            })
+            .collect()));
+        m.list_open = true;
+        m
+    }
+
+    #[test]
+    fn hit_at_uses_display_width_and_ignores_the_right_border() {
+        let area = modal_rect(Rect::new(0, 0, 80, 24));
+        // Filter line, default entry and its description come first.
+        let y = area.y + 4;
+        let wide = modal_with_models(&["漢".repeat(10)]);
+        // A leading space plus ten double-width characters: 21 columns.
+        assert_eq!(
+            wide.hit_at(area, area.x + 21, y),
+            Some(HandoffHit::ModelRow(1))
+        );
+        assert_eq!(wide.hit_at(area, area.x + 22, y), None);
+        let long = modal_with_models(&["x".repeat(200)]);
+        assert_eq!(
+            long.hit_at(area, area.right() - 2, y),
+            Some(HandoffHit::ModelRow(1))
+        );
+        assert_eq!(long.hit_at(area, area.right() - 1, y), None);
+    }
+
+    #[test]
+    fn scrolled_model_list_uses_every_row() {
+        let area = modal_rect(Rect::new(0, 0, 80, 12));
+        let labels: Vec<String> = (0..30).map(|i| format!("model-{i}")).collect();
+        let mut m = modal_with_models(&labels);
+        let height = usize::from(area.height) - 3;
+        for selected in 0..=30 {
+            m.selected = selected;
+            let rows = m.view(area).rows;
+            assert_eq!(rows.len(), height, "selected {selected}");
+            assert!(
+                rows.iter()
+                    .flatten()
+                    .any(|s| s.hit == Some(HandoffHit::ModelRow(selected))
+                        && s.tone == Tone::Selected),
+                "selected {selected} is hidden"
+            );
+        }
+    }
+
     #[test]
     fn changing_agent_resets_the_model() {
         let mut m = modal_with("ctx");

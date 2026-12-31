@@ -12132,7 +12132,7 @@ mod tests {
                 context_tokens: None,
                 context_window: None,
                 created_at: String::new(),
-source: None,
+                source: None,
             },
             ChatMessage {
                 id: "a1".into(),
@@ -12147,7 +12147,7 @@ source: None,
                 context_tokens: None,
                 context_window: None,
                 created_at: String::new(),
-source: None,
+                source: None,
             },
         ];
         let mut start_new = true;
@@ -16844,6 +16844,42 @@ source: None,
         app.handle_key(key(KeyCode::Esc));
         assert_eq!(app.composer, "newer");
         assert!(app.handoff_retry.is_some());
+    }
+
+    #[tokio::test]
+    async fn edited_summary_note_request_replaces_the_composer_text() {
+        let mut app = app_with_started_chat().await;
+        app.composer = "original".into();
+        app.slash_dismissed_for = Some("original".into());
+        app.execute_tillr_command(TillrCommand::Handoff);
+        type_text(&mut app, " edited");
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.composer, "");
+        assert_eq!(app.slash_dismissed_for, None);
+        app.handle_action(AppAction::HandoffStarted(Err("boom".into())));
+        assert_eq!(app.composer, "original edited");
+    }
+
+    #[tokio::test]
+    async fn completed_handoff_from_elsewhere_drops_the_failed_offer() {
+        let mut app = app_with_started_chat().await;
+        let sid = app.active_session.as_ref().unwrap().session_id.clone();
+        app.execute_tillr_command(TillrCommand::Handoff);
+        app.handle_key(key(KeyCode::Enter));
+        app.handle_action(AppAction::HandoffStarted(Err("boom".into())));
+        assert!(app.handoff_retry.is_some());
+        app.handle_stream_signal(handoff_event(
+            &sid,
+            95,
+            StreamEventPayload::HandoffCompleted {
+                new_session_id: "new-3".into(),
+                note_path: "/vault/handoff.md".into(),
+                agent: AgentType::Codex,
+                model: None,
+            },
+        ));
+        assert!(app.handoff_retry.is_none());
+        assert!(app.handoff_continued.is_some());
     }
 
     #[tokio::test]
