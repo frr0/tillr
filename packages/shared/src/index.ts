@@ -4,3 +4,4 @@ export * from './pairing.js';
 export * from './permissions.js';
 export * from './browser.js';
 export * from './modelDefaults.js';
+export * from './usageLimit.js';

@@ -1660,6 +1660,9 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (body.note !== undefined && (typeof body.note !== 'string' || body.note.length > 20_000)) {
       return reply.code(400).send({ error: 'Invalid note' });
     }
+    if (body.nextRequest !== undefined && (typeof body.nextRequest !== 'string' || body.nextRequest.length > 20_000)) {
+      return reply.code(400).send({ error: 'Invalid nextRequest' });
+    }
     try {
       const info = sessionManager.getHandoffInfo(id);
       const agent = body.agent ?? info.agent;

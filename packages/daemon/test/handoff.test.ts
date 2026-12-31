@@ -212,6 +212,46 @@ describe('HandoffManager.handoff', () => {
     expect(await off.hm.recordNote('s1', 'x')).toEqual({ status: 'disabled' });
   });
 
+  it('appends the labelled next request to the first message but not to the saved note', async () => {
+    const f = await setup();
+    const res = await f.hm.handoff('s1', { note: '# n', nextRequest: '  add the modal  ' });
+    expect(f.manager.sent[0].text).toBe(
+      `# n\n\n---\nContinue from here. (Handoff from a previous tillr session; full note saved at ${res.notePath}.)` +
+        "\n\nThe user's next request:\n\nadd the modal",
+    );
+    expect(await fs.readFile(res.notePath, 'utf8')).toBe('# n\n');
+  });
+
+  it('leaves the first message unchanged without a next request', async () => {
+    for (const nextRequest of [undefined, '', ' \n\t ']) {
+      const f = await setup();
+      const res = await f.hm.handoff('s1', { note: '# n', nextRequest });
+      expect(f.manager.sent[0].text).toBe(
+        `# n\n\n---\nContinue from here. (Handoff from a previous tillr session; full note saved at ${res.notePath}.)`,
+      );
+    }
+  });
+
+  it('fails instead of saving a usage-limit reply as the note', async () => {
+    const f = await setup();
+    f.manager.noteAnswer = "You've hit your limit \u00b7 resets 3pm";
+    await expect(f.hm.handoff('s1', {})).rejects.toThrow('The agent hit its usage limit and could not write the handoff note');
+    expect(f.manager.events.map((e) => e.event)).toEqual([
+      { type: 'handoff_failed', error: 'The agent hit its usage limit and could not write the handoff note' },
+    ]);
+    expect(f.manager.created).toEqual([]);
+    expect(f.manager.sent).toEqual([]);
+    await expect(fs.readdir(f.vault)).resolves.toEqual([]);
+  });
+
+  it('does not apply the usage-limit detector to provided or recorded notes', async () => {
+    const f = await setup();
+    await expect(f.hm.handoff('s1', { note: 'fix the usage limit banner' })).resolves.toBeDefined();
+    const g = await setup();
+    await g.hm.recordNote('s1', 'quota exceeded handling');
+    await expect(g.hm.handoff('s1')).resolves.toBeDefined();
+  });
+
   it('rejects concurrent handoffs of the same session', async () => {
     const f = await setup();
     f.manager.autoAnswer = false;
@@ -361,6 +401,28 @@ describe('handoff REST', () => {
     expect((await post('s1', { billingMode: 'local' })).statusCode).toBe(400);
     mode = 'busy';
     expect((await post('s1')).statusCode).toBe(409);
+    await app.close();
+  });
+
+  it('POST handoff validates and forwards nextRequest', async () => {
+    const started: unknown[] = [];
+    const stub = {
+      getConfig: () => ({ mode: 'ask', thresholdPct: 60 }),
+      getVaultPath: () => '/v',
+      dispose: () => undefined,
+      start: (_id: string, opts: unknown) => { started.push(opts); },
+    } as unknown as HandoffManager;
+    const { app } = await build(stub);
+    const post = (payload: object) => app.inject({ method: 'POST', url: '/api/sessions/s1/handoff', headers, payload });
+    for (const nextRequest of [5, null, ['x'], 'a'.repeat(20_001)]) {
+      const bad = await post({ nextRequest });
+      expect(bad.statusCode).toBe(400);
+      expect(bad.json()).toEqual({ error: 'Invalid nextRequest' });
+    }
+    expect(started).toEqual([]);
+    const max = 'a'.repeat(20_000);
+    expect((await post({ nextRequest: max })).statusCode).toBe(202);
+    expect(started).toEqual([{ nextRequest: max }]);
     await app.close();
   });
 
