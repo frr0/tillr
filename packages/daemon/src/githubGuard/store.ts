@@ -8,12 +8,14 @@ import type { ExternalDecision, ExternalDecisionStore, StoredExternalDecision } 
 /** Decisions in a JSON file. An unreadable file counts as "nothing approved". */
 export class FileExternalDecisionStore implements ExternalDecisionStore {
   private items: Map<string, StoredExternalDecision> | undefined;
+  private unreadable = false;
 
   constructor(private readonly filePath = path.join(tillrConfigDir(), 'external-github.json')) {}
 
   private load(): Map<string, StoredExternalDecision> {
     if (this.items) return this.items;
     const items = new Map<string, StoredExternalDecision>();
+    this.unreadable = false;
     try {
       const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf8')) as { items?: unknown };
       for (const item of Array.isArray(raw?.items) ? (raw.items as StoredExternalDecision[]) : []) {
@@ -24,6 +26,9 @@ export class FileExternalDecisionStore implements ExternalDecisionStore {
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
         console.warn('[tillr] could not read GitHub approvals:', (err as Error).message);
+        // Not cached, so a repaired file is picked up again.
+        this.unreadable = true;
+        return new Map();
       }
     }
     this.items = items;
@@ -37,6 +42,9 @@ export class FileExternalDecisionStore implements ExternalDecisionStore {
   set(item: ExternalGithubItem, decision: ExternalDecision, hash?: string): void {
     const { key, kind, number, title, author, url } = item;
     const items = this.load();
+    if (this.unreadable) {
+      throw new Error(`Cannot save the decision: ${this.filePath} is unreadable. Fix or remove it first.`);
+    }
     items.set(key, {
       key,
       kind,

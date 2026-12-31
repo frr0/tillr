@@ -564,6 +564,7 @@ function cloneJob(job: ScheduleJob): ScheduleJob {
     trigger: structuredClone(job.trigger),
     action: structuredClone(job.action),
     ...(job.quotaStatus ? { quotaStatus: structuredClone(job.quotaStatus) } : {}),
+    ...(job.pendingExternalApproval ? { pendingExternalApproval: structuredClone(job.pendingExternalApproval) } : {}),
   };
 }
 
@@ -1455,6 +1456,7 @@ export class SchedulerService {
       this.clearPendingExternalApproval(job);
       const wake = job.status === 'waiting_quota';
       if (wake) {
+        this.quotaPacedCooldownUntilMs.delete(id);
         job.nextRunAt = nowIso;
         if (job.quotaStatus) job.quotaStatus = { ...job.quotaStatus, nextCheckAt: undefined };
       }

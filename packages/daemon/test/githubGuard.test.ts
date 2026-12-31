@@ -95,6 +95,44 @@ describe('classifyGithubCall', () => {
     expect(bash(command)).toEqual([]);
   });
 
+  it.each<[string, string[]]>([
+    ['gh issue comment 1 -b "--repo=me/mine"', ['issue 1']],
+    ['gh issue edit 1 -t "-Rme/mine"', ['issue 1']],
+    ['gh issue comment 1 -b -R -t', ['unknown-item']],
+    ['gh issue comment 1 --body --repo=me/mine', ['issue 1']],
+    ['gh issue close 1 -- -Rme/mine', ['issue 1', 'unknown-item']],
+    ['gh issue close 1 -Ra/b', ['issue 1 a/b']],
+    ['gh issue -R a/b close 1', ['issue 1 a/b']],
+    ['gh pr close -dR a/b 1', ['pr 1 a/b']],
+    ['gh pr merge 1 -sd --delete-branch=false -t 2', ['pr 1']],
+    ['gh issue close 1 --new-flag -Rme/mine', ['unknown-item']],
+    ['gh issue close -z 1', ['unknown-item']],
+    ['gh -b x issue close 1', ['unknown-item']],
+    ['gh api -q -XGET repos/a/b/issues/1 -f body=x', ['issue 1 a/b']],
+    ['gh api repos/a/b/issues/1 -H -XGET -f body=x', ['issue 1 a/b']],
+    ['gh api --new-flag repos/a/b/issues/1', ['unknown-item']],
+    ['curl -H -G -d x https://api.github.com/repos/a/b/issues/1', ['issue 1 a/b']],
+    ['curl -A -XGET -d x https://api.github.com/repos/a/b/issues/1', ['issue 1 a/b']],
+    ['curl -d https://api.github.com/repos/me/mine/issues/1 -X POST https://api.github.com/repos/a/b/issues/2', ['issue 2 a/b']],
+    ['curl --new-flag x https://api.github.com/repos/a/b/issues/1', ['unknown-item']],
+    ['curl -K cfg https://api.github.com/repos/a/b/issues/1', ['unknown-item']],
+    ['wget -q -O out --method=PATCH --body-data x https://api.github.com/repos/a/b/issues/1', ['issue 1 a/b']],
+  ])('flag values: %s', (command, expected) => {
+    expect(brief(command)).toEqual(expected);
+  });
+
+  it.each([
+    'gh --version', 'gh issue --help', 'gh issue -R a/b view 1', 'curl -sSL --compressed https://api.github.com/repos/a/b/issues/1',
+    'wget -qO- https://api.github.com/repos/a/b/issues/1', 'gh api --paginate -i repos/a/b/issues', 'gh pr create --draft --fill',
+  ])('known flags stay read-only: %s', (command) => {
+    expect(bash(command)).toEqual([]);
+  });
+
+  it('keeps the push destination', () => {
+    expect(bash('git push fork topic')).toMatchObject([{ remote: 'fork', ref: 'topic' }]);
+    expect(bash('git push --repo=fork')).toMatchObject([{ remote: 'fork' }]);
+  });
+
   it('tracks the directory of the command', () => {
     expect(bash('cd /x && cd y && gh pr merge 1')[0].cwd).toBe('/x/y');
     expect(bash('(cd /x); gh pr merge 1')[0].cwd).toBeUndefined();
@@ -138,11 +176,18 @@ function setup(data: () => unknown = () => item(), login: string | null = 'Me') 
     const value = data();
     return JSON.stringify(args[1] === 'list' && !Array.isArray(value) ? [value] : value);
   });
+  const remotes: Record<string, string> = { origin: 'git@github.com:a/b.git' };
+  const runGit = vi.fn(async (args: string[]) => {
+    if (args[0] !== 'remote') return args.includes('@{push}') ? 'origin/topic\n' : 'topic\n';
+    const url = remotes[args.at(-1)!];
+    if (!url) throw new Error('no such remote');
+    return `${url}\n`;
+  });
   const guard = new ExternalGithubGuard({
     identity: { login: async () => login },
     store,
     runGh,
-    runGit: async () => 'topic\n',
+    runGit,
   });
   const ask = vi.fn<GuardRequest['ask']>(async () => ({ outcome: 'approved' }));
   const answer = (outcome: McpResolution['outcome']) => ask.mockImplementation(async () => ({ outcome }));
@@ -150,7 +195,7 @@ function setup(data: () => unknown = () => item(), login: string | null = 'Me') 
     guard.check({
       sessionId: 's', toolName: 'Bash', input: { command }, cwd: dir, signal: new AbortController().signal, ask, ...over,
     });
-  return { guard, store, runGh, ask, answer, check };
+  return { guard, store, runGh, ask, answer, check, remotes };
 }
 
 describe('ExternalGithubGuard', () => {
@@ -256,6 +301,46 @@ describe('ExternalGithubGuard', () => {
     t.answer('denied');
     expect((await t.check('git push origin topic')).allowed).toBe(false);
     expect(t.store.get('a/b#5')?.kind).toBe('pr');
+  });
+
+  it('asks again for a stored approval without a content hash', async () => {
+    const t = setup();
+    t.store.set({ key: 'a/b#5', kind: 'issue', number: 5, title: 'Bug', url: 'https://github.com/a/b/issues/5' }, 'approved');
+    await t.check();
+    expect(t.ask).toHaveBeenCalledTimes(1);
+  });
+
+  it('queries the current repo and the push destination', async () => {
+    const t = setup(() => []);
+    t.remotes.fork = 'https://github.com/me/fork.git';
+    const repos = () => t.runGh.mock.calls.map(([args]) => (args.includes('--repo') ? args[args.indexOf('--repo') + 1] : ''));
+    expect((await t.check('git push fork topic')).allowed).toBe(true);
+    expect(repos()).toEqual(['', 'me/fork']);
+    t.runGh.mockClear();
+    await t.check('git push ssh://git@github.com/o/r.git HEAD:x');
+    expect(repos()).toEqual(['', 'o/r']);
+    expect(t.ask).not.toHaveBeenCalled();
+  });
+
+  it.each(['git push nowhere topic', 'git push https://gitlab.com/o/r.git x', 'git push ../other x'])(
+    'treats an unresolved destination as unverified: %s',
+    async (command) => {
+      const t = setup(() => []);
+      t.answer('denied');
+      expect((await t.check(command)).allowed).toBe(false);
+      expect(t.ask).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('does not overwrite an unreadable decisions file', async () => {
+    const file = path.join(dir, 'decisions.json');
+    fs.writeFileSync(file, 'not json');
+    const t = setup();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect((await t.check()).allowed).toBe(false);
+    expect(t.store.get('a/b#5')).toBeUndefined();
+    expect(fs.readFileSync(file, 'utf8')).toBe('not json');
+    vi.restoreAllMocks();
   });
 
   it('shares one prompt between concurrent calls', async () => {

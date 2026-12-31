@@ -11,6 +11,8 @@ export interface GithubMutation {
   cwd?: string;
   /** `git push`: `ref` is the destination branch. */
   push?: boolean;
+  /** `git push`: remote name or URL, when the command gives one. */
+  remote?: string;
   action: string;
 }
 
@@ -285,6 +287,7 @@ function emit(ctx: Context, m: GithubMutation): void {
   if (entry.kind === 'unknown-item') {
     delete entry.ref;
     delete entry.push;
+    delete entry.remote;
   }
   if (!ctx.out.some((o) => JSON.stringify(o) === JSON.stringify(entry))) ctx.out.push(entry);
 }
@@ -311,10 +314,14 @@ interface Args {
   /** Option name -> values, for the options that take one. */
   values: Map<string, Word[]>;
   flags: Set<string>;
+  /** An option of unknown arity: the words after it cannot be told apart. */
+  unknown: boolean;
 }
 
-function parseArgs(args: Word[], valueOptions: Set<string>): Args {
-  const result: Args = { positionals: [], values: new Map(), flags: new Set() };
+const words = (list: string) => new Set(list.split(' '));
+
+function parseArgs(args: Word[], valueOptions: Set<string>, flagOptions: Set<string>): Args {
+  const result: Args = { positionals: [], values: new Map(), flags: new Set(), unknown: false };
   const set = (name: string, value: Word | undefined) => {
     if (value) result.values.set(name, [...(result.values.get(name) ?? []), value]);
   };
@@ -328,21 +335,24 @@ function parseArgs(args: Word[], valueOptions: Set<string>): Args {
     if (v.startsWith('--')) {
       const eq = v.indexOf('=');
       const name = eq > 0 ? v.slice(0, eq) : v;
-      if (eq > 0) set(name, { v: v.slice(eq + 1), exp: arg.exp });
-      else if (valueOptions.has(name)) set(name, args[++i]);
-      else result.flags.add(name);
+      if (valueOptions.has(name)) set(name, eq > 0 ? { v: v.slice(eq + 1), exp: arg.exp } : args[++i]);
+      else if (!flagOptions.has(name)) result.unknown = true;
+      else if (eq < 0) result.flags.add(name);
       continue;
     }
     if (v.startsWith('-') && v.length > 1) {
       for (let k = 1; k < v.length; k++) {
         const name = `-${v[k]}`;
-        if (!valueOptions.has(name)) {
-          result.flags.add(name);
-          continue;
+        if (valueOptions.has(name)) {
+          const attached = v.slice(k + 1).replace(/^=/, '');
+          set(name, attached ? { v: attached, exp: arg.exp } : args[++i]);
+          break;
         }
-        const attached = v.slice(k + 1).replace(/^=/, '');
-        set(name, attached ? { v: attached, exp: arg.exp } : args[++i]);
-        break;
+        if (!flagOptions.has(name)) {
+          result.unknown = true;
+          break;
+        }
+        result.flags.add(name);
       }
       continue;
     }
@@ -357,10 +367,14 @@ const EDIT = [
   ...BODY, '-t', '--title', '-m', '--milestone', '--add-label', '--remove-label', '--add-assignee',
   '--remove-assignee', '--add-project', '--remove-project',
 ];
+const COMMENT_FLAGS = '--edit-last --create-if-none --delete-last --yes -e --editor -w --web';
 
 const GH_VALUE_OPTIONS: Record<string, Set<string>> = {
   'issue comment': values(...BODY),
-  'issue edit': values(...EDIT, '--type', '--parent'),
+  'issue edit': values(
+    ...EDIT, '--type', '--parent', '--add-sub-issue', '--remove-sub-issue', '--add-blocked-by',
+    '--remove-blocked-by', '--add-blocking', '--remove-blocking',
+  ),
   'issue close': values('-c', '--comment', '-r', '--reason', '--duplicate-of'),
   'issue reopen': values('-c', '--comment'),
   'issue lock': values('-r', '--reason'),
@@ -374,6 +388,28 @@ const GH_VALUE_OPTIONS: Record<string, Set<string>> = {
   'pr checkout': values('-b', '--branch'),
   'pr lock': values('-r', '--reason'),
   'pr revert': values(...BODY, '-t', '--title'),
+  'pr create': values(
+    ...BODY, '-t', '--title', '-B', '--base', '-H', '--head', '-a', '--assignee', '-l', '--label', '-m',
+    '--milestone', '-p', '--project', '-r', '--reviewer', '-T', '--template', '--recover',
+  ),
+};
+
+/** Options without a value; `--help` is valid everywhere. */
+const GH_FLAGS: Record<string, string> = {
+  'issue comment': COMMENT_FLAGS,
+  'issue edit': '--remove-milestone --remove-type --remove-parent',
+  'issue delete': '--yes --confirm',
+  'issue develop': '-c --checkout -l --list',
+  'pr comment': COMMENT_FLAGS,
+  'pr review': '-a --approve -c --comment -r --request-changes',
+  'pr edit': '--remove-milestone',
+  'pr close': '-d --delete-branch',
+  'pr merge': '-m --merge -r --rebase -s --squash -d --delete-branch --auto --disable-auto --admin',
+  'pr checkout': '--detach -f --force --recurse-submodules',
+  'pr ready': '--undo',
+  'pr update-branch': '--rebase',
+  'pr revert': '-d --draft',
+  'pr create': '-d --draft -f --fill --fill-first --fill-verbose -w --web -e --editor --dry-run --no-maintainer-edit',
 };
 
 const READ_ONLY = {
@@ -381,56 +417,70 @@ const READ_ONLY = {
   pr: new Set(['list', 'ls', 'view', 'status', 'diff', 'checks']),
 };
 
-const REPO_OPTION = /^(?:-R|--repo)(?:=|$)|^-R./;
-
 /** A ref that the shell would rewrite cannot be trusted. */
 const unclear = (w: Word) => w.exp || /[*?[\]{}]/.test(w.v);
 
 function analyzeGh(ctx: Context, args: Word[], env: Word | undefined): void {
-  // The repo flag may appear anywhere, also before the subcommand.
   let repoWord = env;
-  const rest: Word[] = [];
-  for (let i = 0; i < args.length; i++) {
-    const v = args[i].v;
-    if (args[0]?.v !== 'api' && REPO_OPTION.test(v)) {
+  let i = 0;
+  /** Consumes the options before the next command word, as `gh` accepts them there. */
+  const prefix = (): 'ok' | 'help' | 'unknown' => {
+    for (; i < args.length && args[i].v.startsWith('-'); i++) {
+      const v = args[i].v;
       if (v === '-R' || v === '--repo') repoWord = args[++i];
-      else repoWord = { v: v.replace(/^(?:--repo=|-R=?)/, ''), exp: args[i].exp };
-      continue;
+      else if (/^(--repo=|-R.)/.test(v)) repoWord = { v: v.replace(/^(?:--repo=|-R=?)/, ''), exp: args[i].exp };
+      else return v === '--help' || v === '--version' ? 'help' : 'unknown';
     }
-    rest.push(args[i]);
-  }
-  const [group, ...tail] = rest;
+    return 'ok';
+  };
+  const unclearPrefix = (state: 'help' | 'unknown') => {
+    if (state === 'unknown' && args.some((w) => ['issue', 'pr', 'co', 'api'].includes(w.v))) {
+      unknown(ctx, 'gh command with an unknown option');
+    }
+  };
+
+  let state = prefix();
+  if (state !== 'ok') return unclearPrefix(state);
+  const group = args[i++];
   if (!group) return;
-  if (group.v === 'api') return analyzeApi(ctx, tail, env);
+  if (group.v === 'api') return analyzeApi(ctx, args.slice(i), env);
   let kind: 'issue' | 'pr';
   let verb: Word | undefined;
-  let verbArgs: Word[];
   if (group.v === 'co') {
     kind = 'pr';
     verb = { v: 'checkout', exp: false };
-    verbArgs = tail;
   } else if (group.v === 'issue' || group.v === 'pr') {
     kind = group.v;
-    [verb, ...verbArgs] = tail;
+    state = prefix();
+    if (state !== 'ok') return unclearPrefix(state);
+    verb = args[i++];
   } else {
     if (group.exp) unknown(ctx, 'gh command with a variable subcommand');
     return;
   }
   if (!verb) return;
   if (verb.exp) return unknown(ctx, `gh ${kind} command with a variable subcommand`);
-  if (verb.v.startsWith('-') || READ_ONLY[kind].has(verb.v)) return;
-  const name = verb.v === 'co' ? 'checkout' : verb.v;
+  if (READ_ONLY[kind].has(verb.v)) return;
+  const name = verb.v === 'co' ? 'checkout' : verb.v === 'new' ? 'create' : verb.v;
   const action = `gh ${kind} ${name}`;
+  if (kind === 'issue' && name === 'create') return;
+
+  const verbArgs = args.slice(i);
+  const key = `${kind} ${name}`;
+  const parsed = parseArgs(verbArgs, GH_VALUE_OPTIONS[key] ?? values(), words(`--help ${GH_FLAGS[key] ?? ''}`));
+  if (parsed.unknown) return unknown(ctx, action);
+  if (parsed.flags.has('--help')) return;
+  if (name === 'develop' && (parsed.flags.has('--list') || parsed.flags.has('-l'))) return;
+  const given = ['-R', '--repo'].flatMap((option) => parsed.values.get(option) ?? []);
+  if (new Set(given.map((w) => w.v)).size > 1) return unknown(ctx, action);
+  repoWord = given.at(-1) ?? repoWord;
   const repoBad = repoWord !== undefined && (repoWord.exp || repoWord.v.startsWith('-'));
   const repo = repoWord?.v || undefined;
 
-  if (name === 'create' || name === 'new') {
-    if (kind === 'pr') references(ctx, verbArgs.map((w) => w.v), repoBad ? undefined : repo, 'gh pr create');
+  if (name === 'create') {
+    references(ctx, verbArgs.map((w) => w.v), repoBad ? undefined : repo, action);
     return;
   }
-  const parsed = parseArgs(verbArgs, GH_VALUE_OPTIONS[`${kind} ${name}`] ?? values());
-  if (parsed.flags.has('--help')) return;
-  if (name === 'develop' && (parsed.flags.has('--list') || parsed.flags.has('-l'))) return;
   if (repoBad) return unknown(ctx, action);
   let refs = parsed.positionals;
   if (name === 'transfer') refs = refs.slice(0, 1);
@@ -451,6 +501,7 @@ const API_VALUE_OPTIONS = new Set([
   '-X', '--method', '-f', '--raw-field', '-F', '--field', '--input', '-H', '--header', '-q', '--jq',
   '-t', '--template', '--hostname', '--cache', '-p', '--preview',
 ]);
+const API_FLAGS = words('-i --include --paginate --slurp --silent --verbose --help');
 
 interface ApiRequest {
   endpoint: Word;
@@ -500,7 +551,8 @@ function classifyApi(ctx: Context, req: ApiRequest, action: string): void {
 }
 
 function analyzeApi(ctx: Context, args: Word[], env: Word | undefined): void {
-  const parsed = parseArgs(args, API_VALUE_OPTIONS);
+  const parsed = parseArgs(args, API_VALUE_OPTIONS, API_FLAGS);
+  if (parsed.unknown) return unknown(ctx, 'gh api');
   const get = (...names: string[]) => names.flatMap((n) => parsed.values.get(n) ?? []);
   const method = get('-X', '--method').at(-1);
   const fields = get('-f', '--raw-field', '-F', '--field');
@@ -519,28 +571,84 @@ const HTTP_DATA_OPTIONS = [
   '--form-string', '-T', '--upload-file', '--post-data', '--post-file', '--body-data', '--body-file',
 ];
 
+const letters = (list: string) => [...list].map((l) => `-${l}`);
+
+const CURL_VALUES = new Set([
+  ...HTTP_DATA_OPTIONS, ...letters('AbcCDeEHKmoPQrtuUwxXyYz'),
+  ...words(
+    '--request --header --output --user --user-agent --write-out --cookie --cookie-jar --referer --config ' +
+      '--max-time --connect-timeout --retry --retry-delay --retry-max-time --proxy --proxy-user --cacert ' +
+      '--capath --cert --key --dump-header --url --url-query --oauth2-bearer --range --limit-rate ' +
+      '--output-dir --resolve --connect-to --max-redirs',
+  ),
+]);
+const CURL_FLAGS = new Set([
+  ...letters('sSLkfivGgnNOJIjRlqpMaB012346#'),
+  ...words(
+    '--silent --show-error --location --insecure --fail --fail-with-body --fail-early --include --head ' +
+      '--verbose --get --globoff --compressed --no-progress-meter --progress-bar --remote-name --netrc ' +
+      '--remote-header-name --http1.1 --http2 --ipv4 --ipv6 --retry-all-errors --retry-connrefused ' +
+      '--no-buffer --create-dirs --tlsv1.2 --tlsv1.3 --path-as-is --help',
+  ),
+]);
+const WGET_VALUES = new Set([
+  ...letters('OoaPUtTweiBQlARDIX'),
+  ...words(
+    '--output-document --output-file --append-output --directory-prefix --user-agent --tries --timeout ' +
+      '--wait --execute --input-file --header --method --body-data --body-file --post-data --post-file ' +
+      '--user --password --http-user --http-password --referer --ca-certificate --certificate --private-key',
+  ),
+]);
+const WGET_FLAGS = new Set([
+  ...letters('qvncpHdSNrkKEbFxmL46'),
+  ...words('--quiet --verbose --no-verbose --server-response --content-on-error --no-check-certificate --spider --help'),
+]);
+const HTTPIE_VALUES = new Set([
+  ...letters('aopsA'),
+  ...words(
+    '--auth --output --print --pretty --style --auth-type --session --session-read-only --timeout --proxy ' +
+      '--verify --cert --cert-key --max-redirects --raw',
+  ),
+]);
+const HTTPIE_FLAGS = new Set([
+  ...letters('jfvhbqdFIS'),
+  ...words(
+    '--json --form --verbose --headers --body --quiet --download --follow --check-status --ignore-stdin ' +
+      '--all --offline --stream --multipart --help',
+  ),
+]);
+
+const API_URL_RE = /^(?:[a-z]+:\/\/)?(?:[^/@=]*@)?api\.github\.com(?:[:/?#]|$)/i;
+
 function analyzeHttp(ctx: Context, program: string, args: Word[]): void {
-  const urls = args.filter((w) => /(^|\/\/|=|@)api\.github\.com([:/?#]|$)/i.test(w.v));
-  if (urls.length === 0) return;
+  if (!args.some((w) => /api\.github\.com/i.test(w.v))) return;
   const httpie = program === 'http' || program === 'https' || program === 'xh';
-  const parsed = parseArgs(args, new Set([
-    ...(httpie ? [] : HTTP_DATA_OPTIONS), '-X', '--request', '--method', '-H', '--header', '-o', '--output',
-    '-u', '--user', '-A', '--user-agent', '-w', '--write-out',
-  ]));
+  const wget = program === 'wget';
+  const action = `${program} to the GitHub API`;
+  const parsed = httpie
+    ? parseArgs(args, HTTPIE_VALUES, HTTPIE_FLAGS)
+    : parseArgs(args, wget ? WGET_VALUES : CURL_VALUES, wget ? WGET_FLAGS : CURL_FLAGS);
   const get = (...names: string[]) => names.flatMap((n) => parsed.values.get(n) ?? []);
-  let method = get('-X', '--request', '--method').at(-1);
-  let fields = get(...HTTP_DATA_OPTIONS);
-  let hidden = fields.some((f) => f.v.startsWith('@')) || get('-T', '--upload-file', '--post-file', '--body-file').length > 0;
+  // A config file can change the URL and the method.
+  if (parsed.unknown || (!httpie && !wget && get('-K', '--config').length > 0)) return unknown(ctx, action);
+  const targets = [...parsed.positionals, ...get('--url')].filter((w) => API_URL_RE.test(w.v));
+  const urls = httpie ? targets.slice(0, 1) : targets;
+  if (urls.length === 0) return;
+  let method = get(...(wget ? ['--method'] : ['-X', '--request'])).at(-1);
+  let fields = get(...HTTP_DATA_OPTIONS.filter((o) => !wget || o.startsWith('--')));
+  let hidden =
+    fields.some((f) => f.v.startsWith('@')) ||
+    get(...(wget ? ['--post-file', '--body-file'] : ['-T', '--upload-file'])).length > 0;
   if (httpie) {
-    method = parsed.positionals.find((w) => /^[A-Z]+$/.test(w.v)) ?? method;
-    fields = parsed.positionals.filter((w) => !urls.includes(w) && /(:=|=(?!=)|@)/.test(w.v));
+    const url = parsed.positionals.indexOf(urls[0]);
+    method = parsed.positionals.slice(0, url).find((w) => /^[A-Za-z]+$/.test(w.v));
+    fields = [...parsed.positionals.slice(url + 1).filter((w) => /(:=|=(?!=)|@)/.test(w.v)), ...get('--raw')];
     hidden = fields.some((f) => f.v.includes('@'));
-    // Fields are `key=value`; graphql queries use the same form as `gh api`.
   }
-  const getFlag = parsed.flags.has('-G') || parsed.flags.has('--get');
-  const mutating = method
-    ? method.exp || !/^(get|head)$/i.test(method.v)
-    : !getFlag && (fields.length > 0 || hidden);
+  const getFlag = !wget && (parsed.flags.has('-G') || parsed.flags.has('--get'));
+  const override = !wget && get('-H', '--header').some((h) => /method-override/i.test(h.v));
+  const mutating =
+    override || (method ? method.exp || !/^(get|head)$/i.test(method.v) : !getFlag && (fields.length > 0 || hidden));
   // A JSON payload carries the query as a property.
   const normalized = fields.map((f) => {
     const json = /^\s*\{\s*"query"\s*:\s*"([\s\S]*)/.exec(f.v);
@@ -548,20 +656,34 @@ function analyzeHttp(ctx: Context, program: string, args: Word[]): void {
   });
   for (const url of urls) {
     const endpoint = { v: url.v.replace(/^.*?api\.github\.com(?::\d+)?/i, ''), exp: url.exp };
-    classifyApi(ctx, { endpoint, mutating, fields: normalized, hidden }, `${program} to the GitHub API`);
+    classifyApi(ctx, { endpoint, mutating, fields: normalized, hidden }, action);
   }
 }
 
 const GIT_PUSH_VALUE_OPTIONS = new Set(['-o', '--push-option', '--receive-pack', '--exec', '--repo']);
+const GIT_PUSH_FLAGS = words(
+  '-u --set-upstream -f --force --force-with-lease --no-force-with-lease --force-if-includes -n --dry-run ' +
+    '--tags --follow-tags --no-follow-tags -d --delete --prune --all --mirror --branches -q --quiet -v ' +
+    '--verbose --porcelain --progress --no-verify --verify --atomic --no-atomic --signed --no-signed --thin ' +
+    '--no-thin -4 --ipv4 -6 --ipv6 --recurse-submodules --no-recurse-submodules --help',
+);
 
 function analyzePush(ctx: Context, args: Word[], env: Word | undefined): void {
-  const parsed = parseArgs(args, GIT_PUSH_VALUE_OPTIONS);
+  const parsed = parseArgs(args, GIT_PUSH_VALUE_OPTIONS, GIT_PUSH_FLAGS);
+  if (parsed.unknown) return unknown(ctx, 'git push');
   if (parsed.flags.has('--dry-run') || parsed.flags.has('-n') || parsed.flags.has('--help')) return;
   const action = 'git push';
   if (['--all', '--mirror', '--branches'].some((f) => parsed.flags.has(f))) return unknown(ctx, `${action} of all branches`);
   if (args.some((w) => w.exp)) return unknown(ctx, action);
-  const refspecs = parsed.positionals.slice(parsed.values.has('--repo') ? 0 : 1).map((w) => w.v);
-  const base = { kind: 'pr' as const, push: true, action, ...(env && !env.exp ? { repo: env.v } : {}) };
+  const remote = parsed.positionals[0]?.v ?? parsed.values.get('--repo')?.at(-1)?.v;
+  const refspecs = parsed.positionals.slice(1).map((w) => w.v);
+  const base = {
+    kind: 'pr' as const,
+    push: true,
+    action,
+    ...(remote ? { remote } : {}),
+    ...(env && !env.exp ? { repo: env.v } : {}),
+  };
   const current = () => {
     if (ctx.state.branch === null) unknown(ctx, action);
     else emit(ctx, { ...base, ...(ctx.state.branch ? { ref: ctx.state.branch } : {}) });

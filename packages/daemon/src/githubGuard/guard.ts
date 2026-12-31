@@ -36,6 +36,9 @@ const defaultGitRunner: GitRunner = (args, cwd) =>
     execFile('git', args, { cwd, timeout: 5000 }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
   });
 
+const GITHUB_REMOTE_RE =
+  /^(?:(?:https?|git):\/\/(?:[^/@\s]+@)?github\.com\/|ssh:\/\/(?:[^/@\s]+@)?(?:ssh\.)?github\.com(?::\d+)?\/|(?:[^/@\s]+@)?github\.com:\/?)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i;
+
 interface Resolved {
   item: ExternalGithubItem;
   own: boolean;
@@ -101,11 +104,15 @@ export class ExternalGithubGuard {
     const gh = async (args: string[]) => JSON.parse(await this.runGh(args, cwd, DEFAULT_GH_TIMEOUT_MS)) as unknown;
     let found: unknown[];
     if (m.push) {
-      const lists = await Promise.all((m.ref ? [m.ref] : await this.currentBranches(cwd)).map(async (branch) => {
-        const list = await gh(['pr', 'list', '--state', 'open', '--head', branch, '--json', JSON_FIELDS, ...repo]);
+      const branches = m.ref ? [m.ref] : await this.currentBranches(cwd);
+      // The PR may live in the current repo (e.g. the parent of a fork) or in the push destination.
+      const repos = [repo, ...(await this.destinations(cwd, m.remote)).map((name) => ['--repo', name])];
+      const queries = branches.flatMap((branch) => repos.map(async (flags) => {
+        const list = await gh(['pr', 'list', '--state', 'open', '--head', branch, '--json', JSON_FIELDS, ...flags]);
         if (!Array.isArray(list)) throw new Error('unexpected gh output');
         return list as unknown[];
       }));
+      const lists = await Promise.all(queries);
       found = lists.flat();
     } else {
       if (m.kind === 'issue' && !m.ref) throw new Error('missing issue');
@@ -133,6 +140,27 @@ export class ExternalGithubGuard {
     });
   }
 
+  /** `owner/repo` of every URL the push goes to; throws when one is not a GitHub repository. */
+  private async destinations(cwd: string, given: string | undefined): Promise<string[]> {
+    let remote = given;
+    if (!remote) {
+      try {
+        const push = (await this.runGit(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{push}'], cwd)).trim();
+        remote = push.slice(0, push.indexOf('/'));
+      } catch {
+        // no upstream yet
+      }
+      remote ||= 'origin';
+    }
+    if (remote.startsWith('-')) throw new Error('unsafe argument');
+    const urls = remote.includes(':')
+      ? [remote]
+      : (await this.runGit(['remote', 'get-url', '--push', '--all', '--', remote], cwd)).split('\n').filter(Boolean);
+    const repos = urls.map((url) => GITHUB_REMOTE_RE.exec(url.trim())?.[1]);
+    if (repos.length === 0 || repos.some((name) => !name)) throw new Error('unknown push destination');
+    return [...new Set(repos as string[])];
+  }
+
   private async currentBranches(cwd: string): Promise<string[]> {
     const current = (await this.runGit(['rev-parse', '--abbrev-ref', 'HEAD'], cwd)).trim();
     if (!current || current === 'HEAD' || current.startsWith('-')) throw new Error('unknown branch');
@@ -154,7 +182,7 @@ export class ExternalGithubGuard {
     const deny = (why: string): GuardVerdict => ({ allowed: false, reason: `${what} was not opened by you: ${why}. ${NEXT_STEP}` });
     const stored = this.store.get(item.key);
     if (stored?.decision === 'rejected') return deny('the user rejected changes to it');
-    if (stored?.decision === 'approved' && (!stored.contentHash || stored.contentHash === hash)) return { allowed: true };
+    if (stored?.decision === 'approved' && stored.contentHash === hash) return { allowed: true };
     if (this.declined.get(req.sessionId)?.has(item.key)) return deny('it was not approved in this session');
 
     const kind = item.kind === 'pr' ? 'PR' : 'issue';

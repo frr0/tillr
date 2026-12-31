@@ -155,6 +155,19 @@ describe('external GitHub approvals in schedules', () => {
     expect(restarted.getJob(job.id)!.pendingExternalApproval).toBeUndefined();
   });
 
+  it('returns a copy of the pending approval and clears the quota cooldown on a decision', async () => {
+    issues = [issue(1, 'foo')];
+    const svc = service();
+    const job = await svc.createJob(workerRequest());
+    await vi.waitFor(() => expect(svc.getJob(job.id)?.pendingExternalApproval).toBeDefined());
+    svc.getJob(job.id)!.pendingExternalApproval!.title = 'changed';
+    expect(svc.getJob(job.id)!.pendingExternalApproval!.title).toBe('Issue 1');
+    const cooldowns = (svc as any).quotaPacedCooldownUntilMs as Map<string, number>;
+    cooldowns.set(job.id, Date.now() + 3_600_000);
+    await svc.decideExternalApproval(job.id, { key: 'acme/repo#1', decision: 'reject' });
+    expect(cooldowns.has(job.id)).toBe(false);
+  });
+
   it('never asks again for a rejected issue and asks again when an approved body changes', async () => {
     issues = [issue(1, 'foo'), issue(2, 'bar')];
     const first = await preflight();
