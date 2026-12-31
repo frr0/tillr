@@ -427,12 +427,15 @@ export class HandoffManager {
       });
       if (state.aborted) throw new Error(ABORTED_MESSAGE);
       const nextRequest = opts.nextRequest?.trim();
-      const left = this.options.manager.getHandoffActivity?.(sessionId).running ?? [];
+      const activity = this.options.manager.getHandoffActivity?.(sessionId);
+      const left = activity?.running ?? [];
+      // Include tasks that died with their process while the handoff was running.
+      const stopped = [...new Map([...stoppedEarlier, ...(activity?.stopped ?? [])].map((task) => [task.id, task])).values()];
       const stops = this.stopsChatOnHandoff(sessionId);
       this.options.manager.sendMessage(
         created.sessionId,
         `${note}\n\n---\nContinue from here. (Handoff from a previous tillr session; full note saved at ${notePath}.)` +
-          handoffTasksText(stops ? [...stoppedEarlier, ...left] : stoppedEarlier, stops ? [] : left) +
+          handoffTasksText(stops ? [...stopped, ...left] : stopped, stops ? [] : left) +
           (nextRequest ? `\n\nThe user's next request:\n\n${nextRequest}` : ''),
       );
       state.pendingNote = undefined;

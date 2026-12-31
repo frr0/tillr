@@ -281,6 +281,22 @@ describe('automatic handoff with running tasks', () => {
     expect(text.indexOf('Build and install')).toBeLessThan(text.indexOf('do more'));
   });
 
+  it('reports once a task that dies while the handoff is running', async () => {
+    const f = await setup();
+    let activity = waitingFor(build);
+    Object.assign(f.manager, { getHandoffActivity: () => activity });
+    const create = f.manager.createSession.bind(f.manager);
+    f.manager.createSession = async (req) => {
+      activity = { ...quiet, stopped: [{ ...build, status: 'error' }] };
+      return create(req);
+    };
+    await f.hm.handoff('s1', { note: 'n' });
+    const text = f.manager.sent[0].text;
+    expect(text).toContain('were stopped before they finished');
+    expect(text.split('Build and install')).toHaveLength(2);
+    expect(text).not.toContain('still running in the previous session');
+  });
+
   it('reports tasks that had already died with their process', async () => {
     const f = await setup();
     Object.assign(f.manager, { getHandoffActivity: () => ({ ...quiet, stopped: [{ ...build, status: 'error' }] }) });
