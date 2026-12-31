@@ -116,11 +116,12 @@ vi.mock('../src/screens/ChatScreen', () => ({
     agent: string;
     cwd: string;
     title: string;
+    projectCwd?: string;
     initialMessages: Array<{ text: string }>;
   }) =>
     React.createElement(
       'div',
-      { 'data-testid': 'chat-screen' },
+      { 'data-testid': 'chat-screen', 'data-project-cwd': props.projectCwd },
       `${props.agent}:${props.sessionId}:${props.title}:${props.cwd}:${props.initialMessages.length}`,
     ),
 }));
@@ -549,6 +550,82 @@ describe('App notification tap routing', () => {
     }, { timeout: 5000 });
     expect(mocks.clientMethods.getConversation).not.toHaveBeenCalled();
     expect(mocks.clientMethods.createSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      name: 'uses the real title and project folder',
+      conversation: { id: 'conv-1', title: 'Notification Routing' },
+      title: 'Notification Routing',
+      projectCwd: '/home/user/projects/main',
+    },
+    {
+      name: 'keeps the folder name when the chat has no title',
+      conversation: { id: 'conv-1', title: '' },
+      title: 'shellgui',
+      projectCwd: '/home/user/projects/main',
+    },
+    {
+      name: 'keeps the folder name when the chat is not in the list',
+      conversation: { id: 'conv-other', title: 'Another chat' },
+      title: 'shellgui',
+      projectCwd: null,
+    },
+  ])('$name when the chat list arrives after the chat opens', async (scenario) => {
+    let resolveList: (list: unknown[]) => void = () => {};
+    const pendingList = new Promise<unknown[]>((resolve) => {
+      resolveList = resolve;
+    });
+    mocks.clientMethods.listConversations.mockReturnValue(pendingList);
+    let localTapCb: ((e: { notification?: { extra?: unknown } }) => void) | undefined;
+    mocks.localAddListener.mockImplementation(
+      async (_ev: string, cb: (e: { notification?: { extra?: unknown } }) => void) => {
+        localTapCb = cb;
+        return { remove: vi.fn().mockResolvedValue(undefined) };
+      },
+    );
+
+    render(React.createElement(App));
+    await waitFor(() => {
+      expect(screen.getByTestId('new-chat-page')).toBeInTheDocument();
+    }, { timeout: 5000 });
+
+    await act(async () => {
+      localTapCb?.({
+        notification: {
+          extra: {
+            notificationId: 'notif-1',
+            conversationId: 'conv-1',
+            agent: 'claude',
+            cwd: '/home/user/projects/shellgui',
+            projectName: 'shellgui',
+          },
+        },
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('chat-screen')).toHaveTextContent('claude:sess-resumed:shellgui:');
+    }, { timeout: 5000 });
+
+    await act(async () => {
+      resolveList([
+        {
+          agent: 'claude',
+          cwd: '/home/user/projects/shellgui',
+          projectCwd: '/home/user/projects/main',
+          updatedAt: '2026-12-19T11:00:00Z',
+          ...scenario.conversation,
+        },
+      ]);
+      await pendingList;
+    });
+
+    await waitFor(() => {
+      const chat = screen.getByTestId('chat-screen');
+      expect(chat).toHaveTextContent(`claude:sess-resumed:${scenario.title}:`);
+      expect(chat.getAttribute('data-project-cwd')).toBe(scenario.projectCwd);
+    });
+    expect(mocks.clientMethods.createSession).toHaveBeenCalledTimes(1);
   });
 
   it('opens a live session directly when tap target has only sessionId', async () => {
