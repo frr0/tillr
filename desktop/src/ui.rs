@@ -18353,6 +18353,47 @@ mod tests {
         assert!(shows(&mut app, "Current chat model"));
     }
 
+    #[tokio::test]
+    async fn handoff_default_row_describes_what_picking_it_sends() {
+        use super::HandoffContextMode as Mode;
+        let mut app = make_alt_test_app();
+        app.messages = vec![user_message()];
+        app.active_session.as_mut().unwrap().model = Some("chat-model".into());
+        app.open_handoff_modal(Mode::Summary);
+        let Some(super::Modal::Handoff(ref mut m)) = app.modal else {
+            panic!("expected handoff modal");
+        };
+        m.pick_model(Some(super::ModelOption {
+            value: "picked".into(),
+            label: "Picked model".into(),
+            description: None,
+            group: Default::default(),
+            efforts: None,
+        }));
+        m.model_open = true;
+        let texts = modal_texts(&mut app);
+        assert!(texts.iter().any(|t| t == "Picked model"), "{texts:?}");
+        assert!(
+            texts.iter().any(|t| t == "Current chat model (chat-model)"),
+            "{texts:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn handoff_modal_explains_why_no_context_option_is_available() {
+        use super::HandoffContextMode as Mode;
+        const HINT: &str = "A handoff note is already being prepared";
+        let mut app = make_alt_test_app();
+        app.messages = vec![user_message()];
+        app.handoff_busy = Some("other".into());
+        app.open_handoff_modal(Mode::Quick);
+        assert!(!modal_texts(&mut app).iter().any(|t| t == HINT));
+        app.modal = None;
+        app.messages.clear();
+        app.open_handoff_modal(Mode::Quick);
+        assert!(modal_texts(&mut app).iter().any(|t| t == HINT));
+    }
+
     fn modal_texts(app: &mut super::TillrApp) -> Vec<String> {
         let ctx = egui::Context::default();
         let input = || egui::RawInput {
