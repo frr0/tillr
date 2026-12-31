@@ -1,0 +1,154 @@
+name: Remote check
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Check target to run
+        required: false
+        default: auto
+        type: choice
+        options:
+          - auto
+          - linux
+          - node
+          - desktop
+          - tui
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "remote-check-${{ github.ref }}-${{ inputs.target || 'auto' }}"
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      node: ${{ steps.f.outputs.node }}
+      desktop: ${{ steps.f.outputs.desktop }}
+      tui: ${{ steps.f.outputs.tui }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: f
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          emit() {
+            echo "node=$1" >> "$GITHUB_OUTPUT"
+            echo "desktop=$2" >> "$GITHUB_OUTPUT"
+            echo "tui=$3" >> "$GITHUB_OUTPUT"
+          }
+          emit_flags() {
+            local files=$1
+            echo "$files"
+            # Shared inputs: anything here runs every job.
+            shared='^(packages/shared/|package(-lock)?\.json$|\.github/workflows/ci\.yml$|scripts/|dist-workspace\.toml$|packaging/)'
+            all=false
+            grep -Eq "$shared" <<<"$files" && all=true
+            flag() { # name, regex
+              if [ "$all" = true ] || grep -Eq "$2" <<<"$files"; then
+                echo "$1=true" >> "$GITHUB_OUTPUT"
+              else
+                echo "$1=false" >> "$GITHUB_OUTPUT"
+              fi
+            }
+            flag node '^(packages/|tsconfig\.base\.json$)'
+            flag desktop '^desktop/'
+            flag tui '^tui/'
+          }
+          case "${TARGET:-auto}" in
+            "" | auto)
+              git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main || true
+              merge_base=$(git merge-base origin/main HEAD 2>/dev/null || true)
+              if [ -z "$merge_base" ]; then
+                emit true true true
+                exit 0
+              fi
+              files=$(git diff --name-only "$merge_base...HEAD")
+              emit_flags "$files"
+              ;;
+            linux)
+              emit true true true
+              ;;
+            node)
+              emit true false false
+              ;;
+            desktop)
+              emit false true false
+              ;;
+            tui)
+              emit false false true
+              ;;
+            *)
+              echo "Unknown workflow_dispatch target: $TARGET" >&2
+              exit 1
+              ;;
+          esac
+
+  node:
+    name: "remote: daemon + mobile (build, test)"
+    needs: changes
+    if: needs.changes.outputs.node == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+      - name: Build single-file daemon binary (Node SEA) and smoke-test it
+        run: |
+          npm run build:daemon-bin
+          npm test -w @tillr/daemon -- seaBinary
+
+  desktop:
+    name: "remote: desktop (clippy, test)"
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+
+  tui:
+    name: "remote: tui (clippy, test)"
+    needs: changes
+    if: needs.changes.outputs.tui == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: tui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tui
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
