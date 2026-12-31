@@ -35,7 +35,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop
-      - run: cargo build --release --locked --manifest-path desktop/Cargo.toml
+      - run: cargo build --release --locked --bin tillr --manifest-path desktop/Cargo.toml
       - name: Stage binary and checksum
         id: stage
         run: |

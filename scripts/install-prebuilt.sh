@@ -94,7 +94,7 @@ trap 'rm -rf "$tmp"; [ -z "$staged" ] || rm -f "$staged"' EXIT
 
 gh run download "$run_id" --name "$artifact" --dir "$tmp" || give_up "download of $artifact failed."
 [ -f "$tmp/$binary" ] && [ -f "$tmp/$binary.sha256" ] || die "$artifact does not contain $binary and its checksum."
-read -r expected _ <"$tmp/$binary.sha256"
+read -r expected _ <"$tmp/$binary.sha256" || expected=
 actual=$(sha256sum "$tmp/$binary")
 [ "$expected" = "${actual%% *}" ] || die "checksum mismatch for $binary; nothing was installed."
 
