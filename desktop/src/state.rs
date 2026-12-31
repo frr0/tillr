@@ -7529,7 +7529,7 @@ mod tests {
             "## Last user request\n\nfix bug",
             "now add tests",
         );
-        assert!(p.contains("(claude)"));
+        assert!(p.contains("started in a previous chat with claude in"));
         assert!(p.contains("git status"));
         assert!(p.contains(
             "<previous_conversation>\n## Last user request\n\nfix bug\n</previous_conversation>"
