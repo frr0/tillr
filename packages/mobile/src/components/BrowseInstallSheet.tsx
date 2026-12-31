@@ -76,8 +76,8 @@ function VariableField({
     <div className="space-y-1">
       <label htmlFor={inputId} className={`block ${WRAP}`}>
         <span className="font-mono text-primary">{variable.name}</span>
-        {variable.required && <span className="ml-2 text-warning">required</span>}
-        {variable.secret && <span className="ml-2 text-warning">secret</span>}
+        {variable.required && <span className="ml-2 text-muted">required</span>}
+        {variable.secret && <span className="ml-2 text-muted">secret</span>}
       </label>
       {variable.description && <p className={`text-muted ${WRAP}`}>{variable.description}</p>}
       {hasChoices ? (
@@ -152,21 +152,21 @@ function PreviewDetails({
       <p className={`text-sm font-semibold text-primary ${WRAP}`}>{preview.name}</p>
       {preview.summary && <p className={`text-muted ${WRAP}`}>{preview.summary}</p>}
       {preview.blocked && (
-        <p role="alert" className={`${BOX_RADIUS} border border-danger/30 bg-danger/10 p-3 text-danger ${WRAP}`}>
+        <p role="alert" className={`${BOX_RADIUS} border border-default p-3 text-body dot before:bg-danger ${WRAP}`}>
           {preview.blocked}
         </p>
       )}
       {warnings.length > 0 && (
-        <ul aria-label="Warnings" className={`space-y-1 ${BOX_RADIUS} border border-warning/30 bg-warning/10 p-3`}>
+        <ul aria-label="Warnings" className={`space-y-1 ${BOX_RADIUS} border border-default p-3`}>
           {warnings.map((w, i) => (
-            <li key={i} className={`text-warning ${WRAP}`}>
+            <li key={i} className={`text-body dot before:bg-warning ${WRAP}`}>
               {w}
             </li>
           ))}
         </ul>
       )}
       {preview.kind === 'skill' && (
-        <p className="font-medium text-warning">
+        <p className="font-medium text-body dot before:bg-warning">
           Skills are instructions your agents will follow. Install only what you trust.
         </p>
       )}
@@ -207,7 +207,7 @@ function PreviewDetails({
             {files.map((f) => (
               <li key={f.path} className="flex items-start gap-2 py-0.5">
                 <span className={`flex-1 font-mono ${WRAP}`}>{f.path}</span>
-                {f.executable && <span className="shrink-0 text-warning">executable</span>}
+                {f.executable && <span className="shrink-0 text-muted">executable</span>}
                 <span className="shrink-0 text-dim">{formatSize(f.size)}</span>
               </li>
             ))}
@@ -234,8 +234,8 @@ function PreviewDetails({
                 ) : (
                   <>
                     <span className="font-mono text-primary">{v.name}</span>
-                    {v.required && <span className="ml-2 text-warning">required</span>}
-                    {v.secret && <span className="ml-2 text-warning">secret</span>}
+                    {v.required && <span className="ml-2 text-muted">required</span>}
+                    {v.secret && <span className="ml-2 text-muted">secret</span>}
                     {v.default !== undefined && <p className={`font-mono text-muted ${WRAP}`}>{v.default}</p>}
                     {v.description && <p className="text-muted">{v.description}</p>}
                   </>
@@ -293,7 +293,7 @@ export function BrowseInstallSheet({
       footer={
         <div className="space-y-2">
           {previewId && missingRequired.length > 0 && (
-            <p className={`text-right text-[11px] text-warning ${WRAP}`}>
+            <p className={`text-right text-[11px] text-body dot before:bg-warning ${WRAP}`}>
               Fill required: {missingRequired.map((v) => v.name).join(', ')}
             </p>
           )}

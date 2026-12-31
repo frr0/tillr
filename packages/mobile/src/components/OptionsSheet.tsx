@@ -8,7 +8,7 @@ import type {
 import { ChevronDown, ChevronRight, Globe } from 'lucide-react';
 import { effortLabel } from '../effort';
 import { BottomSheet } from './BottomSheet';
-import { ChoiceList } from './ChoiceList';
+import { COMPACT_BUTTON } from './shapes';
 import { ToggleSwitch } from './ToggleSwitch';
 import type { SessionBrowser } from './useSessionBrowser';
 
@@ -62,7 +62,8 @@ export interface OptionsContentProps {
 
   effort?: EffortLevel;
   efforts: EffortLevel[];
-  onCycleEffort: () => void;
+  /** `undefined` is Auto. */
+  onSelectEffort: (effort: EffortLevel | undefined) => void;
 
   disableSkills: boolean;
   onToggleSkills: () => void;
@@ -107,11 +108,45 @@ export interface OptionsContentProps {
 }
 
 const pillClass = (active: boolean) =>
-  `px-3 py-1.5 rounded-full text-[11px] font-medium border text-center transition-colors disabled:opacity-50 ${
+  `min-h-8 rounded-full px-3 py-1.5 text-[11px] font-medium border text-center transition-colors disabled:opacity-50 ${
     active
       ? 'bg-accent-soft border-strong text-primary'
-      : 'bg-surface border-default text-body hover:text-primary'
+      : 'border-default text-body hover:bg-elevated'
   }`;
+
+const ROW = 'flex items-center justify-between gap-3 py-2.5';
+
+/** One-of-few choice sitting at the right of its settings row. */
+function Segmented<T extends string>({
+  label,
+  value,
+  options,
+  disabled,
+  onSelect,
+}: {
+  label: string;
+  value: T | null;
+  options: ReadonlyArray<{ value: T; label: string }>;
+  disabled?: boolean;
+  onSelect: (value: T) => void;
+}) {
+  return (
+    <div role="group" aria-label={label} className="flex flex-wrap justify-end gap-1">
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          aria-pressed={value === o.value}
+          disabled={disabled}
+          onClick={() => onSelect(o.value)}
+          className={pillClass(value === o.value)}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 function BrowserGrantRow({ browser }: { browser: SessionBrowser }) {
   const { status, busy, error, setEnabled } = browser;
@@ -124,13 +159,13 @@ function BrowserGrantRow({ browser }: { browser: SessionBrowser }) {
         : 'Chrome not connected';
 
   return (
-    <div className="rounded-box bg-base border border-default px-3.5 py-2.5 space-y-1.5">
+    <div className="py-2.5 space-y-1.5">
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
           <p className="text-xs font-medium text-body">Browser</p>
           <p className="mt-0.5 text-[11px] text-dim">{description}</p>
           {status?.approvalsRequired && (
-            <p className="mt-0.5 text-[11px] text-warning">This chat runs with approvals.</p>
+            <p className="mt-0.5 text-[11px] text-body dot before:bg-warning">This chat runs with approvals.</p>
           )}
         </div>
         <ToggleSwitch
@@ -159,7 +194,7 @@ export function OptionsContent({
   onApplyPreset,
   effort,
   efforts,
-  onCycleEffort,
+  onSelectEffort,
   disableSkills,
   onToggleSkills,
   safeMode,
@@ -199,13 +234,17 @@ export function OptionsContent({
   const isNative = agent === 'native';
   const showEffort = !isOpencode && !isNative && agent !== 'copilot';
   const skillsEnabled = !disableSkills;
-  const effortText = effortLabel(effort);
+  // A stored level the current model no longer lists stays visible.
+  const effortChoices = effort && !efforts.includes(effort) ? [...efforts, effort] : efforts;
   const showChrome = agent === 'claude' && Boolean(onToggleChrome);
   const showPermissionMode =
     mode === 'new' && agent === 'claude' && Boolean(onSelectPermissionMode);
 
   const mcps = extensions?.mcps ?? [];
   const plugins = extensions?.plugins ?? [];
+  const mcpOn = mcps.filter((m) =>
+    mcpMode === 'custom' ? selectedMcps.includes(m.id) : mcpMode === 'default' && m.enabled,
+  ).length;
   const mcpCountLabel = `${mcps.length} MCP${mcps.length === 1 ? '' : 's'}`;
   const globalSummary = extensions
     ? isOpencode
@@ -216,113 +255,88 @@ export function OptionsContent({
       : 'Plugins & MCPs';
 
   return (
-    <div className="space-y-3.5">
+    <div className="space-y-2">
       {error && (
-        <div
-          role="alert"
-          className="rounded-box bg-danger/12 border border-danger/25 px-3 py-2 text-xs text-danger"
-        >
+        <p role="alert" className="rounded-box border border-default px-3 py-2 text-xs text-body dot before:bg-danger">
           {error}
-        </div>
+        </p>
       )}
 
       {summary}
 
-      {mode === 'new' && onToggleWorktree && (
-        <div className="flex items-center justify-between gap-3 rounded-box border border-default bg-base px-3 py-2.5">
-          <div>
-            <p className="text-xs font-medium text-body">Isolated worktree</p>
-            <p className="mt-0.5 text-[10px] text-dim">Run this chat in a separate Git worktree.</p>
+      <div>
+        {mode === 'new' && onToggleWorktree && (
+          <div className={ROW}>
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-body">Isolated worktree</p>
+              <p className="mt-0.5 text-[11px] text-dim">Run this chat in a separate Git worktree.</p>
+            </div>
+            <ToggleSwitch checked={worktree} label="Isolated worktree" disabled={locked} onClick={onToggleWorktree} />
           </div>
-          <ToggleSwitch checked={worktree} label="Isolated worktree" disabled={locked} onClick={onToggleWorktree} />
-        </div>
-      )}
-
-      {/* Preset row: Full | Lite + conditional Custom badge */}
-      <div className="space-y-1">
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-medium text-muted">Preset</span>
-          {preset === 'custom' && (
-            <span className="text-[11px] text-dim">
-              Custom
-            </span>
-          )}
-        </div>
-        <ChoiceList
-          label="Preset"
-          value={preset === 'custom' ? null : preset}
-          disabled={locked}
-          onSelect={(v) => onApplyPreset(v)}
-          options={[
-            { value: 'full', label: 'Full' },
-            { value: 'lite', label: 'Lite' },
-          ]}
-        />
-      </div>
-
-      {/* Chat controls (no duplicate MCP pill) */}
-      <div className="rounded-box bg-base border border-default divide-y divide-default">
-        {showEffort && efforts.length > 0 && (
-        <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-          <span className="text-xs font-medium text-body">Effort</span>
-          <button
-            type="button"
-            onClick={onCycleEffort}
-            disabled={effortLocked || efforts.length === 0}
-            aria-label={`Effort: ${effortText}`}
-            className={pillClass(Boolean(effort))}
-          >
-            {effortText}
-          </button>
-        </div>
         )}
 
-        <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-          <span className="text-xs font-medium text-body">Skills</span>
-          <ToggleSwitch
-            checked={skillsEnabled}
-            label="Skills"
+        <div className={ROW}>
+          <div className="min-w-0">
+            <span className="text-xs font-medium text-body">Preset</span>
+            {preset === 'custom' && <p className="text-[11px] text-dim">Custom</p>}
+          </div>
+          <Segmented
+            label="Preset"
+            value={preset === 'custom' ? null : preset}
             disabled={locked}
-            onClick={onToggleSkills}
+            onSelect={(v) => onApplyPreset(v)}
+            options={[
+              { value: 'full', label: 'Full' },
+              { value: 'lite', label: 'Lite' },
+            ]}
           />
         </div>
 
+        {showEffort && efforts.length > 0 && (
+          <div className={ROW}>
+            <span className="text-xs font-medium text-body">Effort</span>
+            <select
+              aria-label="Effort"
+              value={effort ?? ''}
+              onChange={(e) => onSelectEffort((e.target.value || undefined) as EffortLevel | undefined)}
+              disabled={effortLocked}
+              className="field min-h-11 w-32 px-3 text-xs"
+            >
+              {[undefined, ...effortChoices].map((level) => (
+                <option key={level ?? ''} value={level ?? ''}>
+                  {effortLabel(level)}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
         {!isOpencode && (
-        <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-          <span className="text-xs font-medium text-body">Safe mode</span>
-          <ToggleSwitch
-            checked={safeMode}
-            label="Safe mode"
-            disabled={locked}
-            onClick={onToggleSafeMode}
-          />
-        </div>
+          <div className={ROW}>
+            <span className="text-xs font-medium text-body">Safe mode</span>
+            <ToggleSwitch checked={safeMode} label="Safe mode" disabled={locked} onClick={onToggleSafeMode} />
+          </div>
         )}
 
         {showChrome && onToggleChrome && (
-          <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+          <div className={ROW}>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 text-xs font-medium text-body">
                 <Globe className="w-3.5 h-3.5 text-muted shrink-0" />
                 <span>Chrome {chrome ? 'on' : 'off'}</span>
               </div>
               {chrome && (
-                <p className="text-[11px] text-warning mt-0.5">Uses your logins</p>
+                <p className="text-[11px] text-muted mt-0.5 dot before:bg-warning">Uses your logins</p>
               )}
             </div>
-            <ToggleSwitch
-              checked={chrome}
-              label="Chrome"
-              disabled={locked}
-              onClick={onToggleChrome}
-            />
+            <ToggleSwitch checked={chrome} label="Chrome" disabled={locked} onClick={onToggleChrome} />
           </div>
         )}
 
         {showPermissionMode && onSelectPermissionMode && (
-          <div className="px-3.5 py-2.5 space-y-1">
-            <span className="block text-xs font-medium text-body">Permission mode</span>
-            <ChoiceList
+          <div className={`${ROW} flex-wrap`}>
+            <span className="text-xs font-medium text-body">Permission mode</span>
+            <Segmented
               label="Permission mode"
               value={permissionMode}
               disabled={locked}
@@ -334,29 +348,48 @@ export function OptionsContent({
             />
           </div>
         )}
+
+        {browser && <BrowserGrantRow browser={browser} />}
       </div>
 
-      {browser && <BrowserGrantRow browser={browser} />}
+      <div className="border-t border-default">
+        <div className={ROW}>
+          <span className="text-xs font-medium text-body">Skills</span>
+          <ToggleSwitch checked={skillsEnabled} label="Skills" disabled={locked} onClick={onToggleSkills} />
+        </div>
+      </div>
 
-      {/* Single MCPs section */}
-      <div className="rounded-box bg-base border border-default p-3 space-y-2.5">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="text-xs font-medium text-body">MCPs</span>
-            {mcpMode === 'custom' && (
-              <span className="text-[11px] text-dim">{selectedMcps.length} selected</span>
+      <div className="border-t border-default">
+        {/* Off is "none"; on covers both the daemon default and a per-chat selection. */}
+        <div className={ROW}>
+          <div className="flex items-baseline gap-2 min-w-0">
+            <span className="text-xs font-medium text-body">MCP servers</span>
+            {(extensions || mcpMode === 'custom') && (
+              <span className="text-[11px] text-dim">
+                {extensions ? `${mcpOn} of ${mcps.length}` : `${selectedMcps.length} selected`}
+                {mcpMode === 'custom' ? ' · custom' : ''}
+              </span>
             )}
           </div>
-          <ChoiceList
-            label="MCP mode"
-            value={mcpMode === 'custom' ? null : mcpMode}
-            disabled={locked}
-            onSelect={onSelectMcpMode}
-            options={[
-              { value: 'default', label: 'Default' },
-              { value: 'none', label: 'Off' },
-            ]}
-          />
+          <div className="flex items-center gap-3 shrink-0">
+            {mcpMode === 'custom' && (
+              <button
+                type="button"
+                aria-label="Reset MCP servers"
+                disabled={locked}
+                onClick={() => onSelectMcpMode('default')}
+                className={`${COMPACT_BUTTON} my-0 border-default text-muted hover:bg-elevated`}
+              >
+                Reset
+              </button>
+            )}
+            <ToggleSwitch
+              checked={mcpMode !== 'none'}
+              label="MCP servers"
+              disabled={locked}
+              onClick={() => onSelectMcpMode(mcpMode === 'none' ? 'default' : 'none')}
+            />
+          </div>
         </div>
 
         {hasExtensions && (
@@ -380,7 +413,7 @@ export function OptionsContent({
                 )}
               </div>
             ) : mcps.length > 0 ? (
-              <ul className="divide-y divide-default">
+              <ul>
                 {mcps.map((m) => {
                   const isSelected =
                     mcpMode === 'custom'
@@ -420,12 +453,12 @@ export function OptionsContent({
 
       {/* Collapsible Global defaults disclosure (collapsed by default) */}
       {hasExtensions && (
-        <div className="rounded-box bg-base border border-default overflow-hidden">
+        <div className="border-t border-default pt-1">
           <button
             type="button"
             aria-expanded={globalExpanded}
             onClick={() => setGlobalExpanded(!globalExpanded)}
-            className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-elevated transition-colors"
+            className="row w-full min-h-11 flex items-center justify-between gap-2 py-2.5 text-left transition-colors"
           >
             <span className="inline-flex items-center gap-1.5 text-xs font-medium text-body">
               {globalExpanded ? (
@@ -439,7 +472,7 @@ export function OptionsContent({
           </button>
 
           {globalExpanded && (
-            <div className="px-3.5 pb-3 pt-1 border-t border-default space-y-3">
+            <div className="pb-1 pt-1 space-y-3">
               {extensionsError && extensions && (
                 <p role="alert" className="text-xs text-danger">
                   {extensionsError}
@@ -458,11 +491,11 @@ export function OptionsContent({
                     {plugins.length === 0 ? (
                       <p className="text-xs text-dim">No plugins configured</p>
                     ) : (
-                      <div className="rounded-box bg-surface border border-default divide-y divide-default">
+                      <div className="divide-y divide-default">
                         {plugins.map((item) => (
                           <div
                             key={item.id}
-                            className="flex items-center justify-between gap-2 px-3 py-2"
+                            className="flex items-center justify-between gap-2 py-2"
                           >
                             <div className="min-w-0">
                               <p className="text-xs font-medium text-body truncate">
@@ -496,11 +529,11 @@ export function OptionsContent({
                     {mcps.length === 0 ? (
                       <p className="text-xs text-dim">No MCP servers configured</p>
                     ) : (
-                      <div className="rounded-box bg-surface border border-default divide-y divide-default">
+                      <div className="divide-y divide-default">
                         {mcps.map((item) => (
                           <div
                             key={item.id}
-                            className="flex items-center justify-between gap-2 px-3 py-2"
+                            className="flex items-center justify-between gap-2 py-2"
                           >
                             <div className="min-w-0">
                               <p className="text-xs font-medium text-body truncate">

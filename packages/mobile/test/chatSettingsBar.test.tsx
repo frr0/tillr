@@ -118,10 +118,10 @@ describe('ChatSettingsBar', () => {
 
     openOptions();
     const optionsDialog = await screen.findByRole('dialog', { name: 'Options' });
-    expect(within(optionsDialog).getByRole('button', { name: 'Effort: Auto' })).toBeInTheDocument();
+    expect(within(optionsDialog).getByRole('combobox', { name: 'Effort' })).toHaveValue('');
   });
 
-  it('cycles only the efforts offered by the selected model', async () => {
+  it('offers only the efforts of the selected model', async () => {
     const { updateSession, openOptions } = setup(
       'agy',
       false,
@@ -135,13 +135,12 @@ describe('ChatSettingsBar', () => {
     const optionsDialog = await screen.findByRole('dialog', { name: 'Options' });
 
     updateSession.mockResolvedValueOnce({ model: 'helium', chrome: false, effort: 'xhigh' });
-    fireEvent.click(within(optionsDialog).getByRole('button', { name: 'Effort: High' }));
-    const xhigh = await within(optionsDialog).findByRole('button', { name: 'Effort: XHigh' });
-    expect(updateSession).toHaveBeenLastCalledWith('s1', { effort: 'xhigh' });
+    const effort = within(optionsDialog).getByRole('combobox', { name: 'Effort' });
+    fireEvent.change(effort, { target: { value: 'xhigh' } });
+    await vi.waitFor(() => expect(updateSession).toHaveBeenLastCalledWith('s1', { effort: 'xhigh' }));
 
-    await vi.waitFor(() => expect(xhigh).toBeEnabled());
     updateSession.mockResolvedValueOnce({ model: 'helium', chrome: false });
-    fireEvent.click(xhigh);
+    fireEvent.change(effort, { target: { value: '' } });
     await vi.waitFor(() => expect(updateSession).toHaveBeenLastCalledWith('s1', { effort: null }));
   });
 
@@ -191,7 +190,7 @@ describe('ChatSettingsBar', () => {
     expect(within(dialog).getByRole('button', { name: 'Lite' })).toBeDisabled();
     expect(within(dialog).getByRole('switch', { name: 'Skills' })).toBeDisabled();
     expect(within(dialog).getByRole('switch', { name: 'Safe mode' })).toBeDisabled();
-    expect(within(dialog).getByRole('button', { name: 'Off' })).toBeDisabled();
+    expect(within(dialog).getByRole('switch', { name: 'MCP servers' })).toBeDisabled();
 
     const closeBtn = within(dialog).getByRole('button', { name: 'Close' });
     expect(closeBtn).toBeEnabled();
@@ -251,9 +250,21 @@ describe('ChatSettingsBar', () => {
     });
     fireEvent.click(memoryChip);
     expect(updateSession).toHaveBeenLastCalledWith('s1', { enabledMcps: ['memory'] });
-    expect(await within(optionsDialog).findByText('1 selected')).toBeInTheDocument();
+    expect(await within(optionsDialog).findByText(/(1 of \d+|1 selected) · custom/)).toBeInTheDocument();
 
-    // Clicking Default clears session MCP override immediately
+    // Switching MCP servers off then on clears the session MCP override immediately
+    updateSession.mockResolvedValueOnce({
+      chrome: false,
+      effort: 'low',
+      disableSkills: true,
+      safeMode: true,
+      enabledMcps: [],
+    });
+    const mcpSwitch = () => within(optionsDialog).getByRole('switch', { name: 'MCP servers' });
+    expect(mcpSwitch()).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(mcpSwitch());
+    expect(updateSession).toHaveBeenLastCalledWith('s1', { enabledMcps: [] });
+    await vi.waitFor(() => expect(mcpSwitch()).toHaveAttribute('aria-checked', 'false'));
     updateSession.mockResolvedValueOnce({
       chrome: false,
       effort: 'low',
@@ -261,11 +272,9 @@ describe('ChatSettingsBar', () => {
       safeMode: true,
       enabledMcps: undefined,
     });
-    fireEvent.click(within(optionsDialog).getByRole('button', { name: 'Default' }));
+    fireEvent.click(mcpSwitch());
     expect(updateSession).toHaveBeenLastCalledWith('s1', { enabledMcps: null });
-    await vi.waitFor(() =>
-      expect(within(optionsDialog).getByRole('button', { name: 'Default' })).toHaveAttribute('aria-pressed', 'true'),
-    );
+    await vi.waitFor(() => expect(mcpSwitch()).toHaveAttribute('aria-checked', 'true'));
 
     // Full preset resets everything cleanly
     updateSession.mockResolvedValueOnce({
@@ -301,9 +310,9 @@ describe('ChatSettingsBar', () => {
       safeMode: false,
       enabledMcps: [],
     });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Off' }));
+    fireEvent.click(within(dialog).getByRole('switch', { name: 'MCP servers' }));
     await vi.waitFor(() =>
-      expect(within(dialog).getByRole('button', { name: 'Off' })).toHaveAttribute('aria-pressed', 'true'),
+      expect(within(dialog).getByRole('switch', { name: 'MCP servers' })).toHaveAttribute('aria-checked', 'false'),
     );
 
     // Global defaults starts collapsed
@@ -325,7 +334,7 @@ describe('ChatSettingsBar', () => {
       }),
     );
     expect(updateSession).not.toHaveBeenCalled();
-    expect(within(dialog).getByRole('button', { name: 'Off' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(dialog).getByRole('switch', { name: 'MCP servers' })).toHaveAttribute('aria-checked', 'false');
 
     // Close and reopen -> Global defaults is collapsed again
     fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));

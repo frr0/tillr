@@ -1494,14 +1494,14 @@ export function ChatScreen({
       </header>
 
       {streamStatus === 'reconnecting' && (
-        <div className="mx-3 mt-2 flex items-center justify-center gap-2 rounded-box bg-warning/15 text-warning text-xs py-1.5 px-3.5 border border-warning/20">
+        <div className="mx-3 mt-2 flex items-center justify-center gap-2 rounded-box bg-surface text-body text-xs py-1.5 px-3.5 border border-default [&>svg]:text-warning">
           <WifiOff className="w-3.5 h-3.5" />
           Reconnecting to PC over Tailscale...
         </div>
       )}
 
       {errorBanner && (
-        <div className="mx-3 mt-2 rounded-box bg-danger/15 text-danger text-xs py-2 px-4 border border-danger/20">
+        <div className="mx-3 mt-2 rounded-box bg-surface text-body text-xs py-2 px-4 border border-default dot before:bg-danger">
           {errorBanner}
         </div>
       )}
@@ -1622,7 +1622,7 @@ export function ChatScreen({
               {agent === 'claude' ? 'Conversation: rewound too' : 'Files only — the conversation continues'}
             </p>
             <p className="mt-1 text-xs text-dim">A safety snapshot is taken first.</p>
-            {rewindError && <p role="alert" className="mt-3 text-xs text-warning">{rewindError}</p>}
+            {rewindError && <p role="alert" className="mt-3 text-xs text-body dot before:bg-warning">{rewindError}</p>}
             <div className="mt-5 flex justify-end gap-2">
               <button type="button" onClick={() => setRewindTarget(null)} disabled={rewinding} className="rounded-full px-3 py-2 text-xs text-body hover:bg-elevated disabled:opacity-50">Cancel</button>
               <button type="button" onClick={() => void confirmRewind()} disabled={running || rewinding} className="rounded-full bg-accent px-4 py-2 text-xs font-semibold text-on-accent disabled:opacity-50">
@@ -1636,9 +1636,9 @@ export function ChatScreen({
       {handoffSuggestion && onHandoffCompleted && (
         <div
           role="status"
-          className="mx-3 mb-2 flex items-center gap-3 rounded-box bg-warning/10 border border-warning/25 px-3.5 py-2.5"
+          className="mx-3 mb-2 flex items-center gap-3 rounded-box bg-surface border border-default px-3.5 py-2.5"
         >
-          <span className="flex-1 text-xs text-warning">
+          <span className="flex-1 text-xs text-body dot before:bg-warning">
             {handoffSuggestionText(handoffSuggestion.reason, handoffSuggestion.contextPct)}
           </span>
           <button
@@ -1662,9 +1662,9 @@ export function ChatScreen({
       {continuedInfo && onHandoffCompleted && (
         <div
           role="status"
-          className="mx-3 mb-2 flex items-center gap-3 rounded-box bg-success/10 border border-success/25 px-3.5 py-2.5"
+          className="mx-3 mb-2 flex items-center gap-3 rounded-box bg-surface border border-default px-3.5 py-2.5"
         >
-          <span className="flex-1 text-xs text-success">Continued in a new chat</span>
+          <span className="flex-1 text-xs text-body dot before:bg-success">Continued in a new chat</span>
           <button
             type="button"
             onClick={() => onHandoffCompleted(continuedInfo)}
@@ -1675,7 +1675,7 @@ export function ChatScreen({
           <button
             type="button"
             onClick={() => setContinuedInfo(null)}
-            className="shrink-0 text-xs text-success hover:text-success"
+            className="shrink-0 text-xs text-muted hover:text-primary"
           >
             Dismiss
           </button>
@@ -1685,13 +1685,13 @@ export function ChatScreen({
       {notice && (
         <div
           role="status"
-          className="mx-3 mb-2 flex items-center gap-3 rounded-box bg-success/10 border border-success/25 px-3.5 py-2.5"
+          className="mx-3 mb-2 flex items-center gap-3 rounded-box bg-surface border border-default px-3.5 py-2.5"
         >
-          <span className="flex-1 text-xs text-success break-all">{notice}</span>
+          <span className="flex-1 text-xs text-body dot before:bg-success break-all">{notice}</span>
           <button
             type="button"
             onClick={() => setNotice(null)}
-            className="shrink-0 text-xs text-success hover:text-success"
+            className="shrink-0 text-xs text-muted hover:text-primary"
           >
             Dismiss
           </button>
@@ -1699,8 +1699,8 @@ export function ChatScreen({
       )}
 
       {showLimitBanner && (
-        <div className="mx-3 mb-2 flex items-center gap-3 rounded-box bg-warning/10 border border-warning/25 px-3.5 py-2.5">
-          <span className="flex-1 text-xs text-warning">
+        <div className="mx-3 mb-2 flex items-center gap-3 rounded-box bg-surface border border-default px-3.5 py-2.5">
+          <span className="flex-1 text-xs text-body dot before:bg-warning">
             {agent} seems to be out of credits. Continue this chat with another subscription?
           </span>
           <button
@@ -1715,7 +1715,7 @@ export function ChatScreen({
       )}
 
       {sideNotice && (
-        <div role="status" className="mx-3 mb-2 rounded-box bg-warning/10 border border-warning/25 px-3.5 py-2 text-xs text-warning break-words">
+        <div role="status" className="mx-3 mb-2 rounded-box bg-surface border border-default px-3.5 py-2 text-xs text-body dot before:bg-warning break-words">
           {sideNotice}
         </div>
       )}

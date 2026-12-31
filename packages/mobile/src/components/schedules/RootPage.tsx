@@ -23,7 +23,7 @@ export function RootPage({ form }: { form: ScheduleForm }) {
         <div
           role="alert"
           ref={alertRef}
-          className="rounded-box bg-danger/10 border border-danger/20 px-3.5 py-2.5 text-sm text-danger"
+          className="rounded-box bg-surface border border-default px-3.5 py-2.5 text-sm text-body dot before:bg-danger"
         >
           {form.error.message}
         </div>

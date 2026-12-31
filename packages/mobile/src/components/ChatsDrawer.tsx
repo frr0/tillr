@@ -123,7 +123,7 @@ export function ChatsDrawer({
           onClose();
           onOpenConversation(conv);
         }}
-        className={`w-full min-h-10 flex items-center gap-2.5 text-left rounded-full px-2 py-1.5 transition-colors active:bg-elevated ${
+        className={`w-full min-h-10 flex items-center gap-2.5 text-left rounded-field px-2 py-1.5 transition-colors active:bg-elevated ${
           isActive ? 'bg-accent-soft' : 'hover:bg-elevated'
         }`}
       >
@@ -260,7 +260,7 @@ export function ChatsDrawer({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Search chats or projects..."
-                className="w-full rounded-full bg-base border border-default pl-9 pr-3 py-2 text-xs text-primary placeholder:text-dim focus:outline-none focus:border-strong transition-colors"
+                className="w-full field pl-9 pr-3 py-2 text-xs transition-colors"
               />
             </div>
             <button
@@ -279,7 +279,7 @@ export function ChatsDrawer({
         </div>
 
         {error && (
-          <div className="mx-3 mb-2 rounded-box bg-danger/12 border border-danger/25 px-3 py-2 text-[11px] text-danger">
+          <div className="mx-3 mb-2 rounded-box bg-surface border border-default px-3 py-2 text-[11px] text-body dot before:bg-danger">
             {error}
           </div>
         )}
@@ -297,7 +297,7 @@ export function ChatsDrawer({
                 type="button"
                 aria-expanded={schedulesExpanded}
                 onClick={() => setSchedulesExpanded((v) => !v)}
-                className="flex-1 min-h-9 flex items-center gap-1.5 rounded-full px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-muted hover:text-body hover:bg-elevated transition-colors"
+                className="flex-1 min-h-9 flex items-center gap-1.5 rounded-field px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-muted hover:text-body hover:bg-elevated transition-colors"
               >
                 {schedulesExpanded ? (
                   <ChevronDown className="w-3.5 h-3.5 shrink-0" />
@@ -339,7 +339,7 @@ export function ChatsDrawer({
                   activeSchedules.slice(0, 5).map((job) => (
                     <div
                       key={job.id}
-                      className="flex items-center gap-1 rounded-box hover:bg-elevated transition-colors pr-1"
+                      className="flex items-center gap-1 rounded-field hover:bg-elevated transition-colors pr-1"
                     >
                       <button
                         type="button"
@@ -387,7 +387,7 @@ export function ChatsDrawer({
                       onClose();
                       onOpenSchedules();
                     }}
-                    className="w-full min-h-9 flex items-center justify-between gap-2 rounded-full px-2 py-1 text-[11px] font-medium text-accent hover:bg-elevated transition-colors"
+                    className="w-full min-h-9 flex items-center justify-between gap-2 rounded-field px-2 py-1 text-[11px] font-medium text-accent hover:bg-elevated transition-colors"
                   >
                     <span>View all schedules →</span>
                     {totalSchedules > 0 && (
@@ -435,7 +435,7 @@ export function ChatsDrawer({
                 onClick={() => {
                   if (!q) setShowAutomated((v) => !v);
                 }}
-                className="w-full flex items-center gap-1.5 rounded-full px-2 py-1.5 text-[11px] font-medium text-dim hover:text-body hover:bg-elevated transition-colors"
+                className="w-full flex items-center gap-1.5 rounded-field px-2 py-1.5 text-[11px] font-medium text-dim hover:text-body hover:bg-elevated transition-colors"
               >
                 {automatedOpen ? (
                   <ChevronDown className="w-3.5 h-3.5" />

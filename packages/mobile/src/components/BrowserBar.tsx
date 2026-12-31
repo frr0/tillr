@@ -34,7 +34,7 @@ export function BrowserBar({ browser }: { browser: SessionBrowser }) {
         </div>
       )}
       {waitingForSite && (
-        <p role="status" className="break-words [overflow-wrap:anywhere] text-warning">
+        <p role="status" className="break-words [overflow-wrap:anywhere] text-body dot before:bg-warning">
           Click Allow in Chrome on the computer to open {waitingForSite}.
         </p>
       )}

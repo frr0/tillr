@@ -193,9 +193,9 @@ export function VerificationCard({ entry, sessionId, client }: VerificationCardP
     const failedResults = entry.results.filter((r) => r.exitCode !== 0);
     const shown = failedResults.length ? failedResults : entry.results;
     return (
-      <div role="status" className={`${SHELL} border-warning/25`} data-testid="verification-card" data-phase="gave_up">
+      <div role="status" className={`${SHELL} border-default`} data-testid="verification-card" data-phase="gave_up">
         <div className="flex items-center gap-2">
-          <span className="min-w-0 flex-1 text-warning">⚠ Supervisor stopped: {gaveUpReasonText(entry.reason)}</span>
+          <span className="min-w-0 flex-1 text-body dot before:bg-warning">Supervisor stopped: {gaveUpReasonText(entry.reason)}</span>
           {counter}
         </div>
         <div className="mt-2 flex flex-wrap gap-2">
@@ -279,7 +279,7 @@ export function VerificationCard({ entry, sessionId, client }: VerificationCardP
   if (entry.phase === 'passed') {
     const summary = entry.results.map((r) => `${r.command} ${formatDuration(r.durationMs)} ✔`).join(' · ');
     return (
-      <div className={`${SHELL} border-success/25`} data-testid="verification-card" data-phase="passed">
+      <div className={`${SHELL} border-default`} data-testid="verification-card" data-phase="passed">
         <button
           type="button"
           aria-expanded={expanded}
@@ -287,7 +287,7 @@ export function VerificationCard({ entry, sessionId, client }: VerificationCardP
           onClick={() => setExpanded((v) => !v)}
           className="flex w-full items-center gap-2 text-left"
         >
-          <span className="min-w-0 flex-1 text-success">✔ Verification passed</span>
+          <span className="min-w-0 flex-1 text-body dot before:bg-success">Verification passed</span>
           {counter}
           {expanded ? <ChevronDown className="w-3.5 h-3.5 shrink-0 text-dim" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0 text-dim" />}
         </button>
@@ -303,9 +303,9 @@ export function VerificationCard({ entry, sessionId, client }: VerificationCardP
   }
 
   return (
-    <div className={`${SHELL} border-danger/25`} data-testid="verification-card" data-phase="failed">
+    <div className={`${SHELL} border-default`} data-testid="verification-card" data-phase="failed">
       <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1 text-danger">✖ Verification failed</span>
+        <span className="min-w-0 flex-1 text-body dot before:bg-danger">Verification failed</span>
         {counter}
       </div>
       <div className="mt-1.5 divide-y divide-default">

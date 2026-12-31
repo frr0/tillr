@@ -72,7 +72,7 @@ export function ToolCallCard({ tool, childTools = [], trackedInPanel = false }: 
             suppressSpinner ? (
               <span
                 data-testid="tool-active-badge"
-                className="inline-flex items-center gap-1 rounded-full bg-elevated px-2 py-0.5 text-[10px] text-body"
+                className="inline-flex items-center gap-1 rounded-full bg-elevated px-2 py-0.5 text-[10px] text-muted"
               >
                 <span className="h-1.5 w-1.5 rounded-full bg-(--text-color-body)" aria-hidden="true" />
                 active

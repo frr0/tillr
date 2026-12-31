@@ -1092,15 +1092,14 @@ describe('quota_paced helpers, UI, and tests', () => {
     expect(within(decisionSection).getByText('Waiting for Off-peak window')).toBeInTheDocument();
     expect(within(decisionSection).getByText(/Interactive · 35% 5h floor/)).toBeInTheDocument();
     expect(within(decisionSection).getByText(/window transition/)).toBeInTheDocument();
-    expect(within(decisionSection).getByText('5h 22%')).toBeInTheDocument();
-    expect(within(decisionSection).getByText(/^w 80%/)).toBeInTheDocument();
-    expect(within(decisionSection).queryByText('Ineligible')).not.toBeInTheDocument();
+    expect(within(decisionSection).getByText(/^5h 22% · week 80%/)).toBeInTheDocument();
+    expect(within(decisionSection).queryByText(/ineligible/i)).not.toBeInTheDocument();
     expect(within(decisionSection).getByText('Below 35% floor')).toBeInTheDocument();
-    expect(within(decisionSection).getByText('Eligible')).toBeInTheDocument();
-    expect(within(decisionSection).getByText('expiring')).toBeInTheDocument();
+    expect(within(decisionSection).getByText(/5h 65% · week 90%.*· eligible$/)).toBeInTheDocument();
+    expect(within(decisionSection).getByText(/· expiring ·/)).toBeInTheDocument();
 
     expect(screen.getByText('#363 Quota-paced UI')).toBeInTheDocument();
-    expect(screen.getByText('cap 45m')).toBeInTheDocument();
+    expect(screen.getByText('claude · cap 45m')).toBeInTheDocument();
     expect(screen.getByText('Selected claude (60% 5h left)')).toBeInTheDocument();
     expect(screen.getByText('Wrap-up sent')).toBeInTheDocument();
     expect(screen.getByText('Timed out')).toBeInTheDocument();
@@ -1593,13 +1592,13 @@ describe('formatCandidateWeekly', () => {
         { weeklyRemaining: 14, weeklyResetsAt: '2026-12-16T21:00:00Z', weeklyPaceRatio: 0.4 },
         now,
       ),
-    ).toBe('w 14% · resets 2d 11h · pace 0.40x');
+    ).toBe('week 14% · resets 2d 11h · pace 0.40x');
   });
 
   it('omits unknown or past parts', () => {
     expect(
       formatCandidateWeekly({ weeklyRemaining: 80, weeklyResetsAt: '2026-12-14T09:00:00Z' }, now),
-    ).toBe('w 80%');
+    ).toBe('week 80%');
     expect(formatCandidateWeekly({}, now)).toBe('');
   });
 });

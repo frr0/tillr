@@ -27,8 +27,8 @@ export function InterruptedNotice({
     >
       <AlertTriangle className="w-4 h-4 shrink-0 text-warning" aria-hidden="true" />
       <div className="min-w-0 flex-1">
-        <div className="text-xs font-medium text-warning">Session interrupted</div>
-        <div className="text-xs text-warning">{interruptionText(interruption.reason)}</div>
+        <div className="text-xs font-medium text-body dot before:bg-warning">Session interrupted</div>
+        <div className="text-xs text-muted">{interruptionText(interruption.reason)}</div>
       </div>
       <button
         type="button"

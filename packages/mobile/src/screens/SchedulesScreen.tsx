@@ -26,7 +26,6 @@ import {
   isActiveScheduleStatus,
   isHistoryScheduleStatus,
   isIssueWorkerActionEnabled,
-  scheduleStatusBadgeClass,
   scheduleStatusDotClass,
   scheduleStatusLabel,
   type ActionFeedback,
@@ -290,7 +289,7 @@ export function SchedulesScreen({
                         <h2 className="text-sm font-semibold text-primary truncate">{job.name}</h2>
                       </div>
                       <span
-                        className={`shrink-0 inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${scheduleStatusBadgeClass(job.status)}`}
+                        className={`shrink-0 text-[11px] text-muted`}
                       >
                         {scheduleStatusLabel(job.status)}
                       </span>

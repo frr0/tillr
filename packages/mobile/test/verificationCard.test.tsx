@@ -43,7 +43,7 @@ describe('VerificationCard', () => {
 
   it('collapses a passed card to a summary and expands on tap', () => {
     render(<VerificationCard entry={entry({ phase: 'passed', results: [{ ...ok, command: 'npm test' }, ok] })} sessionId="s1" client={client()} />);
-    expect(screen.getByText('✔ Verification passed')).toBeInTheDocument();
+    expect(screen.getByText('Verification passed')).toBeInTheDocument();
     expect(screen.getByText('npm test 4s ✔ · npm run lint 4s ✔')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Verification passed' }));
     expect(screen.queryByText('npm test 4s ✔ · npm run lint 4s ✔')).not.toBeInTheDocument();
@@ -53,7 +53,7 @@ describe('VerificationCard', () => {
   it('shows failed rows, expands the output inline on desktop and the follow-up footer', () => {
     mockNarrow(false);
     render(<VerificationCard entry={entry({ attempt: 1, sentToAgent: true })} sessionId="s1" client={client()} />);
-    expect(screen.getByText('✖ Verification failed')).toBeInTheDocument();
+    expect(screen.getByText('Verification failed')).toBeInTheDocument();
     expect(screen.getByText('exit 1')).toBeInTheDocument();
     expect(screen.queryByLabelText('Command output')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /show output of npm test/i }));

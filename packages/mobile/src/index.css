@@ -36,6 +36,40 @@ input[type='datetime-local'] {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+input[type='checkbox'],
+input[type='radio'] {
+  accent-color: var(--color-accent);
+}
+
+/* Shared look of every single-line input and select; sizes come from the caller. */
+@utility field {
+  @apply rounded-field border border-transparent bg-elevated text-primary placeholder:text-dim hover:border-strong focus:border-accent focus:outline-none disabled:opacity-50;
+}
+
+/* Text areas: the same look with the box radius. */
+@utility field-box {
+  @apply rounded-box border border-transparent bg-elevated text-primary placeholder:text-dim hover:border-strong focus:border-accent focus:outline-none disabled:opacity-50;
+}
+
+/* Selectable row of a list, menu or picker. */
+@utility row {
+  @apply rounded-field outline-accent hover:bg-elevated focus-visible:outline-2 focus-visible:-outline-offset-2 active:bg-elevated aria-pressed:bg-accent-soft aria-selected:bg-accent-soft;
+}
+
+/* Small status dot in front of neutral text; colour it with `before:bg-*`. */
+@utility dot {
+  &::before {
+    content: '';
+    display: inline-block;
+    width: 0.4375rem;
+    height: 0.4375rem;
+    flex: none;
+    margin-right: 0.5rem;
+    @apply rounded-full;
+    vertical-align: 0.05em;
+  }
+}
+
 /* Design tokens: keep in sync with DESIGN.md. Per-property namespaces make class
    names match the token names (`bg-base`, `text-muted`, `border-default`). */
 @theme {

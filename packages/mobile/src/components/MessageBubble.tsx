@@ -412,7 +412,7 @@ export function MessageBubble({
         {hasActions && (
           <div ref={messageMenuRef} className="relative mt-1 flex items-center gap-1.5">
             {copiedReply && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-success/50 bg-success/15 px-2 py-0.5 text-[11px] font-medium text-success">
+              <span className="inline-flex items-center gap-1 rounded-full bg-elevated px-2 py-0.5 text-[11px] font-medium text-muted">
                 <Check className="w-3 h-3 text-success" />
                 <span>Copied</span>
               </span>
@@ -445,7 +445,7 @@ export function MessageBubble({
                       setShowMessageMenu(false);
                       void handleCopyReply();
                     }}
-                    className="w-full flex items-center gap-2 rounded-full px-3 py-2 text-left text-xs text-primary hover:bg-elevated"
+                    className="row w-full flex items-center gap-2 px-3 py-2 text-left text-xs text-primary"
                   >
                     <Copy className="w-3.5 h-3.5 shrink-0 text-muted" />
                     <span>Copy</span>
@@ -562,7 +562,7 @@ export function MessageBubble({
             aria-label="Copy response"
             className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors active:scale-95 ${
               copiedReply
-                ? 'bg-success/15 border-success/50 text-success'
+                ? 'bg-elevated border-default text-primary'
                 : 'bg-surface border-default text-muted hover:text-primary'
             }`}
           >
@@ -585,7 +585,7 @@ export function MessageBubble({
               key={opt.value}
               type="button"
               onClick={() => onSelectOption(opt.value)}
-              className="rounded-full bg-warning/15 hover:bg-warning/25 border border-warning/40 px-3.5 py-2 text-xs font-medium text-warning transition-colors"
+              className="rounded-full border border-default hover:bg-elevated px-3.5 py-2 text-xs font-medium text-body transition-colors dot before:bg-warning"
             >
               {opt.label}
             </button>

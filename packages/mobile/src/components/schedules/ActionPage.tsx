@@ -314,7 +314,7 @@ function FollowUpFields({ form, activeSessionId, activeSessionTitle }: ActionPag
             type="button"
             aria-pressed={usingActive}
             onClick={() => patchAction({ followUpSessionId: activeSessionId })}
-            className={`flex w-full items-center justify-between gap-2 min-h-11 min-w-11 ${BOX_RADIUS} border px-3 text-left text-xs ${
+            className={`flex w-full items-center justify-between gap-2 min-h-11 min-w-11 rounded-field border px-3 text-left text-xs ${
               usingActive
                 ? 'border-strong bg-accent-soft text-primary'
                 : 'border-default text-muted hover:bg-elevated'

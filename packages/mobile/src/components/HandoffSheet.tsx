@@ -160,7 +160,7 @@ export function HandoffSheet({
       }
     >
       {!target ? (
-        <div className="rounded-box overflow-hidden bg-base border border-default divide-y divide-default">
+        <div className="rounded-box border border-default p-1 space-y-0.5">
           {candidates.map((candidate) => {
             const meta = agentMeta(candidate);
             return (
@@ -169,7 +169,7 @@ export function HandoffSheet({
                 type="button"
                 onClick={() => setTarget(candidate)}
                 aria-label={`${meta.label}, ${agentSubscription(candidate)}`}
-                className="w-full min-h-[60px] flex items-center gap-3.5 px-4 py-3 text-left hover:bg-elevated active:bg-elevated transition-colors"
+                className="row w-full min-h-[60px] flex items-center gap-3.5 px-3 py-3 text-left transition-colors"
               >
                 <span
                   className={`shrink-0 inline-flex items-center justify-center ${meta.text}`}
@@ -203,9 +203,9 @@ export function HandoffSheet({
             onChange={(e) => setModelFilter(e.target.value)}
             placeholder="Filter models…"
             aria-label="Filter models"
-            className="w-full rounded-full bg-base border border-default px-3.5 py-2.5 text-sm text-primary placeholder:text-dim focus:outline-none focus:border-strong"
+            className="w-full field px-3.5 py-2.5 text-sm"
           />
-          <div className="rounded-box overflow-hidden bg-base border border-default divide-y divide-default max-h-[44dvh] overflow-y-auto">
+          <div className="rounded-box border border-default p-1 space-y-0.5 max-h-[44dvh] overflow-y-auto">
             {(!needle || DEFAULT_MODEL_TITLE.toLowerCase().includes(needle)) && (
               <button
                 type="button"
@@ -213,7 +213,7 @@ export function HandoffSheet({
                   setModel(undefined);
                   setPickingModel(false);
                 }}
-                className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left text-sm text-body hover:bg-elevated"
+                className="row w-full flex items-center justify-between gap-2 px-2.5 py-2.5 text-left text-sm text-body"
               >
                 <span className="min-w-0">
                   <span className="block">{DEFAULT_MODEL_TITLE}</span>
@@ -232,7 +232,7 @@ export function HandoffSheet({
                   setModel(opt.value);
                   setPickingModel(false);
                 }}
-                className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-elevated"
+                className="row w-full flex items-center justify-between gap-2 px-2.5 py-2.5 text-left"
               >
                 <span className="min-w-0">
                   <span className="block text-sm text-body truncate">{opt.label}</span>
@@ -270,7 +270,7 @@ export function HandoffSheet({
                 onClick={() => setPickingModel(true)}
                 disabled={busy}
                 aria-label={`Model: ${modelLabel}`}
-                className="w-full flex items-center justify-between gap-2 rounded-box bg-base border border-default px-3.5 py-2.5 text-left hover:bg-elevated disabled:opacity-50"
+                className="field w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left"
               >
                 <span className="min-w-0">
                   <span className="block text-[11px] font-semibold uppercase tracking-wider text-muted">
@@ -332,7 +332,7 @@ export function HandoffSheet({
               onFocus={(e) => e.currentTarget.scrollIntoView?.({ block: 'nearest' })}
               disabled={busy}
               placeholder="e.g. continue the task, run the tests…"
-              className="w-full resize-none rounded-box bg-base border border-default px-3.5 py-2.5 text-sm text-primary placeholder:text-dim focus:outline-none focus:border-strong disabled:opacity-50"
+              className="w-full resize-none field-box px-3.5 py-2.5 text-sm"
             />
           </section>
           </>)}

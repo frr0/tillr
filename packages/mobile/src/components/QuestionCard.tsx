@@ -119,7 +119,7 @@ export function QuestionCard({
           placeholder="Other answer…"
           aria-label="Other answer"
           disabled={busy}
-          className="min-h-11 min-w-0 flex-1 rounded-full border border-default bg-base px-3 text-sm text-primary placeholder:text-dim disabled:opacity-60"
+          className="field min-h-11 min-w-0 flex-1 px-3 text-sm"
         />
         <button
           type="submit"

@@ -88,7 +88,7 @@ function ItemRow({
         {item.summary && <p className="text-[11px] text-muted truncate">{item.summary}</p>}
         {origin && <p className="text-[11px] text-dim truncate">{origin}</p>}
         {item.inactive && item.inactiveReason && (
-          <p className="text-[11px] text-warning">{item.inactiveReason}</p>
+          <p className="text-[11px] text-body dot before:bg-warning">{item.inactiveReason}</p>
         )}
       </div>
       {onEdit && (
@@ -638,7 +638,7 @@ export function ExtensionsSettingsCard({
         )}
         {loading && !catalog && !shared && <p className="text-xs text-dim">Loading…</p>}
         {tab === 'all' && sharedUnsupported && (
-          <p className="text-xs text-warning">Update the daemon to see shared extensions.</p>
+          <p className="text-xs text-body dot before:bg-warning">Update the daemon to see shared extensions.</p>
         )}
         {tab === 'all' && shared && (
           <SharedExtensionsList
