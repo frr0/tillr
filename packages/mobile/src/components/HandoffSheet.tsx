@@ -4,72 +4,79 @@ import { DEFAULT_MODEL_TITLE, defaultModelDescription, visibleModels } from '@ti
 import { Check, ChevronRight } from 'lucide-react';
 import { BottomSheet } from './BottomSheet';
 import { AgentIcon } from './AgentIcon';
-import { agentMeta, agentSubscription } from '../agents';
-import { MarkdownBlock } from './MessageBubble';
-import { handoffTargets, parseHandoffContext } from '../handoff';
-import { AGENT_ORDER } from '../agents';
+import { AGENT_ORDER, agentMeta, agentSubscription } from '../agents';
 import { NATIVE_MODELS_UNAVAILABLE } from '../nativeBilling';
+
+/** `summary`: the daemon has the agent write a note. `quick`: the client carries the last exchange over. */
+export type HandoffContextMode = 'summary' | 'quick';
+
+/** Values the sheet opens with; remount it (new `key`) to apply new ones. */
+export interface HandoffSheetInitial {
+  agent: AgentType | null;
+  mode: HandoffContextMode;
+  model?: string;
+  nextRequest?: string;
+}
+
+const CONTEXT_OPTIONS: ReadonlyArray<{ id: HandoffContextMode; label: string; hint: string }> = [
+  { id: 'summary', label: 'Summary note', hint: 'The agent writes a short note' },
+  { id: 'quick', label: 'Quick carry-over', hint: 'Last request and reply, no extra tokens' },
+];
+
+const HEADING_CLASS = 'block px-1 text-[11px] font-semibold uppercase tracking-wider text-muted';
 
 interface HandoffSheetProps {
   open: boolean;
   onClose: () => void;
-  /** Agent the chat is currently running with; it is excluded from the choices. */
-  agent: AgentType;
-  /** Read-only summary that will be sent to the new session. */
-  context: string;
+  initial: HandoffSheetInitial;
+  summaryAvailable: boolean;
+  quickAvailable: boolean;
   /** True while the new session is being created. */
   busy?: boolean;
-  onConfirm: (target: AgentType, nextRequest: string, model?: string) => void | Promise<void>;
+  onConfirm: (
+    target: AgentType,
+    mode: HandoffContextMode,
+    nextRequest: string,
+    model?: string,
+  ) => void | Promise<void>;
   /** Loads the models of the target subscription; without it the model row is hidden. */
   onListModels?: (agent: AgentType) => Promise<ModelsResponse>;
-  /**
-   * Daemon handoff mode: every harness is selectable (current one preselected), and the
-   * agent writes the note itself, so the summary and next-request fields are hidden.
-   */
-  daemonMode?: boolean;
 }
 
-/**
- * Two-step handoff picker: choose the harness/subscription that continues the chat,
- * then review the summary and optionally append a next request before sending.
- */
+/** Handoff form: agent, model, how to carry the context over and what to do next. */
 export function HandoffSheet({
   open,
   onClose,
-  agent,
-  context,
+  initial,
+  summaryAvailable,
+  quickAvailable,
   busy = false,
   onConfirm,
   onListModels,
-  daemonMode = false,
 }: HandoffSheetProps) {
-  const [target, setTarget] = useState<AgentType | null>(null);
-  const [nextRequest, setNextRequest] = useState('');
-  const [model, setModel] = useState<string | undefined>(undefined);
+  const [target, setTarget] = useState<AgentType | null>(initial.agent);
+  const [mode, setMode] = useState<HandoffContextMode>(initial.mode);
+  const [nextRequest, setNextRequest] = useState(initial.nextRequest ?? '');
+  const [model, setModel] = useState<string | undefined>(initial.model);
   const [models, setModels] = useState<ModelsResponse | null>(null);
   const [loadingModels, setLoadingModels] = useState(false);
   const [modelsError, setModelsError] = useState<string | null>(null);
   const [pickingModel, setPickingModel] = useState(false);
   const [modelFilter, setModelFilter] = useState('');
 
-  useEffect(() => {
-    if (!open) return;
-    setTarget(daemonMode ? agent : null);
-    setNextRequest('');
+  const selectAgent = (next: AgentType) => {
+    if (next === target) return;
+    setTarget(next);
     setModel(undefined);
-    setPickingModel(false);
-    setModelFilter('');
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  };
 
   // Load the target's models as soon as it is chosen; the default stays usable meanwhile.
   useEffect(() => {
-    setModel(undefined);
     setModels(null);
     setModelsError(null);
     setPickingModel(false);
     setModelFilter('');
-    if (!target || !onListModels) {
+    if (!open || !target || !onListModels) {
       setLoadingModels(false);
       return;
     }
@@ -95,7 +102,7 @@ export function HandoffSheet({
     return () => {
       cancelled = true;
     };
-  }, [target, onListModels]);
+  }, [open, target, onListModels]);
 
   const modelLabel = model
     ? (models?.models.find((m) => m.value === model)?.label ?? model)
@@ -109,86 +116,40 @@ export function HandoffSheet({
   );
 
   const targetLabel = target ? agentMeta(target).label : '';
-  const sections = parseHandoffContext(context);
-  const candidates = daemonMode ? AGENT_ORDER : handoffTargets(agent);
+  const modeAvailable = { summary: summaryAvailable, quick: quickAvailable };
 
   return (
     <BottomSheet
       open={open}
       onClose={onClose}
-      title={
-        target
-          ? pickingModel
-            ? 'Choose model'
-            : `Continue with ${targetLabel}`
-          : daemonMode
-            ? 'New chat with handoff'
-            : 'Continue with another subscription'
-      }
-      subtitle={
-        target
-          ? pickingModel
-            ? `Model for ${targetLabel}`
-            : daemonMode
-              ? 'The agent writes a handoff note and the new chat starts from it'
-              : 'Review the summary and add what to do next'
-          : 'Choose the harness that will continue this chat'
-      }
+      title={pickingModel ? 'Choose model' : 'Handoff'}
+      subtitle={pickingModel ? `Model for ${targetLabel}` : 'Continue this chat in a new one'}
       bodyClassName="space-y-4"
       footer={
-        target && !pickingModel ? (
+        !pickingModel ? (
           <div className="flex items-center gap-2.5">
             <button
               type="button"
-              onClick={() => setTarget(null)}
+              onClick={onClose}
               disabled={busy}
               className="shrink-0 rounded-full border border-default px-4 py-2 text-xs font-medium text-body hover:bg-elevated active:scale-95 disabled:opacity-50 transition-all"
             >
-              Back
+              Cancel
             </button>
             <button
               type="button"
-              onClick={() => void onConfirm(target, nextRequest, model)}
-              disabled={busy}
+              onClick={() => target && void onConfirm(target, mode, nextRequest, model)}
+              disabled={busy || !target}
               aria-busy={busy}
               className="flex-1 rounded-full bg-accent text-on-accent text-xs font-medium px-4 py-2 active:scale-95 disabled:opacity-60 transition-all"
             >
-              {busy && daemonMode ? 'Preparing handoff note…' : `Continue with ${targetLabel}`}
+              {busy && mode === 'summary' ? 'Preparing handoff note…' : 'Continue'}
             </button>
           </div>
         ) : undefined
       }
     >
-      {!target ? (
-        <div className="rounded-box border border-default p-1 space-y-0.5">
-          {candidates.map((candidate) => {
-            const meta = agentMeta(candidate);
-            return (
-              <button
-                key={candidate}
-                type="button"
-                onClick={() => setTarget(candidate)}
-                aria-label={`${meta.label}, ${agentSubscription(candidate)}`}
-                className="row w-full min-h-[60px] flex items-center gap-3.5 px-3 py-3 text-left transition-colors"
-              >
-                <span
-                  className={`shrink-0 inline-flex items-center justify-center ${meta.text}`}
-                >
-                  <AgentIcon agent={candidate} className="w-5 h-5" />
-                </span>
-                <span className="flex-1 min-w-0">
-                  <span className="block text-sm font-semibold text-primary truncate">
-                    {meta.label}
-                  </span>
-                  <span className="block text-xs text-muted leading-snug truncate">
-                    {agentSubscription(candidate)}
-                  </span>
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      ) : pickingModel ? (
+      {pickingModel ? (
         <div className="space-y-3">
           <button
             type="button"
@@ -205,10 +166,16 @@ export function HandoffSheet({
             aria-label="Filter models"
             className="w-full field px-3.5 py-2.5 text-sm"
           />
-          <div className="rounded-box border border-default p-1 space-y-0.5 max-h-[44dvh] overflow-y-auto">
+          <div
+            role="radiogroup"
+            aria-label="Model"
+            className="rounded-box border border-default p-1 space-y-0.5 max-h-[44dvh] overflow-y-auto"
+          >
             {(!needle || DEFAULT_MODEL_TITLE.toLowerCase().includes(needle)) && (
               <button
                 type="button"
+                role="radio"
+                aria-checked={!model}
                 onClick={() => {
                   setModel(undefined);
                   setPickingModel(false);
@@ -228,6 +195,8 @@ export function HandoffSheet({
               <button
                 key={opt.value}
                 type="button"
+                role="radio"
+                aria-checked={model === opt.value}
                 onClick={() => {
                   setModel(opt.value);
                   setPickingModel(false);
@@ -253,17 +222,39 @@ export function HandoffSheet({
         </div>
       ) : (
         <>
-          <div className="flex items-center gap-3 rounded-box bg-base border border-default px-3.5 py-2.5">
-            <span className={`shrink-0 inline-flex items-center justify-center ${agentMeta(target).text}`}>
-              <AgentIcon agent={target} className="w-5 h-5" />
-            </span>
-            <span className="min-w-0">
-              <span className="block text-sm font-semibold text-primary truncate">{targetLabel}</span>
-              <span className="block text-xs text-muted truncate">{agentSubscription(target)}</span>
-            </span>
-          </div>
+          <section className="space-y-1.5">
+            <h3 className={HEADING_CLASS}>Agent</h3>
+            <div role="radiogroup" aria-label="Agent" className="grid grid-cols-2 gap-1">
+              {AGENT_ORDER.map((candidate) => {
+                const meta = agentMeta(candidate);
+                const selected = candidate === target;
+                return (
+                  <button
+                    key={candidate}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    onClick={() => selectAgent(candidate)}
+                    disabled={busy}
+                    aria-label={`${meta.label}, ${agentSubscription(candidate)}`}
+                    className={`row min-h-[52px] min-w-0 flex items-center gap-2.5 px-2.5 py-2 text-left transition-colors ${selected ? 'bg-accent-soft' : ''}`}
+                  >
+                    <span className={`shrink-0 inline-flex items-center justify-center ${meta.text}`}>
+                      <AgentIcon agent={candidate} className="w-5 h-5" />
+                    </span>
+                    <span className="flex-1 min-w-0">
+                      <span className="block text-sm font-semibold text-primary truncate">{meta.label}</span>
+                      <span className="block text-xs text-muted leading-snug break-words">
+                        {agentSubscription(candidate)}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
 
-          {onListModels && (
+          {target && onListModels && (
             <section className="space-y-1.5">
               <button
                 type="button"
@@ -287,42 +278,36 @@ export function HandoffSheet({
             </section>
           )}
 
-          {!daemonMode && (<>
           <section className="space-y-1.5">
-            <h3 className="px-1 text-[11px] font-semibold uppercase tracking-wider text-muted">
-              Summary that will be sent
-            </h3>
-            <div
-              data-testid="handoff-context-preview"
-              className="rounded-box bg-base border border-default px-3.5 py-3 max-h-[28dvh] overflow-y-auto text-sm leading-relaxed text-body space-y-3"
-            >
-              {sections ? (
-                <>
-                  {sections.request !== undefined && (
-                    <div>
-                      <p className="mb-1 text-[11px] font-medium text-dim">Last user request</p>
-                      <MarkdownBlock text={sections.request} />
-                    </div>
-                  )}
-                  {sections.reply !== undefined && (
-                    <div>
-                      <p className="mb-1 text-[11px] font-medium text-dim">Last assistant reply</p>
-                      <MarkdownBlock text={sections.reply} />
-                    </div>
-                  )}
-                </>
-              ) : (
-                <MarkdownBlock text={context} />
-              )}
+            <h3 className={HEADING_CLASS}>Context</h3>
+            <div role="radiogroup" aria-label="Context" className="space-y-1">
+              {CONTEXT_OPTIONS.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={mode === option.id}
+                  aria-label={option.label}
+                  aria-describedby={`handoff-context-${option.id}`}
+                  onClick={() => setMode(option.id)}
+                  disabled={busy || !modeAvailable[option.id]}
+                  className={`row w-full flex items-center justify-between gap-2 px-2.5 py-2 text-left disabled:opacity-50 ${mode === option.id ? 'bg-accent-soft' : ''}`}
+                >
+                  <span className="min-w-0">
+                    <span className="block text-sm text-primary">{option.label}</span>
+                    <span id={`handoff-context-${option.id}`} className="block text-xs text-muted">
+                      {option.hint}
+                    </span>
+                  </span>
+                  {mode === option.id && <Check className="w-4 h-4 text-primary shrink-0" />}
+                </button>
+              ))}
             </div>
           </section>
 
           <section className="space-y-1.5">
-            <label
-              htmlFor="handoff-next-request"
-              className="block px-1 text-[11px] font-semibold uppercase tracking-wider text-muted"
-            >
-              Your next request (added at the end of the summary)
+            <label htmlFor="handoff-next-request" className={HEADING_CLASS}>
+              What to do next (optional)
             </label>
             <textarea
               id="handoff-next-request"
@@ -335,7 +320,6 @@ export function HandoffSheet({
               className="w-full resize-none field-box px-3.5 py-2.5 text-sm"
             />
           </section>
-          </>)}
         </>
       )}
     </BottomSheet>

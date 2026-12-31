@@ -1,10 +1,4 @@
 import { looksLikeUsageLimit, type AgentType, type ChatMessage } from '@tillr/shared';
-import { AGENT_ORDER } from './agents';
-
-/** Every harness except the current one, in display order (agy, claude, opencode, codex, copilot, kimi, grok, mistral, native). */
-export function handoffTargets(agent: AgentType): AgentType[] {
-  return AGENT_ORDER.filter((candidate) => candidate !== agent);
-}
 
 export { looksLikeUsageLimit };
 
@@ -34,47 +28,19 @@ function tail(text: string, max: number): string {
 const REQUEST_HEADING = '## Last user request\n\n';
 const REPLY_HEADING = '## Last assistant reply\n\n';
 
-export interface HandoffSections {
-  request?: string;
-  reply?: string;
-}
-
-/**
- * Splits a context built by {@link buildHandoffContext} into its two sections for display.
- * Only the known top-level headings are recognised (first reply heading after the request),
- * so headings inside the reply stay part of the reply. Returns null for unknown text.
- */
-export function parseHandoffContext(context: string): HandoffSections | null {
-  let request: string | undefined;
-  let reply: string | undefined;
-  let rest = context;
-  if (rest.startsWith(REQUEST_HEADING)) {
-    rest = rest.slice(REQUEST_HEADING.length);
-    const sep = `\n\n${REPLY_HEADING}`;
-    const at = rest.indexOf(sep);
-    if (at === -1) {
-      request = rest;
-      rest = '';
-    } else {
-      request = rest.slice(0, at);
-      rest = rest.slice(at + sep.length);
-      reply = rest;
-    }
-  } else if (rest.startsWith(REPLY_HEADING)) {
-    reply = rest.slice(REPLY_HEADING.length);
-  } else {
-    return null;
-  }
-  return { request, reply };
-}
-
 /**
  * Compact context for a handoff: only the last user request and the last meaningful
  * assistant reply (usage-limit errors skipped). The repo state (git) carries the rest.
+ * The daemon's handoff-note turn is not part of the conversation, so it is left out.
  */
 export function buildHandoffContext(messages: ChatMessage[]): string {
+  let noteTurn = false;
+  const conversation = messages.filter((m) => {
+    if (m.role === 'user') noteTurn = m.source === 'handoff';
+    return !noteTurn;
+  });
   const texts = (role: ChatMessage['role']) =>
-    messages
+    conversation
       .filter((m) => m.role === role)
       .map((m) => m.text.trim())
       .filter(Boolean)
@@ -90,8 +56,8 @@ export function buildHandoffContext(messages: ChatMessage[]): string {
 /** First message of a session that continues a chat started with another agent. */
 export function buildHandoffPrompt(from: AgentType, cwd: string, context: string, next = ''): string {
   let out =
-    `[Handoff] This conversation was started with another coding agent (${from}) in \`${cwd}\`, ` +
-    'which ran out of usage/credits. Only the last exchange is included below to save tokens. ' +
+    `[Handoff] This task was started in a previous chat with ${from} in \`${cwd}\`. ` +
+    'Only the last exchange is included below to save tokens. ' +
     'Any file changes are already on disk: rebuild the rest of the context from the repository ' +
     '(`git status`, `git diff`, `git log -5 --oneline`) instead of redoing work.\n';
   out += `\n<previous_conversation>\n${context}\n</previous_conversation>\n\n`;
