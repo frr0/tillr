@@ -807,6 +807,9 @@ pub struct ChatMessage {
     /// One-line usage summary of the turn that ended with this reply.
     #[serde(default)]
     pub usage: Option<String>,
+    /// Who sent a user message (`handoff` for the daemon's note prompt); absent on history.
+    #[serde(default)]
+    pub source: Option<String>,
     #[serde(default)]
     pub created_at: String,
 }

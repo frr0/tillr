@@ -4052,6 +4052,7 @@ impl TillrApp {
             question_options: None,
             usage: None,
             created_at: Utc::now().to_rfc3339(),
+            source: None,
         });
         self.start_new_assistant = true;
         session.status = SessionStatus::Running;
@@ -4532,8 +4533,20 @@ impl TillrApp {
 
     /// Compact handoff context: last user request + last meaningful assistant reply.
     pub fn handoff_context(&self) -> String {
+        // The daemon's handoff-note turn is not part of the conversation.
+        let mut note_turn = false;
+        let conversation: Vec<&ChatMessage> = self
+            .messages
+            .iter()
+            .filter(|m| {
+                if m.role == MessageRole::User {
+                    note_turn = m.source.as_deref() == Some("handoff");
+                }
+                !note_turn
+            })
+            .collect();
         let last = |role: MessageRole, skip_limit: bool| {
-            self.messages
+            conversation
                 .iter()
                 .rev()
                 .filter(|m| m.role == role)
@@ -6788,6 +6801,7 @@ pub fn apply_stream_event(
                 question_options: None,
                 usage: None,
                 created_at: ts.to_string(),
+                source: None,
             });
         }
         messages.last_mut().expect("assistant message just pushed")
@@ -6802,16 +6816,22 @@ pub fn apply_stream_event(
             }
             false
         }
-        StreamEventPayload::UserMessage { text, images, .. } => {
+        StreamEventPayload::UserMessage {
+            text,
+            images,
+            source,
+        } => {
             *start_new_assistant = true;
             let ev_norm = normalize_user_text_for_dedup(text);
             // Dedup against any trailing run of consecutive user messages (e.g. back-to-back optimistic sends)
-            let already_in_trailing_users = messages
-                .iter()
+            let in_trailing_users = messages
+                .iter_mut()
                 .rev()
                 .take_while(|m| m.role == MessageRole::User)
-                .any(|m| normalize_user_text_for_dedup(&m.text) == ev_norm);
-            if already_in_trailing_users {
+                .find(|m| normalize_user_text_for_dedup(&m.text) == ev_norm);
+            if let Some(known) = in_trailing_users {
+                // History does not say who sent it; the live event does.
+                known.source = known.source.take().or_else(|| source.clone());
                 return false;
             }
             // Mid-turn reopen: history already holds this prompt plus the partial reply, with one
@@ -6822,6 +6842,7 @@ pub fn apply_stream_event(
                 is_resume_replay && normalize_user_text_for_dedup(&messages[i].text) == ev_norm
             }) {
                 messages.truncate(idx + 1);
+                messages[idx].source = messages[idx].source.take().or_else(|| source.clone());
                 return false;
             }
             messages.push(ChatMessage {
@@ -6834,6 +6855,7 @@ pub fn apply_stream_event(
                 parts: None,
                 question_options: None,
                 usage: None,
+                source: source.clone(),
                 created_at: ev.timestamp.clone(),
             });
             false
@@ -7117,8 +7139,7 @@ pub fn looks_like_usage_limit(text: &str) -> bool {
 /// Builds the first message of a session that continues a chat started with another agent.
 pub fn build_handoff_prompt(from: AgentType, cwd: &str, context: &str, next: &str) -> String {
     let mut out = format!(
-        "[Handoff] This conversation was started with another coding agent ({from}) in `{cwd}`, \
-         which ran out of usage/credits. Only the last exchange is included below to save tokens. \
+        "[Handoff] This task was started in a previous chat with {from} in `{cwd}`. Only the last exchange is included below to save tokens. \
          Any file changes are already on disk: rebuild the rest of the context from the repository \
          (`git status`, `git diff`, `git log -5 --oneline`) instead of redoing work.\n",
         from = from.label()
@@ -7345,6 +7366,7 @@ mod tests {
             }]),
             usage: None,
             created_at: String::new(),
+            source: None,
         });
         app
     }
@@ -7515,6 +7537,35 @@ mod tests {
         assert!(p.ends_with("My next request:\n\nnow add tests"));
     }
 
+    #[tokio::test]
+    async fn handoff_context_skips_the_daemon_note_turn() {
+        let mut app = handoff_app(AgentType::Claude).await;
+        handoff_event(
+            &mut app,
+            3,
+            StreamEventPayload::UserMessage {
+                text: "write a handoff note".into(),
+                images: None,
+                source: Some("handoff".into()),
+            },
+        );
+        app.messages
+            .push(handoff_msg(MessageRole::Assistant, "the note"));
+        let context = app.handoff_context();
+        assert!(context.contains("fix bug"));
+        assert!(context.contains("done"));
+        assert!(!context.contains("handoff note"));
+        assert!(!context.contains("the note"));
+        // The conversation resumes with the next real request.
+        app.messages
+            .push(handoff_msg(MessageRole::User, "add tests"));
+        app.messages
+            .push(handoff_msg(MessageRole::Assistant, "added"));
+        let context = app.handoff_context();
+        assert!(context.contains("add tests"));
+        assert!(context.contains("added"));
+    }
+
     #[test]
     fn handoff_context_truncates_long_parts() {
         let long = format!("{}TAIL", "é".repeat(super::HANDOFF_MAX_REPLY_CHARS + 10));
@@ -7538,6 +7589,7 @@ mod tests {
             question_options: None,
             usage: None,
             created_at: String::new(),
+            source: None,
         }
     }
 
@@ -8170,7 +8222,8 @@ mod tests {
             .clone()
             .expect("pending message");
         assert!(prompt.starts_with("[Handoff]"));
-        assert!(prompt.contains("(agy)"));
+        assert!(prompt.contains("started in a previous chat with agy in"));
+        assert!(!prompt.contains("ran out"));
         assert!(prompt.contains("## Last user request\n\nfix bug"));
         assert!(prompt.contains("## Last assistant reply\n\ndone"));
         assert!(prompt.ends_with("My next request:\n\nalso update docs"));
@@ -8441,6 +8494,7 @@ mod tests {
                 question_options: None,
                 usage: None,
                 created_at: String::new(),
+                source: None,
             },
             ChatMessage {
                 id: "a1".into(),
@@ -8453,6 +8507,7 @@ mod tests {
                 question_options: None,
                 usage: None,
                 created_at: String::new(),
+                source: None,
             },
         ];
         let mut start_new = true;
@@ -8499,6 +8554,7 @@ mod tests {
             question_options: None,
             usage: None,
             created_at: String::new(),
+            source: None,
         };
         let mut msgs = vec![
             message(MessageRole::User, "question"),
@@ -10022,6 +10078,7 @@ mod tests {
             question_options: None,
             usage: None,
             created_at: String::new(),
+            source: None,
         }
     }
 
@@ -12540,6 +12597,7 @@ mod tests {
                     question_options: None,
                     usage: None,
                     created_at: "2026-12-26T10:00:00.000Z".into(),
+                    source: None,
                 },
                 ChatMessage {
                     id: "m2".into(),
@@ -12552,6 +12610,7 @@ mod tests {
                     question_options: None,
                     usage: None,
                     created_at: "2026-12-26T10:02:00.000Z".into(),
+                    source: None,
                 },
             ]),
         });

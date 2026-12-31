@@ -15945,6 +15945,7 @@ mod tests {
             question_options: None,
             created_at: Default::default(),
             usage: None,
+            source: None,
         };
         for (vim_mode, normal) in [(false, false), (true, false), (true, true)] {
             for needle in ["plainquestion", "linked answer"] {
@@ -15985,6 +15986,7 @@ mod tests {
                 question_options: None,
                 usage: None,
                 created_at: Default::default(),
+                source: None,
             }];
             t.app.composer = "draftwords".into();
             if normal {
@@ -16760,6 +16762,7 @@ mod tests {
             }]),
             usage: None,
             created_at: String::new(),
+            source: None,
         });
         let rem = run_keys_composer(
             &mut app,
@@ -17536,6 +17539,7 @@ mod tests {
             question_options: None,
             usage: None,
             created_at: String::new(),
+            source: None,
         }];
         assert!(super::should_show_thinking_pill(true, &msgs_idle, &[]));
         assert!(!super::should_show_thinking_pill(false, &msgs_idle, &[]));
@@ -17552,6 +17556,7 @@ mod tests {
             question_options: None,
             usage: None,
             created_at: String::new(),
+            source: None,
         }];
         assert!(!super::should_show_thinking_pill(
             true,
