@@ -41,6 +41,9 @@ interface HandoffSheetProps {
   ) => void | Promise<void>;
   /** Loads the models of the target subscription; without it the model row is hidden. */
   onListModels?: (agent: AgentType) => Promise<ModelsResponse>;
+  /** Agent and model of the chat being handed off. */
+  currentAgent?: AgentType;
+  currentModel?: string;
 }
 
 /** Handoff form: agent, model, how to carry the context over and what to do next. */
@@ -53,6 +56,8 @@ export function HandoffSheet({
   busy = false,
   onConfirm,
   onListModels,
+  currentAgent,
+  currentModel,
 }: HandoffSheetProps) {
   const [target, setTarget] = useState<AgentType | null>(initial.agent);
   const [mode, setMode] = useState<HandoffContextMode>(initial.mode);
@@ -104,11 +109,19 @@ export function HandoffSheet({
     };
   }, [open, target, onListModels]);
 
-  const modelLabel = model
-    ? (models?.models.find((m) => m.value === model)?.label ?? model)
-    : DEFAULT_MODEL_TITLE;
+  const nameOf = (value: string) => models?.models.find((m) => m.value === value)?.label ?? value;
+  // A summary note to the current agent sends no model by default, so the daemon keeps this chat's.
+  const keepsChatModel = mode === 'summary' && target !== null && target === currentAgent;
+  const defaultLabel = !keepsChatModel
+    ? DEFAULT_MODEL_TITLE
+    : currentModel
+      ? `Current chat model (${nameOf(currentModel)})`
+      : 'Current chat model';
+  const modelLabel = model ? nameOf(model) : defaultLabel;
   const needle = modelFilter.trim().toLowerCase();
-  const filteredModels = visibleModels(models, model).filter(
+  // The launch default's twin is hidden only when the default row already stands for it.
+  const listedModels = keepsChatModel ? (models?.models ?? []) : visibleModels(models, model);
+  const filteredModels = listedModels.filter(
     (m) =>
       !needle ||
       m.label.toLowerCase().includes(needle) ||
@@ -171,7 +184,7 @@ export function HandoffSheet({
             aria-label="Model"
             className="rounded-box border border-default p-1 space-y-0.5 max-h-[44dvh] overflow-y-auto"
           >
-            {(!needle || DEFAULT_MODEL_TITLE.toLowerCase().includes(needle)) && (
+            {(!needle || defaultLabel.toLowerCase().includes(needle)) && (
               <button
                 type="button"
                 role="radio"
@@ -183,10 +196,12 @@ export function HandoffSheet({
                 className="row w-full flex items-center justify-between gap-2 px-2.5 py-2.5 text-left text-sm text-body"
               >
                 <span className="min-w-0">
-                  <span className="block">{DEFAULT_MODEL_TITLE}</span>
-                  <span className="block text-xs text-dim line-clamp-2">
-                    {defaultModelDescription(models)}
-                  </span>
+                  <span className="block">{defaultLabel}</span>
+                  {!keepsChatModel && (
+                    <span className="block text-xs text-dim line-clamp-2">
+                      {defaultModelDescription(models)}
+                    </span>
+                  )}
                 </span>
                 {!model && <Check className="w-4 h-4 text-primary shrink-0" />}
               </button>

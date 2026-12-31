@@ -478,6 +478,11 @@ describe('App notification tap routing', () => {
     await waitFor(() => {
       expect(screen.getByTestId('new-chat-page')).toBeInTheDocument();
     }, { timeout: 5000 });
+    // The page can render before the chat list loads, and the chat title comes from that list.
+    await waitFor(() => expect(mocks.clientMethods.listConversations).toHaveBeenCalled());
+    await act(async () => {
+      await Promise.all(mocks.clientMethods.listConversations.mock.results.map((r) => r.value));
+    });
 
     await act(async () => {
       localTapCb?.({

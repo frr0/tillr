@@ -8010,6 +8010,13 @@ fn draw_handoff_context_options(app: &TillrApp, ui: &mut Ui, handoff: &mut Hando
             });
         });
     }
+    if !app.handoff_mode_available(handoff, HandoffContextMode::Summary) {
+        ui.label(
+            RichText::new("A handoff note is already being prepared")
+                .size(11.0)
+                .color(theme::TEXT_MUTED),
+        );
+    }
 }
 
 fn draw_handoff_next_request(ui: &mut Ui, handoff: &mut HandoffModal) {
@@ -9713,6 +9720,14 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                     ));
                                     ui.add_space(4.0);
                                     let needle = handoff.model_filter.trim().to_lowercase();
+                                    // The default row says what picking it would send,
+                                    // whatever is selected now.
+                                    let mut default_choice = handoff.clone();
+                                    default_choice.model_choice = Some(None);
+                                    let default_keeps =
+                                        app.handoff_keeps_session_model(&default_choice);
+                                    let default_label =
+                                        app.handoff_model_label(&default_choice, target);
                                     let current_value = match &handoff.model_choice {
                                         _ if keeps_session_model => None,
                                         Some(Some(opt)) => Some(opt.value.clone()),
@@ -9740,11 +9755,16 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                                             .models
                                                             .iter()
                                                             .filter(|m| {
-                                                                !hides_model(
-                                                                    handoff.default_model.as_ref(),
-                                                                    &m.value,
-                                                                    current_value.as_deref(),
-                                                                )
+                                                                // Hidden only when the default
+                                                                // row already stands for it.
+                                                                default_keeps
+                                                                    || !hides_model(
+                                                                        handoff
+                                                                            .default_model
+                                                                            .as_ref(),
+                                                                        &m.value,
+                                                                        current_value.as_deref(),
+                                                                    )
                                                             })
                                                             .filter(|m| {
                                                                 needle.is_empty()
@@ -9760,12 +9780,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                                     for row in rows {
                                                         let (label, is_cur) = match row {
                                                             None => (
-                                                                // What picking this row sends.
-                                                                if keeps_session_model {
-                                                                    model_label.clone()
-                                                                } else {
-                                                                    DEFAULT_MODEL_LABEL.to_string()
-                                                                },
+                                                                default_label.clone(),
                                                                 current_value.is_none(),
                                                             ),
                                                             Some(m) => (
@@ -9783,7 +9798,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                                                 theme::TEXT_PRIMARY,
                                                             ),
                                                         );
-                                                        if row.is_none() && !keeps_session_model {
+                                                        if row.is_none() && !default_keeps {
                                                             let desc = default_model_description(
                                                                 handoff.default_model.as_ref(),
                                                             );
@@ -18351,6 +18366,108 @@ mod tests {
             super::home_agent_short_label(agent),
         );
         assert!(shows(&mut app, "Current chat model"));
+    }
+
+    #[tokio::test]
+    async fn handoff_default_row_describes_what_picking_it_sends() {
+        use super::HandoffContextMode as Mode;
+        let mut app = make_alt_test_app();
+        app.messages = vec![user_message()];
+        app.active_session.as_mut().unwrap().model = Some("chat-model".into());
+        app.open_handoff_modal(Mode::Summary);
+        let Some(super::Modal::Handoff(ref mut m)) = app.modal else {
+            panic!("expected handoff modal");
+        };
+        m.pick_model(Some(super::ModelOption {
+            value: "picked".into(),
+            label: "Picked model".into(),
+            description: None,
+            group: Default::default(),
+            efforts: None,
+        }));
+        m.model_open = true;
+        let texts = modal_texts(&mut app);
+        assert!(texts.iter().any(|t| t == "Picked model"), "{texts:?}");
+        assert!(
+            texts.iter().any(|t| t == "Current chat model (chat-model)"),
+            "{texts:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn handoff_modal_explains_why_no_context_option_is_available() {
+        use super::HandoffContextMode as Mode;
+        const HINT: &str = "A handoff note is already being prepared";
+        let mut app = make_alt_test_app();
+        app.messages = vec![user_message()];
+        app.open_handoff_modal(Mode::Quick);
+        assert!(!modal_texts(&mut app).iter().any(|t| t == HINT));
+        app.modal = None;
+        app.handoff_busy = Some("other".into());
+        app.open_handoff_modal(Mode::Quick);
+        assert!(modal_texts(&mut app).iter().any(|t| t == HINT));
+        app.modal = None;
+        app.messages.clear();
+        app.open_handoff_modal(Mode::Quick);
+        assert!(modal_texts(&mut app).iter().any(|t| t == HINT));
+    }
+
+    #[tokio::test]
+    async fn handoff_lists_the_launch_default_model_while_keeping_the_chat_one() {
+        use super::HandoffContextMode as Mode;
+        let mut app = make_alt_test_app();
+        app.messages = vec![user_message()];
+        app.open_handoff_modal(Mode::Summary);
+        let launch = super::ModelOption {
+            value: "launch".into(),
+            label: "Launch model".into(),
+            description: None,
+            group: Default::default(),
+            efforts: None,
+        };
+        let Some(super::Modal::Handoff(ref mut m)) = app.modal else {
+            panic!("expected handoff modal");
+        };
+        m.default_model = Some(crate::protocol::DefaultModelInfo {
+            description: "Currently Opus".into(),
+            equivalent_value: Some("launch".into()),
+        });
+        m.models = vec![launch.clone()];
+        m.model_open = true;
+        let lists =
+            |app: &mut super::TillrApp| modal_texts(app).iter().any(|t| t == "Launch model");
+        assert!(lists(&mut app));
+        // Quick carry-over: the default row is the launch default, so its twin stays hidden.
+        let Some(super::Modal::Handoff(ref mut m)) = app.modal else {
+            panic!("expected handoff modal");
+        };
+        m.mode = Mode::Quick;
+        assert!(!lists(&mut app));
+        // Once picked, it stays selected and labelled across modes.
+        let Some(super::Modal::Handoff(ref mut m)) = app.modal else {
+            panic!("expected handoff modal");
+        };
+        m.pick_model(Some(launch));
+        for mode in [Mode::Summary, Mode::Quick] {
+            let Some(super::Modal::Handoff(ref mut m)) = app.modal else {
+                panic!("expected handoff modal");
+            };
+            m.mode = mode;
+            m.model_open = false;
+            assert!(lists(&mut app));
+        }
+    }
+
+    #[tokio::test]
+    async fn help_does_not_list_the_hidden_handoff_alias() {
+        let mut app = make_alt_test_app();
+        app.modal = Some(super::Modal::Help);
+        let texts = modal_texts(&mut app);
+        assert!(!texts.is_empty());
+        assert!(
+            !texts.iter().any(|t| t.contains("handoff-note")),
+            "{texts:?}"
+        );
     }
 
     fn modal_texts(app: &mut super::TillrApp) -> Vec<String> {

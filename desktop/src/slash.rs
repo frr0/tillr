@@ -38,6 +38,25 @@ struct RegistryEntry {
     name: String,
     description: String,
     clients: Vec<String>,
+    /// Alias left out of every listing; only its exact name offers it.
+    #[serde(default)]
+    hidden: bool,
+}
+
+/// Whether the registry marks `name` as a hidden alias.
+fn is_hidden(name: &str) -> bool {
+    static CELL: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    CELL.get_or_init(|| {
+        let entries: Vec<RegistryEntry> =
+            serde_json::from_str(REGISTRY_JSON).expect("valid shared command registry");
+        entries
+            .into_iter()
+            .filter(|e| e.hidden)
+            .map(|e| e.name)
+            .collect()
+    })
+    .iter()
+    .any(|n| n == name)
 }
 
 /// Local handler of every command this client implements.
@@ -134,6 +153,7 @@ pub fn filter(agent: Option<AgentType>, text: &str) -> Vec<SlashEntry> {
     let query = text.trim_start_matches('/');
     let mut all: Vec<(u8, SlashEntry)> = tillr_commands()
         .iter()
+        .filter(|(name, _, _)| !is_hidden(name) || name.eq_ignore_ascii_case(query))
         .filter_map(|(name, desc, cmd)| {
             match_rank(name, query).map(|r| {
                 (
@@ -227,6 +247,33 @@ mod tests {
     }
 
     #[test]
+    fn handoff_note_is_a_hidden_alias() {
+        for q in ["/", "/h", "/hand", "/handoff", "/handoff-", "/note"] {
+            let r = filter(Some(AgentType::Claude), q);
+            assert!(!labels(&r).contains(&"/handoff-note"), "{q}");
+        }
+        for q in ["/handoff-note", "/Handoff-Note"] {
+            let r = filter(Some(AgentType::Claude), q);
+            assert_eq!(labels(&r)[0], "/handoff-note");
+            assert!(matches!(
+                r[0].action,
+                SlashAction::Tillr(TillrCommand::HandoffNote)
+            ));
+            assert!(enter_takes_over(&r[0], q, false));
+        }
+    }
+
+    #[test]
+    fn consolidated_descriptions() {
+        let desc = |q: &str| filter(None, q)[0].description;
+        assert_eq!(desc("/handoff"), "Continue in a new chat with context");
+        assert_eq!(
+            desc("/sub"),
+            "Change subscription (opens Handoff in an active chat)"
+        );
+    }
+
+    #[test]
     fn dismissed_clears_when_text_changes() {
         let d = Some("/mo".to_string());
         assert_eq!(next_dismissed(d.clone(), Some("/mo"), "/mo"), d);
@@ -255,18 +302,22 @@ mod tests {
     #[test]
     fn empty_query_lists_tillr_then_agent_commands() {
         let all = filter(Some(AgentType::Claude), "/");
-        assert!(all.len() > tillr_commands().len());
+        let listed = tillr_commands()
+            .iter()
+            .filter(|(n, _, _)| !is_hidden(n))
+            .count();
+        assert!(all.len() > listed);
         assert_eq!(all[0].label, "/model");
         assert!(matches!(
             all[0].action,
             SlashAction::Tillr(TillrCommand::Model)
         ));
         assert!(
-            all[tillr_commands().len()..]
+            all[listed..]
                 .iter()
                 .all(|e| matches!(e.action, SlashAction::Agent(_)))
         );
-        assert_eq!(filter(None, "/").len(), tillr_commands().len());
+        assert_eq!(filter(None, "/").len(), listed);
     }
 
     #[test]
@@ -316,7 +367,7 @@ mod tests {
     fn tillr_names_are_not_duplicated_by_agent_commands() {
         for agent in [AgentType::Claude, AgentType::Agy] {
             let r = filter(Some(agent), "/");
-            for (n, _, _) in tillr_commands() {
+            for (n, _, _) in tillr_commands().iter().filter(|(n, _, _)| !is_hidden(n)) {
                 assert_eq!(
                     r.iter().filter(|e| e.label == format!("/{n}")).count(),
                     1,

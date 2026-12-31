@@ -2052,6 +2052,8 @@ export function ChatScreen({
           busy={handoffBusy}
           onConfirm={confirmHandoff}
           onListModels={listHandoffModels}
+          currentAgent={agent}
+          currentModel={currentModel}
         />
       )}
 

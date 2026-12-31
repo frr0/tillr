@@ -42,6 +42,25 @@ struct RegistryEntry {
     name: String,
     description: String,
     clients: Vec<String>,
+    /// Alias left out of every listing; only its exact name offers it.
+    #[serde(default)]
+    hidden: bool,
+}
+
+/// Whether the registry marks `name` as a hidden alias.
+fn is_hidden(name: &str) -> bool {
+    static CELL: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    CELL.get_or_init(|| {
+        let entries: Vec<RegistryEntry> =
+            serde_json::from_str(REGISTRY_JSON).expect("valid shared command registry");
+        entries
+            .into_iter()
+            .filter(|e| e.hidden)
+            .map(|e| e.name)
+            .collect()
+    })
+    .iter()
+    .any(|n| n == name)
 }
 
 /// Local handler of every command this client implements.
@@ -305,6 +324,7 @@ pub fn filter_commands(agent: Option<AgentType>, query: &str) -> Vec<CommandGrou
             .iter()
             .copied()
             .chain(LOCAL_COMMANDS.iter().copied())
+            .filter(|(name, _, _)| !is_hidden(name) || name.eq_ignore_ascii_case(query))
             .filter_map(|(name, desc, cmd)| {
                 match_rank(name, query).map(|r| {
                     (
@@ -396,16 +416,60 @@ pub fn parse_submission(text: &str) -> Parsed {
 mod tests {
     use super::*;
 
+    fn listed_count() -> usize {
+        tillr_commands()
+            .iter()
+            .filter(|(n, _, _)| !is_hidden(n))
+            .count()
+    }
+
+    fn tillr_labels(query: &str) -> Vec<String> {
+        filter_commands(Some(AgentType::Claude), query)
+            .iter()
+            .filter(|g| g.title == "TILLR")
+            .flat_map(|g| g.entries.iter().map(|e| e.label.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn handoff_note_is_a_hidden_alias() {
+        for q in ["", "h", "hand", "handoff", "handoff-", "note"] {
+            assert!(
+                !tillr_labels(q).contains(&"/handoff-note".to_string()),
+                "{q}"
+            );
+        }
+        for q in ["handoff-note", "Handoff-Note"] {
+            assert_eq!(tillr_labels(q), vec!["/handoff-note"]);
+        }
+        assert_eq!(
+            parse_submission("/handoff-note"),
+            Parsed::Tillr(TillrCommand::HandoffNew)
+        );
+    }
+
+    #[test]
+    fn consolidated_descriptions() {
+        let desc = |name: &str| {
+            tillr_commands()
+                .iter()
+                .find(|(n, _, _)| *n == name)
+                .map(|(_, d, _)| *d)
+        };
+        assert_eq!(desc("handoff"), Some("Continue in a new chat with context"));
+        assert_eq!(
+            desc("sub"),
+            Some("Change subscription (opens Handoff in an active chat)")
+        );
+    }
+
     #[test]
     fn empty_query_lists_tillr_then_agent_group() {
         let g = filter_commands(Some(AgentType::Claude), "");
         assert_eq!(g.len(), 2);
         assert_eq!(g[0].title, "TILLR");
         assert_eq!(g[1].title, "CLAUDE");
-        assert_eq!(
-            g[0].entries.len(),
-            tillr_commands().len() + LOCAL_COMMANDS.len()
-        );
+        assert_eq!(g[0].entries.len(), listed_count() + LOCAL_COMMANDS.len());
         assert_eq!(g[1].entries.len(), 12);
     }
 

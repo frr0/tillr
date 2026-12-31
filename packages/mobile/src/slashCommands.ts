@@ -268,13 +268,17 @@ interface RegistryCommand {
   name: string;
   description: string;
   clients: string[];
+  /** Alias left out of every listing; only its exact name offers it. */
+  hidden?: boolean;
 }
 
-export const TILLR_COMMANDS: readonly { name: TillrAction; description: string }[] = (
-  registry as RegistryCommand[]
-)
+const MOBILE_COMMANDS = (registry as RegistryCommand[])
   .filter((c) => c.clients.includes('mobile'))
-  .map((c) => ({ name: c.name as TillrAction, description: c.description }));
+  .map((c) => ({ name: c.name as TillrAction, description: c.description, hidden: c.hidden ?? false }));
+
+/** Commands to list in suggestions and help. */
+export const TILLR_COMMANDS: readonly { name: TillrAction; description: string }[] =
+  MOBILE_COMMANDS.filter((c) => !c.hidden);
 
 export type SlashEntry =
   | { kind: 'helm'; id: string; label: string; description: string; action: TillrAction }
@@ -322,15 +326,16 @@ export function filterSlashCommands(
   available: readonly TillrAction[],
 ): SlashEntry[] {
   const scored: [number, SlashEntry][] = [];
-  for (const c of TILLR_COMMANDS) {
+  for (const c of MOBILE_COMMANDS) {
     if (!available.includes(c.name)) continue;
+    if (c.hidden && query.toLowerCase() !== c.name) continue;
     const r = matchRank(c.name, query);
     if (r !== null) {
       scored.push([r, { kind: 'helm', id: c.name, label: `/${c.name}`, description: c.description, action: c.name }]);
     }
   }
   for (const c of QUICK_COMMANDS[agent]) {
-    if (TILLR_COMMANDS.some((h) => h.name === c.id)) continue;
+    if (MOBILE_COMMANDS.some((h) => h.name === c.id)) continue;
     const r = matchRank(c.id, query);
     if (r !== null) {
       scored.push([r, { kind: 'agent', id: c.id, label: c.label, description: c.description, command: c.command, mode: c.mode }]);
