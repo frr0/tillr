@@ -1668,10 +1668,11 @@ impl App {
         });
         self.handoff_retry = None;
         // The composer text now travels with the request.
-        if !next_request.is_empty() && self.composer.trim() == next_request {
+        if m.from_composer {
             self.composer_undo.reset();
             self.composer.clear();
             self.composer_cursor = 0;
+            self.slash_dismissed_for = None;
             self.reset_composer_history_browse();
         }
         self.handoff_busy = true;
@@ -1718,6 +1719,7 @@ impl App {
                 } else {
                     // Replay, auto mode or another client: let the user decide.
                     self.handoff_suggestion = None;
+                    self.handoff_retry = None;
                     self.handoff_continued = Some(target);
                 }
             }

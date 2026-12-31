@@ -7,6 +7,7 @@ use crate::protocol::{
     default_model_description, hides_model,
 };
 use ratatui::layout::Rect;
+use unicode_width::UnicodeWidthStr;
 
 const HANDOFF_MAX_REQUEST_CHARS: usize = 2_000;
 const HANDOFF_MAX_REPLY_CHARS: usize = 4_000;
@@ -430,9 +431,14 @@ impl HandoffModal {
         }
         // The default entry (empty value) takes a second line for its description.
         let extra = usize::from(rows.first().is_some_and(|(v, _)| v.is_empty()));
-        let visible = height.saturating_sub(lines.len() + extra).max(1);
+        let mut visible = height.saturating_sub(lines.len() + extra).max(1);
         let sel = self.selected.min(rows.len().saturating_sub(1));
-        let start = sel.saturating_sub(visible - 1);
+        let mut start = sel.saturating_sub(visible - 1);
+        if extra == 1 && sel >= visible {
+            // Scrolled past the default entry: its description takes no row.
+            visible = height.saturating_sub(lines.len()).max(1);
+            start = (sel + 1).saturating_sub(visible).max(1);
+        }
         for (i, (value, label)) in rows.iter().enumerate().skip(start).take(visible) {
             let tone = if i == sel {
                 Tone::Selected
@@ -513,6 +519,9 @@ impl HandoffModal {
     /// The clickable part at screen position `(x, y)` of the modal drawn in `area`.
     pub fn hit_at(&self, area: Rect, x: u16, y: u16) -> Option<HandoffHit> {
         let col = usize::from(x.checked_sub(area.x + 1)?);
+        if col >= usize::from(area.width.saturating_sub(2)) {
+            return None;
+        }
         let line = usize::from(y.checked_sub(area.y + 1)?);
         let view = self.view(area);
         let row = if line + 3 == usize::from(area.height) {
@@ -523,7 +532,7 @@ impl HandoffModal {
         let mut end = 0;
         row.iter()
             .find(|s| {
-                end += s.text.chars().count();
+                end += s.text.width();
                 col < end
             })
             .and_then(|s| s.hit)
