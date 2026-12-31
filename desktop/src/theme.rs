@@ -49,15 +49,15 @@ pub const BRAND_GOLD: Color32 = Color32::from_rgb(0xe5, 0xc0, 0x7b); // #e5c07b 
 pub const BG_INLINE_CODE: Color32 = Color32::from_rgb(28, 29, 31); // #1c1d1f
 pub const TEXT_INLINE_CODE: Color32 = Color32::from_rgb(0xfd, 0xe6, 0x8a); // amber-200 #fde68a
 
-pub const EMERALD: Color32 = Color32::from_rgb(52, 211, 153);
-pub const EMERALD_SOFT: Color32 = Color32::from_rgb(110, 231, 183);
-pub const AMBER: Color32 = Color32::from_rgb(251, 191, 36);
-pub const AMBER_SOFT: Color32 = Color32::from_rgb(252, 211, 77);
+pub const EMERALD: Color32 = Color32::from_rgb(127, 181, 154); // #7fb59a success
+pub const EMERALD_SOFT: Color32 = EMERALD;
+pub const AMBER: Color32 = Color32::from_rgb(205, 178, 122); // #cdb27a warning
+pub const AMBER_SOFT: Color32 = AMBER;
 pub const AMBER_MUTED: Color32 = Color32::from_rgb(138, 110, 48); // #8a6e30 status bar vim INSERT label
 pub const GRAY_MODE: Color32 = Color32::from_rgb(113, 113, 122); // #71717a status bar vim NORMAL label
 pub const SKY: Color32 = Color32::from_rgb(0x7d, 0xd3, 0xfc); // #7dd3fc sky-300
 pub const VIOLET: Color32 = Color32::from_rgb(0xa7, 0x8b, 0xfa); // #a78bfa violet-400
-pub const RED: Color32 = Color32::from_rgb(248, 113, 113);
+pub const RED: Color32 = Color32::from_rgb(207, 138, 134); // #cf8a86 danger
 pub const EMERALD_BG: Color32 = Color32::from_rgb(20, 42, 34); // confirmed "Copied" fill
 
 /// Translucent wash of a status colour; `alpha` is the unmultiplied opacity.
