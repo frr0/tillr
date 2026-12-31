@@ -9016,13 +9016,8 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                             {
                                 let is_cur = current_model.is_none();
                                 let def_resp = egui::Frame::new()
-                                    .fill(if picker.selected == 0 {
-                                        theme::BG_ELEVATED
-                                    } else {
-                                        Color32::TRANSPARENT
-                                    })
-                                    .stroke(Stroke::NONE)
-                                    .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
+                                    .fill(theme::row_fill(picker.selected == 0, false))
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_FIELD))
                                     .inner_margin(Margin::symmetric(10, 8))
                                     .show(ui, |ui| {
                                         ui.set_width((ui.available_width() - 8.0).max(100.0));
