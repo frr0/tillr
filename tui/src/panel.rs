@@ -96,9 +96,15 @@ pub struct Row<'a> {
 pub fn row_line(row: Row, label_w: usize, width: usize, selected: bool) -> Line<'static> {
     let mut style = Style::default().fg(theme::TEXT_BODY);
     if selected {
-        style = style.bg(theme::BG_SURFACE).add_modifier(Modifier::BOLD);
+        style = style.bg(theme::ACCENT_SOFT).add_modifier(Modifier::BOLD);
     }
-    let dim = style.fg(theme::TEXT_DIM).remove_modifier(Modifier::BOLD);
+    // TEXT_DIM is too faint on the selected fill.
+    let dim_fg = if selected {
+        theme::TEXT_MUTED
+    } else {
+        theme::TEXT_DIM
+    };
+    let dim = style.fg(dim_fg).remove_modifier(Modifier::BOLD);
     let room = width.saturating_sub(4);
     let mark = match row.mark {
         Some(Mark::On) => "[x]",

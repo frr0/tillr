@@ -1092,7 +1092,7 @@ fn preview_lines(
                 label.push_str(&format!(" ({})", tags.join(", ")));
             }
             let style = if is_sel {
-                bold(theme::TEXT_BODY).bg(theme::BG_SURFACE)
+                bold(theme::TEXT_BODY).bg(theme::ACCENT_SOFT)
             } else if v.required && raw.is_empty() {
                 fg(theme::AMBER_SOFT)
             } else {
