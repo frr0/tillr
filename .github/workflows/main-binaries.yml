@@ -1,0 +1,86 @@
+# Release binaries of main, installed with scripts/install-prebuilt.sh.
+# Never add a pull_request trigger: the installer trusts the artifacts of this workflow.
+name: Main binaries
+
+on:
+  push:
+    branches: [main]
+    # Must cover the inputs listed in scripts/prebuilt-key.sh.
+    paths:
+      - desktop/**
+      - tui/**
+      - packages/shared/src/commands.json
+      - scripts/prebuilt-key.sh
+      - .github/workflows/main-binaries.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# No concurrency group: every commit keeps its own run.
+jobs:
+  desktop:
+    name: desktop (release build)
+    runs-on: ubuntu-22.04 # older glibc, so the binary also runs on older systems
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+      - run: cargo build --release --locked --manifest-path desktop/Cargo.toml
+      - name: Stage binary and checksum
+        id: stage
+        run: |
+          key=$(scripts/prebuilt-key.sh desktop)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          mkdir dist
+          cp desktop/target/release/tillr dist/
+          (cd dist && sha256sum tillr > tillr.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tillr-desktop-linux-x86_64-${{ steps.stage.outputs.key }}
+          path: |
+            dist/tillr
+            dist/tillr.sha256
+          retention-days: 30
+          if-no-files-found: error
+          overwrite: true
+
+  tui:
+    name: tui (release build)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tui
+      - run: cargo build --release --locked --manifest-path tui/Cargo.toml
+      - name: Stage binary and checksum
+        id: stage
+        run: |
+          key=$(scripts/prebuilt-key.sh tui)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          mkdir dist
+          cp tui/target/release/lazytillr dist/
+          (cd dist && sha256sum lazytillr > lazytillr.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lazytillr-linux-x86_64-${{ steps.stage.outputs.key }}
+          path: |
+            dist/lazytillr
+            dist/lazytillr.sha256
+          retention-days: 30
+          if-no-files-found: error
+          overwrite: true

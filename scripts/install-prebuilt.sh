@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Install the release binary built by CI on main instead of compiling it here.
+#
+# Usage: install-prebuilt.sh <desktop|tui>
+# Env:   TILLR_BIN_DIR       destination directory (default: ~/.local/bin)
+#        TILLR_POLL_SECONDS  delay between checks while CI is running (default: 15)
+#        TILLR_WAIT_SECONDS  longest wait for CI (default: 900)
+set -euo pipefail
+
+workflow=.github/workflows/main-binaries.yml
+bin_dir=${TILLR_BIN_DIR:-$HOME/.local/bin}
+poll=${TILLR_POLL_SECONDS:-15}
+max_wait=${TILLR_WAIT_SECONDS:-900}
+
+case "${1:-}" in
+  desktop) binary=tillr prefix=tillr-desktop ;;
+  tui) binary=lazytillr prefix=lazytillr ;;
+  *)
+    echo "usage: $0 <desktop|tui>" >&2
+    exit 2
+    ;;
+esac
+target=$1
+
+die() {
+  echo "install-prebuilt: $*" >&2
+  exit 1
+}
+
+give_up() {
+  die "$* Build locally with 'npm run install:$target', or start the workflow with 'gh workflow run main-binaries.yml --ref main'."
+}
+
+[ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] ||
+  die "prebuilt binaries exist for Linux x86_64 only. Build locally with 'npm run install:$target'."
+command -v gh >/dev/null || die "the GitHub CLI (gh) is required. Build locally with 'npm run install:$target'."
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+mapfile -t inputs < <(scripts/prebuilt-key.sh "$target" --inputs)
+dirty=$(git status --porcelain --untracked-files=all -- "${inputs[@]}")
+[ -z "$dirty" ] ||
+  die "uncommitted changes in the $target inputs; commit them, or build locally with 'npm run install:$target'."
+
+key=$(scripts/prebuilt-key.sh "$target") || die "cannot compute the key of HEAD."
+artifact="$prefix-linux-x86_64-$key"
+
+# Print the id of the newest trusted run that holds the artifact, if any.
+# SECURITY: fork pull requests can upload artifacts under any name, so only runs
+# of our own workflow on this repository's main branch are accepted.
+find_run() {
+  local ids id info
+  ids=$(gh api --paginate "repos/{owner}/{repo}/actions/artifacts?name=$artifact&per_page=100" --jq '
+    .artifacts[]
+    | select(.expired == false)
+    | .workflow_run
+    | select(.head_branch == "main"
+        and .head_repository_id != null
+        and .head_repository_id == .repository_id)
+    | .id') || return 1
+  for id in $ids; do
+    info=$(gh api "repos/{owner}/{repo}/actions/runs/$id" --jq '"\(.path) \(.event)"') || return 1
+    case "$info" in
+      "$workflow push" | "$workflow workflow_dispatch" | "$workflow@"*" push" | "$workflow@"*" workflow_dispatch")
+        echo "$id"
+        return 0
+        ;;
+    esac
+  done
+}
+
+active_runs() {
+  gh api "repos/{owner}/{repo}/actions/workflows/${workflow##*/}/runs?branch=main&per_page=30" \
+    --jq '[.workflow_runs[] | select(.status != "completed")] | length'
+}
+
+SECONDS=0
+while true; do
+  # Count first: a run that finishes in between has already published its artifact.
+  active=$(active_runs) || give_up "cannot list the $workflow runs."
+  run_id=$(find_run) || give_up "cannot query the GitHub artifacts."
+  [ -z "$run_id" ] || break
+  [ "$active" -gt 0 ] || give_up "no artifact $artifact and no run in progress."
+  [ "$SECONDS" -lt "$max_wait" ] || give_up "timed out after ${max_wait}s waiting for $artifact."
+  echo "Waiting for CI to publish $artifact..."
+  sleep "$poll"
+done
+
+tmp=$(mktemp -d)
+staged=
+trap 'rm -rf "$tmp"; [ -z "$staged" ] || rm -f "$staged"' EXIT
+
+gh run download "$run_id" --name "$artifact" --dir "$tmp" || give_up "download of $artifact failed."
+[ -f "$tmp/$binary" ] && [ -f "$tmp/$binary.sha256" ] || die "$artifact does not contain $binary and its checksum."
+read -r expected _ <"$tmp/$binary.sha256"
+actual=$(sha256sum "$tmp/$binary")
+[ "$expected" = "${actual%% *}" ] || die "checksum mismatch for $binary; nothing was installed."
+
+mkdir -p "$bin_dir"
+# Stage next to the destination so that mv replaces the old binary atomically.
+staged=$(mktemp "$bin_dir/.$binary.XXXXXX")
+cp "$tmp/$binary" "$staged"
+chmod 755 "$staged"
+mv -f "$staged" "$bin_dir/$binary"
+staged=
+echo "Installed $bin_dir/$binary from run $run_id ($artifact)."
