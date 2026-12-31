@@ -4,6 +4,7 @@ import { ExternalLink } from 'lucide-react';
 import { SECONDARY_BUTTON } from '../browseShared';
 import { CARD_RADIUS, COMPACT_BUTTON } from '../shapes';
 import { Collapsible } from './fields';
+import { useDismissLayer } from './layers';
 import {
   describeActionFailure,
   formatHeldIssueMeta,
@@ -45,23 +46,38 @@ export function HeldIssuesSection({
     };
   }, []);
 
+  useDismissLayer(confirmingIssue !== null && releasingIssue === null, () => {
+    setConfirmingIssue(null);
+  });
+
+  useEffect(() => {
+    if (confirmingIssue === null) return;
+    const item = heldIssues.find((h) => h.issueNumber === confirmingIssue);
+    if (!item || !item.releasable) {
+      setConfirmingIssue(null);
+    }
+  }, [confirmingIssue, heldIssues]);
+
   const executeRelease = async (issueNumber: number, confirmUnpublished: boolean) => {
     if (!onReleaseHeldIssue) return;
     setReleasingIssue(issueNumber);
     onFeedback(null);
     try {
-      await onReleaseHeldIssue(job.id, issueNumber, confirmUnpublished);
+      const res = await onReleaseHeldIssue(job.id, issueNumber, confirmUnpublished);
       if (!mountedRef.current) return;
       setConfirmingIssue((prev) => (prev === issueNumber ? null : prev));
       onFeedback({
         kind: 'info',
-        message: `Released #${issueNumber}. Worktree and branch were kept on disk.`,
+        message: res.released
+          ? `Released #${issueNumber}. Worktree and branch were kept on disk.`
+          : `#${issueNumber} was already released.`,
       });
     } catch (err) {
       if (!mountedRef.current) return;
       if (isUnpublishedWorkConfirmError(err)) {
         setConfirmingIssue(issueNumber);
       } else {
+        setConfirmingIssue((prev) => (prev === issueNumber ? null : prev));
         onFeedback(describeActionFailure(err, `Failed to release #${issueNumber}.`));
       }
     } finally {

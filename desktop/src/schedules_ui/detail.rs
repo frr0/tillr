@@ -574,19 +574,23 @@ pub(super) fn run_details(run: &ScheduleRun) -> Vec<(String, Color32)> {
     parts
 }
 
-fn held_issue_reason_style(item: &HeldIssue) -> (Color32, &'static str) {
+pub(super) fn held_issue_reason_style(item: &HeldIssue) -> (Color32, &'static str) {
     match item.reason {
         HeldIssueReason::InProgress => (theme::EMERALD, "Run in progress"),
         HeldIssueReason::CompletedWorktree if item.has_unpublished_work => (
             theme::AMBER,
             "Completed run — worktree has uncommitted or unpushed changes",
         ),
-        HeldIssueReason::CompletedWorktree => (theme::TEXT_MUTED, "Worktree still on disk"),
+        HeldIssueReason::CompletedWorktree => (theme::AMBER, "Worktree still on disk"),
+        HeldIssueReason::UnpublishedWork if item.run_status == ScheduleRunStatus::Cancelled => (
+            theme::RED,
+            "Cancelled run — worktree has uncommitted or unpushed changes",
+        ),
         HeldIssueReason::UnpublishedWork => (
-            theme::AMBER,
+            theme::RED,
             "Failed run — worktree has uncommitted or unpushed changes",
         ),
-        HeldIssueReason::LiveChat => (theme::TEXT_MUTED, "Completed run — chat is still active"),
+        HeldIssueReason::LiveChat => (theme::AMBER, "Completed run — chat is still active"),
     }
 }
 
@@ -722,7 +726,7 @@ fn draw_held_issues(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
                 egui::Frame::new()
                     .fill(theme::BG_ELEVATED)
                     .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .corner_radius(egui::CornerRadius::same(theme::RADIUS_BOX))
+                    .corner_radius(egui::CornerRadius::same(theme::RADIUS_FIELD))
                     .inner_margin(Margin::symmetric(10, 8))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());

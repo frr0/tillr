@@ -383,6 +383,7 @@ pub(crate) fn draw_modal(app: &mut TillrApp, ctx: &egui::Context, backdrop_click
         ctx.memory_mut(|m| m.close_popup());
         app.schedules.confirm_delete_id = None;
         app.schedules.confirm_release_issue = None;
+        app.schedules.clear_held_issues();
         app.schedules.invalidate_submit();
         app.modal = None;
     }

@@ -17,6 +17,7 @@ import {
   heldIssueDotClass,
   isUnpublishedWorkConfirmError,
 } from '../src/schedules/scheduleFormat';
+import { dismissTopLayer } from '../src/components/schedules/layers';
 
 const projects = [{ name: 'shellgui', path: '/home/u/shellgui' }];
 
@@ -101,6 +102,13 @@ describe('held issue formatters', () => {
       formatHeldIssueReason({ reason: 'unpublished_work', hasUnpublishedWork: true }),
     ).toBe('Failed run — worktree has uncommitted or unpushed changes');
     expect(
+      formatHeldIssueReason({
+        reason: 'unpublished_work',
+        hasUnpublishedWork: true,
+        runStatus: 'cancelled',
+      }),
+    ).toBe('Cancelled run — worktree has uncommitted or unpushed changes');
+    expect(
       formatHeldIssueReason({ reason: 'live_chat', hasUnpublishedWork: false }),
     ).toBe('Completed run — chat is still active');
   });
@@ -110,7 +118,7 @@ describe('held issue formatters', () => {
       'before:bg-success',
     );
     expect(heldIssueDotClass({ reason: 'completed_worktree', hasUnpublishedWork: false })).toBe(
-      'before:bg-success',
+      'before:bg-warning',
     );
     expect(heldIssueDotClass({ reason: 'completed_worktree', hasUnpublishedWork: true })).toBe(
       'before:bg-warning',
@@ -125,6 +133,17 @@ describe('held issue formatters', () => {
 
   it('formats meta line with verb, relative time, and optional cross-job attribution', () => {
     expect(formatHeldIssueMeta(makeHeld(), 'job-iw', now)).toBe('Completed 15m ago');
+    expect(
+      formatHeldIssueMeta(
+        makeHeld({
+          reason: 'unpublished_work',
+          runStatus: 'cancelled',
+          finishedAt: Date.parse('2026-12-27T08:20:00Z'),
+        }),
+        'job-iw',
+        now,
+      ),
+    ).toBe('Cancelled 10m ago');
     expect(
       formatHeldIssueMeta(
         makeHeld({
@@ -469,6 +488,135 @@ describe('ScheduleDetailSheet held issues section', () => {
     const heldRegion = screen.getByRole('region', { name: 'Held issues' });
     expect(within(heldRegion).getByRole('button', { name: 'Held issues (0)' })).toBeInTheDocument();
     expect(within(heldRegion).getByRole('alert')).toHaveTextContent('Failed to load held issues.');
+  });
+
+  it('cancels inline confirmation on Escape or Android Back without closing the sheet', () => {
+    const { onClose } = renderSheet({
+      heldIssues: [
+        makeHeld({
+          issueNumber: 61,
+          reason: 'unpublished_work',
+          runStatus: 'failed',
+          hasUnpublishedWork: true,
+          releasable: true,
+        }),
+      ],
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Release' }));
+    expect(screen.getByRole('button', { name: 'Release anyway' })).toBeInTheDocument();
+
+    // Escape cancels inline confirmation only
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('button', { name: 'Release anyway' })).not.toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Android Back (dismissTopLayer) cancels inline confirmation only
+    fireEvent.click(screen.getByRole('button', { name: 'Release' }));
+    expect(screen.getByRole('button', { name: 'Release anyway' })).toBeInTheDocument();
+    act(() => {
+      expect(dismissTopLayer()).toBe(true);
+    });
+    expect(screen.queryByRole('button', { name: 'Release anyway' })).not.toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('clears inline confirmation on non-confirmation error, item disappearing, or becoming non-releasable', async () => {
+    const dirtyItem = makeHeld({
+      issueNumber: 62,
+      reason: 'unpublished_work',
+      hasUnpublishedWork: true,
+      releasable: true,
+    });
+    const onReleaseHeldIssue = vi.fn().mockRejectedValueOnce(
+      Object.assign(new Error('Run started'), { status: 409, code: 'in_progress' }),
+    );
+    const { rerender } = renderSheet({
+      heldIssues: [dirtyItem],
+      onReleaseHeldIssue,
+    });
+
+    // Non-confirmation error clears inline confirm and shows alert
+    fireEvent.click(screen.getByRole('button', { name: 'Release' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Release anyway' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Run started');
+    expect(screen.queryByRole('button', { name: 'Release anyway' })).not.toBeInTheDocument();
+
+    // Item disappearing clears inline confirm
+    fireEvent.click(screen.getByRole('button', { name: 'Release' }));
+    expect(screen.getByRole('button', { name: 'Release anyway' })).toBeInTheDocument();
+    rerender(
+      <ScheduleDetailSheet
+        open
+        job={makeIssueWorkerJob()}
+        runs={[]}
+        heldIssues={[]}
+        onClose={vi.fn()}
+        onLoadRuns={vi.fn(async () => [])}
+        onReleaseHeldIssue={onReleaseHeldIssue}
+        onEdit={vi.fn()}
+        onPause={vi.fn()}
+        onResume={vi.fn()}
+        onRunNow={vi.fn()}
+        onDelete={vi.fn()}
+        onOpenSession={vi.fn()}
+      />,
+    );
+    rerender(
+      <ScheduleDetailSheet
+        open
+        job={makeIssueWorkerJob()}
+        runs={[]}
+        heldIssues={[dirtyItem]}
+        onClose={vi.fn()}
+        onLoadRuns={vi.fn(async () => [])}
+        onReleaseHeldIssue={onReleaseHeldIssue}
+        onEdit={vi.fn()}
+        onPause={vi.fn()}
+        onResume={vi.fn()}
+        onRunNow={vi.fn()}
+        onDelete={vi.fn()}
+        onOpenSession={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: 'Release anyway' })).not.toBeInTheDocument();
+
+    // Item becoming non-releasable clears inline confirm
+    fireEvent.click(screen.getByRole('button', { name: 'Release' }));
+    expect(screen.getByRole('button', { name: 'Release anyway' })).toBeInTheDocument();
+    rerender(
+      <ScheduleDetailSheet
+        open
+        job={makeIssueWorkerJob()}
+        runs={[]}
+        heldIssues={[{ ...dirtyItem, releasable: false }]}
+        onClose={vi.fn()}
+        onLoadRuns={vi.fn(async () => [])}
+        onReleaseHeldIssue={onReleaseHeldIssue}
+        onEdit={vi.fn()}
+        onPause={vi.fn()}
+        onResume={vi.fn()}
+        onRunNow={vi.fn()}
+        onDelete={vi.fn()}
+        onOpenSession={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: 'Release anyway' })).not.toBeInTheDocument();
+  });
+
+  it('shows already released notice when daemon returns released: false', async () => {
+    const onReleaseHeldIssue = vi.fn(async (_jobId: string, issueNumber: number) => ({
+      released: false,
+      issueNumber,
+      heldIssues: [],
+    }));
+    renderSheet({
+      heldIssues: [makeHeld({ issueNumber: 63, hasUnpublishedWork: false, releasable: true })],
+      onReleaseHeldIssue,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Release' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('#63 was already released.');
   });
 });
 

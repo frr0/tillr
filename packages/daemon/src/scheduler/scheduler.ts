@@ -1054,6 +1054,14 @@ export class SchedulerService {
     if (!liveJob) {
       throw new ScheduleNotFoundError(jobId);
     }
+    if (
+      liveJob.action.kind !== 'new_session' ||
+      !liveJob.action.cwd ||
+      !isIssueWorkerEnabled(liveJob.action) ||
+      normalizeCwdKey(liveJob.action.cwd) !== cwdKey
+    ) {
+      return { released: false, issueNumber, heldIssues: [] };
+    }
 
     const matching = groups.get(issueNumber);
     if (!matching || matching.length === 0) {
@@ -1083,6 +1091,7 @@ export class SchedulerService {
     for (const rec of matching) {
       const run = rec.runRef;
       if (!run || run.status === 'running' || run.releasedAt != null) continue;
+      if (!this.findJob(rec.jobId) || !this.state.runs[rec.jobId]?.includes(run)) continue;
       run.releasedAt = releasedAt;
       modifiedRuns.push(run);
     }
@@ -2378,7 +2387,7 @@ export class SchedulerService {
     };
 
     const pendingTasks: Promise<void>[] = [];
-    for (const job of this.state.jobs) {
+    for (const job of [...this.state.jobs]) {
       if (job.action.kind !== 'new_session' || !job.action.cwd) continue;
       if (normalizeCwdKey(job.action.cwd) !== cwdKey) continue;
       for (const run of this.state.runs[job.id] ?? []) {

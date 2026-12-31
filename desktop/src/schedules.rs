@@ -2753,6 +2753,9 @@ impl TillrApp {
     }
 
     fn open_issue_worker_detail_id(&self) -> Option<String> {
+        if !matches!(self.modal, Some(Modal::Schedules)) {
+            return None;
+        }
         let ScheduleModalView::Detail { job_id } = &self.schedules.view else {
             return None;
         };
@@ -3033,6 +3036,7 @@ impl TillrApp {
     }
 
     pub fn open_schedule_run_session(&mut self, session_id: String, job: Option<&ScheduleJob>) {
+        self.schedules.clear_held_issues();
         if self
             .active_session
             .as_ref()
@@ -3218,10 +3222,14 @@ impl TillrApp {
                         self.schedules.held_loading = false;
                         self.schedules.held_error = None;
                         self.schedules.confirm_release_issue = None;
-                        self.schedules.notice = Some(format!(
-                            "Released #{}. Worktree and branch were kept on disk.",
-                            resp.issue_number
-                        ));
+                        self.schedules.notice = Some(if resp.released {
+                            format!(
+                                "Released #{}. Worktree and branch were kept on disk.",
+                                resp.issue_number
+                            )
+                        } else {
+                            format!("#{} was already released.", resp.issue_number)
+                        });
                     }
                     Err(
                         crate::client::ReleaseHeldIssueFailure::UnpublishedWorkConfirmationRequired(
@@ -5012,6 +5020,23 @@ mod tests {
             Some("Released #42. Worktree and branch were kept on disk.")
         );
 
+        // Idempotent release (released: false) shows distinct notice.
+        app.schedules.releasing_issue = Some(42);
+        app.handle_schedule_action(ScheduleAppAction::HeldIssueReleased {
+            job_id: "a".into(),
+            generation: release_gen,
+            issue_number: 42,
+            result: Ok(crate::client::ReleaseHeldIssueResponse {
+                released: false,
+                issue_number: 42,
+                held_issues: vec![],
+            }),
+        });
+        assert_eq!(
+            app.schedules.notice.as_deref(),
+            Some("#42 was already released.")
+        );
+
         // 409 in_progress sets held_error and clears confirm.
         app.schedules.confirm_release_issue = Some(55);
         app.handle_schedule_action(ScheduleAppAction::HeldIssueReleased {
@@ -5032,5 +5057,19 @@ mod tests {
         assert!(app.schedules.held_issues.is_empty());
         assert!(app.schedules.confirm_release_issue.is_none());
         assert_eq!(app.schedules.held_job_id.as_deref(), Some("b"));
+
+        // open_issue_worker_detail_id returns None when modal is closed.
+        assert_eq!(app.open_issue_worker_detail_id().as_deref(), Some("b"));
+        app.modal = None;
+        assert_eq!(app.open_issue_worker_detail_id(), None);
+
+        // open_schedule_run_session clears held issues when closing modal to jump to a chat.
+        app.open_schedule_detail("b", DetailTab::Config);
+        app.schedules.held_issues = vec![sample_held_issue(13, false)];
+        app.schedules.confirm_release_issue = Some(13);
+        app.open_schedule_run_session("sess-13".into(), None);
+        assert!(app.schedules.held_issues.is_empty());
+        assert!(app.schedules.held_job_id.is_none());
+        assert!(app.schedules.confirm_release_issue.is_none());
     }
 }

@@ -1300,3 +1300,119 @@ fn held_issue_409_fallback_opens_inline_confirm() {
     assert!(h.shows("Release anyway"));
     assert!(h.shows("Cancel"));
 }
+
+#[test]
+fn held_issue_reason_styles_and_cancelled_copy() {
+    use super::detail::held_issue_reason_style;
+    use crate::client::HeldIssueReason;
+    use crate::schedules::ScheduleRunStatus;
+
+    let in_progress = held_issue(
+        1,
+        HeldIssueReason::InProgress,
+        false,
+        false,
+        None,
+        "j1",
+        "M",
+    );
+    assert_eq!(
+        held_issue_reason_style(&in_progress),
+        (theme::EMERALD, "Run in progress")
+    );
+
+    let clean_wt = held_issue(
+        2,
+        HeldIssueReason::CompletedWorktree,
+        false,
+        true,
+        None,
+        "j1",
+        "M",
+    );
+    assert_eq!(
+        held_issue_reason_style(&clean_wt),
+        (theme::AMBER, "Worktree still on disk")
+    );
+
+    let dirty_wt = held_issue(
+        3,
+        HeldIssueReason::CompletedWorktree,
+        true,
+        true,
+        None,
+        "j1",
+        "M",
+    );
+    assert_eq!(
+        held_issue_reason_style(&dirty_wt),
+        (
+            theme::AMBER,
+            "Completed run — worktree has uncommitted or unpushed changes"
+        )
+    );
+
+    let failed = held_issue(
+        4,
+        HeldIssueReason::UnpublishedWork,
+        true,
+        true,
+        None,
+        "j1",
+        "M",
+    );
+    assert_eq!(
+        held_issue_reason_style(&failed),
+        (
+            theme::RED,
+            "Failed run — worktree has uncommitted or unpushed changes"
+        )
+    );
+
+    let mut cancelled = failed;
+    cancelled.run_status = ScheduleRunStatus::Cancelled;
+    assert_eq!(
+        held_issue_reason_style(&cancelled),
+        (
+            theme::RED,
+            "Cancelled run — worktree has uncommitted or unpushed changes"
+        )
+    );
+
+    let live_chat = held_issue(5, HeldIssueReason::LiveChat, false, true, None, "j1", "M");
+    assert_eq!(
+        held_issue_reason_style(&live_chat),
+        (theme::AMBER, "Completed run — chat is still active")
+    );
+}
+
+#[test]
+fn closing_schedules_modal_clears_held_issues() {
+    let mut h = Harness::new();
+    h.screen = vec2(900.0, 900.0);
+    h.add_job(waiting_job());
+    {
+        let _guard = h._rt.enter();
+        h.app.open_schedule_detail("j1", DetailTab::Config);
+    }
+    h.app.schedules.held_job_id = Some("j1".into());
+    h.app.schedules.held_issues = vec![held_issue(
+        20,
+        crate::client::HeldIssueReason::CompletedWorktree,
+        false,
+        true,
+        None,
+        "j1",
+        "Main",
+    )];
+    h.app.schedules.confirm_release_issue = Some(20);
+
+    // Backdrop click closes modal and clears held issues.
+    let _ = h.ctx.run(Default::default(), |ctx| {
+        draw_modal(&mut h.app, ctx, true);
+    });
+    assert!(h.app.modal.is_none());
+    assert!(h.app.schedules.held_issues.is_empty());
+    assert!(h.app.schedules.held_job_id.is_none());
+    assert!(h.app.schedules.confirm_release_issue.is_none());
+}

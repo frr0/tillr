@@ -1189,6 +1189,103 @@ describe('SchedulerService issueWorker integration', () => {
       });
       svc.stop();
     });
+
+    it('skips ghost run_updated when a sibling job is deleted mid-release', async () => {
+      const { svc, job, create, hasUnpublishedWork } = await setup();
+      await finish(svc, 'sess-1', completed);
+
+      const sibling = await svc.createJob({
+        name: 'Sibling',
+        trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }] },
+        action: {
+          kind: 'new_session',
+          cwd: repoDir,
+          agent: 'claude',
+          prompt: '',
+          issueWorker: { enabled: true },
+        },
+      });
+      const siblingWt = worktree(77);
+      await fs.mkdir(siblingWt);
+      const saved = JSON.parse(await fs.readFile(storePath, 'utf8')) as {
+        runs: Record<string, Array<Record<string, unknown>>>;
+      };
+      saved.runs[sibling.id] = [
+        {
+          id: 'run-sibling-1',
+          jobId: sibling.id,
+          status: 'completed',
+          triggeredAt: new Date(currentTimeMs - 10_000).toISOString(),
+          completedAt: new Date(currentTimeMs - 5_000).toISOString(),
+          triggerReason: 'manual',
+          issueNumber: 10,
+          worktreePath: siblingWt,
+        },
+      ];
+      await fs.writeFile(storePath, JSON.stringify(saved, null, 2));
+      svc.stop();
+
+      const reloaded = create();
+      reloaded.start();
+      const events: Array<{ type: string; run?: { id: string } }> = [];
+      const unsub = reloaded.subscribe((ev) => {
+        if (ev.type === 'run_updated') {
+          events.push(ev as { type: string; run?: { id: string } });
+        }
+      });
+
+      let deleted = false;
+      hasUnpublishedWork.mockImplementation(async (cwd) => {
+        if (!deleted && cwd === siblingWt) {
+          deleted = true;
+          reloaded.deleteJob(sibling.id);
+        }
+        return false;
+      });
+
+      const res = await reloaded.releaseHeldIssue(job.id, 10);
+      expect(deleted).toBe(true);
+      expect(res.released).toBe(true);
+      expect(events.map((e) => e.run?.id)).not.toContain('run-sibling-1');
+      unsub();
+      reloaded.stop();
+    });
+
+    it('returns released: false when the target job action changes mid-release', async () => {
+      const { svc, job, hasUnpublishedWork } = await setup();
+      await finish(svc, 'sess-1', completed);
+
+      const events: string[] = [];
+      const unsub = svc.subscribe((ev) => {
+        if (ev.type === 'run_updated' || ev.type === 'job_updated') {
+          events.push(ev.type);
+        }
+      });
+
+      let mutated = false;
+      hasUnpublishedWork.mockImplementation(async () => {
+        if (!mutated) {
+          mutated = true;
+          await svc.updateJob(job.id, {
+            action: {
+              kind: 'new_session',
+              cwd: repoDir,
+              agent: 'claude',
+              prompt: 'changed',
+              issueWorker: { enabled: false },
+            },
+          });
+          events.length = 0;
+        }
+        return false;
+      });
+
+      const res = await svc.releaseHeldIssue(job.id, 10);
+      expect(res).toEqual({ released: false, issueNumber: 10, heldIssues: [] });
+      expect(events).toEqual([]);
+      unsub();
+      svc.stop();
+    });
   });
 });
 

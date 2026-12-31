@@ -115,7 +115,7 @@ export function isUnpublishedWorkConfirmError(err: unknown): boolean {
 }
 
 export function formatHeldIssueReason(
-  item: Pick<HeldIssue, 'reason' | 'hasUnpublishedWork'>,
+  item: Pick<HeldIssue, 'reason' | 'hasUnpublishedWork'> & { runStatus?: HeldIssue['runStatus'] },
 ): string {
   switch (item.reason) {
     case 'in_progress':
@@ -125,7 +125,9 @@ export function formatHeldIssueReason(
         ? 'Completed run — worktree has uncommitted or unpushed changes'
         : 'Worktree still on disk';
     case 'unpublished_work':
-      return 'Failed run — worktree has uncommitted or unpushed changes';
+      return item.runStatus === 'cancelled'
+        ? 'Cancelled run — worktree has uncommitted or unpushed changes'
+        : 'Failed run — worktree has uncommitted or unpushed changes';
     case 'live_chat':
       return 'Completed run — chat is still active';
   }
@@ -140,7 +142,7 @@ export function heldIssueDotClass(
     case 'unpublished_work':
       return 'before:bg-danger';
     case 'completed_worktree':
-      return item.hasUnpublishedWork ? 'before:bg-warning' : 'before:bg-success';
+      return 'before:bg-warning';
     case 'live_chat':
       return 'before:bg-warning';
   }
@@ -152,7 +154,13 @@ export function formatHeldIssueMeta(
   now = Date.now(),
 ): string {
   const isRunning = item.reason === 'in_progress' || item.runStatus === 'running';
-  const verb = isRunning ? 'Started' : item.runStatus === 'failed' ? 'Failed' : 'Completed';
+  const verb = isRunning
+    ? 'Started'
+    : item.runStatus === 'failed'
+      ? 'Failed'
+      : item.runStatus === 'cancelled'
+        ? 'Cancelled'
+        : 'Completed';
   const ts = isRunning ? item.startedAt : (item.finishedAt ?? item.startedAt);
   const rel =
     typeof ts === 'number' && Number.isFinite(ts)
