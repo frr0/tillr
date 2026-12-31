@@ -7,9 +7,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/frr0/tillr/releases/latest"><img src="https://img.shields.io/github/v/release/frr0/tillr?style=flat-square&color=E5C07B&labelColor=282623" alt="Latest release"></a>
-  <a href="https://github.com/frr0/tillr/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/frr0/tillr/ci.yml?branch=main&style=flat-square&label=CI&labelColor=282623" alt="CI status"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/frr0/tillr?style=flat-square&color=706F6B&labelColor=282623" alt="License"></a>
+  <a href="https://github.com/frr0/tillr/releases/latest"><img src="https://img.shields.io/github/v/release/frr0/tillr?style=flat-square&color=E5C07B&labelColor=121212" alt="Latest release"></a>
+  <a href="https://github.com/frr0/tillr/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/frr0/tillr/ci.yml?branch=main&style=flat-square&label=CI&labelColor=121212" alt="CI status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/frr0/tillr?style=flat-square&color=9C9C9D&labelColor=121212" alt="License"></a>
 </p>
 
 <p align="center">
@@ -65,6 +65,7 @@ Turn on the **GitHub issue worker** and each run picks the next eligible issue i
 
 - Filter by label, keyword or issue number, oldest or newest first. To handle urgent work first, point a schedule at a label such as `P1`.
 - Issues that already have an open pull request are skipped by default.
+- Held issues (in progress, active chat, worktree still on disk, or unpublished work) are shown in Desktop and Mobile schedule details and can be released there, with confirmation when unpushed or uncommitted work exists.
 - If nothing is eligible, no agent is started and no quota is spent.
 
 ## More features
@@ -193,6 +194,14 @@ flowchart LR
 
 Read [Authentication and billing](docs/authentication-and-billing.md) before relying on a subscription for automated use.
 
+## In progress
+
+Work currently underway (not yet merged to `main`):
+
+- **Prebuilt APK cache & fallback link:** cache the prebuilt debug APK locally for `/api/apk`, and show a GitHub Releases fallback link in Desktop and TUI Remote Access Settings when no local APK is available.
+- **Unified chat & session actions:** consolidate chat creation, handoff, and session menu actions across clients ([issue #434](https://github.com/frr0/tillr/issues/434)).
+- **Icon & splash palette:** align the app icon and Android splash screen background with the `DESIGN.md` palette ([issue #433](https://github.com/frr0/tillr/issues/433)).
+
 ## Documentation
 
 | Guide | Contents |
@@ -205,7 +214,8 @@ Read [Authentication and billing](docs/authentication-and-billing.md) before rel
 | [Chrome extension](docs/chrome-extension.md) | Side panel, attachments, browser tools |
 | [Voice dictation](docs/voice-dictation.md) | Local speech to text |
 | [Authentication and billing](docs/authentication-and-billing.md) | Sign-in, API keys, provider terms |
-| [Development](docs/development.md) | Android build, single-file daemon |
+| [Design system](DESIGN.md) | Shared colours, radii, typography and component rules |
+| [Development](docs/development.md) | Prebuilt `main` binaries, Android build, single-file daemon |
 | [Releasing](docs/RELEASING.md) | Release process |
 
 ## Development
@@ -220,6 +230,8 @@ npm run build:desktop   # desktop client
 npm run build:tui       # terminal client
 npm run build:apk       # Android debug APK
 ```
+
+To install CI-built binaries and the debug APK from `main` without compiling locally, use `npm run install:desktop:prebuilt`, `npm run install:tui:prebuilt` and `npm run install:apk:prebuilt`. See [Development](docs/development.md).
 
 ## License
 

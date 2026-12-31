@@ -2,6 +2,18 @@
 
 [Back to the README](../README.md)
 
+## Prebuilt binaries from `main`
+
+CI builds the desktop client, terminal client and Android debug APK on `main` via `.github/workflows/main-binaries.yml`. Install them locally without compiling Rust or running Gradle:
+
+```bash
+npm run install:desktop:prebuilt   # installs tillr to ~/.local/bin/tillr
+npm run install:tui:prebuilt       # installs lazytillr to ~/.local/bin/lazytillr
+npm run install:apk:prebuilt       # installs the debug APK on a connected device via adb
+```
+
+Use `npm run install:desktop`, `npm run install:tui` or `npm run build:apk` only for unmerged code or when CI is unavailable.
+
 ## Build & Install the Android APK
 
 If you don't have the Android SDK installed yet (no Android Studio needed):
