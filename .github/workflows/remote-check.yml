@@ -1,4 +1,5 @@
 name: Remote check
+run-name: "Remote check (${{ inputs.target || 'auto' }})${{ inputs.request_id && format(' [{0}]', inputs.request_id) || '' }}"
 
 on:
   workflow_dispatch:
@@ -14,6 +15,11 @@ on:
           - node
           - desktop
           - tui
+      request_id:
+        description: Unique id set by scripts/remote-check.sh to find its own run
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read

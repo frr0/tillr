@@ -188,18 +188,13 @@ fallback_local() {
 list_runs() {
   local wf=$1
   gh api "repos/{owner}/{repo}/actions/workflows/$wf/runs?head_sha=$head_sha&per_page=30" \
-    --jq '.workflow_runs[] | "\(.id)\t\(.head_sha)\t\(.event)\t\(.status)\t\(.conclusion // "")"'
-}
-
-is_seen() {
-  local needle=$1
-  [ -n "$seen_ids" ] && grep -Fxq "$needle" <<<"$seen_ids"
+    --jq '.workflow_runs[] | "\(.id)\t\(.head_sha)\t\(.event)\t\(.status)\t\(.conclusion // "none")\t\(.display_title)"'
 }
 
 find_reusable_pr_run() {
   local lines=$1
-  local id sha event status conclusion
-  while IFS=$'\t' read -r id sha event status conclusion; do
+  local id sha event status conclusion title
+  while IFS=$'\t' read -r id sha event status conclusion title; do
     [ -n "$id" ] || continue
     if [ "$sha" = "$head_sha" ] && [ "$event" = "pull_request" ]; then
       if [ "$status" != "completed" ] || [ "$conclusion" = "success" ]; then
@@ -212,10 +207,10 @@ find_reusable_pr_run() {
 
 find_dispatched_run() {
   local lines=$1
-  local id sha event status conclusion
-  while IFS=$'\t' read -r id sha event status conclusion; do
+  local id sha event status conclusion title
+  while IFS=$'\t' read -r id sha event status conclusion title; do
     [ -n "$id" ] || continue
-    if [ "$sha" = "$head_sha" ] && [ "$event" = "workflow_dispatch" ] && ! is_seen "$id"; then
+    if [ "$sha" = "$head_sha" ] && [ "$event" = "workflow_dispatch" ] && [[ $title == *"[$request_id]"* ]]; then
       echo "$id"
       return 0
     fi
@@ -270,16 +265,17 @@ if [ "$target" = "auto" ]; then
 fi
 
 if [ -z "$run_id" ]; then
-  existing_lines=$(list_runs "$workflow" 2>/dev/null) ||
+  # Reachability probe: fall back before dispatching if runs cannot be listed.
+  list_runs "$workflow" >/dev/null 2>&1 ||
     fallback_local "failed to query existing $workflow runs"
-  seen_ids=
-  while IFS=$'\t' read -r id _rest; do
-    [ -n "$id" ] || continue
-    seen_ids+="$id"$'\n'
-  done <<<"$existing_lines"
+
+  # Unique id echoed in the run title, so parallel invocations on the same
+  # commit never follow each other's run.
+  request_id=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n') || request_id=
+  [ -n "$request_id" ] || fallback_local "failed to generate a request id"
 
   log "dispatching $workflow on $branch (target=$target)..."
-  gh workflow run "$workflow" --ref "$branch" -f "target=$target" ||
+  gh workflow run "$workflow" --ref "$branch" -f "target=$target" -f "request_id=$request_id" ||
     fallback_local "failed to dispatch $workflow"
   dispatched=1
 
