@@ -20,7 +20,7 @@ export function ChoiceList<T extends string>({
   onSelect: (value: T) => void;
 }) {
   return (
-    <div role="group" aria-label={label} className="divide-y divide-white/[0.05]">
+    <div role="group" aria-label={label} className="divide-y divide-default">
       {options.map((o) => (
         <button
           key={o.value}
@@ -28,10 +28,10 @@ export function ChoiceList<T extends string>({
           aria-pressed={value === o.value}
           disabled={disabled}
           onClick={() => onSelect(o.value)}
-          className="w-full flex items-center justify-between gap-3 py-2 text-left text-xs text-zinc-200 disabled:opacity-50"
+          className="w-full flex items-center justify-between gap-3 py-2 text-left text-xs text-body disabled:opacity-50"
         >
           <span className="min-w-0 truncate">{o.label}</span>
-          {value === o.value && <Check className="w-4 h-4 text-accent shrink-0" />}
+          {value === o.value && <Check className="w-4 h-4 text-primary shrink-0" />}
         </button>
       ))}
     </div>

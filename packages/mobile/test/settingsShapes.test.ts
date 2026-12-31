@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from '../src/components/browseShared';
 import {
+  BOX_RADIUS,
   CARD_RADIUS,
   COMPACT_BUTTON,
   CONTROL,
   CONTROL_RADIUS,
   FIELD,
+  FIELD_BOX,
   tabClass,
 } from '../src/components/shapes';
 
@@ -17,6 +19,7 @@ describe('Settings shapes', () => {
       expect(radii(cls)).toEqual([CONTROL_RADIUS]);
     }
     expect(CARD_RADIUS).not.toBe(CONTROL_RADIUS);
+    expect(radii(FIELD_BOX)).toEqual([BOX_RADIUS]);
   });
 
   it('keeps 44 px touch areas and visible focus and disabled states', () => {

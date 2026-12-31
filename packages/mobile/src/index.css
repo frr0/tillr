@@ -36,10 +36,49 @@ input[type='datetime-local'] {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+/* Design tokens: keep in sync with DESIGN.md. Per-property namespaces make class
+   names match the token names (`bg-base`, `text-muted`, `border-default`). */
 @theme {
-  /* Single accent (terracotta) for toggles, selection and primary actions. */
-  --color-accent: #d97757;
-  --color-accent-soft: #e58f72;
-  --color-surface-base: #0a0a0b;
-  --color-surface-card: #17171a;
+  --background-color-base: #07080a;
+  --background-color-sidebar: #0d0d0d;
+  --background-color-subtle: #0d0d0d;
+  --background-color-code: #0d0d0d;
+  --background-color-code-header: #121212;
+  --background-color-surface: #121212;
+  --background-color-elevated: #1c1d1f;
+
+  --border-color-default: #242728;
+  --border-color-strong: #3a3d3f;
+
+  --text-color-primary: #f4f4f6;
+  --text-color-body: #cdcdcd;
+  --text-color-muted: #9c9c9d;
+  --text-color-dim: #838486;
+  /* Terracotta is for links and headings; fills use the white --color-accent. */
+  --text-color-accent: #d97757;
+
+  --color-accent: #ffffff;
+  --color-accent-hover: #e8e8e8;
+  --color-accent-soft: #242728;
+  --color-on-accent: #07080a;
+
+  --color-brand-gold: #e5c07b;
+
+  --color-success: #34d399;
+  --color-warning: #fbbf24;
+  --color-danger: #f87171;
+
+  /* Agent identity only, same values as desktop/src/theme.rs. */
+  --color-agent-agy: #7dd3fc;
+  --color-agent-claude: #e8967a;
+  --color-agent-opencode: #6ee7b7;
+  --color-agent-codex: #10a37f;
+  --color-agent-copilot: #8957e5;
+  --color-agent-kimi: #fb923c;
+  --color-agent-grok: #e4e4e7;
+  --color-agent-mistral: #f59e0b;
+  --color-agent-native: #c4b5fd;
+
+  --radius-box: 12px;
+  --radius-card: 20px;
 }

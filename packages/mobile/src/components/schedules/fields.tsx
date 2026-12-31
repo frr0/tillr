@@ -2,13 +2,14 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Check, ChevronDown, ChevronRight, Folder } from 'lucide-react';
 import type { ProjectInfo } from '@tillr/shared';
-import { FIELD, tabClass } from '../shapes';
+import { FIELD, FIELD_BOX, tabClass } from '../shapes';
 import { ToggleSwitch } from '../ToggleSwitch';
 
 export const INPUT_CLASS = `w-full ${FIELD}`;
-export const LABEL_CLASS = 'block text-xs font-medium text-zinc-300';
-export const EYEBROW_CLASS = 'text-[11px] font-medium uppercase tracking-wider text-zinc-400';
-export const HINT_CLASS = 'text-[11px] text-zinc-500';
+export const TEXTAREA_CLASS = `w-full ${FIELD_BOX}`;
+export const LABEL_CLASS = 'block text-xs font-medium text-body';
+export const EYEBROW_CLASS = 'text-[11px] font-medium uppercase tracking-wider text-muted';
+export const HINT_CLASS = 'text-[11px] text-dim';
 
 export function errorId(id: string): string {
   return `${id}-error`;
@@ -31,7 +32,7 @@ export function FieldError({ id, error }: { id: string; error?: string }) {
       id={errorId(id)}
       role="alert"
       ref={ref}
-      className="text-xs text-red-300"
+      className="text-xs text-danger"
     >
       {error}
     </p>
@@ -67,7 +68,7 @@ export function Field({
 
 export function Group({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="space-y-3 border-t border-white/[0.06] pt-4">
+    <section className="space-y-3 border-t border-default pt-4">
       <h3 className={EYEBROW_CLASS}>{title}</h3>
       {children}
     </section>
@@ -91,7 +92,7 @@ export function ToggleRow({
   return (
     <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3">
       <span className="min-w-0">
-        <span className="block text-xs font-medium text-zinc-200">{text}</span>
+        <span className="block text-xs font-medium text-body">{text}</span>
         {description && <span className={`block ${HINT_CLASS}`}>{description}</span>}
       </span>
       <ToggleSwitch checked={checked} label={label} onClick={onClick} />
@@ -112,7 +113,7 @@ export function OptionList<T extends string>({
   onSelect: (value: T) => void;
 }) {
   return (
-    <div role="group" aria-label={label} className="divide-y divide-white/[0.05]">
+    <div role="group" aria-label={label} className="divide-y divide-default">
       {options.map((o) => (
         <button
           key={o.value}
@@ -120,10 +121,10 @@ export function OptionList<T extends string>({
           aria-pressed={value === o.value}
           disabled={o.disabled}
           onClick={() => onSelect(o.value)}
-          className="flex min-h-11 w-full items-center justify-between gap-3 text-left text-sm text-zinc-200 disabled:opacity-40"
+          className="flex min-h-11 w-full items-center justify-between gap-3 text-left text-sm text-body disabled:opacity-40"
         >
           <span className="min-w-0 truncate">{o.label}</span>
-          {value === o.value && <Check className="w-4 h-4 text-accent shrink-0" />}
+          {value === o.value && <Check className="w-4 h-4 text-primary shrink-0" />}
         </button>
       ))}
     </div>
@@ -154,7 +155,7 @@ export function Collapsible({
   }, [revealOn]);
 
   return (
-    <section aria-label={label} className="border-t border-white/[0.06] pt-1">
+    <section aria-label={label} className="border-t border-default pt-1">
       <h3>
         <button
           type="button"
@@ -167,9 +168,9 @@ export function Collapsible({
           <span className="flex min-w-0 items-center gap-2">
             {summary && !open && <span className={`truncate ${HINT_CLASS}`}>{summary}</span>}
             {open ? (
-              <ChevronDown className="w-4 h-4 shrink-0 text-zinc-500" />
+              <ChevronDown className="w-4 h-4 shrink-0 text-dim" />
             ) : (
-              <ChevronRight className="w-4 h-4 shrink-0 text-zinc-500" />
+              <ChevronRight className="w-4 h-4 shrink-0 text-dim" />
             )}
           </span>
         </button>
@@ -212,7 +213,7 @@ export function ProjectFolderField({
               onClick={() => onChange(p.path)}
               className={`${tabClass(value === p.path)} inline-flex items-center gap-1.5`}
             >
-              <Folder className="w-3.5 h-3.5 text-zinc-400" />
+              <Folder className="w-3.5 h-3.5 text-muted" />
               <span>{p.name}</span>
             </button>
           ))}

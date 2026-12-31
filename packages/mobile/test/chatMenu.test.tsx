@@ -115,7 +115,7 @@ describe('ChatScreen overflow menu', () => {
     expect(screen.queryByRole('button', { name: /^new chat$/i })).not.toBeInTheDocument();
     const attach = screen.getByRole('button', { name: 'Attach image' });
     const send = screen.getByRole('button', { name: 'Send' });
-    expect(send.closest('.rounded-\\[29px\\]')).toContainElement(attach);
+    expect(send.closest('.rounded-card')).toContainElement(attach);
     fireEvent.click(attach);
     expect(onNewChat).not.toHaveBeenCalled();
 
@@ -175,7 +175,7 @@ describe('ChatScreen composer footer', () => {
     }
     // Controls live inside the composer box, no separate bar above it.
     const send = screen.getByRole('button', { name: 'Send' });
-    const box = send.closest('.rounded-\\[29px\\]');
+    const box = send.closest('.rounded-card');
     expect(box).not.toBeNull();
     expect(within(box as HTMLElement).getByRole('button', { name: /^Model:/ })).toBeInTheDocument();
   });

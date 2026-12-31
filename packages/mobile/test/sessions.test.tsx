@@ -128,7 +128,7 @@ describe('SessionsScreen', () => {
         onOpenSettings={() => {}}
       />,
     );
-    expect(screen.getByText('Waiting on 2 background tasks')).toHaveClass('text-amber-400');
+    expect(screen.getByText('Waiting on 2 background tasks')).toHaveClass('text-warning');
     expect(screen.queryByText('Waiting on 1 background task')).not.toBeInTheDocument();
   });
 });

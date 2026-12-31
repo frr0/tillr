@@ -275,8 +275,8 @@ export function NewChatSheet({
       aria-label="New Agent Session"
       className="fixed inset-0 z-50 flex items-end bg-black/60 backdrop-blur-xs"
     >
-      <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto mx-auto rounded-t-2xl bg-[#17171a] border-t border-white/[0.08] px-5 pt-3 pb-6 safe-bottom space-y-4 shadow-2xl">
-        <div className="w-10 h-1 rounded-full bg-zinc-700 mx-auto" />
+      <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto mx-auto rounded-t-card bg-surface border-t border-default px-5 pt-3 pb-6 safe-bottom space-y-4 shadow-2xl">
+        <div className="w-10 h-1 rounded-full bg-accent-soft mx-auto" />
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             {showModelPicker && (
@@ -286,12 +286,12 @@ export function NewChatSheet({
                   setShowModelPicker(false);
                 }}
                 aria-label="Back to session options"
-                className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]"
+                className="w-8 h-8 flex items-center justify-center rounded-full text-muted hover:text-primary hover:bg-elevated"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
             )}
-            <h2 className="text-lg font-semibold text-[#f4f4f5]">
+            <h2 className="text-lg font-semibold text-primary">
               {showModelPicker ? `Select Model (${agent})` : 'New Agent Session'}
             </h2>
           </div>
@@ -299,7 +299,7 @@ export function NewChatSheet({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="w-9 h-9 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]"
+            className="w-9 h-9 flex items-center justify-center rounded-full text-muted hover:text-primary hover:bg-elevated"
           >
             <X className="w-5 h-5" />
           </button>
@@ -307,7 +307,7 @@ export function NewChatSheet({
 
         {showModelPicker ? (
           <div className="space-y-3">
-            {modelsError && <p className="text-xs text-red-400">{modelsError}</p>}
+            {modelsError && <p className="text-xs text-danger">{modelsError}</p>}
 
             <button
               type="button"
@@ -315,36 +315,36 @@ export function NewChatSheet({
                 setSelectedModels((prev) => ({ ...prev, [agent]: undefined }));
                 setShowModelPicker(false);
               }}
-              className={`w-full flex items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-left border transition-colors ${
+              className={`w-full flex items-center justify-between gap-2 rounded-box px-3.5 py-2.5 text-left border transition-colors ${
                 !selectedModel
-                  ? 'bg-white/[0.1] border-white/[0.2] text-[#f4f4f5]'
-                  : 'bg-[#0a0a0b] border-white/[0.06] text-zinc-300 hover:bg-white/[0.03]'
+                  ? 'bg-accent-soft border-strong text-primary'
+                  : 'bg-base border-default text-body hover:bg-elevated'
               }`}
             >
               <div className="min-w-0">
                 <p className="text-sm font-medium">{DEFAULT_MODEL_TITLE}</p>
-                <p className="text-xs text-zinc-500">
+                <p className="text-xs text-muted">
                   {defaultModelDescription(
                     agentModels,
                     agent === 'native' ? nativeDefaultModel : undefined,
                   )}
                 </p>
               </div>
-              {!selectedModel && <Check className="w-4 h-4 text-zinc-300 shrink-0" />}
+              {!selectedModel && <Check className="w-4 h-4 text-primary shrink-0" />}
             </button>
 
             {loadingModels && !agentModels ? (
-              <p className="text-xs text-zinc-500 text-center py-4">Loading models...</p>
+              <p className="text-xs text-dim text-center py-4">Loading models...</p>
             ) : agentModels ? (
               <div className="space-y-3 max-h-[52vh] overflow-y-auto pr-0.5">
                 {modelGroups.map((group) => (
                   <div key={group} className="space-y-1.5">
                     {group && (
-                      <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500 px-1">
+                      <p className="text-[11px] font-semibold uppercase tracking-wider text-dim px-1">
                         {group}
                       </p>
                     )}
-                    <div className="rounded-xl bg-[#0a0a0b] border border-white/[0.06] divide-y divide-white/[0.04]">
+                    <div className="rounded-box bg-base border border-default divide-y divide-default">
                       {shownModels
                         .filter((m) => m.group === group)
                         .map((opt) => {
@@ -359,19 +359,19 @@ export function NewChatSheet({
                               }}
                               className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors ${
                                 isSelected
-                                  ? 'bg-white/[0.1] text-[#f4f4f5]'
-                                  : 'text-zinc-300 hover:bg-white/[0.03]'
+                                  ? 'bg-accent-soft text-primary'
+                                  : 'text-body hover:bg-elevated'
                               }`}
                             >
                               <div className="min-w-0">
                                 <p className="text-sm font-medium truncate">{opt.label}</p>
                                 {opt.description && (
-                                  <p className="text-xs text-zinc-500 line-clamp-2">
+                                  <p className="text-xs text-muted line-clamp-2">
                                     {opt.description}
                                   </p>
                                 )}
                               </div>
-                              {isSelected && <Check className="w-4 h-4 text-zinc-300 shrink-0" />}
+                              {isSelected && <Check className="w-4 h-4 text-primary shrink-0" />}
                             </button>
                           );
                         })}
@@ -384,7 +384,7 @@ export function NewChatSheet({
         ) : (
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-medium text-zinc-400 mb-2">Agent</label>
+            <label className="block text-xs font-medium text-muted mb-2">Agent</label>
             <div className="grid grid-cols-3 gap-2">
               {AGENT_ORDER.map((a) => (
                 <button
@@ -393,10 +393,10 @@ export function NewChatSheet({
                   aria-label={a}
                   title={agentMeta(a).label}
                   onClick={() => setAgent(a)}
-                  className={`flex items-center justify-center gap-1.5 rounded-xl py-3 text-xs font-medium border transition-colors ${
+                  className={`flex items-center justify-center gap-1.5 rounded-full py-3 text-xs font-medium border transition-colors ${
                     agent === a
                       ? agentMeta(a).buttonActive
-                      : 'bg-[#0a0a0b] border-white/[0.08] text-zinc-400'
+                      : 'bg-base border-default text-muted'
                   }`}
                 >
                   <AgentIcon agent={a} className="w-4 h-4 shrink-0" />
@@ -408,11 +408,11 @@ export function NewChatSheet({
 
           {agent === 'native' && (
             <div>
-              <label className="block text-xs font-medium text-zinc-400 mb-2">Billing</label>
+              <label className="block text-xs font-medium text-muted mb-2">Billing</label>
               <div
                 role="group"
                 aria-label="Billing"
-                className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#0a0a0b] border border-white/[0.08] whitespace-nowrap"
+                className="grid grid-cols-2 gap-1 p-1 rounded-full bg-base border border-default whitespace-nowrap"
               >
                 {(['api-key', 'local'] as const).map((mode) => (
                   <button
@@ -420,10 +420,10 @@ export function NewChatSheet({
                     type="button"
                     aria-pressed={nativeBillingMode === mode}
                     onClick={() => handleBillingModeChange(mode)}
-                    className={`rounded-lg px-3 py-2 text-xs font-medium whitespace-nowrap transition-colors ${
+                    className={`rounded-full px-3 py-2 text-xs font-medium whitespace-nowrap transition-colors ${
                       nativeBillingMode === mode
-                        ? 'bg-accent/20 text-accent-soft ring-1 ring-accent/40'
-                        : 'text-zinc-400 hover:text-zinc-200'
+                        ? 'bg-accent-soft text-primary ring-1 ring-(--border-color-strong)'
+                        : 'text-muted hover:text-body'
                     }`}
                   >
                     {nativeBillingLabel(mode)}
@@ -431,7 +431,7 @@ export function NewChatSheet({
                 ))}
               </div>
               {nativeBlocked && (
-                <p role="alert" className="mt-1.5 text-[11px] text-amber-300">
+                <p role="alert" className="mt-1.5 text-[11px] text-warning">
                   ⚠ {NATIVE_NO_KEY_WARNING}
                 </p>
               )}
@@ -440,26 +440,26 @@ export function NewChatSheet({
 
           {onListModels && (
             <div>
-              <label className="block text-xs font-medium text-zinc-400 mb-2">Model</label>
+              <label className="block text-xs font-medium text-muted mb-2">Model</label>
               <button
                 type="button"
                 aria-label={`Model: ${selectedModelLabel}`}
                 onClick={() => setShowModelPicker(true)}
-                className={`w-full flex items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-sm border transition-colors ${
+                className={`w-full flex items-center justify-between gap-2 rounded-box px-3.5 py-2.5 text-sm border transition-colors ${
                   selectedModel
-                    ? 'bg-[#0a0a0b] border-white/[0.08] text-[#f4f4f5]'
-                    : 'bg-[#0a0a0b] border-white/[0.08] text-zinc-300 hover:text-zinc-100'
+                    ? 'bg-base border-default text-primary'
+                    : 'bg-base border-default text-body hover:text-primary'
                 }`}
               >
                 <span className="truncate font-medium">{selectedModelLabel}</span>
-                <ChevronDown className="w-4 h-4 shrink-0 text-zinc-500" />
+                <ChevronDown className="w-4 h-4 shrink-0 text-dim" />
               </button>
             </div>
           )}
 
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <label className="block text-xs font-medium text-zinc-400">Project Folder</label>
+              <label className="block text-xs font-medium text-muted">Project Folder</label>
               {onCreateProject && (
                 <button
                   type="button"
@@ -467,7 +467,7 @@ export function NewChatSheet({
                     setShowCreateInput((v) => !v);
                     setFolderError(null);
                   }}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-zinc-200 hover:text-white"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-body hover:text-primary"
                 >
                   <FolderPlus className="w-3.5 h-3.5" />
                   <span>{showCreateInput ? 'Cancel' : 'New folder'}</span>
@@ -484,20 +484,20 @@ export function NewChatSheet({
                   placeholder="my-new-project"
                   autoCapitalize="none"
                   autoCorrect="off"
-                  className="flex-1 rounded-xl bg-[#0a0a0b] border border-white/[0.2] px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+                  className="flex-1 rounded-full bg-base border border-strong px-3 py-2 text-sm text-primary placeholder:text-dim focus:outline-none"
                 />
                 <button
                   type="button"
                   disabled={creatingFolder || !newFolderName.trim()}
                   onClick={() => handleCreateFolder(newFolderName)}
-                  className="rounded-xl bg-zinc-100 hover:bg-white disabled:opacity-50 px-3.5 py-2 text-xs font-semibold text-[#0a0a0b] shrink-0"
+                  className="rounded-full bg-accent hover:bg-accent-hover disabled:opacity-50 px-3.5 py-2 text-xs font-semibold text-on-accent shrink-0"
                 >
                   {creatingFolder ? '...' : 'Create'}
                 </button>
               </div>
             )}
 
-            {folderError && <p className="text-xs text-red-400">{folderError}</p>}
+            {folderError && <p className="text-xs text-danger">{folderError}</p>}
 
             <ProjectFolderList
               projects={projects}
@@ -510,7 +510,7 @@ export function NewChatSheet({
               onSelect={setCwd}
               onCreateFolder={onCreateProject ? handleCreateFolder : undefined}
               creatingFolder={creatingFolder}
-              listClassName="max-h-44 rounded-xl"
+              listClassName="max-h-44 rounded-box"
             />
           </div>
 
@@ -549,15 +549,15 @@ export function NewChatSheet({
           />
 
           {agent === 'agy' && (
-            <p className="text-xs text-zinc-500">
-              Runs with <code className="text-zinc-300">--sandbox --dangerously-skip-permissions</code>
+            <p className="text-xs text-dim">
+              Runs with <code className="text-body">--sandbox --dangerously-skip-permissions</code>
             </p>
           )}
 
           <button
             type="submit"
             disabled={nativeBlocked}
-            className="w-full rounded-xl bg-zinc-100 hover:bg-white active:scale-[0.99] disabled:opacity-50 py-3.5 text-sm font-semibold text-[#0a0a0b] transition-all"
+            className="w-full rounded-full bg-accent hover:bg-accent-hover active:scale-[0.99] disabled:opacity-50 py-3.5 text-sm font-semibold text-on-accent transition-all"
           >
             Start Chat
           </button>

@@ -49,7 +49,7 @@ export function HandoffSettingsCard({ config, client: injected }: HandoffSetting
 
   if (!client) {
     return (
-      <p className="text-sm text-zinc-400">
+      <p className="text-sm text-muted">
         Connect to your daemon to configure auto handoff.
       </p>
     );
@@ -77,8 +77,8 @@ export function HandoffSettingsCard({ config, client: injected }: HandoffSetting
     <div data-testid="handoff-settings-card" className="space-y-4">
       <div className="space-y-3">
         <div>
-          <h3 className="text-sm font-semibold text-[#f4f4f5]">Handoff</h3>
-          <p className="mt-1 text-xs text-zinc-400">
+          <h3 className="text-sm font-semibold text-primary">Handoff</h3>
+          <p className="mt-1 text-xs text-muted">
             When the context is large, continue in a fresh chat that starts from a short note saved to Obsidian.
           </p>
         </div>
@@ -98,13 +98,13 @@ export function HandoffSettingsCard({ config, client: injected }: HandoffSetting
             </button>
           ))}
         </div>
-        {mode && <p className="text-xs text-zinc-500">{MODES.find((m) => m.id === mode)?.hint}</p>}
+        {mode && <p className="text-xs text-dim">{MODES.find((m) => m.id === mode)?.hint}</p>}
       </div>
 
-      <div className="space-y-2 border-t border-white/[0.06] pt-4">
+      <div className="space-y-2 border-t border-default pt-4">
         <label
           htmlFor="handoff-threshold"
-          className="block text-[11px] font-semibold uppercase tracking-wider text-zinc-400"
+          className="block text-[11px] font-semibold uppercase tracking-wider text-muted"
         >
           Context threshold (%)
         </label>
@@ -120,29 +120,29 @@ export function HandoffSettingsCard({ config, client: injected }: HandoffSetting
             onChange={(e) => setThreshold(e.target.value)}
             className={`w-24 ${FIELD}`}
           />
-          <span className="text-xs text-zinc-500">%</span>
+          <span className="text-xs text-dim">%</span>
           <button
             type="button"
             disabled={!cfg || saving || !thresholdValid || parsed === cfg.thresholdPct}
             onClick={() => void save({ thresholdPct: parsed })}
-            className={`${CONTROL} bg-zinc-100 text-[#0a0a0b] text-xs font-medium px-4 active:scale-95 disabled:opacity-50 transition-all`}
+            className={`${CONTROL} bg-accent text-on-accent text-xs font-medium px-4 active:scale-95 disabled:opacity-50 transition-all`}
           >
             Save
           </button>
         </div>
-        <p className="text-xs text-zinc-500">Between {MIN_PCT} and {MAX_PCT}.</p>
+        <p className="text-xs text-dim">Between {MIN_PCT} and {MAX_PCT}.</p>
       </div>
 
       {cfg && (
-        <div className="space-y-1 border-t border-white/[0.06] pt-4">
-          <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">Obsidian vault</p>
-          <p data-testid="handoff-vault-path" className="text-xs font-mono text-zinc-400 break-all">
+        <div className="space-y-1 border-t border-default pt-4">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-muted">Obsidian vault</p>
+          <p data-testid="handoff-vault-path" className="text-xs font-mono text-muted break-all">
             {cfg.vaultPath}
           </p>
         </div>
       )}
 
-      {error && <p role="alert" className="text-xs text-red-400">{error}</p>}
+      {error && <p role="alert" className="text-xs text-danger">{error}</p>}
     </div>
   );
 }

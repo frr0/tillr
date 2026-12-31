@@ -19,10 +19,10 @@ interface QuickTerminalSheetProps {
 const terminalIds = new Map<string, string>();
 
 const THEME = {
-  background: '#070708',
-  foreground: '#e4e4e7',
+  background: '#0d0d0d',
+  foreground: '#cdcdcd',
   cursor: '#e4e4e7',
-  cursorAccent: '#070708',
+  cursorAccent: '#0d0d0d',
   selectionBackground: 'rgba(228, 228, 231, 0.25)',
   black: '#3f3f46',
   red: '#eb6f6f',
@@ -220,25 +220,25 @@ export function QuickTerminalSheet({ client, cwd, projectName, onClose }: QuickT
       aria-label="Terminal"
       className="fixed inset-0 z-50 flex items-end bg-black/65 backdrop-blur-xs"
     >
-      <div className="w-full h-[85%] flex flex-col rounded-t-3xl bg-[#070708] border-t border-white/[0.08] shadow-2xl safe-bottom overflow-hidden">
-        <div className="pt-2 pb-1 bg-[#111113]">
-          <div className="w-10 h-1 rounded-full bg-zinc-700 mx-auto" />
+      <div className="w-full h-[85%] flex flex-col rounded-t-card bg-code border-t border-default shadow-2xl safe-bottom overflow-hidden">
+        <div className="pt-2 pb-1 bg-surface">
+          <div className="w-10 h-1 rounded-full bg-accent-soft mx-auto" />
         </div>
 
-        <div className="flex items-center justify-between gap-2 px-3.5 py-2 bg-[#111113] border-b border-white/[0.06]">
+        <div className="flex items-center justify-between gap-2 px-3.5 py-2 bg-surface border-b border-default">
           <div className="flex items-center gap-2 min-w-0">
-            <TerminalIcon className="w-3.5 h-3.5 text-zinc-300 shrink-0" />
-            <span className="text-[11px] font-semibold tracking-wider text-[#f4f4f5] uppercase shrink-0">
+            <TerminalIcon className="w-3.5 h-3.5 text-body shrink-0" />
+            <span className="text-[11px] font-semibold tracking-wider text-primary uppercase shrink-0">
               {shellName}
             </span>
             <span
               title={cwd}
-              className="text-[11px] text-zinc-400 font-mono truncate px-2 py-0.5 rounded-full bg-[#141417] border border-white/[0.06]"
+              className="text-[11px] text-muted font-mono truncate px-2 py-0.5 rounded-full bg-surface border border-default"
             >
               {shortenPath(cwd) || projectName}
             </span>
             {status !== 'connected' && !exited && !error && (
-              <Loader2 className="w-3.5 h-3.5 text-zinc-300 animate-spin shrink-0" />
+              <Loader2 className="w-3.5 h-3.5 text-body animate-spin shrink-0" />
             )}
           </div>
           <div className="flex items-center gap-1 shrink-0">
@@ -246,7 +246,7 @@ export function QuickTerminalSheet({ client, cwd, projectName, onClose }: QuickT
               type="button"
               onClick={() => void restart()}
               aria-label="Restart shell"
-              className="w-7 h-7 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]"
+              className="w-7 h-7 flex items-center justify-center rounded-full text-muted hover:text-primary hover:bg-elevated"
             >
               <RotateCcw className="w-3.5 h-3.5" />
             </button>
@@ -254,7 +254,7 @@ export function QuickTerminalSheet({ client, cwd, projectName, onClose }: QuickT
               type="button"
               onClick={onClose}
               aria-label="Close terminal"
-              className="w-7 h-7 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]"
+              className="w-7 h-7 flex items-center justify-center rounded-full text-muted hover:text-primary hover:bg-elevated"
             >
               <X className="w-4 h-4" />
             </button>
@@ -268,7 +268,7 @@ export function QuickTerminalSheet({ client, cwd, projectName, onClose }: QuickT
               <button
                 type="button"
                 onClick={() => void restart()}
-                className="px-3 py-1.5 rounded-full text-[12px] bg-[#1c1c20] text-zinc-200 border border-white/[0.2]"
+                className="px-3 py-1.5 rounded-full text-[12px] bg-elevated text-body border border-strong"
               >
                 {error ? `${error} — retry` : 'Shell exited — restart'}
               </button>
@@ -277,7 +277,7 @@ export function QuickTerminalSheet({ client, cwd, projectName, onClose }: QuickT
         </div>
 
         {/* Extra keys missing from phone keyboards (vim, shell editing, history). */}
-        <div className="flex gap-1 overflow-x-auto px-2 py-1.5 bg-[#111113] border-t border-white/[0.06]">
+        <div className="flex gap-1 overflow-x-auto px-2 py-1.5 bg-surface border-t border-default">
           {EXTRA_KEYS.map((key) => (
             <button
               key={key.label}
@@ -286,10 +286,10 @@ export function QuickTerminalSheet({ client, cwd, projectName, onClose }: QuickT
               onPointerDown={(e) => e.preventDefault()}
               onClick={() => pressExtra(key)}
               aria-pressed={key.ctrl ? ctrl : undefined}
-              className={`shrink-0 min-w-[2.4rem] px-2 py-1.5 rounded-md font-mono text-[12px] border ${
+              className={`shrink-0 min-w-[2.4rem] px-2 py-1.5 rounded-full font-mono text-[12px] border ${
                 key.ctrl && ctrl
-                  ? 'bg-zinc-200 text-[#070708] border-white/[0.2]'
-                  : 'bg-[#141417] text-zinc-200 border-white/[0.06] active:bg-white/[0.1]'
+                  ? 'bg-accent text-on-accent border-strong'
+                  : 'bg-surface text-body border-default active:bg-accent-soft'
               }`}
             >
               {key.label}

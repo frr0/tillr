@@ -483,7 +483,7 @@ describe('chats waiting on a background task', () => {
       />,
     );
     const dot = screen.getByRole('img', { name: 'Waiting on 1 background task' });
-    expect(dot).toHaveClass('bg-amber-400');
+    expect(dot).toHaveClass('bg-warning');
     expect(dot).not.toHaveClass('animate-pulse');
     expect(screen.getByRole('img', { name: 'Waiting on 3 background tasks' })).toBeInTheDocument();
     expect(screen.queryByRole('img', { name: 'Waiting on 2 background tasks' })).not.toBeInTheDocument();

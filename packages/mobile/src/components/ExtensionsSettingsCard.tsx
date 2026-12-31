@@ -81,14 +81,14 @@ function ItemRow({
     >
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="text-sm text-[#f4f4f5] truncate">{item.name}</span>
+          <span className="text-sm text-primary truncate">{item.name}</span>
           <KindBadge>{TYPE_LABEL[kind]}</KindBadge>
         </div>
-        {sourceLabel && <p className="text-[11px] text-zinc-500 truncate">{sourceLabel}</p>}
-        {item.summary && <p className="text-[11px] text-zinc-400 truncate">{item.summary}</p>}
-        {origin && <p className="text-[11px] text-zinc-500 truncate">{origin}</p>}
+        {sourceLabel && <p className="text-[11px] text-dim truncate">{sourceLabel}</p>}
+        {item.summary && <p className="text-[11px] text-muted truncate">{item.summary}</p>}
+        {origin && <p className="text-[11px] text-dim truncate">{origin}</p>}
         {item.inactive && item.inactiveReason && (
-          <p className="text-[11px] text-amber-300/80">{item.inactiveReason}</p>
+          <p className="text-[11px] text-warning">{item.inactiveReason}</p>
         )}
       </div>
       {onEdit && (
@@ -97,7 +97,7 @@ function ItemRow({
           onClick={() => onEdit(item)}
           aria-label={`Edit ${item.name}`}
           disabled={busy}
-          className={`${COMPACT_BUTTON} border-transparent bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300`}
+          className={`${COMPACT_BUTTON} border-transparent bg-elevated hover:bg-accent-soft text-body`}
         >
           Edit
         </button>
@@ -136,7 +136,7 @@ function ExtensionList({
 }) {
   if (rows.length === 0) return null;
   return (
-    <ul aria-label={label} className="divide-y divide-white/[0.06]">
+    <ul aria-label={label} className="divide-y divide-default">
       {rows.map(({ kind, item }) => (
         <ItemRow
           key={`${kind}:${item.id}`}
@@ -511,8 +511,8 @@ export function ExtensionsSettingsCard({
   ];
   const sharedRows = rows.filter((r) => r.kind !== 'plugin' && r.item.shared);
   const ownRows = rows.filter((r) => !sharedRows.includes(r));
-  const heading = 'text-[11px] font-semibold uppercase tracking-wide text-zinc-500';
-  const addButton = `inline-flex ${CONTROL} items-center gap-1.5 bg-surface-card border border-white/[0.06] px-4 text-sm text-zinc-200 hover:bg-white/[0.04]`;
+  const heading = 'text-[11px] font-semibold uppercase tracking-wide text-dim';
+  const addButton = `inline-flex ${CONTROL} items-center gap-1.5 bg-surface border border-default px-4 text-sm text-body hover:bg-elevated`;
 
   const mcpForm = mcpCfg && form && (
     <McpServersSettingsCard
@@ -533,14 +533,14 @@ export function ExtensionsSettingsCard({
           ref={backButtonRef}
           type="button"
           onClick={closeCatalog}
-          className={`inline-flex ${CONTROL} items-center gap-1 -ml-1.5 pl-1.5 pr-3 text-sm text-zinc-300 hover:bg-white/[0.06]`}
+          className={`inline-flex ${CONTROL} items-center gap-1 -ml-1.5 pl-1.5 pr-3 text-sm text-body hover:bg-elevated`}
         >
           <ChevronLeft className="w-4 h-4" aria-hidden="true" />
           Extensions
         </button>
-        <h2 className="text-base font-semibold text-[#f4f4f5]">{CATALOG_TITLE}</h2>
+        <h2 className="text-base font-semibold text-primary">{CATALOG_TITLE}</h2>
         {error && (
-          <p role="alert" className="text-xs text-red-400">
+          <p role="alert" className="text-xs text-danger">
             {error}
           </p>
         )}
@@ -560,7 +560,7 @@ export function ExtensionsSettingsCard({
           }}
         />
         {mcpError && (
-          <p role="alert" className="text-[11px] text-red-400">
+          <p role="alert" className="text-[11px] text-danger">
             {mcpError}
           </p>
         )}
@@ -601,11 +601,11 @@ export function ExtensionsSettingsCard({
             ref={installButtonRef}
             type="button"
             onClick={openCatalog}
-            className={`flex w-full ${CONTROL} items-center gap-3 border border-white/[0.14] bg-white/[0.08] px-4 text-left text-sm font-medium text-[#f4f4f5] hover:bg-white/[0.12]`}
+            className={`flex w-full ${CONTROL} items-center gap-3 border border-strong bg-elevated px-4 text-left text-sm font-medium text-primary hover:bg-accent-soft`}
           >
             <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span className="min-w-0 flex-1">{CATALOG_TITLE}</span>
-            <ChevronRight className="w-4 h-4 shrink-0 text-zinc-500" aria-hidden="true" />
+            <ChevronRight className="w-4 h-4 shrink-0 text-dim" aria-hidden="true" />
           </button>
         )}
         <div className="flex flex-wrap gap-2">
@@ -632,13 +632,13 @@ export function ExtensionsSettingsCard({
           />
         )}
         {error && (
-          <p role="alert" className="text-xs text-red-400">
+          <p role="alert" className="text-xs text-danger">
             {error}
           </p>
         )}
-        {loading && !catalog && !shared && <p className="text-xs text-zinc-500">Loading…</p>}
+        {loading && !catalog && !shared && <p className="text-xs text-dim">Loading…</p>}
         {tab === 'all' && sharedUnsupported && (
-          <p className="text-xs text-amber-300/80">Update the daemon to see shared extensions.</p>
+          <p className="text-xs text-warning">Update the daemon to see shared extensions.</p>
         )}
         {tab === 'all' && shared && (
           <SharedExtensionsList
@@ -656,14 +656,14 @@ export function ExtensionsSettingsCard({
         {agent && catalog && (
           <div className="space-y-4">
             {agent === 'claude' && catalog.replacesNativeMcps && (
-              <p className="text-xs text-zinc-400">
+              <p className="text-xs text-muted">
                 tillr&apos;s MCP servers replace Claude&apos;s own ones, including the claude.ai connectors.
               </p>
             )}
             {sharedRows.length > 0 && (
               <section aria-label="Shared">
                 <h2 className={heading}>Shared</h2>
-                <p className="text-[11px] text-zinc-500">Turning these on or off applies to every engine.</p>
+                <p className="text-[11px] text-dim">Turning these on or off applies to every engine.</p>
                 <ExtensionList
                   label="Shared extensions"
                   rows={sharedRows}
@@ -690,7 +690,7 @@ export function ExtensionsSettingsCard({
                 />
               </section>
             )}
-            {rows.length === 0 && <p className="text-xs text-zinc-500">No extensions for this engine.</p>}
+            {rows.length === 0 && <p className="text-xs text-dim">No extensions for this engine.</p>}
           </div>
         )}
         {agent && unsupported && mcpCfg && (
@@ -706,15 +706,15 @@ export function ExtensionsSettingsCard({
           />
         )}
         {agent && unsupported && mcpCfg && countServers(mcpCfg) === 0 && (
-          <p className="text-xs text-zinc-500">No tillr-managed servers. Engines use their own MCP config.</p>
+          <p className="text-xs text-dim">No tillr-managed servers. Engines use their own MCP config.</p>
         )}
         {mcpError && (
-          <p role="alert" className="text-[11px] text-red-400">
+          <p role="alert" className="text-[11px] text-danger">
             {mcpError}
           </p>
         )}
         {!connected && (
-          <p className={`${CARD_RADIUS} bg-surface-card border border-white/[0.06] p-4 text-sm text-zinc-400`}>
+          <p className={`${CARD_RADIUS} bg-surface border border-default p-4 text-sm text-muted`}>
             Connect to your daemon to manage MCP servers.
           </p>
         )}

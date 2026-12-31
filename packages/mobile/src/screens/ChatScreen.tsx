@@ -200,7 +200,7 @@ function ApprovalSummaryRow({ summary }: { summary: ApprovalSummary }) {
   return (
     <div
       data-testid="approval-summary"
-      className="rounded-xl border border-white/[0.06] bg-[#17171a] px-3.5 py-2 text-xs text-zinc-400"
+      className="rounded-box border border-default bg-surface px-3.5 py-2 text-xs text-muted"
     >
       {summary.text}
     </div>
@@ -1170,7 +1170,7 @@ export function ChatScreen({
     setTimeout(() => setCopiedChat(false), 1800);
   };
   const menuRowClass =
-    'w-full min-h-[52px] flex items-center gap-3 px-4 py-3 text-left text-sm font-medium text-zinc-100 hover:bg-white/[0.03] active:bg-white/[0.06] disabled:opacity-50 transition-colors';
+    'w-full min-h-[52px] flex items-center gap-3 px-4 py-3 text-left text-sm font-medium text-primary hover:bg-elevated active:bg-elevated disabled:opacity-50 transition-colors';
   /** Close the menu first so the next sheet takes over focus and Escape handling. */
   const fromMenu = (action: () => void) => () => {
     setShowMenu(false);
@@ -1424,20 +1424,20 @@ export function ChatScreen({
   };
 
   return (
-    <div className="h-full flex flex-col bg-[#0a0a0b] safe-top">
-      <header className="relative z-20 flex items-center gap-2.5 px-3 py-3 border-b border-white/[0.06] bg-[#111113]/90 backdrop-blur-md">
+    <div className="h-full flex flex-col bg-base safe-top">
+      <header className="relative z-20 flex items-center gap-2.5 px-3 py-3 border-b border-default bg-surface/90 backdrop-blur-md">
         {onOpenDrawer ? (
           <button
             type="button"
             onClick={onOpenDrawer}
             aria-label="Open chats"
-            className="relative shrink-0 rounded-xl active:scale-95 transition-transform"
+            className="relative shrink-0 rounded-full active:scale-95 transition-transform"
           >
-            <TillrWordmark className="text-zinc-400 text-[2.25rem]" />
+            <TillrWordmark className="text-muted text-[2.25rem]" />
             {unreadCount > 0 && (
               <span
                 aria-label={`${unreadCount} unread chats`}
-                className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-zinc-200 ring-2 ring-[#111113]"
+                className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-accent ring-2 ring-(--background-color-surface)"
               />
             )}
           </button>
@@ -1446,7 +1446,7 @@ export function ChatScreen({
             type="button"
             onClick={onBack}
             aria-label="Back"
-            className="w-10 h-10 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all"
+            className="w-10 h-10 flex items-center justify-center rounded-full text-muted hover:text-primary hover:bg-elevated active:scale-95 transition-all"
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
@@ -1460,13 +1460,13 @@ export function ChatScreen({
             >
               <AgentIcon agent={agent} className="w-4 h-4" />
             </span>
-            <span className="text-xs text-zinc-400 truncate min-w-0">{projectName}</span>
+            <span className="text-xs text-muted truncate min-w-0">{projectName}</span>
             {worktree && <WorktreeBadge />}
             {worktreeBranch && !worktree && (
-              <span className="text-[10px] text-emerald-300/80 truncate">{worktreeBranch}</span>
+              <span className="text-[10px] text-success truncate">{worktreeBranch}</span>
             )}
           </div>
-          <h2 className="text-sm font-medium text-[#f4f4f5] truncate mt-0.5">{title}</h2>
+          <h2 className="text-sm font-medium text-primary truncate mt-0.5">{title}</h2>
         </div>
         <button
           type="button"
@@ -1474,34 +1474,34 @@ export function ChatScreen({
           aria-label="More options"
           aria-haspopup="dialog"
           aria-expanded={showMenu}
-          className="relative w-10 h-10 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all shrink-0"
+          className="relative w-10 h-10 flex items-center justify-center rounded-full text-muted hover:text-primary hover:bg-elevated active:scale-95 transition-all shrink-0"
         >
           <MoreVertical className="w-5 h-5" />
           {copiedChat && (
-            <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-400" />
+            <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-success" />
           )}
         </button>
         <span
           title={streamStatus}
           className={`w-2.5 h-2.5 rounded-full shrink-0 mr-1 ${
             streamStatus === 'connected'
-              ? 'bg-emerald-400 shadow-sm shadow-emerald-400/40'
+              ? 'bg-success'
               : streamStatus === 'reconnecting'
-                ? 'bg-amber-400 animate-pulse'
-                : 'bg-zinc-600'
+                ? 'bg-warning animate-pulse'
+                : 'bg-(--text-color-dim)'
           }`}
         />
       </header>
 
       {streamStatus === 'reconnecting' && (
-        <div className="mx-3 mt-2 flex items-center justify-center gap-2 rounded-full bg-amber-500/15 text-amber-300 text-xs py-1.5 px-3.5 border border-amber-500/20">
+        <div className="mx-3 mt-2 flex items-center justify-center gap-2 rounded-box bg-warning/15 text-warning text-xs py-1.5 px-3.5 border border-warning/20">
           <WifiOff className="w-3.5 h-3.5" />
           Reconnecting to PC over Tailscale...
         </div>
       )}
 
       {errorBanner && (
-        <div className="mx-3 mt-2 rounded-full bg-red-500/15 text-red-300 text-xs py-2 px-4 border border-red-500/20">
+        <div className="mx-3 mt-2 rounded-box bg-danger/15 text-danger text-xs py-2 px-4 border border-danger/20">
           {errorBanner}
         </div>
       )}
@@ -1514,9 +1514,9 @@ export function ChatScreen({
         className="flex-1 overflow-y-auto px-4 py-4 space-y-5 outline-none"
       >
         {messages.length === 0 && approvalSummaries.length === 0 && verifications.length === 0 && delegations.length === 0 && sides.entries.length === 0 && Object.keys(rewindNotices).length === 0 && !running ? (
-          <div className="text-center py-16 text-zinc-500 text-sm">
-            Send a prompt to start working with <span className="text-zinc-300">{agent}</span> in{' '}
-            <span className="text-zinc-300">{projectName}</span>.
+          <div className="text-center py-16 text-dim text-sm">
+            Send a prompt to start working with <span className="text-body">{agent}</span> in{' '}
+            <span className="text-body">{projectName}</span>.
           </div>
         ) : (
           <>
@@ -1570,7 +1570,7 @@ export function ChatScreen({
               <div
                 key={`rewound-${seq}`}
                 role="status"
-                className="mx-auto w-fit rounded-full border border-violet-400/20 bg-violet-500/10 px-3 py-1.5 text-xs text-violet-200/90"
+                className="mx-auto w-fit rounded-full border border-default bg-accent-soft px-3 py-1.5 text-xs text-muted"
               >
                 {notice.conversationRewound ? '' : 'Files only · '}
                 ↺ Rewound to turn {seq} · {notice.restoredFiles.length} {notice.restoredFiles.length === 1 ? 'file' : 'files'} restored
@@ -1589,8 +1589,8 @@ export function ChatScreen({
               .filter((entry) => entry.afterMessageCount > messages.length)
               .map((entry: SideEntry) => <SideAgentCard key={entry.id} entry={entry} sessionId={sessionId} client={client} onOpenLink={handleOpenLink} onDiscarded={(id) => setSides((previous) => markSideDiscarded(previous, id))} onToggle={(id, toggled) => setSides((previous) => toggleSide(previous, id, toggled))} />)}
             {showThinkingPill && (
-              <div className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-full bg-[#17171a] border border-white/[0.06] text-xs text-zinc-300">
-                <Loader2 data-testid="thinking-spinner" aria-hidden="true" className="w-[13px] h-[13px] text-zinc-200 animate-spin shrink-0" />
+              <div className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-full bg-surface border border-default text-xs text-body">
+                <Loader2 data-testid="thinking-spinner" aria-hidden="true" className="w-[13px] h-[13px] text-body animate-spin shrink-0" />
                 <span>Thinking…</span>
               </div>
             )}
@@ -1607,25 +1607,25 @@ export function ChatScreen({
             aria-modal="true"
             aria-labelledby="rewind-title"
             onClick={(event) => event.stopPropagation()}
-            className="w-full max-w-md rounded-2xl border border-white/[0.1] bg-[#17171a] p-5 shadow-2xl"
+            className="w-full max-w-md rounded-card border border-default bg-surface p-5 shadow-2xl"
           >
-            <h2 id="rewind-title" className="text-base font-semibold text-zinc-100">Rewind to this turn?</h2>
-            <p className="mt-3 text-xs text-zinc-400">Files to restore</p>
+            <h2 id="rewind-title" className="text-base font-semibold text-primary">Rewind to this turn?</h2>
+            <p className="mt-3 text-xs text-muted">Files to restore</p>
             {rewindTarget.filesChanged?.length ? (
-              <ul className="mt-1 max-h-32 overflow-y-auto rounded-lg bg-black/20 px-3 py-2 text-xs text-zinc-300">
+              <ul className="mt-1 max-h-32 overflow-y-auto rounded-box bg-base px-3 py-2 text-xs text-body">
                 {rewindTarget.filesChanged.map((file) => <li key={file} className="break-all">{file}</li>)}
               </ul>
             ) : (
-              <p className="mt-1 text-xs text-zinc-500">No changed files reported.</p>
+              <p className="mt-1 text-xs text-dim">No changed files reported.</p>
             )}
-            <p className="mt-3 text-xs text-zinc-300">
+            <p className="mt-3 text-xs text-body">
               {agent === 'claude' ? 'Conversation: rewound too' : 'Files only — the conversation continues'}
             </p>
-            <p className="mt-1 text-xs text-zinc-500">A safety snapshot is taken first.</p>
-            {rewindError && <p role="alert" className="mt-3 text-xs text-amber-200">{rewindError}</p>}
+            <p className="mt-1 text-xs text-dim">A safety snapshot is taken first.</p>
+            {rewindError && <p role="alert" className="mt-3 text-xs text-warning">{rewindError}</p>}
             <div className="mt-5 flex justify-end gap-2">
-              <button type="button" onClick={() => setRewindTarget(null)} disabled={rewinding} className="rounded-lg px-3 py-2 text-xs text-zinc-300 hover:bg-white/[0.06] disabled:opacity-50">Cancel</button>
-              <button type="button" onClick={() => void confirmRewind()} disabled={running || rewinding} className="rounded-lg bg-zinc-100 px-4 py-2 text-xs font-semibold text-zinc-900 disabled:opacity-50">
+              <button type="button" onClick={() => setRewindTarget(null)} disabled={rewinding} className="rounded-full px-3 py-2 text-xs text-body hover:bg-elevated disabled:opacity-50">Cancel</button>
+              <button type="button" onClick={() => void confirmRewind()} disabled={running || rewinding} className="rounded-full bg-accent px-4 py-2 text-xs font-semibold text-on-accent disabled:opacity-50">
                 {rewinding ? 'Rewinding…' : 'Rewind'}
               </button>
             </div>
@@ -1636,23 +1636,23 @@ export function ChatScreen({
       {handoffSuggestion && onHandoffCompleted && (
         <div
           role="status"
-          className="mx-3 mb-2 flex items-center gap-3 rounded-2xl bg-amber-500/10 border border-amber-500/25 px-3.5 py-2.5"
+          className="mx-3 mb-2 flex items-center gap-3 rounded-box bg-warning/10 border border-warning/25 px-3.5 py-2.5"
         >
-          <span className="flex-1 text-xs text-amber-100/90">
+          <span className="flex-1 text-xs text-warning">
             {handoffSuggestionText(handoffSuggestion.reason, handoffSuggestion.contextPct)}
           </span>
           <button
             type="button"
             onClick={openDaemonHandoff}
             disabled={handoffBusy}
-            className="shrink-0 rounded-full bg-zinc-100 text-[#0a0a0b] text-xs font-medium px-3 py-1.5 active:scale-95 disabled:opacity-60 transition-all"
+            className="shrink-0 rounded-full bg-accent text-on-accent text-xs font-medium px-3 py-1.5 active:scale-95 disabled:opacity-60 transition-all"
           >
             Continue in new chat
           </button>
           <button
             type="button"
             onClick={() => setHandoffSuggestion(null)}
-            className="shrink-0 rounded-full border border-white/[0.12] text-zinc-300 text-xs font-medium px-3 py-1.5 active:scale-95 transition-all"
+            className="shrink-0 rounded-full border border-default text-body text-xs font-medium px-3 py-1.5 active:scale-95 transition-all"
           >
             Dismiss
           </button>
@@ -1662,20 +1662,20 @@ export function ChatScreen({
       {continuedInfo && onHandoffCompleted && (
         <div
           role="status"
-          className="mx-3 mb-2 flex items-center gap-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 px-3.5 py-2.5"
+          className="mx-3 mb-2 flex items-center gap-3 rounded-box bg-success/10 border border-success/25 px-3.5 py-2.5"
         >
-          <span className="flex-1 text-xs text-emerald-100/90">Continued in a new chat</span>
+          <span className="flex-1 text-xs text-success">Continued in a new chat</span>
           <button
             type="button"
             onClick={() => onHandoffCompleted(continuedInfo)}
-            className="shrink-0 rounded-full bg-zinc-100 text-[#0a0a0b] text-xs font-medium px-3 py-1.5 active:scale-95 transition-all"
+            className="shrink-0 rounded-full bg-accent text-on-accent text-xs font-medium px-3 py-1.5 active:scale-95 transition-all"
           >
             Open
           </button>
           <button
             type="button"
             onClick={() => setContinuedInfo(null)}
-            className="shrink-0 text-xs text-emerald-200/80 hover:text-emerald-100"
+            className="shrink-0 text-xs text-success hover:text-success"
           >
             Dismiss
           </button>
@@ -1685,13 +1685,13 @@ export function ChatScreen({
       {notice && (
         <div
           role="status"
-          className="mx-3 mb-2 flex items-center gap-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 px-3.5 py-2.5"
+          className="mx-3 mb-2 flex items-center gap-3 rounded-box bg-success/10 border border-success/25 px-3.5 py-2.5"
         >
-          <span className="flex-1 text-xs text-emerald-100/90 break-all">{notice}</span>
+          <span className="flex-1 text-xs text-success break-all">{notice}</span>
           <button
             type="button"
             onClick={() => setNotice(null)}
-            className="shrink-0 text-xs text-emerald-200/80 hover:text-emerald-100"
+            className="shrink-0 text-xs text-success hover:text-success"
           >
             Dismiss
           </button>
@@ -1699,15 +1699,15 @@ export function ChatScreen({
       )}
 
       {showLimitBanner && (
-        <div className="mx-3 mb-2 flex items-center gap-3 rounded-2xl bg-amber-500/10 border border-amber-500/25 px-3.5 py-2.5">
-          <span className="flex-1 text-xs text-amber-100/90">
+        <div className="mx-3 mb-2 flex items-center gap-3 rounded-box bg-warning/10 border border-warning/25 px-3.5 py-2.5">
+          <span className="flex-1 text-xs text-warning">
             {agent} seems to be out of credits. Continue this chat with another subscription?
           </span>
           <button
             type="button"
             onClick={openHandoff}
             disabled={handoffBusy}
-            className="shrink-0 rounded-full bg-zinc-100 text-[#0a0a0b] text-xs font-medium px-3 py-1.5 active:scale-95 disabled:opacity-60 transition-all"
+            className="shrink-0 rounded-full bg-accent text-on-accent text-xs font-medium px-3 py-1.5 active:scale-95 disabled:opacity-60 transition-all"
           >
             Continue with another subscription
           </button>
@@ -1715,7 +1715,7 @@ export function ChatScreen({
       )}
 
       {sideNotice && (
-        <div role="status" className="mx-3 mb-2 rounded-2xl bg-amber-500/10 border border-amber-500/25 px-3.5 py-2 text-xs text-amber-100/90 break-words">
+        <div role="status" className="mx-3 mb-2 rounded-box bg-warning/10 border border-warning/25 px-3.5 py-2 text-xs text-warning break-words">
           {sideNotice}
         </div>
       )}
@@ -1841,11 +1841,11 @@ export function ChatScreen({
         title="Queued messages"
       >
         {queuedMessages.length === 0 ? (
-          <div className="text-sm text-zinc-500">No queued messages.</div>
+          <div className="text-sm text-dim">No queued messages.</div>
         ) : (
           <div className="space-y-2">
             {queuedMessages.map((q, idx) => (
-              <div key={q.id} className="space-y-1 text-sm text-zinc-300">
+              <div key={q.id} className="space-y-1 text-sm text-body">
                 <p className="truncate">
                   {idx + 1}. {q.text || `[${q.images?.length ?? 0} image(s)]`}
                 </p>
@@ -1876,7 +1876,7 @@ export function ChatScreen({
                     type="button"
                     aria-label="Remove queued message"
                     onClick={() => void handleRemoveQueued(q.id)}
-                    className="px-2 text-xs text-zinc-500 hover:text-red-400"
+                    className="px-2 text-xs text-dim hover:text-danger"
                   >
                     Remove
                   </button>
@@ -1888,7 +1888,7 @@ export function ChatScreen({
       </BottomSheet>
 
       <BottomSheet open={showMenu} onClose={() => setShowMenu(false)} title="Chat options">
-        <div className="-mx-5 -my-4 divide-y divide-white/[0.04]">
+        <div className="-mx-5 -my-4 divide-y divide-default">
           {hasChatQuota(agent, quota) && (
             <button type="button" onClick={fromMenu(() => setShowUsage(true))} className={menuRowClass}>
               <ChatQuotaSummary agent={agent} data={quota} />
@@ -1897,11 +1897,11 @@ export function ChatScreen({
           {messages.length > 0 && (
             <button type="button" onClick={() => void copyChat()} className={menuRowClass}>
               {copiedChat ? (
-                <Check className="w-5 h-5 text-emerald-400 shrink-0" />
+                <Check className="w-5 h-5 text-success shrink-0" />
               ) : (
-                <Copy className="w-5 h-5 text-zinc-400 shrink-0" />
+                <Copy className="w-5 h-5 text-muted shrink-0" />
               )}
-              <span className={copiedChat ? 'text-emerald-400' : ''}>
+              <span className={copiedChat ? 'text-success' : ''}>
                 {copiedChat ? 'Copied' : 'Copy chat'}
               </span>
             </button>
@@ -1914,7 +1914,7 @@ export function ChatScreen({
               title="Summarize this chat into a note and continue in a fresh chat"
               className={menuRowClass}
             >
-              <ArrowRightLeft className="w-5 h-5 text-zinc-400 shrink-0" />
+              <ArrowRightLeft className="w-5 h-5 text-muted shrink-0" />
               <span>New chat with handoff</span>
             </button>
           )}
@@ -1926,7 +1926,7 @@ export function ChatScreen({
               title="Out of credits? Continue with another subscription"
               className={menuRowClass}
             >
-              <ArrowRightLeft className="w-5 h-5 text-zinc-400 shrink-0" />
+              <ArrowRightLeft className="w-5 h-5 text-muted shrink-0" />
               <span>Continue with…</span>
             </button>
           )}
@@ -1936,7 +1936,7 @@ export function ChatScreen({
             disabled={running}
             className={menuRowClass}
           >
-            <SlidersHorizontal className="w-5 h-5 text-zinc-400 shrink-0" />
+            <SlidersHorizontal className="w-5 h-5 text-muted shrink-0" />
             <span>Options</span>
           </button>
           {onNewChatHere && (
@@ -1947,13 +1947,13 @@ export function ChatScreen({
               title={`New chat in ${projectName}`}
               className={menuRowClass}
             >
-              <Plus className="w-5 h-5 text-zinc-400 shrink-0" />
+              <Plus className="w-5 h-5 text-muted shrink-0" />
               <span>New chat here</span>
             </button>
           )}
           {cwd && (
             <button type="button" onClick={fromMenu(() => setShowTerminal(true))} className={menuRowClass}>
-              <Terminal className="w-5 h-5 text-zinc-400 shrink-0" />
+              <Terminal className="w-5 h-5 text-muted shrink-0" />
               <span>Terminal</span>
             </button>
           )}
@@ -1967,8 +1967,8 @@ export function ChatScreen({
                 ([label, value]) =>
                   value && (
                     <div key={label}>
-                      <dt className="text-zinc-500">{label}</dt>
-                      <dd className="font-mono text-zinc-300 break-all">{value}</dd>
+                      <dt className="text-dim">{label}</dt>
+                      <dd className="font-mono text-body break-all">{value}</dd>
                     </div>
                   ),
               )}

@@ -45,7 +45,7 @@ export function FullPage({
       role="dialog"
       aria-modal="true"
       aria-label={label}
-      className="fixed inset-0 z-50 flex flex-col bg-surface-base safe-top safe-bottom outline-none"
+      className="fixed inset-0 z-50 flex flex-col bg-base safe-top safe-bottom outline-none"
     >
       <div className="shrink-0 px-5 pt-4 pb-3">
         <div className="mx-auto flex w-full max-w-md items-center justify-between gap-2">{header}</div>
@@ -54,7 +54,7 @@ export function FullPage({
         <div className="mx-auto w-full max-w-md space-y-5">{children}</div>
       </div>
       {footer && (
-        <div className="shrink-0 border-t border-white/[0.06] px-5 py-2">
+        <div className="shrink-0 border-t border-default px-5 py-2">
           <div className="mx-auto flex w-full max-w-md items-center justify-end gap-2">{footer}</div>
         </div>
       )}

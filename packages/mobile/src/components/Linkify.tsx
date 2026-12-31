@@ -28,7 +28,7 @@ export function Linkify({ text }: { text: string }) {
         key={match.index}
         href={url}
         {...(obsidian ? {} : { target: '_blank', rel: 'noopener noreferrer' })}
-        className="text-amber-400 underline cursor-pointer"
+        className="text-accent underline cursor-pointer"
         onClick={(e) => {
           // A tap on a link must not toggle an enclosing collapsible.
           e.stopPropagation();

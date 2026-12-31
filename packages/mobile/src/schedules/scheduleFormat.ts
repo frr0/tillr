@@ -61,38 +61,38 @@ export function scheduleStatusLabel(status: ScheduleJobStatus | ScheduleRunStatu
 export function scheduleStatusDotClass(status: ScheduleJobStatus | ScheduleRunStatus): string {
   switch (status) {
     case 'running':
-      return 'bg-emerald-400 animate-pulse';
+      return 'bg-success animate-pulse';
     case 'scheduled':
-      return 'bg-sky-400';
+      return 'bg-(--text-color-muted)';
     case 'waiting_quota':
-      return 'bg-amber-400';
+      return 'bg-warning';
     case 'completed':
-      return 'bg-emerald-500';
+      return 'bg-success';
     case 'failed':
-      return 'bg-red-400';
+      return 'bg-danger';
     case 'paused':
-      return 'bg-zinc-500';
+      return 'bg-(--text-color-dim)';
     case 'cancelled':
-      return 'bg-zinc-600';
+      return 'bg-(--border-color-strong)';
   }
 }
 
 export function scheduleStatusBadgeClass(status: ScheduleJobStatus | ScheduleRunStatus): string {
   switch (status) {
     case 'running':
-      return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
+      return 'bg-success/15 text-success border-success/30';
     case 'scheduled':
-      return 'bg-sky-500/15 text-sky-300 border-sky-500/30';
+      return 'bg-accent-soft text-primary border-default';
     case 'waiting_quota':
-      return 'bg-amber-500/15 text-amber-300 border-amber-500/30';
+      return 'bg-warning/15 text-warning border-warning/30';
     case 'completed':
-      return 'bg-emerald-500/12 text-emerald-300 border-emerald-500/25';
+      return 'bg-success/12 text-success border-success/25';
     case 'failed':
-      return 'bg-red-500/15 text-red-300 border-red-500/30';
+      return 'bg-danger/15 text-danger border-danger/30';
     case 'paused':
-      return 'bg-white/[0.06] text-zinc-300 border-white/[0.12]';
+      return 'bg-elevated text-body border-default';
     case 'cancelled':
-      return 'bg-white/[0.04] text-zinc-500 border-white/[0.08]';
+      return 'bg-elevated text-dim border-default';
   }
 }
 
@@ -552,13 +552,13 @@ export function orchOutcomeInfo(outcome: string): { label: string; tone: OrchTon
 export function orchToneClass(tone: OrchTone): string {
   switch (tone) {
     case 'green':
-      return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
+      return 'bg-success/15 text-success border-success/30';
     case 'amber':
-      return 'bg-amber-500/15 text-amber-300 border-amber-500/30';
+      return 'bg-warning/15 text-warning border-warning/30';
     case 'red':
-      return 'bg-red-500/15 text-red-300 border-red-500/30';
+      return 'bg-danger/15 text-danger border-danger/30';
     case 'neutral':
-      return 'bg-white/[0.05] text-zinc-300 border-white/[0.12]';
+      return 'bg-elevated text-body border-default';
   }
 }
 
