@@ -23,6 +23,7 @@ import type {
   AgentType,
   AuthTicketRequest,
   CreateScheduleRequest,
+  DecideExternalApprovalRequest,
   CreateSessionRequest,
   CreateTerminalRequest,
   TerminalClientMessage,
@@ -128,6 +129,7 @@ import { SystemMonitor } from './systemMonitor.js';
 import type { HarnessEventLog } from './harnessLog.js';
 import { defaultWorktreesRoot, UnbornGitRepositoryError } from './checkpoints.js';
 import type { TillrMcpHost } from './tillrMcp/host.js';
+import type { ExternalDecisionStore, GithubIdentity } from './githubGuard/index.js';
 import type { DelegationManager } from './delegation/delegationManager.js';
 import type { SideAgentManager } from './delegation/sideAgentManager.js';
 import { orphanedSides, stripSideReports, withSideClosureLock } from './delegation/sideContext.js';
@@ -190,6 +192,9 @@ export interface ServerDeps {
   handoffManager?: HandoffManager;
   transcriptionManager?: TranscriptionManager;
   schedulerService?: SchedulerService;
+  /** Shared with the runtime GitHub gate; used by the default SchedulerService. */
+  githubIdentity?: GithubIdentity;
+  externalDecisions?: ExternalDecisionStore;
   /** When true, a default SchedulerService is not started automatically on buildServer(). */
   disableScheduler?: boolean;
 }
@@ -297,6 +302,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     abortHandoff: (id) => handoffManager.abort(id),
     notificationStore,
     validateCwd,
+    githubIdentity: deps.githubIdentity,
+    externalDecisions: deps.externalDecisions,
   });
   handoffManager.setStopsChatOnHandoff((id) => schedulerService.stopsChatOnHandoff(id));
   if (ownsScheduler && !deps.disableScheduler) {
@@ -1569,6 +1576,12 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (body.requireApprovals !== undefined && typeof body.requireApprovals !== 'boolean') {
       return reply.code(400).send({ error: 'Invalid requireApprovals' });
     }
+    if (
+      body.requireApprovalForExternalGithub !== undefined &&
+      typeof body.requireApprovalForExternalGithub !== 'boolean'
+    ) {
+      return reply.code(400).send({ error: 'Invalid requireApprovalForExternalGithub' });
+    }
     if (body.handoffFromSessionId !== undefined && typeof body.handoffFromSessionId !== 'string') {
       return reply.code(400).send({ error: 'Invalid handoffFromSessionId' });
     }
@@ -2274,6 +2287,15 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     try {
       const run = await schedulerService.runNow(id);
       return reply.code(202).send(run);
+    } catch (err) {
+      return handleScheduleError(err, reply);
+    }
+  });
+
+  app.post('/api/schedules/:id/external-approval', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    try {
+      return await schedulerService.decideExternalApproval(id, request.body as DecideExternalApprovalRequest);
     } catch (err) {
       return handleScheduleError(err, reply);
     }

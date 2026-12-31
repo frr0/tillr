@@ -602,6 +602,14 @@ export function validateIssueWorkerConfig(
   return { ok: true, value: out };
 }
 
+function unsupportedExternalGithub(a: Record<string, unknown>, kind: 'shell' | 'orch'): string | null {
+  const value = a.requireApprovalForExternalGithub;
+  if (value === undefined || value === false) return null;
+  return value === true
+    ? `action.requireApprovalForExternalGithub is not supported for ${kind} schedules`
+    : 'action.requireApprovalForExternalGithub must be a boolean';
+}
+
 export function validateAction(raw: unknown): ValidationResult<ScheduleAction> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ok: false, error: 'action must be an object' };
@@ -670,7 +678,13 @@ export function validateAction(raw: unknown): ValidationResult<ScheduleAction> {
           return { ok: false, error: 'action.billingMode is only supported when action.agent is "native"' };
         }
       }
-      for (const flag of ['safeMode', 'worktree', 'browserTools', 'disableSkills'] as const) {
+      for (const flag of [
+        'safeMode',
+        'worktree',
+        'browserTools',
+        'disableSkills',
+        'requireApprovalForExternalGithub',
+      ] as const) {
         if (a[flag] !== undefined && typeof a[flag] !== 'boolean') {
           return { ok: false, error: `action.${flag} must be a boolean` };
         }
@@ -693,6 +707,9 @@ export function validateAction(raw: unknown): ValidationResult<ScheduleAction> {
           ...(a.disableSkills !== undefined ? { disableSkills: a.disableSkills as boolean } : {}),
           ...(a.billingMode !== undefined ? { billingMode: a.billingMode as NativeBillingMode } : {}),
           ...(issueWorker !== undefined ? { issueWorker } : {}),
+          ...(a.requireApprovalForExternalGithub !== undefined
+            ? { requireApprovalForExternalGithub: a.requireApprovalForExternalGithub as boolean }
+            : {}),
         },
       };
     }
@@ -703,16 +720,27 @@ export function validateAction(raw: unknown): ValidationResult<ScheduleAction> {
       if (typeof a.prompt !== 'string' || !a.prompt.trim()) {
         return { ok: false, error: 'action.prompt must be a non-empty string' };
       }
+      if (
+        a.requireApprovalForExternalGithub !== undefined &&
+        typeof a.requireApprovalForExternalGithub !== 'boolean'
+      ) {
+        return { ok: false, error: 'action.requireApprovalForExternalGithub must be a boolean' };
+      }
       return {
         ok: true,
         value: {
           kind: 'follow_up',
           sessionId: a.sessionId.trim(),
           prompt: a.prompt,
+          ...(a.requireApprovalForExternalGithub !== undefined
+            ? { requireApprovalForExternalGithub: a.requireApprovalForExternalGithub }
+            : {}),
         },
       };
     }
     case 'shell': {
+      const unsupported = unsupportedExternalGithub(a, 'shell');
+      if (unsupported) return { ok: false, error: unsupported };
       if (typeof a.cwd !== 'string' || !a.cwd.trim()) {
         return { ok: false, error: 'action.cwd must be a non-empty string' };
       }
@@ -743,6 +771,8 @@ export function validateAction(raw: unknown): ValidationResult<ScheduleAction> {
       };
     }
     case 'orch': {
+      const unsupported = unsupportedExternalGithub(a, 'orch');
+      if (unsupported) return { ok: false, error: unsupported };
       if (typeof a.cwd !== 'string' || !a.cwd.trim()) {
         return { ok: false, error: 'action.cwd must be a non-empty string' };
       }

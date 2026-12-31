@@ -5,7 +5,9 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import type {
   AgentType,
   CreateScheduleRequest,
+  DecideExternalApprovalRequest,
   EffortLevel,
+  ExternalGithubItem,
   HeldIssue,
   HeldIssueReason,
   HeldIssuesResponse,
@@ -29,12 +31,20 @@ import type {
 import type { NotificationStore } from '../notifications.js';
 import type { QuotaService } from '../quota.js';
 import type { SessionManager } from '../sessions/sessionManager.js';
+import {
+  buildExternalGithubGuardrail,
+  createGithubIdentity,
+  FileExternalDecisionStore,
+  type ExternalDecisionStore,
+  type GithubIdentity,
+} from '../githubGuard/index.js';
 import { getNextCronDate } from './cron.js';
 import { hasUnpublishedWork } from './unpublishedWork.js';
 import {
   createIssueWorkerPreflight,
   DEFAULT_NO_ISSUE_RETRY_MS,
   isIssueWorkerEnabled,
+  NO_ELIGIBLE_ISSUES_CODE,
 } from './issueWorker.js';
 import {
   checkOrchRepoConfig,
@@ -119,6 +129,8 @@ export type QuotaPacedPreflightOkResult = {
   worktree?: boolean;
   issueNumber?: number;
   issueTitle?: string;
+  /** The prompt already carries the GitHub guardrail and the issue passed the author check. */
+  guardrailApplied?: boolean;
 };
 
 export type QuotaPacedPreflightResult =
@@ -131,6 +143,8 @@ export type QuotaPacedPreflightResult =
       /** Extra human-readable context (e.g. why issues were skipped). */
       detail?: string;
       nextWakeupMs?: number;
+      /** Third-party item the user has to approve before the run can start. */
+      pendingApproval?: ExternalGithubItem & { contentHash: string };
     };
 
 export type QuotaPacedPreflightHook = (ctx: {
@@ -192,6 +206,7 @@ export interface SchedulerDeps {
         | 'getSessionProjectCwd'
         | 'addEventHook'
         | 'addSessionRemovedHook'
+        | 'gateExternalGithub'
         | 'cancelTurn'
         | 'hasRunningAgent'
         | 'retireSessionProcess'
@@ -207,6 +222,8 @@ export interface SchedulerDeps {
   validateCwd?: (cwd: string) => Promise<string>;
   maxConcurrentShell?: number;
   preflight?: QuotaPacedPreflightHook;
+  githubIdentity?: GithubIdentity;
+  externalDecisions?: ExternalDecisionStore;
   /** Whether a run's worktree holds changes that were never pushed. */
   hasUnpublishedWork?: (cwd: string) => Promise<boolean>;
   orchBinary?: string;
@@ -547,6 +564,7 @@ function cloneJob(job: ScheduleJob): ScheduleJob {
     trigger: structuredClone(job.trigger),
     action: structuredClone(job.action),
     ...(job.quotaStatus ? { quotaStatus: structuredClone(job.quotaStatus) } : {}),
+    ...(job.pendingExternalApproval ? { pendingExternalApproval: structuredClone(job.pendingExternalApproval) } : {}),
   };
 }
 
@@ -705,6 +723,8 @@ export class SchedulerService {
   private readonly validateCwd?: (cwd: string) => Promise<string>;
   private readonly maxConcurrentShell: number;
   private readonly preflight?: QuotaPacedPreflightHook;
+  private readonly githubIdentity: GithubIdentity;
+  private readonly externalDecisions: ExternalDecisionStore;
   private readonly orchBinary?: string;
   private readonly orchStateRoot?: string;
   private readonly orchPollIntervalMs: number;
@@ -761,7 +781,13 @@ export class SchedulerService {
       1,
       Math.floor(deps.maxConcurrentShell ?? DEFAULT_MAX_CONCURRENT_SHELL),
     );
-    this.preflight = deps.preflight ?? createIssueWorkerPreflight();
+    this.githubIdentity = deps.githubIdentity ?? createGithubIdentity();
+    this.externalDecisions =
+      deps.externalDecisions ??
+      new FileExternalDecisionStore(path.join(path.dirname(this.store.getPath()), 'external-github.json'));
+    this.preflight =
+      deps.preflight ??
+      createIssueWorkerPreflight({ identity: this.githubIdentity, decisions: this.externalDecisions });
     this.orchBinary = deps.orchBinary;
     this.orchStateRoot =
       deps.orchStateRoot ?? path.join(path.dirname(this.store.getPath()), 'orch-runs');
@@ -1238,6 +1264,7 @@ export class SchedulerService {
           this.invalidateOrchWorkerConfigCache(normalizedAction.cwd);
         }
         liveJob.action = normalizedAction;
+        this.clearPendingExternalApproval(liveJob);
         this.quotaPacedCooldownUntilMs.delete(liveJob.id);
         this.quotaPacedShortRunStreak.delete(liveJob.id);
         this.quotaPacedFailStreak.delete(liveJob.id);
@@ -1315,6 +1342,7 @@ export class SchedulerService {
     this.state.jobs.splice(idx, 1);
     delete this.state.runs[id];
     delete this.state.quotaWaitMeta[id];
+    delete this.state.externalApprovalHashes?.[id];
     this.persist();
     this.broadcast({ type: 'job_deleted', id });
 
@@ -1400,6 +1428,97 @@ export class SchedulerService {
 
       return cloneJob(liveJob);
     });
+  }
+
+  async decideExternalApproval(id: string, req: DecideExternalApprovalRequest): Promise<ScheduleJob> {
+    return this.withMutationLock(async () => {
+      const job = this.findJob(id);
+      if (!job) throw new ScheduleNotFoundError(id);
+      if (
+        !req ||
+        typeof req.key !== 'string' ||
+        !req.key ||
+        (req.decision !== 'approve' && req.decision !== 'reject')
+      ) {
+        throw new ScheduleValidationError('Body must be { key: string, decision: "approve" | "reject" }');
+      }
+      const pending = job.pendingExternalApproval;
+      const hash = this.state.externalApprovalHashes?.[id];
+      if (!pending || pending.key !== req.key || (req.decision === 'approve' && !hash)) {
+        throw new ScheduleBusyError(id, 'No approval is pending for this item', {
+          code: 'external_approval_not_pending',
+        });
+      }
+      // Throws on a failed write, so the request stays pending.
+      this.externalDecisions.set(pending, req.decision === 'approve' ? 'approved' : 'rejected', hash);
+
+      const nowIso = new Date(this.now()).toISOString();
+      this.clearPendingExternalApproval(job);
+      const wake = job.status === 'waiting_quota';
+      if (wake) {
+        this.quotaPacedCooldownUntilMs.delete(id);
+        job.nextRunAt = nowIso;
+        if (job.quotaStatus) job.quotaStatus = { ...job.quotaStatus, nextCheckAt: undefined };
+      }
+      job.updatedAt = nowIso;
+      this.persist();
+      this.broadcast({ type: 'job_updated', job: cloneJob(job) });
+      if (wake && this.started) this.ensureQuotaPollScheduled(true);
+      return cloneJob(job);
+    });
+  }
+
+  private clearPendingExternalApproval(job: ScheduleJob): void {
+    delete job.pendingExternalApproval;
+    delete this.state.externalApprovalHashes?.[job.id];
+  }
+
+  /**
+   * Keeps the pending approval in step with a preflight outcome. Errors without a definitive
+   * answer (e.g. `gh` failing) leave it untouched, so the user is not notified again.
+   */
+  private applyPreflightApproval(job: ScheduleJob, result: QuotaPacedPreflightResult): void {
+    if (result.ok || result.code === NO_ELIGIBLE_ISSUES_CODE) {
+      this.clearPendingExternalApproval(job);
+      return;
+    }
+    if (!result.pendingApproval) return;
+    if (job.action.kind !== 'new_session' || !job.action.requireApprovalForExternalGithub) return;
+
+    const { contentHash, ...item } = result.pendingApproval;
+    const hashes = (this.state.externalApprovalHashes ??= Object.create(null) as Record<string, string>);
+    const previous = job.pendingExternalApproval;
+    const sameKey = previous?.key === item.key;
+    if (sameKey && hashes[job.id] === contentHash) return;
+
+    job.pendingExternalApproval = {
+      ...item,
+      requestedAt: sameKey ? previous.requestedAt : new Date(this.now()).toISOString(),
+    };
+    hashes[job.id] = contentHash;
+    this.persist();
+    this.notificationStore?.push({
+      sessionId: '',
+      scheduleId: job.id,
+      agent: job.action.agent,
+      cwd: job.action.cwd,
+      preview: `Schedule "${job.name}" needs approval: issue #${item.number} "${item.title}" by ${item.author ? `@${item.author}` : 'an unknown author'}`,
+      kind: 'question',
+    });
+  }
+
+  /** An issue prompt that skipped the author check must not start on a gated schedule. */
+  private isUncheckedIssueRun(action: ScheduleAction, result: QuotaPacedPreflightOkResult): boolean {
+    return (
+      isIssueWorkerEnabled(action) &&
+      Boolean(action.requireApprovalForExternalGithub) &&
+      !result.guardrailApplied
+    );
+  }
+
+  private async withGithubGuardrail(prompt: string, cwd: string): Promise<string> {
+    const login = await this.githubIdentity.login(cwd);
+    return `${prompt}\n\n${buildExternalGithubGuardrail(login)}`;
   }
 
   async runNow(id: string): Promise<ScheduleRun> {
@@ -1566,6 +1685,7 @@ export class SchedulerService {
           'Schedule trigger or issueWorker configuration changed during preflight',
         );
       }
+      this.applyPreflightApproval(postJob, preflightResult);
       if (!preflightResult.ok) {
         const deferredDecision: QuotaPacedDecision = {
           ...initial.decision,
@@ -1598,6 +1718,9 @@ export class SchedulerService {
         throw new ScheduleValidationError(
           'Schedule trigger or issueWorker configuration changed during preflight',
         );
+      }
+      if (this.isUncheckedIssueRun(finalJob.action, preflightResult)) {
+        throw new ScheduleValidationError('Schedule configuration changed during preflight');
       }
       const decision = this.resolveManualQuotaPacedDecision(finalJob, finalJob.trigger);
       this.quotaPacedCooldownUntilMs.delete(id);
@@ -2003,6 +2126,7 @@ export class SchedulerService {
               ) {
                 continue;
               }
+              this.applyPreflightApproval(postJob, preflightResult);
               if (!preflightResult.ok) {
                 const delayMs = Math.max(
                   0,
@@ -2065,6 +2189,7 @@ export class SchedulerService {
                 this.broadcast({ type: 'job_updated', job: cloneJob(postJob) });
                 continue;
               }
+              if (this.isUncheckedIssueRun(postJob.action, preflightResult)) continue;
               preflightOk = preflightResult;
             }
 
@@ -2717,6 +2842,7 @@ export class SchedulerService {
     if (!job || this.activeJobs.has(jobId)) return null;
 
     this.activeJobs.add(jobId);
+    this.clearPendingExternalApproval(job);
     const previousStatus: ScheduleJobStatus = job.status;
     const nowMs = this.now();
     const nowIso = new Date(nowMs).toISOString();
@@ -2886,7 +3012,12 @@ export class SchedulerService {
 
     try {
       const effectiveWorktree = preflightResult?.worktree ?? action.worktree;
-      const effectivePrompt = preflightResult?.prompt ?? action.prompt;
+      const gated = action.requireApprovalForExternalGithub === true;
+      let effectivePrompt = preflightResult?.prompt ?? action.prompt;
+      if (gated && !preflightResult?.guardrailApplied) {
+        effectivePrompt = await this.withGithubGuardrail(effectivePrompt, action.cwd);
+        if (active.settled) return;
+      }
       const created = await this.sessionManager.createSession({
         agent,
         cwd: action.cwd,
@@ -2898,6 +3029,7 @@ export class SchedulerService {
         ...(action.browserTools !== undefined ? { browserTools: action.browserTools } : {}),
         ...(action.disableSkills !== undefined ? { disableSkills: action.disableSkills } : {}),
         ...(action.billingMode ? { billingMode: action.billingMode } : {}),
+        ...(gated ? { requireApprovalForExternalGithub: true } : {}),
       });
       if (active.settled) {
         return;
@@ -3302,6 +3434,8 @@ export class SchedulerService {
         if (!this.sessionManager) {
           throw new Error('SessionManager is unavailable');
         }
+        const gated = action.requireApprovalForExternalGithub === true;
+        const prompt = gated ? await this.withGithubGuardrail(action.prompt, action.cwd) : action.prompt;
         const created = await this.sessionManager.createSession({
           agent: action.agent,
           cwd: action.cwd,
@@ -3313,16 +3447,26 @@ export class SchedulerService {
           ...(action.browserTools !== undefined ? { browserTools: action.browserTools } : {}),
           ...(action.disableSkills !== undefined ? { disableSkills: action.disableSkills } : {}),
           ...(action.billingMode ? { billingMode: action.billingMode } : {}),
+          ...(gated ? { requireApprovalForExternalGithub: true } : {}),
         });
         run.sessionId = created.sessionId;
-        this.sessionManager.sendMessage(created.sessionId, action.prompt, undefined, 'scheduler');
+        this.sessionManager.sendMessage(created.sessionId, prompt, undefined, 'scheduler');
         run.status = 'completed';
       } else if (action.kind === 'follow_up') {
         if (!this.sessionManager) {
           throw new Error('SessionManager is unavailable');
         }
         run.sessionId = action.sessionId;
-        this.sessionManager.queueOrSend(action.sessionId, action.prompt, undefined, 'scheduler');
+        let prompt = action.prompt;
+        if (action.requireApprovalForExternalGithub) {
+          if (!this.sessionManager.gateExternalGithub) {
+            throw new Error('GitHub approval gate is unavailable');
+          }
+          this.sessionManager.gateExternalGithub(action.sessionId);
+          const cwd = this.sessionManager.getSessionCwd?.(action.sessionId) ?? process.cwd();
+          prompt = await this.withGithubGuardrail(prompt, cwd);
+        }
+        this.sessionManager.queueOrSend(action.sessionId, prompt, undefined, 'scheduler');
         run.status = 'completed';
       } else if (action.kind === 'shell') {
         if (!this.started) {

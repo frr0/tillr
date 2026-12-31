@@ -20,6 +20,7 @@ import {
 import type { ToolSpec } from '../native/modelProvider.js';
 import { BrowserBridge, type BrowserConfirmation } from '../browserBridge.js';
 import { BROWSER_TOOLS } from './browserTools.js';
+import type { ExternalGithubGuard, GuardVerdict } from '../githubGuard/guard.js';
 
 export const TILLR_MCP_TIMEOUT_MS = 10 * 60 * 1000;
 
@@ -45,6 +46,11 @@ export interface TillrMcpHostOptions {
   emit: (sessionId: string, event: StreamEventPayload) => void;
   requestTimeoutMs?: number;
   interactiveApprovals?: boolean;
+  /** Asks before a gated session changes a third-party issue or PR. */
+  externalGithub?: {
+    isGated: (sessionId: string) => boolean;
+    guard: Pick<ExternalGithubGuard, 'check' | 'forgetSession'>;
+  };
   checkpoint?: (sessionId: string, label?: string) => Promise<{ ref: string; seq: number }>;
   handoff?: (sessionId: string, note: string) => Promise<{ status: 'disabled' | 'pending' | 'scheduled' }>;
   delegate?: (sessionId: string, agent: 'claude' | 'codex' | 'agy', task: string, signal: AbortSignal) => Promise<{
@@ -210,6 +216,7 @@ export class TillrMcpHost {
     this.policies.delete(sessionId);
     this.workspaces.delete(sessionId);
     this.grants.clear(sessionId);
+    this.opts.externalGithub?.guard.forgetSession(sessionId);
     const owner = this.owner(sessionId);
     if (owner === sessionId) {
       this.registry.cancelSession(sessionId);
@@ -327,13 +334,56 @@ export class TillrMcpHost {
     if (decision.effect !== 'allow') {
       this.emitPermissionDecision(sessionId, toolName, decision.effect, decision.reason, 'policy');
     }
+    let effect = decision.effect;
+    let reason = decision.reason;
+    if (effect !== 'deny') {
+      const abort = new AbortController();
+      res.on('close', () => abort.abort());
+      if (res.destroyed) abort.abort();
+      const verdict = await this.checkExternalGithub(sessionId, toolName, input, cwd, abort.signal);
+      if (!verdict.allowed) {
+        effect = 'deny';
+        reason = verdict.reason;
+        this.emitPermissionDecision(sessionId, toolName, effect, reason, 'policy');
+      }
+      if (res.writableEnded || res.destroyed) return;
+    }
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
-        permissionDecision: decision.effect,
-        permissionDecisionReason: decision.reason,
+        permissionDecision: effect,
+        permissionDecisionReason: reason,
       },
     }));
+  }
+
+  /** A delegated child is gated when it or its parent is; decisions are remembered on the parent. */
+  private async checkExternalGithub(
+    sessionId: string,
+    toolName: string,
+    input: unknown,
+    cwd: string | undefined,
+    signal: AbortSignal,
+  ): Promise<GuardVerdict> {
+    const external = this.opts.externalGithub;
+    if (!external) return { allowed: true };
+    try {
+      const owner = this.owner(sessionId);
+      if (!external.isGated(sessionId) && !external.isGated(owner)) return { allowed: true };
+      return await external.guard.check({
+        sessionId: owner,
+        toolName,
+        input,
+        cwd: cwd ?? this.workspaces.get(sessionId) ?? process.cwd(),
+        signal,
+        ask: async (event, askSignal) =>
+          this.interactiveApprovals
+            ? this.ask(sessionId, 'approval', event, askSignal)
+            : { outcome: 'cancelled' },
+      });
+    } catch (err) {
+      return { allowed: false, reason: `The GitHub approval check failed: ${(err as Error).message}` };
+    }
   }
 
   /** Bridges Claude's built-in AskUserQuestion to client question cards via the PreToolUse hook. */
@@ -537,7 +587,10 @@ export class TillrMcpHost {
       const r = await runTillrTool(this.toolDeps(sessionId), 'approve', { tool_name: toolName, input }, signal);
       if (r.isError) return { allowed: false, reason: r.text };
       const parsed = JSON.parse(r.text) as { behavior?: string; message?: string };
-      return parsed.behavior === 'allow' ? { allowed: true } : { allowed: false, reason: parsed.message };
+      if (parsed.behavior !== 'allow') return { allowed: false, reason: parsed.message };
+      const verdict = await this.checkExternalGithub(sessionId, toolName, input, undefined, signal);
+      if (!verdict.allowed) this.emitPermissionDecision(sessionId, toolName, 'deny', verdict.reason, 'policy');
+      return verdict.allowed ? { allowed: true } : { allowed: false, reason: verdict.reason };
     } catch (err) {
       return { allowed: false, reason: (err as Error).message };
     }

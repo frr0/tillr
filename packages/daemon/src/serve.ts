@@ -28,6 +28,13 @@ import { HarnessEventLog } from './harnessLog.js';
 import { CheckpointStore } from './checkpoints.js';
 import { TillrChatRegistry } from './tillrChats.js';
 import { SessionManager } from './sessions/sessionManager.js';
+import { ExternalGateStore } from './sessions/externalGateStore.js';
+import {
+  buildExternalGithubGuardrail,
+  createGithubIdentity,
+  ExternalGithubGuard,
+  FileExternalDecisionStore,
+} from './githubGuard/index.js';
 import { TillrMcpHost } from './tillrMcp/host.js';
 import { createDefaultQuotaFetchers, QuotaService } from './quota.js';
 import { claudeQuotaFile } from './platformDirs.js';
@@ -75,7 +82,16 @@ export async function serve(options: ServeOptions): Promise<void> {
   let sessionManager: SessionManager;
   let delegationManager: DelegationManager | undefined;
   let handoffManager: HandoffManager | undefined;
+  const externalDecisions = new FileExternalDecisionStore();
+  const githubIdentity = createGithubIdentity();
+  const externalGuard = new ExternalGithubGuard({ identity: githubIdentity, store: externalDecisions });
+  const taskGuardrail = async (sessionId: string): Promise<string | undefined> => {
+    if (!sessionManager.isExternalGithubGated(sessionId)) return undefined;
+    const cwd = sessionManager.getSessionCwd(sessionId);
+    return buildExternalGithubGuardrail(cwd ? await githubIdentity.login(cwd) : null);
+  };
   let tillrMcp: TillrMcpHost | undefined = new TillrMcpHost({
+    externalGithub: { isGated: (id) => sessionManager.isExternalGithubGated(id), guard: externalGuard },
     emit: (sessionId, event) => sessionManager.emitSessionEvent(sessionId, event),
     checkpoint: (sessionId, label) => sessionManager.createCheckpoint(sessionId, label),
     delegate: (sessionId, agent, task, signal) =>
@@ -123,6 +139,7 @@ export async function serve(options: ServeOptions): Promise<void> {
     modelResetStore: new ModelResetStore(),
     browserStore: new BrowserGrantStore(),
     turnStore: new TurnStore(),
+    externalGateStore: new ExternalGateStore(),
     harnessLog,
     checkpoints,
     tillrChats: new TillrChatRegistry(),
@@ -140,6 +157,7 @@ export async function serve(options: ServeOptions): Promise<void> {
     getParentPermissions: (sessionId, agent) => sessionManager.getSessionPermissions(sessionId, agent),
     getSideContext: (sessionId) => sessionManager.getResolvedSideContext(sessionId),
     tillrMcp,
+    getTaskGuardrail: taskGuardrail,
     reserveProcess: () => sessionManager.reserveExternalProcess(),
     emit: (sessionId, event) => sessionManager.emitSessionEvent(sessionId, event),
     updateSubagent: (sessionId, id, subagent) => sessionManager.updateExternalSubagent(sessionId, id, subagent),
@@ -149,6 +167,7 @@ export async function serve(options: ServeOptions): Promise<void> {
     sessions: sessionManager,
     tillrMcp,
     checkpoints,
+    getTaskGuardrail: taskGuardrail,
     isAgyBusy: () => delegationManager?.agyBusy ?? false,
   });
   handoffManager = new HandoffManager({ manager: sessionManager, getConfig: () => config });
@@ -160,7 +179,7 @@ export async function serve(options: ServeOptions): Promise<void> {
   let shutdown: () => Promise<void> = async () => {};
   const localOnly = options.localOnly || config.remoteAccess === false;
   const tunnel = new TunnelManager();
-  const server = buildServer({ tunnel, config, worktreeProjects, configPath, sessionManager, systemMonitor, modelService, harnessLog, tillrMcp, browserBridge: tillrMcp?.browser, quotaService, delegationManager, sideAgentManager, handoffManager, localOnly, onExit: () => void shutdown() });
+  const server = buildServer({ tunnel, config, worktreeProjects, configPath, sessionManager, systemMonitor, modelService, harnessLog, tillrMcp, browserBridge: tillrMcp?.browser, quotaService, delegationManager, sideAgentManager, handoffManager, githubIdentity, externalDecisions, localOnly, onExit: () => void shutdown() });
   const bind = selectBindHosts(bindHostFor(config), localOnly);
   await server.listen({ host: bind.primary, port: config.port });
   const extra = bind.extra ? listenExtraWithRetry(server.server, bind.extra, config.port) : undefined;

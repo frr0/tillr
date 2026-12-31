@@ -43,6 +43,7 @@ import type { TillrMcpHost } from '../tillrMcp/host.js';
 import { validateProjectCwd } from '../projects.js';
 import { WorktreeProjectStore } from '../worktreeProjects.js';
 import type { TurnStore } from '../turnStore.js';
+import type { ExternalGateStore } from './externalGateStore.js';
 import type { HarnessEventLog } from '../harnessLog.js';
 import type { DaemonConfig } from '../config.js';
 import { CheckpointStore, createSessionWorktree, defaultWorktreesRoot, MAX_CHECKPOINT_LABEL_LENGTH } from '../checkpoints.js';
@@ -146,6 +147,10 @@ interface ManagedSession {
   handoffFromSessionId?: string;
   /** Sticky: see `CreateSessionRequest.requireApprovals`. */
   requireApprovals?: boolean;
+  /** Sticky: GitHub items opened by someone else need the user's approval. */
+  externalGithubGated?: boolean;
+  /** Conversation id the gate was last stored for. */
+  externalGatePersistedId?: string;
   /** The running process was spawned with the approval restriction in place. */
   processRestricted?: boolean;
   /** The Browser grant of this chat. */
@@ -201,6 +206,8 @@ export interface SessionManagerOptions {
   browserStore?: Pick<BrowserGrantStore, 'get' | 'set'>;
   /** Optional: remembers turns in flight, so a daemon restart can report them as interrupted. */
   turnStore?: Pick<TurnStore, 'list' | 'update'>;
+  /** Optional: remembers which conversations have the GitHub gate, across restarts. */
+  externalGateStore?: Pick<ExternalGateStore, 'has' | 'add'>;
   /** Optional: canonical append-only event log, one file per conversation. */
   harnessLog?: Pick<HarnessEventLog, 'append' | 'read' | 'fork' | 'flush'> & Partial<Pick<HarnessEventLog, 'setHead' | 'resolveHeadInfo'>>;
   checkpoints?: CheckpointStore;
@@ -337,6 +344,7 @@ export class SessionManager {
   private readonly browserStore?: SessionManagerOptions['browserStore'];
   private browser?: BrowserBridge;
   private readonly turnStore?: Pick<TurnStore, 'list' | 'update'>;
+  private readonly externalGateStore?: Pick<ExternalGateStore, 'has' | 'add'>;
   private readonly harnessLog?: Pick<HarnessEventLog, 'append' | 'read' | 'fork' | 'flush'> & Partial<Pick<HarnessEventLog, 'setHead' | 'resolveHeadInfo'>>;
   private readonly checkpoints: CheckpointStore;
   private readonly checkpointTurnsEnabled: boolean;
@@ -375,6 +383,7 @@ export class SessionManager {
     this.modelResetStore = options.modelResetStore;
     this.browserStore = options.browserStore;
     this.turnStore = options.turnStore;
+    this.externalGateStore = options.externalGateStore;
     this.harnessLog = options.harnessLog;
     this.checkpoints = options.checkpoints ?? new CheckpointStore();
     this.checkpointTurnsEnabled = options.checkpoints !== undefined;
@@ -613,6 +622,7 @@ export class SessionManager {
         if (existing.agent === req.agent && existing.conversationId === req.conversationId) {
           // `browserTools` is ignored here: an existing chat keeps its own grant.
           if (req.requireApprovals) this.restrictSession(existing);
+          if (req.requireApprovalForExternalGithub) this.gateSession(existing);
           const latestSeq = existing.nextSeq - 1;
           const resumeFromSeq =
             existing.status === 'running'
@@ -703,6 +713,16 @@ export class SessionManager {
     // A handoff inherits the restriction, never the grant.
     const requireApprovals = Boolean(req.requireApprovals || (handoffFrom && isRestricted(handoffFrom)));
 
+    let externalGithubGated = Boolean(req.requireApprovalForExternalGithub || handoffFrom?.externalGithubGated);
+    if (!externalGithubGated && req.conversationId && this.externalGateStore) {
+      try {
+        externalGithubGated = await this.externalGateStore.has(req.agent, req.conversationId);
+      } catch (err) {
+        externalGithubGated = true;
+        console.warn('[github-gate] could not read stored setting:', (err as Error).message);
+      }
+    }
+
     const capable = APPROVAL_CAPABLE_AGENTS.includes(req.agent);
     let storedBrowser: BrowserGrantState | undefined;
     let browserUnknown = false;
@@ -756,6 +776,7 @@ export class SessionManager {
       ...(worktreePath ? { worktreePath, worktreeBranch } : {}),
       ...(req.handoffFromSessionId ? { handoffFromSessionId: req.handoffFromSessionId } : {}),
       ...(requireApprovals ? { requireApprovals } : {}),
+      ...(externalGithubGated ? { externalGithubGated } : {}),
       ...(browserTools ? { browserTools } : {}),
       ...(browserUsed ? { browserUsed } : {}),
       ...(browserUnknown ? { browserUnknown } : {}),
@@ -784,6 +805,7 @@ export class SessionManager {
     if (req.chrome !== undefined) this.syncChrome(session, true);
     else if (session.chrome) session.chromePersistedId = session.conversationId;
     if (req.model !== undefined) this.syncModelReset(session, true);
+    this.syncExternalGate(session);
 
     return {
       sessionId,
@@ -877,6 +899,33 @@ export class SessionManager {
     session.requireApprovals = true;
     this.retireIfStale(session);
     this.announceBrowser(session);
+  }
+
+  /** Whether GitHub items opened by someone else need approval in this chat. */
+  isExternalGithubGated(sessionId: string): boolean {
+    return Boolean(this.sessions.get(sessionId)?.externalGithubGated);
+  }
+
+  /** Turns the GitHub gate on for good. The permission mode is not changed. */
+  gateExternalGithub(sessionId: string): void {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new SessionNotFoundError(sessionId);
+    this.gateSession(session);
+  }
+
+  private gateSession(session: ManagedSession): void {
+    session.externalGithubGated = true;
+    this.syncExternalGate(session);
+  }
+
+  private syncExternalGate(session: ManagedSession): void {
+    const id = session.conversationId;
+    if (!this.externalGateStore || !session.externalGithubGated || !id || session.externalGatePersistedId === id) return;
+    session.externalGatePersistedId = id;
+    this.externalGateStore.add(session.agent, id).catch((err) => {
+      session.externalGatePersistedId = undefined;
+      console.warn('[github-gate] could not save setting:', (err as Error).message);
+    });
   }
 
   /** The process was spawned with other restrictions, tools or effort than the chat has now. */
@@ -1163,6 +1212,7 @@ export class SessionManager {
         this.syncChrome(session);
         this.syncModelReset(session);
         this.syncBrowser(session);
+        this.syncExternalGate(session);
         this.recordTurn(session);
       }
       if (ev.type === 'turn_complete') {
@@ -1177,6 +1227,7 @@ export class SessionManager {
           this.syncChrome(session);
           this.syncModelReset(session);
           this.syncBrowser(session);
+          this.syncExternalGate(session);
         }
         session.status = 'idle';
         this.endTurn(session);
@@ -2279,7 +2330,7 @@ export class SessionManager {
     return this.checkpoints.changedFilesSinceTree(session.cwd, session.lastCompletedCheckpoint.tree);
   }
 
-  getHandoffInfo(sessionId: string): { agent: AgentType; cwd: string; projectCwd: string; model?: string; effort?: EffortLevel; billingMode?: NativeBillingMode } {
+  getHandoffInfo(sessionId: string): { agent: AgentType; cwd: string; projectCwd: string; model?: string; effort?: EffortLevel; billingMode?: NativeBillingMode; requireApprovalForExternalGithub?: boolean } {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
     return {
@@ -2290,6 +2341,7 @@ export class SessionManager {
       effort: session.effort,
       billingMode: session.billingMode,
       ...(isRestricted(session) ? { requireApprovals: true } : {}),
+      ...(session.externalGithubGated ? { requireApprovalForExternalGithub: true } : {}),
     };
   }
 
