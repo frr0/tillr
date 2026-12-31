@@ -18246,6 +18246,111 @@ mod tests {
         assert!(matches!(app.modal, Some(super::Modal::AgentPicker)));
     }
 
+    /// One modal frame with `events`, returning the painted texts and their rects.
+    fn modal_frame_with(
+        ctx: &egui::Context,
+        app: &mut super::TillrApp,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 800.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        ctx.run(input, |ctx| super::draw_modals(app, ctx))
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some((
+                    t.galley.text().to_string(),
+                    t.galley.rect.translate(t.pos.to_vec2()),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn modal_click(ctx: &egui::Context, app: &mut super::TillrApp, label: &str) {
+        modal_frame_with(ctx, app, vec![]);
+        let pos = modal_frame_with(ctx, app, vec![])
+            .iter()
+            .find(|(t, _)| t == label)
+            .unwrap_or_else(|| panic!("no {label}"))
+            .1
+            .center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        modal_frame_with(ctx, app, vec![egui::Event::PointerMoved(pos)]);
+        modal_frame_with(ctx, app, vec![button(true)]);
+        modal_frame_with(ctx, app, vec![button(false)]);
+    }
+
+    fn handoff_mode(app: &super::TillrApp) -> super::HandoffContextMode {
+        match app.modal {
+            Some(super::Modal::Handoff(ref m)) => m.mode,
+            _ => panic!("expected handoff modal"),
+        }
+    }
+
+    #[tokio::test]
+    async fn summary_note_is_unavailable_while_one_is_in_flight() {
+        use super::HandoffContextMode as Mode;
+        let mut app = make_alt_test_app();
+        app.messages = vec![user_message()];
+        app.handoff_busy = Some("other".into());
+        app.open_handoff_modal(Mode::Quick);
+        modal_click(&egui::Context::default(), &mut app, "Summary note");
+        assert_eq!(handoff_mode(&app), Mode::Quick);
+        // With nothing to carry over there is still no fallback to the busy option.
+        app.modal = None;
+        app.messages.clear();
+        app.open_handoff_modal(Mode::Quick);
+        assert_eq!(handoff_mode(&app), Mode::Quick);
+    }
+
+    #[tokio::test]
+    async fn handoff_model_label_matches_what_is_sent() {
+        use super::HandoffContextMode as Mode;
+        let mut app = make_alt_test_app();
+        app.messages = vec![user_message()];
+        let session = app.active_session.as_mut().unwrap();
+        session.model = Some("chat-model".into());
+        let agent = session.agent;
+        app.open_handoff_modal(Mode::Summary);
+        let shows =
+            |app: &mut super::TillrApp, label: &str| modal_texts(app).iter().any(|t| t == label);
+        assert!(shows(&mut app, "Current chat model (chat-model)"));
+        modal_click(&egui::Context::default(), &mut app, "Quick carry-over");
+        assert!(shows(&mut app, "Default"));
+        assert!(!shows(&mut app, "Current chat model (chat-model)"));
+        modal_click(&egui::Context::default(), &mut app, "Summary note");
+        assert!(shows(&mut app, "Current chat model (chat-model)"));
+        let other = crate::protocol::AGENT_ORDER
+            .into_iter()
+            .find(|a| *a != agent)
+            .unwrap();
+        modal_click(
+            &egui::Context::default(),
+            &mut app,
+            super::home_agent_short_label(other),
+        );
+        assert!(shows(&mut app, "Default"));
+        app.active_session.as_mut().unwrap().model = None;
+        modal_click(
+            &egui::Context::default(),
+            &mut app,
+            super::home_agent_short_label(agent),
+        );
+        assert!(shows(&mut app, "Current chat model"));
+    }
+
     fn modal_texts(app: &mut super::TillrApp) -> Vec<String> {
         let ctx = egui::Context::default();
         let input = || egui::RawInput {
