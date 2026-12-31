@@ -24,7 +24,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && (inputs.target || 'all') || github.event_name }}
+  group: "ci-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && (inputs.target || 'all') || github.event_name }}"
   cancel-in-progress: true
 
 jobs:
@@ -115,7 +115,7 @@ jobs:
           emit_flags "$files"
 
   node:
-    name: ${{ github.event_name == 'workflow_dispatch' && 'remote: daemon + mobile (build, test)' || 'daemon + mobile (build, test)' }}
+    name: "${{ github.event_name == 'workflow_dispatch' && 'remote: daemon + mobile (build, test)' || 'daemon + mobile (build, test)' }}"
     needs: changes
     if: needs.changes.outputs.node == 'true'
     runs-on: ubuntu-latest
@@ -137,7 +137,7 @@ jobs:
   # Separate jobs (not a matrix): a skipped matrix job loses its expanded name and
   # would leave the required check pending.
   desktop:
-    name: ${{ github.event_name == 'workflow_dispatch' && 'remote: desktop (clippy, test)' || 'desktop (clippy, test)' }}
+    name: "${{ github.event_name == 'workflow_dispatch' && 'remote: desktop (clippy, test)' || 'desktop (clippy, test)' }}"
     needs: changes
     if: needs.changes.outputs.desktop == 'true'
     runs-on: ubuntu-latest
@@ -158,7 +158,7 @@ jobs:
       - run: cargo test --locked
 
   tui:
-    name: ${{ github.event_name == 'workflow_dispatch' && 'remote: tui (clippy, test)' || 'tui (clippy, test)' }}
+    name: "${{ github.event_name == 'workflow_dispatch' && 'remote: tui (clippy, test)' || 'tui (clippy, test)' }}"
     needs: changes
     if: needs.changes.outputs.tui == 'true'
     runs-on: ubuntu-latest
