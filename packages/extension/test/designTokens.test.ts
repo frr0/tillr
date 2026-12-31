@@ -74,7 +74,9 @@ describe('design tokens', () => {
     expect(rows.length).toBeGreaterThanOrEqual(21);
     expect(themes.dark).toEqual(Object.fromEntries(rows.map(([, name, dark]) => [variableFor(name), dark])));
     expect(themes.light).toEqual(Object.fromEntries(rows.map(([, name, , light]) => [variableFor(name), light])));
-    for (const [, name, px] of design.matchAll(/^\| `(box|card)` \| (\d+) px \|/gm)) {
+    const radii = [...design.matchAll(/^\| `(box|card)` \| (\d+) px \|/gm)];
+    expect(radii.length).toBe(2);
+    for (const [, name, px] of radii) {
       expect(css).toContain(`--radius-${name}: ${px}px;`);
     }
   });
@@ -89,6 +91,8 @@ describe('design tokens', () => {
     ];
     const pairs = texts.flatMap((text) => backgrounds.map((bg) => [text, bg]));
     pairs.push(['--color-on-accent', '--color-accent'], ['--color-on-accent', '--color-accent-hover']);
+    // DESIGN.md allows only text-muted or brighter on accent-soft.
+    pairs.push(...['primary', 'body', 'muted'].map((t) => [`--text-color-${t}`, '--color-accent-soft']));
     expect(backgrounds.length).toBe(7);
     expect(texts.length).toBe(8);
     const low = pairs.filter(([text, bg]) => contrast(theme[text], theme[bg]) < 4.5);

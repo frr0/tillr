@@ -136,7 +136,7 @@ input[type='checkbox'] {
   font-family: ui-monospace, monospace;
 }
 .markdown :not(pre) > code {
-  @apply bg-elevated;
+  @apply bg-elevated px-1;
 }
 .markdown :is(h1, h2, h3, h4, h5, h6) {
   @apply text-accent;
