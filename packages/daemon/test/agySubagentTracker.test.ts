@@ -315,4 +315,151 @@ describe('AgySubagentTracker', () => {
     expect(emitted.at(-1)!.map((x) => x.id)).toEqual(['tu-run']);
     t.clear();
   });
+
+  it('rejects path-traversal sessionId and conversationId values without reading outside brainDir', () => {
+    const outsideLog = path.join(tmpDir, 'escape', '.system_generated', 'logs', 'transcript.jsonl');
+    appendJsonl(outsideLog, {
+      type: 'PLANNER_RESPONSE',
+      tool_calls: [{ name: 'secret_tool', args: { Path: '"secret"' } }],
+    });
+
+    const t = makeTracker();
+    t.setSessionId('../escape');
+    t.setSessionId('a/b');
+    t.startTurn();
+    t.onToolUse('tu-1', 'invoke_subagent', { Role: 'Bad' });
+    t.onToolResult('tu-1', '{"conversationId": "../escape"}', false);
+    t.onToolResult('tu-1', '{"conversationId": "a/b"}', false);
+
+    nowMs += 1000;
+    t.poll();
+    const sub = emitted.at(-1)![0];
+    expect(sub.toolCount).toBeUndefined();
+    expect(sub.recentTools).toBeUndefined();
+    expect(sub.status).toBe('running');
+    t.clear();
+  });
+
+  it('keeps revived subagent running until DB shows RUNNING->IDLE or increased step_count', () => {
+    const db = createSummariesDb(dbPath);
+    db.prepare(
+      `INSERT INTO conversation_summaries (conversation_id, parent_conversation_id, status, killed, not_fully_idle, step_count)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run('child-rev', 'parent-1', 'CASCADE_RUN_STATUS_IDLE', 0, 0, 4);
+    db.close();
+
+    const t = makeTracker();
+    t.setSessionId('parent-1');
+    t.startTurn();
+    t.onToolUse('tu-r', 'invoke_subagent', { Role: 'Revived' });
+    t.onToolResult('tu-r', '{"conversationId": "child-rev"}', false);
+
+    // Initial poll sees step_count=4, IDLE -> done.
+    nowMs += 1000;
+    t.poll();
+    expect(emitted.at(-1)![0].status).toBe('done');
+
+    // Revive with send_message while DB still has old IDLE + step_count=4.
+    t.onToolUse('msg-1', 'send_message', { Recipient: 'child-rev', Message: 'continue' });
+    expect(emitted.at(-1)![0]).toMatchObject({ status: 'running', activity: 'Resumed' });
+
+    nowMs += 1000;
+    t.poll();
+    expect(emitted.at(-1)![0].status).toBe('running');
+
+    // Case 1: DB flips RUNNING -> IDLE (same step_count still completes after seeing RUNNING).
+    const db2 = new DatabaseSync(dbPath);
+    db2.prepare(`UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_RUNNING' WHERE conversation_id = 'child-rev'`).run();
+    db2.close();
+    nowMs += 1000;
+    t.poll();
+    expect(emitted.at(-1)![0].status).toBe('running');
+
+    const db3 = new DatabaseSync(dbPath);
+    db3.prepare(`UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_IDLE' WHERE conversation_id = 'child-rev'`).run();
+    db3.close();
+    nowMs += 1000;
+    t.poll();
+    expect(emitted.at(-1)![0].status).toBe('done');
+
+    // Case 2: Revive again and jump directly to IDLE with higher step_count.
+    t.onToolUse('msg-2', 'send_message', { Recipient: 'child-rev', Message: 'more' });
+    expect(emitted.at(-1)![0].status).toBe('running');
+    const db4 = new DatabaseSync(dbPath);
+    db4.prepare(`UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_IDLE', step_count = 6 WHERE conversation_id = 'child-rev'`).run();
+    db4.close();
+    nowMs += 1000;
+    t.poll();
+    expect(emitted.at(-1)![0].status).toBe('done');
+    t.clear();
+  });
+
+  it('reads multi-byte UTF-8 JSONL lines incrementally without corrupting byte offsets', () => {
+    const t = makeTracker();
+    t.setSessionId('parent-1');
+    t.startTurn();
+    t.onToolUse('tu-u', 'invoke_subagent', { Role: 'Unicode' });
+    t.onToolResult('tu-u', '{"conversationId": "child-utf8"}', false);
+
+    const cLog = transcriptPath(brainDir, 'child-utf8');
+    fs.mkdirSync(path.dirname(cLog), { recursive: true });
+    const line1 = `${JSON.stringify({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'echo', args: { command: '"ciao 🚀 café — è"' } }] })}\n`;
+    const partial = Buffer.from(JSON.stringify({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'echo', args: { command: '"🌍 second"' } }] }), 'utf8');
+    const split = partial.indexOf(0xf0) + 2; // mid 4-byte emoji
+    fs.writeFileSync(cLog, Buffer.concat([Buffer.from(line1, 'utf8'), partial.subarray(0, split)]));
+
+    nowMs += 1000;
+    t.poll();
+    expect(emitted.at(-1)![0]).toMatchObject({
+      toolCount: 1,
+      activity: 'echo: ciao 🚀 café — è',
+    });
+
+    fs.appendFileSync(cLog, Buffer.concat([partial.subarray(split), Buffer.from('\n', 'utf8')]));
+    nowMs += 1000;
+    t.poll();
+    expect(emitted.at(-1)![0]).toMatchObject({
+      toolCount: 2,
+      activity: 'echo: 🌍 second',
+    });
+    t.clear();
+  });
+
+  it('binds parallel invoke_subagent entries FIFO by DB rowid ASC and preserves sessionId across clear()', () => {
+    const db = createSummariesDb(dbPath);
+    db.close();
+
+    const t = makeTracker();
+    t.setSessionId('parent-1');
+    t.startTurn();
+    t.clear(); // simulates cancel() — sessionId must remain preserved
+
+    t.startTurn();
+    t.onToolUse('tu-a', 'invoke_subagent', { Role: 'First' });
+    t.onToolUse('tu-b', 'invoke_subagent', { Role: 'Second' });
+
+    const db2 = new DatabaseSync(dbPath);
+    const ins = db2.prepare(
+      `INSERT INTO conversation_summaries (conversation_id, parent_conversation_id, status, killed, not_fully_idle, step_count)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    );
+    ins.run('child-first', 'parent-1', 'CASCADE_RUN_STATUS_RUNNING', 0, 0, 1);
+    ins.run('child-second', 'parent-1', 'CASCADE_RUN_STATUS_RUNNING', 0, 0, 1);
+    db2.close();
+
+    nowMs += 1000;
+    t.poll();
+
+    // Only mark the second row killed -> tu-b (second) becomes error while tu-a (first) stays running.
+    const db3 = new DatabaseSync(dbPath);
+    db3.prepare(`UPDATE conversation_summaries SET killed = 1 WHERE conversation_id = 'child-second'`).run();
+    db3.close();
+
+    nowMs += 1000;
+    t.poll();
+    const list = emitted.at(-1)!;
+    expect(list.find((x) => x.id === 'tu-a')?.status).toBe('running');
+    expect(list.find((x) => x.id === 'tu-b')).toMatchObject({ status: 'error', error: 'Killed' });
+    t.clear();
+  });
 });

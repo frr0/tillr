@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { ActivityToolSummary, SubagentInfo } from '@tillr/shared';
+import { isValidConversationId } from '../history/agyHistory.js';
 import { MAX_RECENT_TOOLS, SUBAGENT_ACTIVITY_THROTTLE_MS } from './subagentTracker.js';
 
 type Obj = Record<string, unknown>;
@@ -30,7 +31,7 @@ const TOOL_SUMMARY_KEYS = [
   'Prompt',
 ] as const;
 
-const CONVERSATION_ID_RE = /"conversationId"\s*:\s*"([^"]+)"/;
+const CONVERSATION_ID_RE = /"conversationId"\s*:\s*"([A-Za-z0-9._-]+)"/;
 const SENDER_RE = /\bsender=([A-Za-z0-9._-]+)/g;
 
 export interface AgySubagentTrackerOptions {
@@ -60,6 +61,9 @@ interface TrackedEntry {
   childOffset: number;
   childHasTranscript: boolean;
   sawRunningInDb: boolean;
+  revived: boolean;
+  minStepCountForDone: number;
+  lastSeenStepCount: number;
   lastPlannerHadToolCalls?: boolean;
   toolSeq: number;
 }
@@ -209,6 +213,7 @@ export class AgySubagentTracker {
   private sessionId?: string;
   private turnStarted = false;
   private baselined = false;
+  private dbBaselineReady = false;
   private parentOffset = 0;
   private knownChildIdsBeforeTurn = new Set<string>();
   private reportedToParent = new Set<string>();
@@ -236,11 +241,12 @@ export class AgySubagentTracker {
   }
 
   setSessionId(sessionId: string): void {
-    if (!sessionId) return;
+    if (!sessionId || !isValidConversationId(sessionId)) return;
     if (this.sessionId !== sessionId) {
       this.sessionId = sessionId;
       this.parentOffset = 0;
       this.baselined = false;
+      this.dbBaselineReady = false;
       this.knownChildIdsBeforeTurn.clear();
       this.reportedToParent.clear();
       this.dbCache = null;
@@ -259,6 +265,7 @@ export class AgySubagentTracker {
       this.captureBaseline();
     } else {
       this.baselined = false;
+      this.dbBaselineReady = false;
     }
     if (dropped) this.flush();
   }
@@ -293,6 +300,9 @@ export class AgySubagentTracker {
         childOffset: 0,
         childHasTranscript: false,
         sawRunningInDb: false,
+        revived: false,
+        minStepCountForDone: 0,
+        lastSeenStepCount: 0,
         toolSeq: 0,
       });
       this.flush();
@@ -313,6 +323,10 @@ export class AgySubagentTracker {
       delete entry.info.endedAt;
       delete entry.info.error;
       entry.info.activity = 'Resumed';
+      entry.revived = true;
+      entry.sawRunningInDb = false;
+      entry.minStepCountForDone = entry.lastSeenStepCount;
+      this.dbCache = null;
       this.reportedToParent.delete(recipient);
       this.flush();
       this.startPolling();
@@ -361,7 +375,7 @@ export class AgySubagentTracker {
     }
     if (!entry.childConversationId) {
       const match = CONVERSATION_ID_RE.exec(output);
-      if (match?.[1]) {
+      if (match?.[1] && isValidConversationId(match[1])) {
         entry.childConversationId = match[1];
       }
     }
@@ -378,8 +392,9 @@ export class AgySubagentTracker {
 
     const discoveredChildIds: string[] = [];
 
-    if (this.sessionId) {
-      const parentRes = readNewJsonlLines(this.parentTranscriptPath(), this.parentOffset);
+    const parentPath = this.parentTranscriptPath();
+    if (parentPath) {
+      const parentRes = readNewJsonlLines(parentPath, this.parentOffset);
       this.parentOffset = parentRes.nextOffset;
       for (const line of parentRes.lines) {
         if (line.type === 'GENERIC') {
@@ -387,7 +402,7 @@ export class AgySubagentTracker {
           if (text.includes('Created the following subagent:')) {
             const match = CONVERSATION_ID_RE.exec(text);
             const id = match?.[1];
-            if (id && !this.knownChildIdsBeforeTurn.has(id) && !boundIds.has(id)) {
+            if (id && isValidConversationId(id) && !this.knownChildIdsBeforeTurn.has(id) && !boundIds.has(id)) {
               discoveredChildIds.push(id);
               boundIds.add(id);
             }
@@ -397,7 +412,7 @@ export class AgySubagentTracker {
           SENDER_RE.lastIndex = 0;
           let m: RegExpExecArray | null;
           while ((m = SENDER_RE.exec(text)) !== null) {
-            if (m[1]) this.reportedToParent.add(m[1]);
+            if (m[1] && isValidConversationId(m[1])) this.reportedToParent.add(m[1]);
           }
         }
       }
@@ -405,11 +420,17 @@ export class AgySubagentTracker {
 
     const rows = this.readChildRows();
     const rowById = new Map<string, ChildRow>();
-    for (const row of rows) {
-      rowById.set(row.conversation_id, row);
-      if (!this.knownChildIdsBeforeTurn.has(row.conversation_id) && !boundIds.has(row.conversation_id)) {
-        discoveredChildIds.push(row.conversation_id);
-        boundIds.add(row.conversation_id);
+    if (rows !== null) {
+      if (!this.dbBaselineReady) {
+        this.knownChildIdsBeforeTurn = new Set(rows.map((r) => r.conversation_id));
+        this.dbBaselineReady = true;
+      }
+      for (const row of rows) {
+        rowById.set(row.conversation_id, row);
+        if (!this.knownChildIdsBeforeTurn.has(row.conversation_id) && !boundIds.has(row.conversation_id)) {
+          discoveredChildIds.push(row.conversation_id);
+          boundIds.add(row.conversation_id);
+        }
       }
     }
 
@@ -426,8 +447,11 @@ export class AgySubagentTracker {
     for (const entry of this.entries) {
       if (entry.info.status !== 'running' || !entry.childConversationId) continue;
       const childId = entry.childConversationId;
+      const childPath = this.transcriptPath(childId);
 
-      const childRes = readNewJsonlLines(this.transcriptPath(childId), entry.childOffset);
+      const childRes = childPath
+        ? readNewJsonlLines(childPath, entry.childOffset)
+        : { exists: false, nextOffset: entry.childOffset, lines: [] };
       if (childRes.exists) entry.childHasTranscript = true;
       entry.childOffset = childRes.nextOffset;
 
@@ -472,13 +496,20 @@ export class AgySubagentTracker {
 
       const row = rowById.get(childId);
       if (row) {
+        const stepCount = Number(row.step_count);
+        const finiteSteps = Number.isFinite(stepCount) ? stepCount : 0;
+        entry.lastSeenStepCount = finiteSteps;
         if (Boolean(row.killed)) {
           this.markEntryError(entry, 'Killed');
           statusChanged = true;
         } else if (
           row.status === 'CASCADE_RUN_STATUS_IDLE' &&
           !row.not_fully_idle &&
-          (Number(row.step_count) > 0 || entry.sawRunningInDb || entry.childHasTranscript)
+          (
+            entry.sawRunningInDb ||
+            finiteSteps > entry.minStepCountForDone ||
+            (!entry.revived && (finiteSteps > 0 || entry.childHasTranscript))
+          )
         ) {
           this.markEntryDone(entry);
           statusChanged = true;
@@ -527,9 +558,9 @@ export class AgySubagentTracker {
     this.cancelFlushTimer();
     const hadEntries = this.entries.length > 0;
     this.entries = [];
-    this.sessionId = undefined;
     this.turnStarted = false;
     this.baselined = false;
+    this.dbBaselineReady = false;
     this.parentOffset = 0;
     this.knownChildIdsBeforeTurn.clear();
     this.reportedToParent.clear();
@@ -540,22 +571,35 @@ export class AgySubagentTracker {
     }
   }
 
-  private transcriptPath(id: string): string {
-    return path.join(this.brainDir, id, '.system_generated', 'logs', 'transcript.jsonl');
+  private transcriptPath(id: string): string | null {
+    if (!isValidConversationId(id)) return null;
+    const base = path.resolve(this.brainDir);
+    const resolved = path.resolve(base, id, '.system_generated', 'logs', 'transcript.jsonl');
+    if (!resolved.startsWith(base + path.sep)) return null;
+    return resolved;
   }
 
-  private parentTranscriptPath(): string {
-    return this.transcriptPath(this.sessionId!);
+  private parentTranscriptPath(): string | null {
+    if (!this.sessionId) return null;
+    return this.transcriptPath(this.sessionId);
   }
 
   private captureBaseline(): void {
-    this.parentOffset = fileSize(this.parentTranscriptPath());
-    this.knownChildIdsBeforeTurn = new Set(this.readChildRows().map((r) => r.conversation_id));
+    const pPath = this.parentTranscriptPath();
+    this.parentOffset = pPath ? fileSize(pPath) : 0;
+    const rows = this.readChildRows();
+    if (rows !== null) {
+      this.knownChildIdsBeforeTurn = new Set(rows.map((r) => r.conversation_id));
+      this.dbBaselineReady = true;
+    } else {
+      this.knownChildIdsBeforeTurn.clear();
+      this.dbBaselineReady = false;
+    }
     this.baselined = true;
   }
 
-  private readChildRows(): ChildRow[] {
-    if (!this.sessionId) return [];
+  private readChildRows(): ChildRow[] | null {
+    if (!this.sessionId) return null;
     const key = `${statKey(this.summariesDbPath)}|${statKey(`${this.summariesDbPath}-wal`)}|${this.sessionId}`;
     if (this.dbCache && this.dbCache.key === key) {
       return this.dbCache.rows;
@@ -567,12 +611,13 @@ export class AgySubagentTracker {
         .prepare(
           `SELECT conversation_id, agent_name, status, killed, not_fully_idle, step_count
            FROM conversation_summaries
-           WHERE parent_conversation_id = ? OR spawner_conversation_id = ?`,
+           WHERE parent_conversation_id = ? OR spawner_conversation_id = ?
+           ORDER BY rowid ASC`,
         )
         .all(this.sessionId, this.sessionId) as Array<Record<string, unknown>>;
       const rows: ChildRow[] = [];
       for (const r of rawRows) {
-        if (typeof r.conversation_id === 'string' && r.conversation_id) {
+        if (typeof r.conversation_id === 'string' && isValidConversationId(r.conversation_id)) {
           rows.push({
             conversation_id: r.conversation_id,
             agent_name: r.agent_name,
@@ -587,7 +632,7 @@ export class AgySubagentTracker {
       return rows;
     } catch {
       this.dbCache = null;
-      return [];
+      return null;
     } finally {
       try {
         db?.close();

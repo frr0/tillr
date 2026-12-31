@@ -312,7 +312,7 @@ export function spawnStreamJsonProcess(
             output,
             isError,
           });
-          agySubagents?.onToolResult(stepKey, output, isError);
+          agySubagents?.onToolResult(stepKey, output, isError || state === 'CANCELLED');
         }
       }
       return true;
@@ -393,7 +393,10 @@ export function spawnStreamJsonProcess(
     if (type === 'system') {
       const prevAgents = subagents.runningSubagentCount;
       if (subagents.handle(obj)) {
-        if (subagents.runningSubagentCount < prevAgents) {
+        if (
+          subagents.runningSubagentCount < prevAgents &&
+          (subagents.isBackgroundTask(obj.task_id) || heldTurnComplete !== null)
+        ) {
           agentReportPending = true;
           scheduleHeldTurnRelease();
         }
