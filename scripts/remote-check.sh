@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Run CI checks on GitHub Actions via workflow_dispatch, falling back to local
-# execution when remote CI cannot be used or encounters infrastructure issues.
+# Run CI checks on GitHub Actions via .github/workflows/remote-check.yml
+# (reusing an active or successful pull_request run of .github/workflows/ci.yml
+# for HEAD when target=auto), falling back to local execution when remote CI
+# cannot be used or encounters infrastructure issues.
 # Automatically pushes the current non-main/master branch to origin when the
 # remote HEAD differs from local HEAD.
 # Note: local node fallback runs `npm run build && npm test` (without the CI
@@ -14,7 +16,8 @@
 #        TILLR_REMOTE_NO_FALLBACK    set to 1 to fail instead of running locally (default: 0)
 set -euo pipefail
 
-workflow=ci.yml
+workflow=remote-check.yml
+ci_workflow=ci.yml
 grace_seconds=${TILLR_REMOTE_GRACE_SECONDS:-45}
 queue_seconds=${TILLR_REMOTE_QUEUE_SECONDS:-120}
 poll_seconds=${TILLR_REMOTE_POLL_SECONDS:-10}
@@ -183,7 +186,8 @@ fallback_local() {
 }
 
 list_runs() {
-  gh api "repos/{owner}/{repo}/actions/workflows/$workflow/runs?head_sha=$head_sha&per_page=30" \
+  local wf=$1
+  gh api "repos/{owner}/{repo}/actions/workflows/$wf/runs?head_sha=$head_sha&per_page=30" \
     --jq '.workflow_runs[] | "\(.id)\t\(.head_sha)\t\(.event)\t\(.status)\t\(.conclusion // "")"'
 }
 
@@ -254,18 +258,20 @@ if [ "$remote_sha" != "$head_sha" ]; then
   git push -u origin "HEAD:$branch" || fallback_local "failed to push $branch to origin"
 fi
 
-existing_lines=$(list_runs 2>/dev/null) || fallback_local "failed to query existing GitHub Actions runs"
-
 run_id=
 dispatched=0
 if [ "$target" = "auto" ]; then
-  run_id=$(find_reusable_pr_run "$existing_lines")
+  ci_lines=$(list_runs "$ci_workflow" 2>/dev/null) ||
+    fallback_local "failed to query existing $ci_workflow runs"
+  run_id=$(find_reusable_pr_run "$ci_lines")
   if [ -n "$run_id" ]; then
     log "reusing pull_request CI run $run_id for $head_sha."
   fi
 fi
 
 if [ -z "$run_id" ]; then
+  existing_lines=$(list_runs "$workflow" 2>/dev/null) ||
+    fallback_local "failed to query existing $workflow runs"
   seen_ids=
   while IFS=$'\t' read -r id _rest; do
     [ -n "$id" ] || continue
@@ -280,7 +286,7 @@ if [ -z "$run_id" ]; then
   grace_start=$SECONDS
   api_errors=0
   while true; do
-    if current_lines=$(list_runs 2>/dev/null); then
+    if current_lines=$(list_runs "$workflow" 2>/dev/null); then
       api_errors=0
       run_id=$(find_dispatched_run "$current_lines")
       [ -z "$run_id" ] || break

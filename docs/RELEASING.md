@@ -120,7 +120,7 @@ created with the default `GITHUB_TOKEN` does not trigger `release: published`; r
 - PR CI uses a `changes` job with job-level `if:` (not workflow `paths:`), so skipped required
   checks report success. Shared inputs (`packages/shared`, root `package*.json`,
   `scripts/`, `packaging/`, dist config, `ci.yml`) run every job. macOS/Windows builds stay out of PR CI:
-  the `macos` and `windows` CI jobs run only on `workflow_dispatch` with default `target=all` (or empty), and are not required checks.
+  the `macos` CI job runs only on push to `main` and `workflow_dispatch`, and is not a required check.
 - The first release APK is signed with a different key than the debug APK: uninstall
   the debug build from the phone once before installing it.
 - The application id changed from `dev.shellgui.app` to `dev.tillr.app`, so the new build installs

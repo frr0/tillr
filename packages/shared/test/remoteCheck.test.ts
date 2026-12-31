@@ -46,6 +46,16 @@ done
 
 case "$url" in
   */actions/workflows/ci.yml/runs*)
+    if [ -f "$FAKE_DATA/ci.err" ]; then
+      exit 1
+    fi
+    if [ -f "$FAKE_DATA/ci.json" ]; then
+      jq -r "$filter" "$FAKE_DATA/ci.json"
+    else
+      jq -r "$filter" <<<'{"workflow_runs":[]}'
+    fi
+    ;;
+  */actions/workflows/remote-check.yml/runs*)
     counter_file="$FAKE_DATA/list.count"
     count=0
     [ -f "$counter_file" ] && count=$(cat "$counter_file")
@@ -201,17 +211,17 @@ describe.skipIf(process.platform === 'win32')('remote-check.sh', () => {
 
     const res = f.run(['desktop']);
     expect(res.status, res.stderr).toBe(0);
-    expect(f.ghLog()).toContain('workflow run ci.yml --ref feat/test -f target=desktop');
+    expect(f.ghLog()).toContain('workflow run remote-check.yml --ref feat/test -f target=desktop');
     expect(f.calls()).toEqual([]);
   });
 
   it.each([
     ['active', 'in_progress', null],
     ['successful', 'completed', 'success'],
-  ])('reuses an %s pull_request run for HEAD when target is auto', (_label, status, conclusion) => {
+  ])('reuses an %s ci.yml pull_request run for HEAD when target is auto', (_label, status, conclusion) => {
     const f = fixture();
     f.write(
-      'data/list.1.json',
+      'data/ci.json',
       JSON.stringify({
         workflow_runs: [{ id: 202, head_sha: f.headSha, event: 'pull_request', status, conclusion }],
       }),
@@ -225,28 +235,26 @@ describe.skipIf(process.platform === 'win32')('remote-check.sh', () => {
     expect(f.calls()).toEqual([]);
   });
 
-  it('does not reuse a failed pull_request run', () => {
+  it('does not reuse a failed ci.yml pull_request run', () => {
     const f = fixture();
     f.write(
-      'data/list.1.json',
+      'data/ci.json',
       JSON.stringify({
         workflow_runs: [{ id: 203, head_sha: f.headSha, event: 'pull_request', status: 'completed', conclusion: 'failure' }],
       }),
     );
+    f.write('data/list.1.json', JSON.stringify({ workflow_runs: [] }));
     f.write(
       'data/list.2.json',
       JSON.stringify({
-        workflow_runs: [
-          { id: 203, head_sha: f.headSha, event: 'pull_request', status: 'completed', conclusion: 'failure' },
-          { id: 204, head_sha: f.headSha, event: 'workflow_dispatch', status: 'completed', conclusion: 'success' },
-        ],
+        workflow_runs: [{ id: 204, head_sha: f.headSha, event: 'workflow_dispatch', status: 'completed', conclusion: 'success' }],
       }),
     );
     f.write('data/run.json', JSON.stringify({ status: 'completed', conclusion: 'success' }));
 
     const res = f.run(['auto']);
     expect(res.status, res.stderr).toBe(0);
-    expect(f.ghLog()).toContain('workflow run ci.yml --ref feat/test -f target=auto');
+    expect(f.ghLog()).toContain('workflow run remote-check.yml --ref feat/test -f target=auto');
     expect(f.calls()).toEqual([]);
   });
 
@@ -331,7 +339,7 @@ describe.skipIf(process.platform === 'win32')('remote-check.sh', () => {
   it('does not cancel a reused pull_request run on queue timeout', () => {
     const f = fixture();
     f.write(
-      'data/list.1.json',
+      'data/ci.json',
       JSON.stringify({
         workflow_runs: [{ id: 405, head_sha: f.headSha, event: 'pull_request', status: 'queued', conclusion: null }],
       }),
@@ -504,7 +512,7 @@ describe.skipIf(process.platform === 'win32')('remote-check.sh', () => {
       encoding: 'utf8',
     }).trim();
     expect(remoteSha).toBe(f.headSha);
-    expect(f.ghLog()).toContain('workflow run ci.yml --ref feat/test -f target=desktop');
+    expect(f.ghLog()).toContain('workflow run remote-check.yml --ref feat/test -f target=desktop');
     expect(f.calls()).toEqual([]);
   });
 
@@ -523,8 +531,9 @@ describe.skipIf(process.platform === 'win32')('remote-check.sh', () => {
     ]);
   });
 
-  it('keeps path filter regexes in sync with ci.yml', () => {
+  it('keeps path filter regexes in sync across ci.yml, remote-check.yml, and remote-check.sh', () => {
     const ciYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/ci.yml'), 'utf8');
+    const remoteYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/remote-check.yml'), 'utf8');
     const script = fs.readFileSync(path.join(repoRoot, 'scripts/remote-check.sh'), 'utf8');
     for (const re of [
       "^(packages/shared/|package(-lock)?\\.json$|\\.github/workflows/ci\\.yml$|scripts/|dist-workspace\\.toml$|packaging/)",
@@ -533,7 +542,21 @@ describe.skipIf(process.platform === 'win32')('remote-check.sh', () => {
       "^tui/",
     ]) {
       expect(ciYml).toContain(`'${re}'`);
+      expect(remoteYml).toContain(`'${re}'`);
       expect(script).toContain(`'${re}'`);
     }
+  });
+
+  it('uses static job names and no macOS/Windows jobs in remote-check.yml', () => {
+    const remoteYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/remote-check.yml'), 'utf8');
+    const jobNameLines = remoteYml.split('\n').filter((line) => /^    name:/.test(line));
+    expect(jobNameLines.length).toBeGreaterThanOrEqual(4);
+    for (const line of jobNameLines) {
+      expect(line).not.toContain('${{');
+    }
+    expect(remoteYml).toContain('name: "remote: daemon + mobile (build, test)"');
+    expect(remoteYml).toContain('name: "remote: desktop (clippy, test)"');
+    expect(remoteYml).toContain('name: "remote: tui (clippy, test)"');
+    expect(remoteYml).not.toMatch(/^  (macos|windows):/m);
   });
 });
