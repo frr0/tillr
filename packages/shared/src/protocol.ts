@@ -637,6 +637,8 @@ export interface HandoffRequest {
   billingMode?: NativeBillingMode;
   /** Handoff note. Omitted = the pending note recorded by the agent, or the agent is asked to write one. */
   note?: string;
+  /** What the user wants the new chat to do next. Sent with the first message, not saved in the note. */
+  nextRequest?: string;
 }
 
 /** The handoff runs in the background; the result arrives as `handoff_completed` / `handoff_failed` on the session. */

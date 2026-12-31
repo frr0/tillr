@@ -1,15 +1,16 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type {
-  AgentType,
-  CreateSessionRequest,
-  CreateSessionResponse,
-  EffortLevel,
-  HandoffConfig,
-  HandoffRequest,
-  NativeBillingMode,
-  StreamEventPayload,
+import {
+  looksLikeUsageLimit,
+  type AgentType,
+  type CreateSessionRequest,
+  type CreateSessionResponse,
+  type EffortLevel,
+  type HandoffConfig,
+  type HandoffRequest,
+  type NativeBillingMode,
+  type StreamEventPayload,
 } from '@tillr/shared';
 import { normalizeHandoffConfig, type DaemonConfig } from './config.js';
 import type { SessionEventContext } from './sessions/sessionManager.js';
@@ -303,6 +304,7 @@ export class HandoffManager {
       if (!note) {
         note = (await this.awaitNote(sessionId, state)).trim();
         if (!note) throw new Error('The agent returned an empty handoff note');
+        if (looksLikeUsageLimit(note)) throw new Error('The agent hit its usage limit and could not write the handoff note');
       }
       const agent = opts.agent ?? info.agent;
       const notePath = await this.persistNote(info, agent, note);
@@ -322,9 +324,11 @@ export class HandoffManager {
         ...(billingMode && agent === 'native' ? { billingMode } : {}),
       });
       if (state.aborted) throw new Error(ABORTED_MESSAGE);
+      const nextRequest = opts.nextRequest?.trim();
       this.options.manager.sendMessage(
         created.sessionId,
-        `${note}\n\n---\nContinue from here. (Handoff from a previous tillr session; full note saved at ${notePath}.)`,
+        `${note}\n\n---\nContinue from here. (Handoff from a previous tillr session; full note saved at ${notePath}.)` +
+          (nextRequest ? `\n\nThe user's next request:\n\n${nextRequest}` : ''),
       );
       state.pendingNote = undefined;
       state.handedOff = true;
