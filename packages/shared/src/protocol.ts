@@ -1199,8 +1199,42 @@ export interface ScheduleRun {
   issueTitle?: string;
   wrapUpSentAt?: string;
   timedOut?: boolean;
+  /** Epoch ms when the user manually released this run's hold on its issue. */
+  releasedAt?: number;
   orchOutcome?: OrchRunOutcome;
   orchItems?: OrchRunItem[];
+}
+
+export type HeldIssueReason = 'in_progress' | 'completed_worktree' | 'unpublished_work' | 'live_chat';
+
+export interface HeldIssue {
+  issueNumber: number;
+  issueTitle?: string;
+  runId: string;
+  jobId: string;
+  jobName: string;
+  sessionId?: string;
+  runStatus: ScheduleRunStatus;
+  startedAt: number;
+  finishedAt?: number;
+  reason: HeldIssueReason;
+  hasUnpublishedWork: boolean;
+  releasable: boolean;
+  worktreePath?: string;
+}
+
+export interface HeldIssuesResponse {
+  heldIssues: HeldIssue[];
+}
+
+export interface ReleaseHeldIssueRequest {
+  confirmUnpublished?: boolean;
+}
+
+export interface ReleaseHeldIssueResponse {
+  released: boolean;
+  issueNumber: number;
+  heldIssues: HeldIssue[];
 }
 
 export interface ScheduleJob {

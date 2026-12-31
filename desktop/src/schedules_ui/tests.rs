@@ -944,3 +944,359 @@ fn why_waiting_splits_the_check_counts_out_of_the_reason() {
     assert!(h.shows("Checked 6, skipped 5 · next check in 55m"));
     assert!(!h.shows("(checked"));
 }
+
+fn held_issue(
+    issue_number: u64,
+    reason: crate::client::HeldIssueReason,
+    has_unpublished_work: bool,
+    releasable: bool,
+    session_id: Option<&str>,
+    job_id: &str,
+    job_name: &str,
+) -> crate::client::HeldIssue {
+    let now_ms = Utc::now().timestamp_millis();
+    crate::client::HeldIssue {
+        issue_number,
+        issue_title: Some(format!("Issue title {issue_number}")),
+        run_id: format!("r-{issue_number}"),
+        job_id: job_id.into(),
+        job_name: job_name.into(),
+        session_id: session_id.map(str::to_string),
+        run_status: match reason {
+            crate::client::HeldIssueReason::InProgress => {
+                crate::schedules::ScheduleRunStatus::Running
+            }
+            crate::client::HeldIssueReason::UnpublishedWork => {
+                crate::schedules::ScheduleRunStatus::Failed
+            }
+            _ => crate::schedules::ScheduleRunStatus::Completed,
+        },
+        started_at: now_ms - 10 * 60_000,
+        finished_at: match reason {
+            crate::client::HeldIssueReason::InProgress => None,
+            _ => Some(now_ms - 5 * 60_000),
+        },
+        reason,
+        has_unpublished_work,
+        releasable,
+        worktree_path: Some(format!("/tmp/wt-{issue_number}")),
+    }
+}
+
+#[test]
+fn held_issues_section_renders_all_reasons_and_meta() {
+    use crate::client::HeldIssueReason;
+
+    let mut h = Harness::new();
+    h.screen = vec2(900.0, 1200.0);
+    h.add_job(waiting_job());
+    {
+        let _guard = h._rt.enter();
+        h.app.open_schedule_detail("j1", DetailTab::Config);
+    }
+    // Hidden when empty and no error.
+    assert!(!h.shows("Held issues ("));
+
+    // Verify section ordering between Why waiting and Run history with one card (fits unclipped).
+    h.app.schedules.held_job_id = Some("j1".into());
+    h.app.schedules.held_issues = vec![held_issue(
+        1,
+        HeldIssueReason::InProgress,
+        false,
+        false,
+        Some("s1"),
+        "j1",
+        "Main",
+    )];
+    let texts = h.texts();
+    let y_of = |needle: &str| {
+        texts
+            .iter()
+            .find(|(t, ..)| t.contains(needle))
+            .map(|(_, rect, _)| rect.center().y)
+            .unwrap_or_else(|| panic!("missing text: {needle}"))
+    };
+    let y_why = y_of("Why waiting");
+    let y_held = y_of("Held issues (1)");
+    let y_runs = y_of("Run history (0)");
+    assert!(
+        y_why < y_held && y_held < y_runs,
+        "{y_why} < {y_held} < {y_runs}"
+    );
+
+    // Check all four reasons (distinguishing clean vs dirty CompletedWorktree), Open chat, and meta.
+    // Check in small batches so every card fits within the clamped 660px modal viewport.
+    for (item, expected_texts, expects_open_chat) in [
+        (
+            held_issue(
+                1,
+                HeldIssueReason::InProgress,
+                false,
+                false,
+                Some("s1"),
+                "j1",
+                "Main",
+            ),
+            vec!["#1 Issue title 1", "Run in progress", "10m ago"],
+            true,
+        ),
+        (
+            held_issue(
+                2,
+                HeldIssueReason::CompletedWorktree,
+                false,
+                true,
+                None,
+                "j1",
+                "Main",
+            ),
+            vec!["#2 Issue title 2", "Worktree still on disk", "5m ago"],
+            false,
+        ),
+        (
+            held_issue(
+                3,
+                HeldIssueReason::CompletedWorktree,
+                true,
+                true,
+                Some("s3"),
+                "j2",
+                "Other worker",
+            ),
+            vec![
+                "#3 Issue title 3",
+                "Completed run — worktree has uncommitted or unpushed changes",
+                "5m ago",
+                "· via Other worker",
+            ],
+            true,
+        ),
+        (
+            held_issue(
+                4,
+                HeldIssueReason::UnpublishedWork,
+                true,
+                true,
+                None,
+                "j1",
+                "Main",
+            ),
+            vec![
+                "#4 Issue title 4",
+                "Failed run — worktree has uncommitted or unpushed changes",
+                "5m ago",
+            ],
+            false,
+        ),
+        (
+            held_issue(
+                5,
+                HeldIssueReason::LiveChat,
+                false,
+                true,
+                Some("s5"),
+                "j1",
+                "Main",
+            ),
+            vec![
+                "#5 Issue title 5",
+                "Completed run — chat is still active",
+                "5m ago",
+            ],
+            true,
+        ),
+    ] {
+        h.app.schedules.held_issues = vec![item];
+        let texts = h.texts();
+        assert!(h.shows("Held issues (1)"));
+        for expected in expected_texts {
+            assert!(
+                texts.iter().any(|(t, ..)| t.contains(expected)),
+                "missing {expected}"
+            );
+        }
+        assert_eq!(
+            texts.iter().any(|(t, ..)| t == "Open chat"),
+            expects_open_chat
+        );
+        assert!(
+            texts.iter().any(|(t, ..)| t.contains("· via "))
+                == (h.app.schedules.held_issues[0].job_id != "j1")
+        );
+    }
+
+    // Non-issue-worker hides section even if held_issues is populated.
+    let shell = shell_job();
+    let mut h2 = Harness::new();
+    h2.screen = vec2(900.0, 900.0);
+    h2.add_job(shell);
+    {
+        let _guard = h2._rt.enter();
+        h2.app.open_schedule_detail("j1", DetailTab::Config);
+    }
+    h2.app.schedules.held_job_id = Some("j1".into());
+    h2.app.schedules.held_issues = vec![held_issue(
+        2,
+        HeldIssueReason::CompletedWorktree,
+        false,
+        true,
+        None,
+        "j1",
+        "Main",
+    )];
+    assert!(!h2.shows("Held issues ("));
+}
+
+#[test]
+fn held_issues_section_shows_error_when_empty() {
+    let mut h = Harness::new();
+    h.screen = vec2(900.0, 900.0);
+    h.add_job(waiting_job());
+    {
+        let _guard = h._rt.enter();
+        h.app.open_schedule_detail("j1", DetailTab::Config);
+    }
+    h.app.schedules.held_job_id = Some("j1".into());
+    h.app.schedules.held_error = Some("Could not load held issues".into());
+    assert!(h.shows("Held issues (0)"));
+    assert!(h.shows("Could not load held issues"));
+}
+
+#[test]
+fn held_issue_release_disabled_when_in_progress() {
+    let mut h = Harness::new();
+    h.screen = vec2(900.0, 900.0);
+    h.add_job(waiting_job());
+    {
+        let _guard = h._rt.enter();
+        h.app.open_schedule_detail("j1", DetailTab::Config);
+    }
+    h.app.schedules.held_job_id = Some("j1".into());
+    h.app.schedules.held_issues = vec![held_issue(
+        1,
+        crate::client::HeldIssueReason::InProgress,
+        false,
+        false,
+        Some("s1"),
+        "j1",
+        "Main",
+    )];
+    h.click("Release");
+    assert!(h.app.schedules.releasing_issue.is_none());
+    assert!(h.app.schedules.confirm_release_issue.is_none());
+}
+
+#[test]
+fn held_issue_clean_release_triggers_immediately() {
+    let mut h = Harness::new();
+    h.screen = vec2(900.0, 900.0);
+    h.add_job(waiting_job());
+    {
+        let _guard = h._rt.enter();
+        h.app.open_schedule_detail("j1", DetailTab::Config);
+    }
+    h.app.schedules.held_job_id = Some("j1".into());
+    h.app.schedules.held_issues = vec![held_issue(
+        10,
+        crate::client::HeldIssueReason::CompletedWorktree,
+        false,
+        true,
+        None,
+        "j1",
+        "Main",
+    )];
+    let _guard = h._rt.enter();
+    h.click("Release");
+    assert_eq!(h.app.schedules.releasing_issue, Some(10));
+    assert!(h.app.schedules.confirm_release_issue.is_none());
+}
+
+#[test]
+fn held_issue_dirty_release_requires_inline_confirm_and_escape_cancels() {
+    let mut h = Harness::new();
+    h.screen = vec2(900.0, 900.0);
+    h.add_job(waiting_job());
+    {
+        let _guard = h._rt.enter();
+        h.app.open_schedule_detail("j1", DetailTab::Config);
+    }
+    h.app.schedules.held_job_id = Some("j1".into());
+    h.app.schedules.held_issues = vec![held_issue(
+        11,
+        crate::client::HeldIssueReason::CompletedWorktree,
+        true,
+        true,
+        Some("s11"),
+        "j1",
+        "Main",
+    )];
+
+    // Clicking Release opens inline confirm without starting request.
+    h.click("Release");
+    assert_eq!(h.app.schedules.confirm_release_issue, Some(11));
+    assert!(h.app.schedules.releasing_issue.is_none());
+    assert!(h.shows("Cancel"));
+    assert!(h.shows("Release anyway"));
+
+    // Escape clears confirm without leaving detail view.
+    h.escape();
+    assert!(h.app.schedules.confirm_release_issue.is_none());
+    assert_eq!(
+        h.app.schedules.view,
+        ScheduleModalView::Detail {
+            job_id: "j1".into()
+        }
+    );
+
+    // Cancel button clears confirm.
+    h.click("Release");
+    assert_eq!(h.app.schedules.confirm_release_issue, Some(11));
+    h.click("Cancel");
+    assert!(h.app.schedules.confirm_release_issue.is_none());
+
+    // Release anyway starts the release request.
+    h.click("Release");
+    {
+        let _guard = h._rt.enter();
+        h.click("Release anyway");
+    }
+    assert_eq!(h.app.schedules.releasing_issue, Some(11));
+}
+
+#[test]
+fn held_issue_409_fallback_opens_inline_confirm() {
+    let mut h = Harness::new();
+    h.screen = vec2(900.0, 900.0);
+    h.add_job(waiting_job());
+    {
+        let _guard = h._rt.enter();
+        h.app.open_schedule_detail("j1", DetailTab::Config);
+    }
+    h.app.schedules.held_job_id = Some("j1".into());
+    h.app.schedules.held_issues = vec![held_issue(
+        12,
+        crate::client::HeldIssueReason::CompletedWorktree,
+        false,
+        true,
+        None,
+        "j1",
+        "Main",
+    )];
+    let generation = h.app.schedules.held_generation;
+    h.app.schedules.releasing_issue = Some(12);
+    h.app
+        .handle_schedule_action(crate::schedules::ScheduleAppAction::HeldIssueReleased {
+            job_id: "j1".into(),
+            generation,
+            issue_number: 12,
+            result: Err(
+                crate::client::ReleaseHeldIssueFailure::UnpublishedWorkConfirmationRequired(
+                    "dirty".into(),
+                ),
+            ),
+        });
+    assert!(h.app.schedules.held_issues[0].has_unpublished_work);
+    assert_eq!(h.app.schedules.confirm_release_issue, Some(12));
+    assert!(h.shows("Release anyway"));
+    assert!(h.shows("Cancel"));
+}

@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AgentType,
   CreateScheduleRequest,
+  HeldIssue,
   ModelsResponse,
   ProjectInfo,
+  ReleaseHeldIssueResponse,
   ScheduleJob,
   ScheduleRun,
   UpdateScheduleRequest,
@@ -36,6 +38,7 @@ type FilterTab = 'active' | 'paused' | 'history' | 'all';
 export interface SchedulesScreenProps {
   jobs: ScheduleJob[];
   runsByJob: Record<string, ScheduleRun[]>;
+  runUpdatedSeq?: number;
   loading: boolean;
   error?: string | null;
   projects: ProjectInfo[];
@@ -55,12 +58,19 @@ export interface SchedulesScreenProps {
   onResume: (id: string) => Promise<ScheduleJob>;
   onRunNow: (id: string) => Promise<ScheduleRun>;
   onLoadRuns: (id: string) => Promise<ScheduleRun[]>;
+  onLoadHeldIssues?: (id: string) => Promise<HeldIssue[]>;
+  onReleaseHeldIssue?: (
+    jobId: string,
+    issueNumber: number,
+    confirmUnpublished?: boolean,
+  ) => Promise<ReleaseHeldIssueResponse>;
   onOpenSession: (sessionId: string, job: ScheduleJob) => void;
 }
 
 export function SchedulesScreen({
   jobs,
   runsByJob,
+  runUpdatedSeq = 0,
   loading,
   error,
   projects,
@@ -80,6 +90,8 @@ export function SchedulesScreen({
   onResume,
   onRunNow,
   onLoadRuns,
+  onLoadHeldIssues,
+  onReleaseHeldIssue,
   onOpenSession,
 }: SchedulesScreenProps) {
   const [filter, setFilter] = useState<FilterTab>('active');
@@ -89,6 +101,17 @@ export function SchedulesScreen({
   const [feedback, setFeedback] = useState<ActionFeedback | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [loadingRunsId, setLoadingRunsId] = useState<string | null>(null);
+  const [heldIssuesByJob, setHeldIssuesByJob] = useState<Record<string, HeldIssue[]>>({});
+  const [heldErrorByJob, setHeldErrorByJob] = useState<Record<string, string>>({});
+  const heldReqSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!initialSelectedJobId) return;
@@ -134,6 +157,68 @@ export function SchedulesScreen({
   const selectedJob = useMemo(
     () => jobs.find((j) => j.id === selectedJobId) ?? null,
     [jobs, selectedJobId],
+  );
+  const selectedIsIssueWorker = selectedJob ? isIssueWorkerActionEnabled(selectedJob.action) : false;
+
+  const loadHeldIssues = useCallback(
+    async (jobId: string) => {
+      if (!onLoadHeldIssues) return;
+      const seq = ++heldReqSeqRef.current;
+      try {
+        const items = await onLoadHeldIssues(jobId);
+        if (!mountedRef.current || seq !== heldReqSeqRef.current) return;
+        setHeldIssuesByJob((prev) => ({ ...prev, [jobId]: items }));
+        setHeldErrorByJob((prev) => {
+          if (!(jobId in prev)) return prev;
+          const next = { ...prev };
+          delete next[jobId];
+          return next;
+        });
+      } catch (err) {
+        if (!mountedRef.current || seq !== heldReqSeqRef.current) return;
+        const message = (err as Error)?.message?.trim() || 'Failed to load held issues.';
+        setHeldErrorByJob((prev) => ({ ...prev, [jobId]: message }));
+      }
+    },
+    [onLoadHeldIssues],
+  );
+
+  // Fetch held issues when opening detail for an issue-worker job or when a run_updated arrives.
+  useEffect(() => {
+    if (!selectedJob || !selectedIsIssueWorker || !onLoadHeldIssues) return;
+    void loadHeldIssues(selectedJob.id);
+  }, [selectedJob?.id, selectedIsIssueWorker, runUpdatedSeq, onLoadHeldIssues, loadHeldIssues]);
+
+  const handleRefresh = useCallback(async () => {
+    await onRefresh();
+    if (selectedJob && selectedIsIssueWorker && onLoadHeldIssues) {
+      void loadHeldIssues(selectedJob.id);
+    }
+  }, [onRefresh, selectedJob, selectedIsIssueWorker, onLoadHeldIssues, loadHeldIssues]);
+
+  const handleReleaseHeldIssue = useCallback(
+    async (
+      jobId: string,
+      issueNumber: number,
+      confirmUnpublished?: boolean,
+    ): Promise<ReleaseHeldIssueResponse> => {
+      if (!onReleaseHeldIssue) {
+        throw new Error('Release action is unavailable.');
+      }
+      const res = await onReleaseHeldIssue(jobId, issueNumber, confirmUnpublished);
+      heldReqSeqRef.current += 1;
+      if (mountedRef.current) {
+        setHeldIssuesByJob((prev) => ({ ...prev, [jobId]: res.heldIssues }));
+        setHeldErrorByJob((prev) => {
+          if (!(jobId in prev)) return prev;
+          const next = { ...prev };
+          delete next[jobId];
+          return next;
+        });
+      }
+      return res;
+    },
+    [onReleaseHeldIssue],
   );
 
   // Menus, form pages and the detail page each register their own layer.
@@ -185,7 +270,7 @@ export function SchedulesScreen({
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
-            onClick={() => void onRefresh()}
+            onClick={() => void handleRefresh()}
             aria-label="Refresh schedules"
             className={`flex items-center justify-center ${CONTROL} text-muted hover:text-primary hover:bg-elevated active:scale-95 transition-all`}
           >
@@ -346,8 +431,11 @@ export function SchedulesScreen({
         job={selectedJob}
         runs={selectedJob ? (runsByJob[selectedJob.id] ?? []) : []}
         loadingRuns={Boolean(selectedJob && loadingRunsId === selectedJob.id)}
+        heldIssues={selectedJob ? (heldIssuesByJob[selectedJob.id] ?? []) : []}
+        heldError={selectedJob ? (heldErrorByJob[selectedJob.id] ?? null) : null}
         onClose={() => setSelectedJobId(null)}
         onLoadRuns={handleLoadRuns}
+        onReleaseHeldIssue={onReleaseHeldIssue ? handleReleaseHeldIssue : undefined}
         onEdit={openEdit}
         onPause={onPause}
         onResume={onResume}

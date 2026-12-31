@@ -296,6 +296,7 @@ const MODAL_FRAME_PAD: f32 = 40.0;
 fn leave_form(app: &mut TillrApp) {
     app.schedules.invalidate_submit();
     app.schedules.confirm_delete_id = None;
+    app.schedules.confirm_release_issue = None;
     app.schedules.form_warning = None;
     app.schedules.form_error = None;
     app.schedules.notice = None;
@@ -307,6 +308,7 @@ fn leave_form(app: &mut TillrApp) {
         app.schedules.form = ScheduleForm::from_job(job);
         app.schedules.nav = Default::default();
     } else {
+        app.schedules.clear_held_issues();
         app.schedules.nav = Default::default();
         app.schedules.view = ScheduleModalView::Manager;
     }
@@ -330,6 +332,10 @@ fn handle_escape(app: &mut TillrApp, ctx: &egui::Context) -> bool {
         ScheduleModalView::Create => true,
         ScheduleModalView::Detail { .. } => app.schedules.nav.editing,
     };
+    if !in_form && app.schedules.confirm_release_issue.is_some() {
+        app.schedules.confirm_release_issue = None;
+        return false;
+    }
     if in_form && app.schedules.nav.page != FormPage::Root {
         app.schedules.nav.page = FormPage::Root;
     } else {
@@ -376,6 +382,7 @@ pub(crate) fn draw_modal(app: &mut TillrApp, ctx: &egui::Context, backdrop_click
     if close {
         ctx.memory_mut(|m| m.close_popup());
         app.schedules.confirm_delete_id = None;
+        app.schedules.confirm_release_issue = None;
         app.schedules.invalidate_submit();
         app.modal = None;
     }

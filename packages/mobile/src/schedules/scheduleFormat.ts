@@ -2,6 +2,7 @@ import {
   KNOWN_QUOTA_BUCKETS,
   type AgentQuota,
   type AgentType,
+  type HeldIssue,
   type OrchRunOutcome,
   type QuotaBucketId,
   type QuotaPacedDecision,
@@ -106,6 +107,63 @@ export function isIssueWorkerActionEnabled(action: ScheduleAction): boolean {
 }
 
 export const NO_ELIGIBLE_ISSUES_CODE = 'no_eligible_issues';
+export const UNPUBLISHED_WORK_CONFIRM_CODE = 'unpublished_work_confirmation_required';
+
+export function isUnpublishedWorkConfirmError(err: unknown): boolean {
+  const e = err as { code?: string } | undefined;
+  return e?.code === UNPUBLISHED_WORK_CONFIRM_CODE;
+}
+
+export function formatHeldIssueReason(
+  item: Pick<HeldIssue, 'reason' | 'hasUnpublishedWork'>,
+): string {
+  switch (item.reason) {
+    case 'in_progress':
+      return 'Run in progress';
+    case 'completed_worktree':
+      return item.hasUnpublishedWork
+        ? 'Completed run — worktree has uncommitted or unpushed changes'
+        : 'Worktree still on disk';
+    case 'unpublished_work':
+      return 'Failed run — worktree has uncommitted or unpushed changes';
+    case 'live_chat':
+      return 'Completed run — chat is still active';
+  }
+}
+
+export function heldIssueDotClass(
+  item: Pick<HeldIssue, 'reason' | 'hasUnpublishedWork'>,
+): string {
+  switch (item.reason) {
+    case 'in_progress':
+      return 'before:bg-success';
+    case 'unpublished_work':
+      return 'before:bg-danger';
+    case 'completed_worktree':
+      return item.hasUnpublishedWork ? 'before:bg-warning' : 'before:bg-success';
+    case 'live_chat':
+      return 'before:bg-warning';
+  }
+}
+
+export function formatHeldIssueMeta(
+  item: Pick<HeldIssue, 'reason' | 'runStatus' | 'startedAt' | 'finishedAt' | 'jobId' | 'jobName'>,
+  currentJobId: string,
+  now = Date.now(),
+): string {
+  const isRunning = item.reason === 'in_progress' || item.runStatus === 'running';
+  const verb = isRunning ? 'Started' : item.runStatus === 'failed' ? 'Failed' : 'Completed';
+  const ts = isRunning ? item.startedAt : (item.finishedAt ?? item.startedAt);
+  const rel =
+    typeof ts === 'number' && Number.isFinite(ts)
+      ? formatRelativeTimeFromNow(new Date(ts).toISOString(), now)
+      : '';
+  const parts: string[] = [rel ? `${verb} ${rel}` : verb];
+  if (item.jobId !== currentJobId && item.jobName) {
+    parts.push(`via ${item.jobName}`);
+  }
+  return parts.join(' · ');
+}
 
 /** Rewrites daemon-internal failure strings into plain language; unknown text passes through. */
 export function humanizeLastError(raw: string): string {

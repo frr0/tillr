@@ -121,7 +121,15 @@ export class ScheduleStore {
           if (Array.isArray(list)) {
             runs[jobId] = list
               .filter((r): r is ScheduleRun => isPlainRecord(r))
-              .slice(0, MAX_RUNS_PER_JOB);
+              .slice(0, MAX_RUNS_PER_JOB)
+              .map((r) => {
+                if (r.releasedAt === undefined) return r;
+                if (typeof r.releasedAt === 'number' && Number.isFinite(r.releasedAt)) {
+                  return r;
+                }
+                const { releasedAt: _ignored, ...rest } = r;
+                return rest as ScheduleRun;
+              });
           }
         }
       }

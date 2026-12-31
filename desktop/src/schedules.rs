@@ -676,10 +676,18 @@ pub fn format_relative_time_from_now(iso: &str, now: DateTime<Utc>) -> String {
     let Ok(dt) = DateTime::parse_from_rfc3339(iso) else {
         return String::new();
     };
-    let diff_ms = dt
-        .with_timezone(&Utc)
-        .signed_duration_since(now)
-        .num_milliseconds();
+    format_relative_dt(dt.with_timezone(&Utc), now)
+}
+
+pub fn format_relative_epoch_ms(epoch_ms: i64, now: DateTime<Utc>) -> String {
+    let Some(dt) = DateTime::from_timestamp_millis(epoch_ms) else {
+        return String::new();
+    };
+    format_relative_dt(dt, now)
+}
+
+fn format_relative_dt(dt: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let diff_ms = dt.signed_duration_since(now).num_milliseconds();
     let abs_min = (diff_ms.unsigned_abs() as f64 / 60_000.0).round() as u64;
     if abs_min < 1 {
         return if diff_ms >= 0 {
@@ -2436,6 +2444,18 @@ pub enum ScheduleAppAction {
         job_id: String,
         result: Result<Vec<ScheduleRun>, String>,
     },
+    HeldIssuesLoaded {
+        job_id: String,
+        generation: u64,
+        result: Result<Vec<crate::client::HeldIssue>, String>,
+    },
+    HeldIssueReleased {
+        job_id: String,
+        generation: u64,
+        issue_number: u64,
+        result:
+            Result<crate::client::ReleaseHeldIssueResponse, crate::client::ReleaseHeldIssueFailure>,
+    },
     Created {
         req_id: u64,
         result: Result<ScheduleJob, String>,
@@ -2466,6 +2486,13 @@ pub struct SchedulesState {
     pub runs_by_job: HashMap<String, Vec<ScheduleRun>>,
     pub runs_loading: HashSet<String>,
     pub runs_error: HashMap<String, String>,
+    pub held_issues: Vec<crate::client::HeldIssue>,
+    pub held_loading: bool,
+    pub held_error: Option<String>,
+    pub held_job_id: Option<String>,
+    pub held_generation: u64,
+    pub confirm_release_issue: Option<u64>,
+    pub releasing_issue: Option<u64>,
     pub sidebar_open: bool,
     pub view: ScheduleModalView,
     pub tab: SchedulesTab,
@@ -2490,6 +2517,13 @@ impl Default for SchedulesState {
             runs_by_job: HashMap::new(),
             runs_loading: HashSet::new(),
             runs_error: HashMap::new(),
+            held_issues: Vec::new(),
+            held_loading: false,
+            held_error: None,
+            held_job_id: None,
+            held_generation: 0,
+            confirm_release_issue: None,
+            releasing_issue: None,
             sidebar_open: true,
             view: ScheduleModalView::Manager,
             tab: SchedulesTab::Active,
@@ -2509,11 +2543,22 @@ impl Default for SchedulesState {
 }
 
 impl SchedulesState {
+    pub fn clear_held_issues(&mut self) {
+        self.held_generation = self.held_generation.wrapping_add(1);
+        self.held_issues.clear();
+        self.held_loading = false;
+        self.held_error = None;
+        self.held_job_id = None;
+        self.confirm_release_issue = None;
+        self.releasing_issue = None;
+    }
+
     pub fn reset_for_connection(&mut self) {
         self.jobs.clear();
         self.runs_by_job.clear();
         self.runs_loading.clear();
         self.runs_error.clear();
+        self.clear_held_issues();
         self.form_warning = None;
         self.form_error = None;
         self.submit_req_id = self.submit_req_id.wrapping_add(1);
@@ -2536,6 +2581,7 @@ impl SchedulesState {
             if self.confirm_delete_id.as_deref() == Some(job_id.as_str()) {
                 self.confirm_delete_id = None;
             }
+            self.clear_held_issues();
             self.nav = ScheduleNav::default();
             self.view = ScheduleModalView::Manager;
             self.form_warning = None;
@@ -2644,8 +2690,79 @@ impl TillrApp {
         });
     }
 
+    pub fn fetch_schedule_held_issues(&mut self, job_id: String) {
+        self.schedules.held_generation = self.schedules.held_generation.wrapping_add(1);
+        let generation = self.schedules.held_generation;
+        self.schedules.held_job_id = Some(job_id.clone());
+        self.schedules.held_loading = true;
+        self.schedules.held_error = None;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let result = client
+                .get_schedule_held_issues(&job_id)
+                .await
+                .map_err(|e| friendly_api_error(&e.to_string()));
+            Self::send_action(
+                &tx,
+                &repaint,
+                AppAction::Schedule(ScheduleAppAction::HeldIssuesLoaded {
+                    job_id,
+                    generation,
+                    result,
+                }),
+            );
+        });
+    }
+
+    pub fn release_schedule_held_issue(
+        &mut self,
+        job_id: String,
+        issue_number: u64,
+        confirm_unpublished: bool,
+    ) {
+        if self.schedules.releasing_issue.is_some() {
+            return;
+        }
+        // Bump generation so any in-flight GET response cannot overwrite the POST result.
+        self.schedules.held_generation = self.schedules.held_generation.wrapping_add(1);
+        let generation = self.schedules.held_generation;
+        self.schedules.held_job_id = Some(job_id.clone());
+        self.schedules.held_loading = false;
+        self.schedules.releasing_issue = Some(issue_number);
+        self.schedules.held_error = None;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let result = client
+                .release_schedule_held_issue(&job_id, issue_number, confirm_unpublished)
+                .await;
+            Self::send_action(
+                &tx,
+                &repaint,
+                AppAction::Schedule(ScheduleAppAction::HeldIssueReleased {
+                    job_id,
+                    generation,
+                    issue_number,
+                    result,
+                }),
+            );
+        });
+    }
+
+    fn open_issue_worker_detail_id(&self) -> Option<String> {
+        let ScheduleModalView::Detail { job_id } = &self.schedules.view else {
+            return None;
+        };
+        let job = self.schedules.job_by_id(job_id)?;
+        is_issue_worker_enabled(&job.action).then(|| job_id.clone())
+    }
+
     pub fn open_schedules_manager(&mut self) {
         self.schedules.invalidate_submit();
+        self.schedules.clear_held_issues();
         self.schedules.nav = ScheduleNav::default();
         self.schedules.view = ScheduleModalView::Manager;
         self.schedules.form_warning = None;
@@ -2664,6 +2781,7 @@ impl TillrApp {
             .as_ref()
             .map_or(self.home_agent, |s| s.agent);
         self.schedules.invalidate_submit();
+        self.schedules.clear_held_issues();
         self.schedules.nav = ScheduleNav::default();
         self.schedules.form = ScheduleForm::new_default(cwd, agent);
         self.schedules.form_warning = None;
@@ -2722,6 +2840,7 @@ impl TillrApp {
             form.at_input = add_minutes_local_input(30, Local::now());
         }
         self.schedules.invalidate_submit();
+        self.schedules.clear_held_issues();
         self.schedules.nav = ScheduleNav::default();
         self.schedules.form = form;
         self.schedules.form_warning =
@@ -2739,6 +2858,7 @@ impl TillrApp {
             return;
         };
         self.schedules.invalidate_submit();
+        self.schedules.clear_held_issues();
         self.schedules.nav = ScheduleNav::default();
         self.schedules.form = ScheduleForm::from_job(&job);
         self.schedules.form_warning = None;
@@ -2752,6 +2872,9 @@ impl TillrApp {
             job_id: job.id.clone(),
         };
         self.modal = Some(Modal::Schedules);
+        if is_issue_worker_enabled(&job.action) {
+            self.fetch_schedule_held_issues(job.id.clone());
+        }
         self.fetch_schedule_runs(job.id);
     }
 
@@ -2989,12 +3112,22 @@ impl TillrApp {
                 }
                 ScheduleStreamEvent::JobUpdated { job } => {
                     self.schedules.upsert_job(*job);
+                    if let Some(open_id) = self.open_issue_worker_detail_id() {
+                        if self.schedules.releasing_issue.is_none() {
+                            self.fetch_schedule_held_issues(open_id);
+                        }
+                    } else if self.schedules.held_job_id.is_some() {
+                        self.schedules.clear_held_issues();
+                    }
                 }
                 ScheduleStreamEvent::JobDeleted { id } => {
                     self.schedules.jobs.retain(|j| j.id != id);
                     self.schedules.runs_by_job.remove(&id);
                     self.schedules.runs_loading.remove(&id);
                     self.schedules.runs_error.remove(&id);
+                    if self.schedules.held_job_id.as_deref() == Some(id.as_str()) {
+                        self.schedules.clear_held_issues();
+                    }
                     if self.schedules.confirm_delete_id.as_deref() == Some(&id) {
                         self.schedules.confirm_delete_id = None;
                     }
@@ -3002,6 +3135,11 @@ impl TillrApp {
                 }
                 ScheduleStreamEvent::RunUpdated { run } => {
                     self.schedules.upsert_run(*run);
+                    if let Some(open_id) = self.open_issue_worker_detail_id()
+                        && self.schedules.releasing_issue.is_none()
+                    {
+                        self.fetch_schedule_held_issues(open_id);
+                    }
                 }
             },
             ScheduleAppAction::ListLoaded(res) => match res {
@@ -3025,6 +3163,86 @@ impl TillrApp {
                     }
                     Err(e) => {
                         self.schedules.runs_error.insert(job_id, e);
+                    }
+                }
+            }
+            ScheduleAppAction::HeldIssuesLoaded {
+                job_id,
+                generation,
+                result,
+            } => {
+                let is_current = generation == self.schedules.held_generation
+                    && self.schedules.held_job_id.as_deref() == Some(job_id.as_str())
+                    && matches!(
+                        &self.schedules.view,
+                        ScheduleModalView::Detail { job_id: open_id } if open_id == &job_id
+                    );
+                if !is_current {
+                    return;
+                }
+                self.schedules.held_loading = false;
+                match result {
+                    Ok(items) => {
+                        if let Some(confirm_num) = self.schedules.confirm_release_issue
+                            && !items.iter().any(|i| i.issue_number == confirm_num)
+                        {
+                            self.schedules.confirm_release_issue = None;
+                        }
+                        self.schedules.held_issues = items;
+                        self.schedules.held_error = None;
+                    }
+                    Err(e) => {
+                        self.schedules.held_error = Some(e);
+                    }
+                }
+            }
+            ScheduleAppAction::HeldIssueReleased {
+                job_id,
+                generation,
+                issue_number,
+                result,
+            } => {
+                let is_current = generation == self.schedules.held_generation
+                    && self.schedules.held_job_id.as_deref() == Some(job_id.as_str())
+                    && matches!(
+                        &self.schedules.view,
+                        ScheduleModalView::Detail { job_id: open_id } if open_id == &job_id
+                    );
+                if !is_current {
+                    return;
+                }
+                self.schedules.releasing_issue = None;
+                match result {
+                    Ok(resp) => {
+                        self.schedules.held_issues = resp.held_issues;
+                        self.schedules.held_loading = false;
+                        self.schedules.held_error = None;
+                        self.schedules.confirm_release_issue = None;
+                        self.schedules.notice = Some(format!(
+                            "Released #{}. Worktree and branch were kept on disk.",
+                            resp.issue_number
+                        ));
+                    }
+                    Err(
+                        crate::client::ReleaseHeldIssueFailure::UnpublishedWorkConfirmationRequired(
+                            _,
+                        ),
+                    ) => {
+                        if let Some(item) = self
+                            .schedules
+                            .held_issues
+                            .iter_mut()
+                            .find(|i| i.issue_number == issue_number)
+                        {
+                            item.has_unpublished_work = true;
+                        }
+                        self.schedules.confirm_release_issue = Some(issue_number);
+                        self.schedules.held_error = None;
+                    }
+                    Err(crate::client::ReleaseHeldIssueFailure::InProgress(msg))
+                    | Err(crate::client::ReleaseHeldIssueFailure::Error(msg)) => {
+                        self.schedules.confirm_release_issue = None;
+                        self.schedules.held_error = Some(msg);
                     }
                 }
             }
@@ -3101,6 +3319,9 @@ impl TillrApp {
                         self.schedules.runs_by_job.remove(&id);
                         self.schedules.runs_loading.remove(&id);
                         self.schedules.runs_error.remove(&id);
+                        if self.schedules.held_job_id.as_deref() == Some(id.as_str()) {
+                            self.schedules.clear_held_issues();
+                        }
                         self.schedules.close_detail_if_missing();
                         self.schedules.notice = Some("Schedule deleted.".to_string());
                     }
@@ -4629,5 +4850,187 @@ mod tests {
             format_candidate_weekly(&c, now).as_deref(),
             Some("week 14%")
         );
+    }
+
+    fn sample_issue_worker_job(id: &str) -> ScheduleJob {
+        ScheduleJob {
+            id: id.into(),
+            name: format!("Worker {id}"),
+            trigger: ScheduleTrigger::Interval {
+                every_ms: 3_600_000,
+            },
+            action: ScheduleAction::NewSession {
+                cwd: "/repo".into(),
+                agent: AgentType::Claude,
+                prompt: "work".into(),
+                model: None,
+                effort: None,
+                permission_mode: None,
+                safe_mode: None,
+                worktree: None,
+                browser_tools: None,
+                disable_skills: None,
+                billing_mode: None,
+                issue_worker: Some(Box::new(ScheduleIssueWorkerConfig {
+                    enabled: Some(true),
+                    repo: None,
+                    include_labels: None,
+                    exclude_labels: None,
+                    exclude_keywords: None,
+                    exclude_numbers: None,
+                    assignee: None,
+                    milestone: None,
+                    order: None,
+                    skip_with_open_pr: None,
+                    prompt_template: None,
+                    no_issue_retry_ms: None,
+                })),
+            },
+            missed_policy: ScheduleMissedPolicy::Skip,
+            status: ScheduleJobStatus::Scheduled,
+            created_at: "2026-12-27T09:00:00Z".into(),
+            updated_at: "2026-12-27T09:00:00Z".into(),
+            next_run_at: None,
+            last_run_at: None,
+            last_run_id: None,
+            last_error: None,
+            quota_status: None,
+            run_count: 0,
+        }
+    }
+
+    fn sample_held_issue(
+        issue_number: u64,
+        has_unpublished_work: bool,
+    ) -> crate::client::HeldIssue {
+        crate::client::HeldIssue {
+            issue_number,
+            issue_title: Some(format!("Issue {issue_number}")),
+            run_id: format!("r-{issue_number}"),
+            job_id: "a".into(),
+            job_name: "Worker a".into(),
+            session_id: Some(format!("s-{issue_number}")),
+            run_status: ScheduleRunStatus::Completed,
+            started_at: 1_700_000_000_000,
+            finished_at: Some(1_700_000_120_000),
+            reason: crate::client::HeldIssueReason::CompletedWorktree,
+            has_unpublished_work,
+            releasable: true,
+            worktree_path: Some(format!("/tmp/wt-{issue_number}")),
+        }
+    }
+
+    #[test]
+    fn format_relative_epoch_ms_formats_past_and_future() {
+        let now = DateTime::parse_from_rfc3339("2026-12-14T10:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let past_5m = (now - chrono::Duration::minutes(5)).timestamp_millis();
+        let future_2h = (now + chrono::Duration::hours(2)).timestamp_millis();
+        assert_eq!(format_relative_epoch_ms(past_5m, now), "5m ago");
+        assert_eq!(format_relative_epoch_ms(future_2h, now), "in 2h");
+    }
+
+    #[tokio::test]
+    async fn held_issues_state_guards_stale_responses_and_handles_release() {
+        let mut app = make_test_app();
+        app.schedules.upsert_job(sample_issue_worker_job("a"));
+        app.schedules.upsert_job(sample_issue_worker_job("b"));
+        app.open_schedule_detail("a", DetailTab::Config);
+        let gen1 = app.schedules.held_generation;
+
+        // Stale generation is ignored.
+        app.handle_schedule_action(ScheduleAppAction::HeldIssuesLoaded {
+            job_id: "a".into(),
+            generation: gen1.wrapping_sub(1),
+            result: Ok(vec![sample_held_issue(99, false)]),
+        });
+        assert!(app.schedules.held_issues.is_empty());
+
+        // Wrong job is ignored.
+        app.handle_schedule_action(ScheduleAppAction::HeldIssuesLoaded {
+            job_id: "b".into(),
+            generation: gen1,
+            result: Ok(vec![sample_held_issue(88, false)]),
+        });
+        assert!(app.schedules.held_issues.is_empty());
+
+        // Valid response loads items.
+        app.handle_schedule_action(ScheduleAppAction::HeldIssuesLoaded {
+            job_id: "a".into(),
+            generation: gen1,
+            result: Ok(vec![sample_held_issue(42, false)]),
+        });
+        assert_eq!(app.schedules.held_issues.len(), 1);
+        assert!(!app.schedules.held_loading);
+
+        // Release bumps generation so an older GET cannot overwrite the POST result.
+        app.release_schedule_held_issue("a".into(), 42, false);
+        let release_gen = app.schedules.held_generation;
+        assert_ne!(release_gen, gen1);
+        assert_eq!(app.schedules.releasing_issue, Some(42));
+        app.handle_schedule_action(ScheduleAppAction::HeldIssuesLoaded {
+            job_id: "a".into(),
+            generation: gen1,
+            result: Ok(vec![sample_held_issue(77, false)]),
+        });
+        assert_eq!(app.schedules.held_issues[0].issue_number, 42);
+
+        // 409 unpublished_work_confirmation_required marks item dirty and opens inline confirm.
+        app.handle_schedule_action(ScheduleAppAction::HeldIssueReleased {
+            job_id: "a".into(),
+            generation: release_gen,
+            issue_number: 42,
+            result: Err(
+                crate::client::ReleaseHeldIssueFailure::UnpublishedWorkConfirmationRequired(
+                    "dirty".into(),
+                ),
+            ),
+        });
+        assert!(app.schedules.releasing_issue.is_none());
+        assert_eq!(app.schedules.confirm_release_issue, Some(42));
+        assert!(app.schedules.held_issues[0].has_unpublished_work);
+        assert!(app.schedules.held_error.is_none());
+
+        // Successful release updates held_issues, clears confirm/releasing, sets notice.
+        app.schedules.releasing_issue = Some(42);
+        app.handle_schedule_action(ScheduleAppAction::HeldIssueReleased {
+            job_id: "a".into(),
+            generation: release_gen,
+            issue_number: 42,
+            result: Ok(crate::client::ReleaseHeldIssueResponse {
+                released: true,
+                issue_number: 42,
+                held_issues: vec![],
+            }),
+        });
+        assert!(app.schedules.held_issues.is_empty());
+        assert!(app.schedules.confirm_release_issue.is_none());
+        assert!(app.schedules.releasing_issue.is_none());
+        assert_eq!(
+            app.schedules.notice.as_deref(),
+            Some("Released #42. Worktree and branch were kept on disk.")
+        );
+
+        // 409 in_progress sets held_error and clears confirm.
+        app.schedules.confirm_release_issue = Some(55);
+        app.handle_schedule_action(ScheduleAppAction::HeldIssueReleased {
+            job_id: "a".into(),
+            generation: release_gen,
+            issue_number: 55,
+            result: Err(crate::client::ReleaseHeldIssueFailure::InProgress(
+                "Run active".into(),
+            )),
+        });
+        assert!(app.schedules.confirm_release_issue.is_none());
+        assert_eq!(app.schedules.held_error.as_deref(), Some("Run active"));
+
+        // Switching job clears held issues and confirmation state.
+        app.schedules.held_issues = vec![sample_held_issue(12, true)];
+        app.schedules.confirm_release_issue = Some(12);
+        app.open_schedule_detail("b", DetailTab::Config);
+        assert!(app.schedules.held_issues.is_empty());
+        assert!(app.schedules.confirm_release_issue.is_none());
+        assert_eq!(app.schedules.held_job_id.as_deref(), Some("b"));
     }
 }

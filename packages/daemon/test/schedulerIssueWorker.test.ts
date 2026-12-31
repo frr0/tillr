@@ -965,6 +965,230 @@ describe('SchedulerService issueWorker integration', () => {
       expect(hasUnpublishedWork).not.toHaveBeenCalled();
       svc.stop();
     });
+
+    it('lists held issues across all four reasons with expected metadata and sorting', async () => {
+      const { svc, job, hasUnpublishedWork, liveSessions } = await setup();
+      // Issue 10 completed with worktree (sess-1), let's add a sentinel file to verify preservation.
+      await fs.writeFile(path.join(worktree(1), 'wip.txt'), 'keep me');
+      await finish(svc, 'sess-1', completed);
+
+      // Start issue 20 and leave it in progress (sess-2).
+      currentTimeMs += 3 * 60 * 60_000;
+      const second = await svc.runNow(job.id);
+      await svc.waitForIdle();
+      expect(second.issueNumber).toBe(20);
+
+      // Check in_progress + completed_worktree.
+      const mid = await svc.getHeldIssues(job.id);
+      expect(mid?.heldIssues.map((h) => [h.issueNumber, h.reason, h.releasable, h.hasUnpublishedWork])).toEqual([
+        [20, 'in_progress', false, false],
+        [10, 'completed_worktree', true, false],
+      ]);
+      expect(mid?.heldIssues[0].worktreePath).toBe(worktree(2));
+      expect(mid?.heldIssues[0].sessionId).toBe('sess-2');
+      expect(mid?.heldIssues[0].jobId).toBe(job.id);
+      expect(mid?.heldIssues[0].jobName).toBe('Worker');
+
+      // Block releasing in_progress issue.
+      await expect(svc.releaseHeldIssue(job.id, 20)).rejects.toMatchObject({
+        code: 'in_progress',
+      });
+
+      // Fail issue 20 with dirty worktree -> unpublished_work.
+      hasUnpublishedWork.mockImplementation(async (cwd) => cwd === worktree(2));
+      await finish(svc, 'sess-2', stopped);
+      const afterFail = await svc.getHeldIssues(job.id);
+      expect(afterFail?.heldIssues.map((h) => [h.issueNumber, h.reason, h.releasable, h.hasUnpublishedWork])).toEqual([
+        [20, 'unpublished_work', true, true],
+        [10, 'completed_worktree', true, false],
+      ]);
+
+      // Release issue 20 requires confirmation, then succeeds and keeps worktree on disk.
+      await expect(svc.releaseHeldIssue(job.id, 20)).rejects.toMatchObject({
+        code: 'unpublished_work_confirmation_required',
+      });
+      const rel20 = await svc.releaseHeldIssue(job.id, 20, { confirmUnpublished: true });
+      expect(rel20.released).toBe(true);
+      expect(rel20.issueNumber).toBe(20);
+      expect(rel20.heldIssues.map((h) => h.issueNumber)).toEqual([10]);
+      await expect(fs.stat(worktree(2))).resolves.toBeDefined();
+
+      // Releasing a non-held issue returns released: false.
+      const relNone = await svc.releaseHeldIssue(job.id, 999);
+      expect(relNone.released).toBe(false);
+      expect(relNone.heldIssues.map((h) => h.issueNumber)).toEqual([10]);
+
+      // Missing job returns null.
+      expect(await svc.getHeldIssues('missing-job')).toBeNull();
+      svc.stop();
+    });
+
+    it('lists and releases a live_chat hold when no worktree exists', async () => {
+      const { svc, job, liveSessions } = await setup(false);
+      liveSessions.add('sess-1');
+      await finish(svc, 'sess-1', completed);
+
+      const liveHeld = await svc.getHeldIssues(job.id);
+      expect(liveHeld?.heldIssues).toHaveLength(1);
+      expect(liveHeld?.heldIssues[0]).toMatchObject({
+        issueNumber: 10,
+        reason: 'live_chat',
+        hasUnpublishedWork: false,
+        releasable: true,
+        sessionId: 'sess-1',
+      });
+      expect(liveHeld?.heldIssues[0].worktreePath).toBeUndefined();
+
+      const released = await svc.releaseHeldIssue(job.id, 10);
+      expect(released).toEqual({ released: true, issueNumber: 10, heldIssues: [] });
+      expect((await svc.getHeldIssues(job.id))?.heldIssues).toEqual([]);
+      svc.stop();
+    });
+
+    it('requires confirmation to release a completed run with unpublished work and preserves the worktree', async () => {
+      const { svc, job, hasUnpublishedWork } = await setup();
+      const marker = path.join(worktree(1), 'unpushed.txt');
+      await fs.writeFile(marker, 'important work');
+      hasUnpublishedWork.mockImplementation(async (cwd) => cwd === worktree(1));
+      await finish(svc, 'sess-1', completed);
+
+      const listed = await svc.getHeldIssues(job.id);
+      expect(listed?.heldIssues).toHaveLength(1);
+      expect(listed?.heldIssues[0]).toMatchObject({
+        issueNumber: 10,
+        reason: 'completed_worktree',
+        hasUnpublishedWork: true,
+        releasable: true,
+        worktreePath: worktree(1),
+      });
+
+      await expect(svc.releaseHeldIssue(job.id, 10)).rejects.toMatchObject({
+        code: 'unpublished_work_confirmation_required',
+      });
+      const res = await svc.releaseHeldIssue(job.id, 10, { confirmUnpublished: true });
+      expect(res).toEqual({ released: true, issueNumber: 10, heldIssues: [] });
+      expect(await fs.readFile(marker, 'utf8')).toBe('important work');
+      svc.stop();
+    });
+
+    it('releases cross-job holds on the same cwd, persists releasedAt across restart, and re-holds on a new run', async () => {
+      const { svc, job, hasUnpublishedWork, create } = await setup();
+      await finish(svc, 'sess-1', completed);
+
+      // Second job sharing the exact same repoDir.
+      const jobB = await svc.createJob({
+        name: 'Worker B',
+        trigger: { kind: 'quota_paced', buckets: [{ bucket: 'claude' }] },
+        action: {
+          kind: 'new_session',
+          cwd: repoDir,
+          agent: 'claude',
+          prompt: '',
+          issueWorker: { enabled: true },
+        },
+      });
+      // Inject a dirty failed run for issue 10 on jobB directly into store and restart.
+      const dirtyWt = worktree(99);
+      await fs.mkdir(dirtyWt);
+      const saved = JSON.parse(await fs.readFile(storePath, 'utf8')) as {
+        runs: Record<string, Array<Record<string, unknown>>>;
+      };
+      saved.runs[jobB.id] = [
+        {
+          id: 'run-b-1',
+          jobId: jobB.id,
+          status: 'failed',
+          triggeredAt: new Date(currentTimeMs - 10_000).toISOString(),
+          completedAt: new Date(currentTimeMs - 5_000).toISOString(),
+          triggerReason: 'manual',
+          issueNumber: 10,
+          worktreePath: dirtyWt,
+        },
+      ];
+      // Also attach a non-numeric releasedAt on a synthetic run to verify store sanitization.
+      saved.runs[job.id].push({
+        id: 'run-bad-rel',
+        jobId: job.id,
+        status: 'failed',
+        triggeredAt: new Date(currentTimeMs - 20_000).toISOString(),
+        completedAt: new Date(currentTimeMs - 15_000).toISOString(),
+        triggerReason: 'manual',
+        issueNumber: 30,
+        releasedAt: 'not-a-number',
+      });
+      await fs.writeFile(storePath, JSON.stringify(saved, null, 2));
+      svc.stop();
+
+      const reloaded = create();
+      reloaded.start();
+      hasUnpublishedWork.mockImplementation(async (cwd) => cwd === dirtyWt);
+
+      const events: Array<{ type: string; run?: { id: string; releasedAt?: number }; job?: { id: string } }> = [];
+      const unsub = reloaded.subscribe((ev) => {
+        if (ev.type === 'run_updated' || ev.type === 'job_updated') {
+          events.push(ev as { type: string; run?: { id: string; releasedAt?: number }; job?: { id: string } });
+        }
+      });
+
+      // Cross-job dedup: jobA's completed run (newer or older) merged with jobB's dirty unpublished_work.
+      const before = await reloaded.getHeldIssues(job.id);
+      expect(before?.heldIssues).toHaveLength(1);
+      expect(before?.heldIssues[0].issueNumber).toBe(10);
+      expect(before?.heldIssues[0].hasUnpublishedWork).toBe(true);
+      expect(reloaded.getRuns(job.id).find((r) => r.id === 'run-bad-rel')?.releasedAt).toBeUndefined();
+
+      // Releasing from jobA requires confirmation due to jobB's dirty run.
+      await expect(reloaded.releaseHeldIssue(job.id, 10)).rejects.toMatchObject({
+        code: 'unpublished_work_confirmation_required',
+      });
+      const released = await reloaded.releaseHeldIssue(job.id, 10, { confirmUnpublished: true });
+      expect(released.released).toBe(true);
+      expect(released.heldIssues).toEqual([]);
+      expect(events.filter((e) => e.type === 'run_updated')).toHaveLength(2);
+      expect(events.some((e) => e.type === 'job_updated' && e.job?.id === job.id)).toBe(true);
+      unsub();
+
+      // Survives restart: releasedAt is persisted numerically and issue 10 is picked again.
+      reloaded.stop();
+      const afterRestart = create();
+      afterRestart.start();
+      expect((await afterRestart.getHeldIssues(job.id))?.heldIssues).toEqual([]);
+      const run1 = afterRestart.getRuns(job.id).find((r) => r.issueNumber === 10);
+      expect(typeof run1?.releasedAt).toBe('number');
+      const runB1 = afterRestart.getRuns(jobB.id).find((r) => r.id === 'run-b-1');
+      expect(typeof runB1?.releasedAt).toBe('number');
+
+      // Subsequent run picks issue 10 again and holds it without releasedAt.
+      const next = await afterRestart.runNow(job.id);
+      await afterRestart.waitForIdle();
+      expect(next.issueNumber).toBe(10);
+      expect(next.releasedAt).toBeUndefined();
+      const reheld = await afterRestart.getHeldIssues(job.id);
+      expect(reheld?.heldIssues).toHaveLength(1);
+      expect(reheld?.heldIssues[0]).toMatchObject({
+        issueNumber: 10,
+        reason: 'in_progress',
+        releasable: false,
+      });
+
+      afterRestart.stop();
+    });
+
+    it('returns empty heldIssues for non-issue-worker jobs', async () => {
+      const { svc } = await setup();
+      const shellJob = await svc.createJob({
+        name: 'Shell',
+        trigger: { kind: 'interval', everyMs: 60_000 },
+        action: { kind: 'shell', cwd: repoDir, command: 'echo ok' },
+      });
+      expect(await svc.getHeldIssues(shellJob.id)).toEqual({ heldIssues: [] });
+      expect(await svc.releaseHeldIssue(shellJob.id, 10)).toEqual({
+        released: false,
+        issueNumber: 10,
+        heldIssues: [],
+      });
+      svc.stop();
+    });
   });
 });
 

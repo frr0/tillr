@@ -1,13 +1,13 @@
 use crate::config::AppConfig;
 use crate::protocol::*;
 use crate::schedules::{
-    CreateScheduleRequest, ScheduleJob, ScheduleListResponse, ScheduleRun, ScheduleRunsResponse,
-    ScheduleStreamEvent, UpdateScheduleRequest,
+    CreateScheduleRequest, ScheduleJob, ScheduleListResponse, ScheduleRun, ScheduleRunStatus,
+    ScheduleRunsResponse, ScheduleStreamEvent, UpdateScheduleRequest,
 };
 use anyhow::{Context, Result, anyhow};
 use futures_util::StreamExt;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::sync::mpsc;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -1030,6 +1030,40 @@ impl DaemonClient {
         Ok(parsed.runs)
     }
 
+    pub async fn get_schedule_held_issues(&self, id: &str) -> Result<Vec<HeldIssue>> {
+        let url = self.api_url(&["api", "schedules", id, "held-issues"])?;
+        let resp = self.http.get(url).send().await?;
+        let parsed: HeldIssuesResponse = Self::parse_response(resp).await?;
+        Ok(parsed.held_issues)
+    }
+
+    pub async fn release_schedule_held_issue(
+        &self,
+        id: &str,
+        issue_number: u64,
+        confirm_unpublished: bool,
+    ) -> std::result::Result<ReleaseHeldIssueResponse, ReleaseHeldIssueFailure> {
+        let issue = issue_number.to_string();
+        let url = self
+            .api_url(&["api", "schedules", id, "held-issues", &issue, "release"])
+            .map_err(|e| ReleaseHeldIssueFailure::Error(e.to_string()))?;
+        let resp = self
+            .http
+            .post(url)
+            .json(&serde_json::json!({ "confirmUnpublished": confirm_unpublished }))
+            .send()
+            .await
+            .map_err(|e| ReleaseHeldIssueFailure::Error(e.to_string()))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(classify_release_held_issue_failure(status.as_u16(), &body));
+        }
+        resp.json::<ReleaseHeldIssueResponse>()
+            .await
+            .map_err(|e| ReleaseHeldIssueFailure::Error(e.to_string()))
+    }
+
     pub fn spawn_schedules_stream(
         &self,
         rt: &tokio::runtime::Handle,
@@ -1232,6 +1266,108 @@ pub fn build_schedules_ws_url(base_url: &str) -> Result<String> {
     Ok(url.to_string())
 }
 
+/// Why an issue is currently held by an issue-worker run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeldIssueReason {
+    InProgress,
+    CompletedWorktree,
+    UnpublishedWork,
+    LiveChat,
+}
+
+/// An issue currently held from being picked up again by an issue-worker schedule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeldIssue {
+    pub issue_number: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_title: Option<String>,
+    pub run_id: String,
+    pub job_id: String,
+    pub job_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub run_status: ScheduleRunStatus,
+    pub started_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<i64>,
+    pub reason: HeldIssueReason,
+    pub has_unpublished_work: bool,
+    pub releasable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeldIssuesResponse {
+    pub held_issues: Vec<HeldIssue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseHeldIssueResponse {
+    pub released: bool,
+    pub issue_number: u64,
+    pub held_issues: Vec<HeldIssue>,
+}
+
+/// Daemon error code returned when a held issue cannot be released because a run is active.
+const HELD_ISSUE_IN_PROGRESS_CODE: &str = "in_progress";
+/// Daemon error code returned when releasing requires confirmation of unpublished work.
+const HELD_ISSUE_UNPUBLISHED_CONFIRM_CODE: &str = "unpublished_work_confirmation_required";
+
+/// Structured failure for `POST /api/schedules/:id/held-issues/:issueNumber/release`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReleaseHeldIssueFailure {
+    /// 409 `in_progress`
+    InProgress(String),
+    /// 409 `unpublished_work_confirmation_required`
+    UnpublishedWorkConfirmationRequired(String),
+    /// Any other failure; never exposes a raw `HTTP <code>:` prefix.
+    Error(String),
+}
+
+/// Maps a non-2xx release response to a structured [`ReleaseHeldIssueFailure`].
+pub fn classify_release_held_issue_failure(status: u16, body: &str) -> ReleaseHeldIssueFailure {
+    let parsed: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    let field = |name: &str| {
+        parsed
+            .get(name)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let message = field("error");
+    if status == 409 {
+        match field("code").as_deref() {
+            Some(HELD_ISSUE_IN_PROGRESS_CODE) => {
+                return ReleaseHeldIssueFailure::InProgress(
+                    message.unwrap_or_else(|| "Cannot release while a run is in progress.".into()),
+                );
+            }
+            Some(HELD_ISSUE_UNPUBLISHED_CONFIRM_CODE) => {
+                return ReleaseHeldIssueFailure::UnpublishedWorkConfirmationRequired(
+                    message.unwrap_or_else(|| {
+                        "This worktree has uncommitted or unpushed changes.".into()
+                    }),
+                );
+            }
+            _ => {}
+        }
+    }
+    ReleaseHeldIssueFailure::Error(message.unwrap_or_else(|| {
+        let text = body.trim();
+        if text.is_empty() || text.starts_with('<') {
+            format!("The daemon could not release the issue (status {status}).")
+        } else {
+            text.to_string()
+        }
+    }))
+}
+
 /// Daemon error code for "the issue-worker preflight found nothing to work on".
 const NO_ELIGIBLE_ISSUES_CODE: &str = "no_eligible_issues";
 
@@ -1314,6 +1450,163 @@ mod tests {
         assert_eq!(
             classify_run_failure(500, "plain failure"),
             RunNowFailure::Error("plain failure".into())
+        );
+    }
+
+    #[test]
+    fn held_issue_types_deserialize_and_classify_conflicts() {
+        let parsed: HeldIssuesResponse = serde_json::from_value(serde_json::json!({
+            "heldIssues": [
+                {
+                    "issueNumber": 42,
+                    "issueTitle": "Fix race condition",
+                    "runId": "r1",
+                    "jobId": "j1",
+                    "jobName": "Issue worker",
+                    "sessionId": "s1",
+                    "runStatus": "completed",
+                    "startedAt": 1_700_000_000_000i64,
+                    "finishedAt": 1_700_000_060_000i64,
+                    "reason": "completed_worktree",
+                    "hasUnpublishedWork": true,
+                    "releasable": true,
+                    "worktreePath": "/tmp/wt-42"
+                }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(parsed.held_issues.len(), 1);
+        assert_eq!(parsed.held_issues[0].issue_number, 42);
+        assert_eq!(
+            parsed.held_issues[0].reason,
+            HeldIssueReason::CompletedWorktree
+        );
+        assert!(parsed.held_issues[0].has_unpublished_work);
+        assert!(parsed.held_issues[0].releasable);
+
+        let release_resp: ReleaseHeldIssueResponse = serde_json::from_value(serde_json::json!({
+            "released": true,
+            "issueNumber": 42,
+            "heldIssues": []
+        }))
+        .unwrap();
+        assert!(release_resp.released);
+        assert_eq!(release_resp.issue_number, 42);
+        assert!(release_resp.held_issues.is_empty());
+
+        for (raw, expected) in [
+            (r#""in_progress""#, HeldIssueReason::InProgress),
+            (
+                r#""completed_worktree""#,
+                HeldIssueReason::CompletedWorktree,
+            ),
+            (r#""unpublished_work""#, HeldIssueReason::UnpublishedWork),
+            (r#""live_chat""#, HeldIssueReason::LiveChat),
+        ] {
+            assert_eq!(
+                serde_json::from_str::<HeldIssueReason>(raw).unwrap(),
+                expected
+            );
+        }
+
+        assert_eq!(
+            classify_release_held_issue_failure(
+                409,
+                r#"{"error":"Run is active","code":"in_progress"}"#
+            ),
+            ReleaseHeldIssueFailure::InProgress("Run is active".into())
+        );
+        assert_eq!(
+            classify_release_held_issue_failure(
+                409,
+                r#"{"error":"Worktree is dirty","code":"unpublished_work_confirmation_required"}"#
+            ),
+            ReleaseHeldIssueFailure::UnpublishedWorkConfirmationRequired(
+                "Worktree is dirty".into()
+            )
+        );
+        assert_eq!(
+            classify_release_held_issue_failure(409, r#"{"error":"Other conflict"}"#),
+            ReleaseHeldIssueFailure::Error("Other conflict".into())
+        );
+        assert_eq!(
+            classify_release_held_issue_failure(500, "<html>boom</html>"),
+            ReleaseHeldIssueFailure::Error(
+                "The daemon could not release the issue (status 500).".into()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn release_held_issue_posts_confirm_flag_and_preserves_409_codes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            for (status, body) in [
+                ("200 OK", r#"{"heldIssues":[]}"#),
+                (
+                    "409 Conflict",
+                    r#"{"error":"Dirty worktree","code":"unpublished_work_confirmation_required"}"#,
+                ),
+                (
+                    "200 OK",
+                    r#"{"released":true,"issueNumber":7,"heldIssues":[]}"#,
+                ),
+            ] {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap();
+                requests.push(String::from_utf8_lossy(&buf[..n]).to_string());
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+            requests
+        });
+
+        let client = DaemonClient::new(&AppConfig {
+            base_url: format!("http://{addr}"),
+            auth_token: "test".into(),
+            projects_root: None,
+        })
+        .unwrap();
+
+        let listed = client.get_schedule_held_issues("job-1").await.unwrap();
+        assert!(listed.is_empty());
+
+        let err = client
+            .release_schedule_held_issue("job-1", 7, false)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err,
+            ReleaseHeldIssueFailure::UnpublishedWorkConfirmationRequired("Dirty worktree".into())
+        );
+
+        let ok = client
+            .release_schedule_held_issue("job-1", 7, true)
+            .await
+            .unwrap();
+        assert!(ok.released);
+        assert_eq!(ok.issue_number, 7);
+
+        let reqs = server.await.unwrap();
+        assert!(reqs[0].starts_with("GET /api/schedules/job-1/held-issues "));
+        assert!(reqs[1].starts_with("POST /api/schedules/job-1/held-issues/7/release "));
+        assert!(
+            reqs[1].contains(r#""confirmUnpublished":false"#),
+            "{}",
+            reqs[1]
+        );
+        assert!(
+            reqs[2].contains(r#""confirmUnpublished":true"#),
+            "{}",
+            reqs[2]
         );
     }
 

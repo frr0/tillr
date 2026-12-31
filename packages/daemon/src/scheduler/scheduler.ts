@@ -6,16 +6,22 @@ import type {
   AgentType,
   CreateScheduleRequest,
   EffortLevel,
+  HeldIssue,
+  HeldIssueReason,
+  HeldIssuesResponse,
   QuotaBucketId,
   QuotaPacedBucketConfig,
   QuotaPacedDecision,
   QuotaPacedTrigger,
   QuotaResponse,
+  ReleaseHeldIssueRequest,
+  ReleaseHeldIssueResponse,
   ScheduleAction,
   ScheduleJob,
   ScheduleJobStatus,
   ScheduleQuotaStatus,
   ScheduleRun,
+  ScheduleRunStatus,
   ScheduleStreamEvent,
   ScheduleTrigger,
   UpdateScheduleRequest,
@@ -253,6 +259,69 @@ interface ActiveQuotaPacedRun {
   settled: boolean;
   unsubEvent?: () => void;
   unsubRemoved?: () => void;
+}
+
+interface HoldingRunRecord {
+  issueNumber: number;
+  issueTitle?: string;
+  runId: string;
+  jobId: string;
+  jobName: string;
+  sessionId?: string;
+  runStatus: ScheduleRunStatus;
+  startedAt: number;
+  finishedAt?: number;
+  reason: HeldIssueReason;
+  hasUnpublishedWork: boolean;
+  releasable: boolean;
+  worktreePath?: string;
+  runRef?: ScheduleRun;
+}
+
+function parseTimestampMs(iso: string | undefined): number | undefined {
+  if (!iso) return undefined;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+function compareHoldingRecency(a: HoldingRunRecord, b: HoldingRunRecord): number {
+  const aTime = a.finishedAt ?? a.startedAt;
+  const bTime = b.finishedAt ?? b.startedAt;
+  if (bTime !== aTime) return bTime - aTime;
+  return b.startedAt - a.startedAt;
+}
+
+function summarizeHoldingGroups(groups: Map<number, HoldingRunRecord[]>): HeldIssue[] {
+  const heldIssues: HeldIssue[] = [];
+  for (const [issueNumber, records] of groups.entries()) {
+    if (records.length === 0) continue;
+    const inProgress = records
+      .filter((r) => r.reason === 'in_progress')
+      .sort((a, b) => b.startedAt - a.startedAt);
+    const winner =
+      inProgress[0] ?? [...records].sort(compareHoldingRecency)[0];
+    const hasUnpublishedWork = records.some((r) => r.hasUnpublishedWork);
+    heldIssues.push({
+      issueNumber,
+      ...(winner.issueTitle !== undefined ? { issueTitle: winner.issueTitle } : {}),
+      runId: winner.runId,
+      jobId: winner.jobId,
+      jobName: winner.jobName,
+      ...(winner.sessionId !== undefined ? { sessionId: winner.sessionId } : {}),
+      runStatus: winner.runStatus,
+      startedAt: winner.startedAt,
+      ...(winner.finishedAt !== undefined ? { finishedAt: winner.finishedAt } : {}),
+      reason: winner.reason,
+      hasUnpublishedWork,
+      releasable: winner.releasable,
+      ...(winner.worktreePath !== undefined ? { worktreePath: winner.worktreePath } : {}),
+    });
+  }
+  heldIssues.sort((a, b) => {
+    if (b.startedAt !== a.startedAt) return b.startedAt - a.startedAt;
+    return a.issueNumber - b.issueNumber;
+  });
+  return heldIssues;
 }
 
 class RollingTailBuffer {
@@ -951,6 +1020,87 @@ export class SchedulerService {
       throw new ScheduleNotFoundError(id);
     }
     return (this.state.runs[id] ?? []).map(cloneRun);
+  }
+
+  async getHeldIssues(jobId: string): Promise<HeldIssuesResponse | null> {
+    const job = this.findJob(jobId);
+    if (!job) return null;
+    if (job.action.kind !== 'new_session' || !job.action.cwd || !isIssueWorkerEnabled(job.action)) {
+      return { heldIssues: [] };
+    }
+    const cwdKey = normalizeCwdKey(job.action.cwd);
+    const groups = await this.collectHoldingRuns(cwdKey, true);
+    return { heldIssues: summarizeHoldingGroups(groups) };
+  }
+
+  async releaseHeldIssue(
+    jobId: string,
+    issueNumber: number,
+    opts?: ReleaseHeldIssueRequest,
+  ): Promise<ReleaseHeldIssueResponse> {
+    const job = this.findJob(jobId);
+    if (!job) {
+      throw new ScheduleNotFoundError(jobId);
+    }
+    if (!Number.isSafeInteger(issueNumber) || issueNumber <= 0) {
+      throw new ScheduleValidationError('Issue number must be a positive integer');
+    }
+    if (job.action.kind !== 'new_session' || !job.action.cwd || !isIssueWorkerEnabled(job.action)) {
+      return { released: false, issueNumber, heldIssues: [] };
+    }
+    const cwdKey = normalizeCwdKey(job.action.cwd);
+    const groups = await this.collectHoldingRuns(cwdKey, true);
+    const liveJob = this.findJob(jobId);
+    if (!liveJob) {
+      throw new ScheduleNotFoundError(jobId);
+    }
+
+    const matching = groups.get(issueNumber);
+    if (!matching || matching.length === 0) {
+      return { released: false, issueNumber, heldIssues: summarizeHoldingGroups(groups) };
+    }
+    if (
+      matching.some((r) => r.reason === 'in_progress') ||
+      this.hasRunningIssueRun(cwdKey, issueNumber)
+    ) {
+      throw new ScheduleBusyError(
+        jobId,
+        'Cannot release an issue with a run in progress',
+        { code: 'in_progress' },
+      );
+    }
+    const hasUnpublished = matching.some((r) => r.hasUnpublishedWork);
+    if (hasUnpublished && !opts?.confirmUnpublished) {
+      throw new ScheduleBusyError(
+        jobId,
+        'Worktree has uncommitted or unpushed work; confirmation required to release',
+        { code: 'unpublished_work_confirmation_required' },
+      );
+    }
+
+    const releasedAt = this.now();
+    const modifiedRuns: ScheduleRun[] = [];
+    for (const rec of matching) {
+      const run = rec.runRef;
+      if (!run || run.status === 'running' || run.releasedAt != null) continue;
+      run.releasedAt = releasedAt;
+      modifiedRuns.push(run);
+    }
+
+    if (modifiedRuns.length > 0) {
+      this.persist();
+      for (const run of modifiedRuns) {
+        this.broadcast({ type: 'run_updated', run: cloneRun(run) });
+      }
+      this.broadcast({ type: 'job_updated', job: cloneJob(liveJob) });
+    }
+
+    groups.delete(issueNumber);
+    return {
+      released: modifiedRuns.length > 0,
+      issueNumber,
+      heldIssues: summarizeHoldingGroups(groups),
+    };
   }
 
   subscribe(listener: ScheduleListener): () => void {
@@ -2163,41 +2313,205 @@ export class SchedulerService {
     return out;
   }
 
+  private hasRunningIssueRun(cwdKey: string, issueNumber: number): boolean {
+    if (this.getInFlightIssueNumbers(cwdKey).has(issueNumber)) return true;
+    for (const job of this.state.jobs) {
+      if (job.action.kind !== 'new_session' || !job.action.cwd) continue;
+      if (normalizeCwdKey(job.action.cwd) !== cwdKey) continue;
+      for (const run of this.state.runs[job.id] ?? []) {
+        if (run.status === 'running' && run.issueNumber === issueNumber) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   /**
-   * Issues a new run must not pick: those of active runs, plus those an earlier run still holds.
+   * Computes all active and historical runs currently holding issues for `cwdKey`.
    * A completed run only means its turn ended: the agent may be waiting for an answer, or have
    * stopped before opening a PR, so it holds its issue as long as its worktree exists. A failed
-   * run may be retried, unless its worktree has unpublished work. Worktrees are checked on disk
-   * because sessions do not survive idle pruning or a daemon restart.
+   * or cancelled run may be retried, unless its worktree has unpublished work. Worktrees are
+   * checked on disk because sessions do not survive idle pruning or a daemon restart.
    */
-  private async getTakenIssueNumbers(action: ScheduleAction, cwdKey?: string): Promise<Set<number>> {
-    const out = this.getInFlightIssueNumbers(cwdKey);
-    if (!cwdKey || !isIssueWorkerEnabled(action)) return out;
-    const checks: Promise<void>[] = [];
+  private async collectHoldingRuns(
+    cwdKey: string,
+    checkCompletedUnpublished: boolean,
+  ): Promise<Map<number, HoldingRunRecord[]>> {
+    const groups = new Map<number, HoldingRunRecord[]>();
+    const addRecord = (rec: HoldingRunRecord) => {
+      const list = groups.get(rec.issueNumber);
+      if (list) list.push(rec);
+      else groups.set(rec.issueNumber, [rec]);
+    };
+
+    const activeRunIds = new Set<string>();
+    for (const active of this.activeQuotaPacedRuns.values()) {
+      if (active.cwd !== cwdKey || active.issueNumber === undefined) continue;
+      const job = this.findJob(active.jobId);
+      const run = this.state.runs[active.jobId]?.find((r) => r.id === active.runId);
+      activeRunIds.add(active.runId);
+      addRecord({
+        issueNumber: active.issueNumber,
+        issueTitle: active.issueTitle ?? run?.issueTitle,
+        runId: active.runId,
+        jobId: active.jobId,
+        jobName: job?.name ?? active.jobId,
+        sessionId: active.sessionId ?? run?.sessionId,
+        runStatus: run?.status ?? 'running',
+        startedAt: active.startedAtMs,
+        reason: 'in_progress',
+        hasUnpublishedWork: false,
+        releasable: false,
+        worktreePath: run?.worktreePath,
+      });
+    }
+
+    const unpublishedChecks = new Map<string, Promise<boolean>>();
+    const checkUnpublished = (worktreePath: string): Promise<boolean> => {
+      let pending = unpublishedChecks.get(worktreePath);
+      if (!pending) {
+        pending = this.hasUnpublishedWork(worktreePath);
+        unpublishedChecks.set(worktreePath, pending);
+      }
+      return pending;
+    };
+
+    const pendingTasks: Promise<void>[] = [];
     for (const job of this.state.jobs) {
-      if (job.action.kind !== 'new_session' || normalizeCwdKey(job.action.cwd) !== cwdKey) continue;
+      if (job.action.kind !== 'new_session' || !job.action.cwd) continue;
+      if (normalizeCwdKey(job.action.cwd) !== cwdKey) continue;
       for (const run of this.state.runs[job.id] ?? []) {
         const { issueNumber, worktreePath } = run;
-        if (issueNumber === undefined || out.has(issueNumber)) continue;
+        if (issueNumber === undefined || activeRunIds.has(run.id)) continue;
+        const startedAt = parseTimestampMs(run.triggeredAt) ?? 0;
+        if (run.status === 'running') {
+          activeRunIds.add(run.id);
+          addRecord({
+            issueNumber,
+            issueTitle: run.issueTitle,
+            runId: run.id,
+            jobId: job.id,
+            jobName: job.name,
+            sessionId: run.sessionId,
+            runStatus: run.status,
+            startedAt,
+            reason: 'in_progress',
+            hasUnpublishedWork: false,
+            releasable: false,
+            worktreePath,
+          });
+          continue;
+        }
+        if (run.releasedAt != null) continue;
+        const finishedAt = parseTimestampMs(run.completedAt);
+
         if (!worktreePath) {
           // Without a worktree only a live chat tells that the work may go on.
-          if (run.status === 'completed' && run.sessionId && this.sessionManager?.getSessionCwd?.(run.sessionId)) {
-            out.add(issueNumber);
+          if (
+            run.status === 'completed' &&
+            run.sessionId &&
+            Boolean(this.sessionManager?.getSessionCwd?.(run.sessionId))
+          ) {
+            addRecord({
+              issueNumber,
+              issueTitle: run.issueTitle,
+              runId: run.id,
+              jobId: job.id,
+              jobName: job.name,
+              sessionId: run.sessionId,
+              runStatus: run.status,
+              startedAt,
+              finishedAt,
+              reason: 'live_chat',
+              hasUnpublishedWork: false,
+              releasable: true,
+              runRef: run,
+            });
           }
         } else if (fs.existsSync(worktreePath)) {
-          if (run.status === 'completed') out.add(issueNumber);
-          else {
-            checks.push(
-              this.hasUnpublishedWork(worktreePath).then((held) => {
-                if (held) out.add(issueNumber);
+          if (run.status === 'completed') {
+            if (checkCompletedUnpublished) {
+              pendingTasks.push(
+                checkUnpublished(worktreePath).then((dirty) => {
+                  addRecord({
+                    issueNumber,
+                    issueTitle: run.issueTitle,
+                    runId: run.id,
+                    jobId: job.id,
+                    jobName: job.name,
+                    sessionId: run.sessionId,
+                    runStatus: run.status,
+                    startedAt,
+                    finishedAt,
+                    reason: 'completed_worktree',
+                    hasUnpublishedWork: dirty,
+                    releasable: true,
+                    worktreePath,
+                    runRef: run,
+                  });
+                }),
+              );
+            } else {
+              addRecord({
+                issueNumber,
+                issueTitle: run.issueTitle,
+                runId: run.id,
+                jobId: job.id,
+                jobName: job.name,
+                sessionId: run.sessionId,
+                runStatus: run.status,
+                startedAt,
+                finishedAt,
+                reason: 'completed_worktree',
+                hasUnpublishedWork: false,
+                releasable: true,
+                worktreePath,
+                runRef: run,
+              });
+            }
+          } else {
+            pendingTasks.push(
+              checkUnpublished(worktreePath).then((dirty) => {
+                if (dirty) {
+                  addRecord({
+                    issueNumber,
+                    issueTitle: run.issueTitle,
+                    runId: run.id,
+                    jobId: job.id,
+                    jobName: job.name,
+                    sessionId: run.sessionId,
+                    runStatus: run.status,
+                    startedAt,
+                    finishedAt,
+                    reason: 'unpublished_work',
+                    hasUnpublishedWork: true,
+                    releasable: true,
+                    worktreePath,
+                    runRef: run,
+                  });
+                }
               }),
             );
           }
         }
       }
     }
-    await Promise.all(checks);
-    return out;
+
+    await Promise.all(pendingTasks);
+    return groups;
+  }
+
+  /**
+   * Issues a new run must not pick: those of active runs, plus those an earlier run still holds.
+   */
+  private async getTakenIssueNumbers(action: ScheduleAction, cwdKey?: string): Promise<Set<number>> {
+    if (!cwdKey) return new Set();
+    if (!isIssueWorkerEnabled(action)) {
+      return this.getInFlightIssueNumbers(cwdKey);
+    }
+    const groups = await this.collectHoldingRuns(cwdKey, false);
+    return new Set(groups.keys());
   }
 
   private getQuotaPacedConcurrency(excludeJobId?: string): {
