@@ -8,7 +8,6 @@ use crate::markdown::render_markdown_linked;
 use crate::protocol::{
     ActivityKind, AgentType, ChatMessage, ClaudePermissionMode, DEFAULT_MODEL_LABEL, EffortLevel,
     MessageRole, SessionStatus, SubagentInfo, SubagentStatus, ToolCallBlock, ToolStatus,
-    default_model_description,
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Position, Rect};
@@ -144,6 +143,14 @@ fn draw_chat_area(frame: &mut Frame, app: &mut App, area: Rect) {
     if app.handoff_busy {
         banner.push(Line::from(Span::styled(
             " ⏳ Preparing handoff note…",
+            Style::default().fg(theme::AMBER),
+        )));
+    } else if app.handoff_retry.is_some() {
+        banner.push(Line::from(Span::styled(
+            cut_end(
+                " ⤳ Handoff failed — Alt+h Use quick carry-over · Alt+d dismiss",
+                (area.width as usize).saturating_sub(1),
+            ),
             Style::default().fg(theme::AMBER),
         )));
     } else if app.handoff_continued.is_some() {
@@ -3071,169 +3078,58 @@ fn draw_remote_modal(frame: &mut Frame, m: &crate::remote::RemoteModal) -> Rect 
     area
 }
 
-/// Handoff step 2: preview of the carried-over context plus the "Next request" input.
+/// The single Handoff modal: fields, carry-over preview and key hints.
 fn draw_handoff_modal(frame: &mut Frame, m: &crate::handoff::HandoffModal) -> Rect {
-    let screen = frame.area();
-    let area = crate::handoff::modal_rect(screen);
+    use crate::handoff::Tone;
+
+    let area = crate::handoff::modal_rect(frame.area());
     frame.render_widget(Clear, area);
     let block = Block::default()
-        .title(format!(
-            " {} → {} ({}) ",
-            if m.daemon {
-                "New chat with handoff"
-            } else {
-                "Handoff"
-            },
-            m.target.label(),
-            crate::handoff::subscription_subtitle(m.target)
-        ))
+        .title(" Handoff ")
         .borders(Borders::ALL)
         .border_style(Style::default().fg(theme::ACCENT))
         .style(Style::default().bg(theme::BG_POPUP).fg(theme::TEXT_BODY));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let g = crate::handoff::geometry(area, &m.next_request);
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Min(1),
-            Constraint::Length(1),
-            Constraint::Length(g.input_h as u16),
-            Constraint::Length(1),
-            Constraint::Length(1),
-        ])
-        .split(inner);
-
-    let preview = m.preview_lines(g.inner_w);
-    let visible = chunks[0].height as usize;
-    let scroll = m.scroll.min(preview.len().saturating_sub(visible.max(1)));
-    let lines: Vec<Line> = preview
-        .iter()
-        .skip(scroll)
-        .take(visible)
-        .map(|(is_heading, text)| {
-            if *is_heading {
-                Line::from(Span::styled(
-                    text.clone(),
-                    Style::default()
-                        .fg(theme::ACCENT)
-                        .add_modifier(Modifier::BOLD),
-                ))
-            } else {
-                Line::from(Span::styled(
-                    text.clone(),
-                    Style::default().fg(theme::TEXT_MUTED),
-                ))
-            }
-        })
-        .collect();
-    if m.list_open {
-        draw_handoff_model_list(frame, m, chunks[0]);
-    } else {
-        frame.render_widget(Paragraph::new(lines), chunks[0]);
-    }
-
-    frame.render_widget(
-        Paragraph::new(Span::styled(
-            if m.daemon {
-                "The agent writes the note"
-            } else {
-                "Next request (empty: continue the unfinished task)"
-            },
-            Style::default().fg(theme::TEXT_DIM),
-        )),
-        chunks[1],
-    );
-    // Wrapped input; the last rows stay visible and the cursor sits at the end.
-    let mut rows: Vec<String> = m
-        .next_request
-        .split('\n')
-        .flat_map(|l| crate::handoff::wrap_hard(l, g.inner_w.saturating_sub(1).max(1)))
-        .collect();
-    if let Some(last) = rows.last_mut() {
-        last.push('▏');
-    }
-    let skip = rows.len().saturating_sub(g.input_h);
-    let shown: Vec<Line> = rows.into_iter().skip(skip).map(Line::from).collect();
-    frame.render_widget(
-        Paragraph::new(shown).style(Style::default().fg(theme::TEXT_PRIMARY)),
-        chunks[2],
-    );
-    let mut model_row = vec![
-        Span::styled("Model: ", Style::default().fg(theme::TEXT_DIM)),
-        Span::styled(
-            format!("{} ▾", m.model_label),
-            Style::default()
-                .fg(theme::ACCENT)
-                .add_modifier(Modifier::BOLD),
-        ),
-    ];
-    if m.models_loading {
-        model_row.push(Span::styled(
-            "  Loading models…",
-            Style::default().fg(theme::TEXT_DIM),
-        ));
-    } else if let Some(ref err) = m.models_error {
-        model_row.push(Span::styled(
-            format!("  Models error: {err} (using default)"),
-            Style::default().fg(theme::RED),
-        ));
-    }
-    frame.render_widget(Paragraph::new(Line::from(model_row)), chunks[3]);
-    let hint = if m.list_open {
-        "Type to filter · ↑/↓ select · Enter choose · Esc/Tab close list"
-    } else {
-        "Enter send · Tab model · Shift/Alt+Enter newline · PgUp/PgDn scroll · Esc back"
+    let view = m.view(area);
+    let line = |row: &crate::handoff::Row| {
+        Line::from(
+            row.iter()
+                .map(|s| {
+                    let style = Style::default();
+                    let style = match s.tone {
+                        Tone::Label => style.fg(theme::TEXT_MUTED),
+                        Tone::FocusLabel => {
+                            style.fg(theme::TEXT_PRIMARY).add_modifier(Modifier::BOLD)
+                        }
+                        Tone::Text => style.fg(theme::TEXT_PRIMARY),
+                        Tone::Muted => style.fg(theme::TEXT_MUTED),
+                        Tone::Dim => style.fg(theme::TEXT_DIM),
+                        Tone::Selected => style.fg(theme::TEXT_PRIMARY).bg(theme::ACCENT_SOFT),
+                        Tone::Heading => style.fg(theme::ACCENT).add_modifier(Modifier::BOLD),
+                        Tone::Error => style.fg(theme::RED),
+                    };
+                    Span::styled(s.text.clone(), style)
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+    let body = Rect {
+        height: inner.height.saturating_sub(1),
+        ..inner
     };
     frame.render_widget(
-        Paragraph::new(Span::styled(hint, Style::default().fg(theme::TEXT_DIM))),
-        chunks[4],
+        Paragraph::new(view.rows.iter().map(line).collect::<Vec<_>>()),
+        body,
     );
+    let hint = Rect {
+        y: inner.bottom().saturating_sub(1),
+        height: inner.height.min(1),
+        ..inner
+    };
+    frame.render_widget(Paragraph::new(line(&view.hint)), hint);
     area
-}
-
-/// Inline model list of the handoff modal: filter line + scrolling rows.
-fn draw_handoff_model_list(frame: &mut Frame, m: &crate::handoff::HandoffModal, area: Rect) {
-    let rows = m.model_rows();
-    let mut lines = vec![Line::from(vec![
-        Span::styled("Filter: ", Style::default().fg(theme::TEXT_DIM)),
-        Span::styled(
-            format!("{}▏", m.filter),
-            Style::default().fg(theme::TEXT_PRIMARY),
-        ),
-    ])];
-    if m.models_loading {
-        lines.push(Line::from(Span::styled(
-            "Loading models…",
-            Style::default().fg(theme::TEXT_DIM),
-        )));
-    }
-    // The default entry (empty value) takes a second line for its description.
-    let extra = usize::from(rows.first().is_some_and(|(v, _)| v.is_empty()));
-    let visible = (area.height as usize)
-        .saturating_sub(lines.len() + extra)
-        .max(1);
-    let sel = m.selected.min(rows.len().saturating_sub(1));
-    let start = sel.saturating_sub(visible - 1);
-    for (i, (value, label)) in rows.iter().enumerate().skip(start).take(visible) {
-        let style = if i == sel {
-            Style::default()
-                .fg(theme::TEXT_PRIMARY)
-                .bg(theme::ACCENT_SOFT)
-        } else {
-            Style::default().fg(theme::TEXT_MUTED)
-        };
-        lines.push(Line::from(Span::styled(format!(" {label}"), style)));
-        if value.is_empty() {
-            let desc = default_model_description(m.default_model.as_ref());
-            lines.push(Line::from(Span::styled(
-                format!("   {desc}"),
-                Style::default().fg(theme::TEXT_DIM),
-            )));
-        }
-    }
-    frame.render_widget(Paragraph::new(lines), area);
 }
 
 fn draw_rewind_modal(frame: &mut Frame, m: &crate::app::RewindModal) -> Rect {
@@ -3602,6 +3498,10 @@ fn draw_help_modal(frame: &mut Frame, vim: bool, scroll: &mut usize) -> Rect {
         Line::from(
             "   /                       Commands: /model /sub /handoff /copy /chats /new /new-in /system /help /cancel /quit",
         ),
+        Line::from(
+            "   /handoff · /sub         Handoff: Tab / Shift+Tab field · arrows select · Enter · Esc",
+        ),
+        Line::from("   Alt+h                   Continue from a handoff banner / quick carry-over"),
         Line::from(
             "                           Agent commands (/compact, /plan...) are sent to the agent",
         ),
