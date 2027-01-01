@@ -391,3 +391,35 @@ fn held_navigation_keeps_its_tab_and_settings_stay_closed() {
     assert!(w.app.schedules.page_open);
     assert!(w.app.settings_section.is_none());
 }
+
+#[test]
+fn chat_notifications_stay_unread_while_the_page_covers_the_chat() {
+    let mut w = Window::new();
+    {
+        let _guard = w.rt.enter();
+        w.app.open_schedule_run_session("live".into(), None);
+    }
+    let item: crate::protocol::NotificationItem = serde_json::from_value(serde_json::json!({
+        "id": "n1", "sessionId": "live", "conversationId": null, "agent": "claude",
+        "projectName": "p", "cwd": "/tmp", "preview": "Approve?", "kind": "question",
+        "createdAt": "2027-01-01T10:00:00Z", "read": false
+    }))
+    .unwrap();
+    assert!(w.app.is_viewing_notification(&item));
+
+    w.open_page();
+    assert!(!w.app.is_viewing_notification(&item));
+    w.app.unread_notifications.push(item);
+    {
+        let _guard = w.rt.enter();
+        w.app.set_window_focused(false);
+        w.app.set_window_focused(true);
+    }
+    assert_eq!(w.app.unread_notifications.len(), 1, "not seen yet");
+
+    {
+        let _guard = w.rt.enter();
+        w.app.leave_schedules_page(ScheduleLeave::Close);
+    }
+    assert!(w.app.unread_notifications.is_empty(), "the chat is visible");
+}

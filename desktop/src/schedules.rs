@@ -3049,10 +3049,18 @@ impl TillrApp {
         if !self.schedules.page_open {
             return false;
         }
-        if self.hold_unsaved_schedule(leave) {
+        if self.hold_unsaved_schedule(leave.clone()) {
             return true;
         }
+        // These uncover the active chat; the others go on to a different one.
+        let shows_active_chat = matches!(
+            leave,
+            ScheduleLeave::Close | ScheduleLeave::Settings | ScheduleLeave::Terminal
+        );
         self.close_schedules_page();
+        if shows_active_chat && self.window_focused {
+            self.mark_active_session_notifications_read();
+        }
         false
     }
 
@@ -3091,7 +3099,9 @@ impl TillrApp {
         };
         self.schedules.mark_form_clean();
         match leave {
-            ScheduleLeave::Close => self.close_schedules_page(),
+            ScheduleLeave::Close => {
+                self.leave_schedules_page(ScheduleLeave::Close);
+            }
             ScheduleLeave::List => self.show_schedule_list(),
             ScheduleLeave::New => self.open_new_schedule_modal(),
             ScheduleLeave::Job(id, tab) => self.open_schedule_detail(&id, tab),

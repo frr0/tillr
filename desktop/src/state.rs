@@ -1774,7 +1774,11 @@ impl TillrApp {
         }
     }
 
-    fn is_viewing_notification(&self, item: &NotificationItem) -> bool {
+    pub(crate) fn is_viewing_notification(&self, item: &NotificationItem) -> bool {
+        // The Schedules page covers the chat, so nothing in it has been seen.
+        if self.schedules.page_open {
+            return false;
+        }
         let Some(ref s) = self.active_session else {
             return false;
         };
@@ -1787,7 +1791,10 @@ impl TillrApp {
         false
     }
 
-    fn mark_active_session_notifications_read(&mut self) {
+    pub(crate) fn mark_active_session_notifications_read(&mut self) {
+        if self.schedules.page_open {
+            return;
+        }
         let Some(ref s) = self.active_session else {
             return;
         };
