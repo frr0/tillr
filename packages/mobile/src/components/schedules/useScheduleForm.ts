@@ -3,6 +3,7 @@ import type {
   AgentType,
   CreateScheduleRequest,
   ModelsResponse,
+  ScheduleGithubReposResponse,
   ProjectInfo,
   QuotaBucketId,
   ScheduleAction,
@@ -24,8 +25,11 @@ import {
   type ScheduleFormInitial,
   type TriggerSnapshot,
   type TriggerTab,
+  type WorkChoice,
 } from './formModel';
-import { buildAction, buildTrigger, isFieldIssue, type FieldIssue, type FormPage } from './formRequest';
+import { buildAction, buildTrigger, isFieldIssue, type FieldIssue } from './formRequest';
+import { routeError } from './routeError';
+import { useRepoLookup } from './useRepoLookup';
 
 export interface ScheduleFormOptions {
   open: boolean;
@@ -37,6 +41,7 @@ export interface ScheduleFormOptions {
   activeSessionId?: string | null;
   activeSessionTitle?: string;
   onListModels?: (agent: AgentType) => Promise<ModelsResponse>;
+  onListGithubRepos?: (cwd: string) => Promise<ScheduleGithubReposResponse>;
   onCreate: (req: CreateScheduleRequest) => Promise<ScheduleJob>;
   onUpdate: (id: string, req: UpdateScheduleRequest) => Promise<ScheduleJob>;
   onSaved?: (job: ScheduleJob) => void;
@@ -50,6 +55,7 @@ export function useScheduleForm({
   projects,
   generalDir,
   onListModels,
+  onListGithubRepos,
   onCreate,
   onUpdate,
   onSaved,
@@ -60,7 +66,8 @@ export function useScheduleForm({
 
   const initialRef = useRef<{ trigger: TriggerSnapshot; action: ActionSnapshot } | null>(null);
 
-  const [page, setPage] = useState<FormPage>('root');
+  // The trigger to return to when the work chosen cannot be quota paced.
+  const unpacedRef = useRef<TriggerTab>('quota_ready');
   const [name, setName] = useState('');
   const [trigger, setTrigger] = useState(() => initialSnapshots(null, null, defaultCwd).trigger);
   const [action, setAction] = useState(() => initialSnapshots(null, null, defaultCwd).action);
@@ -75,7 +82,6 @@ export function useScheduleForm({
     trigger: TriggerSnapshot;
     action: ActionSnapshot;
   } | null>(null);
-  const loadedIdRef = useRef<string | null>(null);
 
   const patchTrigger = useCallback(
     (patch: Partial<TriggerSnapshot>) => setTrigger((prev) => ({ ...prev, ...patch })),
@@ -87,14 +93,7 @@ export function useScheduleForm({
   );
 
   useEffect(() => {
-    if (!open) {
-      loadedIdRef.current = null;
-      return;
-    }
-    // Reloading the job already being edited keeps the user on the same page.
-    const reload = Boolean(editingJob) && loadedIdRef.current === editingJob?.id;
-    loadedIdRef.current = editingJob?.id ?? null;
-    if (!reload) setPage('root');
+    if (!open) return;
     setError(null);
     setSubmitting(false);
 
@@ -106,6 +105,8 @@ export function useScheduleForm({
     setBaseline({ name: loadedName, missedPolicy: loadedPolicy, ...snapshots });
     setName(loadedName);
     setMissedPolicy(loadedPolicy);
+    unpacedRef.current =
+      snapshots.trigger.triggerTab === 'quota_paced' ? 'quota_ready' : snapshots.trigger.triggerTab;
     setTrigger(snapshots.trigger);
     setAction(snapshots.action);
   }, [open, editingJob, initial]);
@@ -150,14 +151,42 @@ export function useScheduleForm({
   const isOrch = actionTab === 'orch';
   const isSession = !isOrch && (actionTab === 'new_session' || isQuotaPaced);
 
-  const selectTriggerTab = (tab: TriggerTab) => {
-    patchTrigger({ triggerTab: tab });
-    if (tab !== 'quota_paced') return;
+  const enterPaced = () =>
     setAction((prev) => ({
       ...prev,
-      actionTab: prev.actionTab === 'orch' ? prev.actionTab : 'new_session',
       worktree: !editingJob && prev.worktree === undefined ? true : prev.worktree,
     }));
+
+  const selectTriggerTab = (tab: TriggerTab) => {
+    if (tab === trigger.triggerTab) return;
+    patchTrigger({ triggerTab: tab });
+    if (tab !== 'quota_paced') {
+      unpacedRef.current = tab;
+      return;
+    }
+    // Only the work choice turns the issue worker on.
+    patchAction({ issueWorkerEnabled: false });
+    enterPaced();
+  };
+
+  const work: WorkChoice =
+    actionTab !== 'new_session'
+      ? actionTab
+      : isQuotaPaced && action.issueWorkerEnabled
+        ? 'issues'
+        : 'prompt';
+
+  /** Switches the kind of work without dropping anything typed for the others. */
+  const setWork = (next: WorkChoice) => {
+    if (next === work) return;
+    const nextTab = next === 'issues' || next === 'prompt' ? 'new_session' : next;
+    patchAction({ actionTab: nextTab, issueWorkerEnabled: next === 'issues' });
+    if (next === 'issues') {
+      patchTrigger({ triggerTab: 'quota_paced' });
+      enterPaced();
+    } else if (isQuotaPaced && (next === 'follow_up' || next === 'shell')) {
+      patchTrigger({ triggerTab: unpacedRef.current });
+    }
   };
 
   const updatePacedBucket = (bucketId: QuotaBucketId, patch: Partial<PacedBucketDraft>) => {
@@ -208,18 +237,31 @@ export function useScheduleForm({
       !triggerSnapshotsEqual(trigger, baseline.trigger) ||
       !actionSnapshotsEqual(action, baseline.action));
 
-  const fail = (issue: FieldIssue) => {
-    setPage(issue.page);
-    setError(issue);
-  };
+  const { lookup, retry: retryRepos } = useRepoLookup(
+    action.cwd,
+    open && work === 'issues' ? onListGithubRepos : undefined,
+  );
+  const savedRepo = action.iwRepo.trim();
+  const repoMismatch =
+    work === 'issues' &&
+    savedRepo !== '' &&
+    lookup.status === 'known' &&
+    lookup.repos.length > 0 &&
+    !lookup.repos.some((r) => r.toLowerCase() === savedRepo.toLowerCase())
+      ? `Repository ${savedRepo} is not a GitHub remote of this folder (${lookup.repos.join(', ')}).`
+      : null;
+
+  // A new object each time, so that the same error submitted twice is shown again.
+  const fail = (issue: FieldIssue) => setError({ ...issue });
 
   const errorFor = (field: string): string | undefined =>
     error?.field === field ? error.message : undefined;
 
   const submit = async () => {
+    if (repoMismatch) return;
     const trimmedName = name.trim();
     if (!trimmedName) {
-      fail({ page: 'root', field: 'name', message: 'Schedule name is required.' });
+      fail({ field: 'name', message: 'Schedule name is required.' });
       return;
     }
 
@@ -252,7 +294,6 @@ export function useScheduleForm({
       const built = buildAction(currentAction, {
         isQuotaPaced,
         pacedBuckets: trigger.pacedBuckets,
-        editingJob,
         availableEfforts,
       });
       if (isFieldIssue(built)) {
@@ -289,20 +330,33 @@ export function useScheduleForm({
       onSaved?.(saved);
       onClose();
     } catch (err) {
-      fail({ page: 'root', message: (err as Error).message || 'Failed to save schedule.' });
+      const message = (err as Error).message || 'Failed to save schedule.';
+      fail({
+        field: routeError(message, {
+          work,
+          triggerTab,
+          recurringMode: trigger.recurringMode,
+          windows: trigger.pacedWindows,
+          sent: builtTrigger,
+        }),
+        message,
+      });
     } finally {
       setSubmitting(false);
     }
   };
 
   return {
-    page,
-    setPage,
     name,
     setName,
     trigger,
     patchTrigger,
     selectTriggerTab,
+    work,
+    setWork,
+    lookup,
+    retryRepos,
+    repoMismatch,
     updatePacedBucket,
     updatePacedWindow,
     removePacedWindow,

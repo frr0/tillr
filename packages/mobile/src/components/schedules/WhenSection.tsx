@@ -13,39 +13,45 @@ import {
 } from '../../schedules/scheduleFormat';
 import { CONTROL, tabClass } from '../shapes';
 import {
-  Collapsible,
+  ChipGroup,
   Field,
   FieldError,
-  Group,
   HINT_CLASS,
   INPUT_CLASS,
   invalidProps,
-  OptionList,
+  LABEL_CLASS,
+  Section,
   ToggleRow,
 } from './fields';
 import { PACED_EFFORT_OPTIONS, windowsToDrafts, type PacedWindowDraft } from './formModel';
 import type { ScheduleForm } from './useScheduleForm';
 
-export function TriggerPage({ form }: { form: ScheduleForm }) {
+export function WhenSection({ form }: { form: ScheduleForm }) {
   const { triggerTab } = form.trigger;
+  const paceable = form.work !== 'follow_up' && form.work !== 'shell';
   return (
-    <>
-      <OptionList
+    <Section title="3 When">
+      <ChipGroup
         label="Trigger type"
         value={triggerTab}
-        options={[
-          { value: 'quota_ready', label: 'Quota reset' },
-          { value: 'at', label: 'One-shot' },
-          { value: 'recurring', label: 'Recurring' },
-          { value: 'quota_paced', label: 'Quota paced' },
-        ]}
+        options={
+          // The issue worker only exists with quota pacing.
+          form.work === 'issues'
+            ? [{ value: 'quota_paced', label: 'Quota paced' }]
+            : [
+                { value: 'quota_ready', label: 'Quota reset' },
+                { value: 'at', label: 'One-shot' },
+                { value: 'recurring', label: 'Recurring' },
+                { value: 'quota_paced', label: 'Quota paced', disabled: !paceable },
+              ]
+        }
         onSelect={form.selectTriggerTab}
       />
       {triggerTab === 'quota_ready' && <QuotaReadyFields form={form} />}
       {triggerTab === 'at' && <OneShotFields form={form} />}
       {triggerTab === 'recurring' && <RecurringFields form={form} />}
       {triggerTab === 'quota_paced' && <PacedFields form={form} />}
-    </>
+    </Section>
   );
 }
 
@@ -53,8 +59,8 @@ function QuotaReadyFields({ form }: { form: ScheduleForm }) {
   const { trigger: t, patchTrigger } = form;
   const pctError = form.errorFor('minPct');
   return (
-    <Group title="Quota">
-      <Field id="schedule-bucket" label="Quota bucket">
+    <div className="space-y-3">
+      <Field id="schedule-bucket" label="Quota bucket" error={form.errorFor('bucket')}>
         <select
           id="schedule-bucket"
           value={t.bucket}
@@ -95,7 +101,7 @@ function QuotaReadyFields({ form }: { form: ScheduleForm }) {
         checked={t.waitForReset !== false}
         onClick={() => patchTrigger({ waitForReset: !(t.waitForReset !== false) })}
       />
-    </Group>
+    </div>
   );
 }
 
@@ -108,7 +114,7 @@ function OneShotFields({ form }: { form: ScheduleForm }) {
     { label: 'Tomorrow 09:00', value: () => tomorrowAtLocalInput(9, 0) },
   ];
   return (
-    <Group title="When">
+    <div className="space-y-3">
       <div className="flex flex-wrap gap-1.5">
         {presets.map((p) => (
           <button
@@ -131,7 +137,7 @@ function OneShotFields({ form }: { form: ScheduleForm }) {
           {...invalidProps('schedule-run-at', error)}
         />
       </Field>
-    </Group>
+    </div>
   );
 }
 
@@ -140,7 +146,7 @@ function RecurringFields({ form }: { form: ScheduleForm }) {
   const intervalError = form.errorFor('interval');
   const cronError = form.errorFor('cron');
   return (
-    <Group title="Repeat">
+    <div className="space-y-3">
       <Field id="schedule-repeat-mode" label="Mode">
         <select
           id="schedule-repeat-mode"
@@ -204,7 +210,7 @@ function RecurringFields({ form }: { form: ScheduleForm }) {
               {...invalidProps('schedule-cron', cronError)}
             />
           </Field>
-          <Field id="schedule-timezone" label="Timezone (IANA)" hint="optional">
+          <Field id="schedule-timezone" label="Timezone (IANA)" hint="optional" error={form.errorFor('timezone')}>
             <input
               id="schedule-timezone"
               type="text"
@@ -216,24 +222,15 @@ function RecurringFields({ form }: { form: ScheduleForm }) {
           </Field>
         </>
       )}
-    </Group>
+    </div>
   );
 }
 
 function PacedFields({ form }: { form: ScheduleForm }) {
-  const { trigger: t, patchTrigger } = form;
-  const limitError = ['minDuration', 'maxDuration', 'grace', 'maxConcurrent'].some((f) => form.errorFor(f));
-  const limits = [
-    { field: 'minDuration', id: 'paced-min-duration', label: 'Min duration (min)', key: 'pacedMinDurationMin', min: 1, max: 720 },
-    { field: 'maxDuration', id: 'paced-max-duration', label: 'Max duration (min)', key: 'pacedMaxDurationMin', min: 1, max: 720 },
-    { field: 'grace', id: 'paced-grace-period', label: 'Grace period (min)', key: 'pacedGracePeriodMin', min: 0.2, max: 30, step: 'any' },
-    { field: 'maxConcurrent', id: 'paced-max-concurrent', label: 'Max concurrent', key: 'pacedMaxConcurrent', min: 1, max: 10 },
-  ] as const;
-
   return (
     <>
       {form.isOrch ? (
-        <p className="border-t border-default pt-4 text-[11px] text-muted">
+        <p className="text-[11px] text-muted">
           Orch uses the worker configured in the repository. Quota pacing only decides when to start
           it.
         </p>
@@ -242,33 +239,6 @@ function PacedFields({ form }: { form: ScheduleForm }) {
       )}
 
       <WindowFields form={form} />
-
-      <Collapsible
-        title="Limits"
-        summary={`${t.pacedMinDurationMin}–${t.pacedMaxDurationMin} min · grace ${t.pacedGracePeriodMin} · max ${t.pacedMaxConcurrent}`}
-        revealOn={limitError && form.error}
-      >
-        <div className="grid grid-cols-2 gap-2.5">
-          {limits.map((l) => {
-            const error = form.errorFor(l.field);
-            return (
-              <Field key={l.id} id={l.id} label={l.label} error={error}>
-                <input
-                  id={l.id}
-                  type="number"
-                  min={l.min}
-                  max={l.max}
-                  step={'step' in l ? l.step : undefined}
-                  value={t[l.key]}
-                  onChange={(e) => patchTrigger({ [l.key]: e.target.value })}
-                  className={INPUT_CLASS}
-                  {...invalidProps(l.id, error)}
-                />
-              </Field>
-            );
-          })}
-        </div>
-      </Collapsible>
     </>
   );
 }
@@ -276,7 +246,8 @@ function PacedFields({ form }: { form: ScheduleForm }) {
 function BucketFields({ form }: { form: ScheduleForm }) {
   const groupError = form.errorFor('buckets');
   return (
-    <Group title="Buckets">
+    <div className="space-y-3">
+      <h4 className={LABEL_CLASS}>Models and priority</h4>
       <p className={HINT_CLASS}>Lower priority number = preferred</p>
       <div
         role="group"
@@ -367,7 +338,7 @@ function BucketFields({ form }: { form: ScheduleForm }) {
         })}
       </div>
       <FieldError id="paced-buckets" error={groupError} />
-    </Group>
+    </div>
   );
 }
 
@@ -382,8 +353,9 @@ function WindowFields({ form }: { form: ScheduleForm }) {
   }, [form.error, errorField]);
 
   return (
-    <Group title="Time windows">
-      <Field id="paced-timezone" label="Timezone (IANA)" hint="optional">
+    <div className="space-y-3">
+      <h4 className={LABEL_CLASS}>Time windows</h4>
+      <Field id="paced-timezone" label="Timezone (IANA)" hint="optional" error={form.errorFor('timezone')}>
         <input
           id="paced-timezone"
           type="text"
@@ -446,7 +418,7 @@ function WindowFields({ form }: { form: ScheduleForm }) {
           <span>Add window</span>
         </button>
       </div>
-    </Group>
+    </div>
   );
 }
 

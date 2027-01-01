@@ -6,6 +6,7 @@ import type {
   QuotaBucketId,
   QuotaPacedTimeWindow,
   ScheduleAction,
+  ScheduleIssueWorkerConfig,
   ScheduleJob,
   ScheduleMissedPolicy,
   ScheduleTrigger,
@@ -28,13 +29,6 @@ export interface HiddenActionFields {
   browserTools?: boolean;
   disableSkills?: boolean;
   billingMode?: NativeBillingMode;
-}
-
-export interface HiddenIssueWorkerFields {
-  assignee?: string;
-  milestone?: string;
-  promptTemplate?: string;
-  noIssueRetryMs?: number;
 }
 
 export interface PacedBucketDraft {
@@ -103,12 +97,20 @@ export interface ActionSnapshot {
   iwExcludeLabels: string;
   iwExcludeKeywords: string;
   iwExcludeNumbers: string;
-  iwHiddenFields: HiddenIssueWorkerFields;
+  iwIssues: boolean;
+  iwPrDependabot: boolean;
+  iwPrOwn: boolean;
+  iwPrOthers: boolean;
+  iwPrAutoMerge: boolean;
+  /** The worker as saved or prefilled: keys the form does not edit are sent back from here. */
+  iwSaved?: ScheduleIssueWorkerConfig;
 }
 
 export type TriggerTab = 'quota_ready' | 'at' | 'recurring' | 'quota_paced';
 export type RecurringMode = 'interval' | 'cron';
 export type ActionTab = 'new_session' | 'follow_up' | 'shell' | 'orch';
+/** The kind of work as the form presents it; `issues` is a quota paced session with the worker on. */
+export type WorkChoice = 'issues' | 'prompt' | 'follow_up' | 'shell' | 'orch';
 
 export const MIN_ORCH_ISSUES = 1;
 export const MAX_ORCH_ISSUES = 20;
@@ -168,11 +170,12 @@ function extractHiddenActionFields(action?: Partial<ScheduleAction> & { kind: Sc
   };
 }
 
+// An absent flag and `false` mean the same to the daemon.
 function hiddenFieldsEqual(a: HiddenActionFields, b: HiddenActionFields): boolean {
   return (
-    a.safeMode === b.safeMode &&
-    a.browserTools === b.browserTools &&
-    a.disableSkills === b.disableSkills &&
+    Boolean(a.safeMode) === Boolean(b.safeMode) &&
+    Boolean(a.browserTools) === Boolean(b.browserTools) &&
+    Boolean(a.disableSkills) === Boolean(b.disableSkills) &&
     a.billingMode === b.billingMode
   );
 }
@@ -253,10 +256,11 @@ export function actionSnapshotsEqual(a: ActionSnapshot, b: ActionSnapshot): bool
     a.iwExcludeLabels.trim() === b.iwExcludeLabels.trim() &&
     a.iwExcludeKeywords.trim() === b.iwExcludeKeywords.trim() &&
     a.iwExcludeNumbers.trim() === b.iwExcludeNumbers.trim() &&
-    a.iwHiddenFields.assignee === b.iwHiddenFields.assignee &&
-    a.iwHiddenFields.milestone === b.iwHiddenFields.milestone &&
-    a.iwHiddenFields.promptTemplate === b.iwHiddenFields.promptTemplate &&
-    a.iwHiddenFields.noIssueRetryMs === b.iwHiddenFields.noIssueRetryMs
+    a.iwIssues === b.iwIssues &&
+    a.iwPrDependabot === b.iwPrDependabot &&
+    a.iwPrOwn === b.iwPrOwn &&
+    a.iwPrOthers === b.iwPrOthers &&
+    a.iwPrAutoMerge === b.iwPrAutoMerge
   );
 }
 
@@ -401,7 +405,11 @@ export function initialSnapshots(
     iwExcludeLabels: '',
     iwExcludeKeywords: '',
     iwExcludeNumbers: '',
-    iwHiddenFields: {},
+    iwIssues: true,
+    iwPrDependabot: false,
+    iwPrOwn: false,
+    iwPrOthers: false,
+    iwPrAutoMerge: false,
   };
 
   if (!sourceAction || sourceAction.kind === 'new_session') {
@@ -425,12 +433,12 @@ export function initialSnapshots(
         actionSnap.iwExcludeLabels = (iw.excludeLabels ?? []).join(', ');
         actionSnap.iwExcludeKeywords = (iw.excludeKeywords ?? []).join(', ');
         actionSnap.iwExcludeNumbers = (iw.excludeNumbers ?? []).join(', ');
-        actionSnap.iwHiddenFields = {
-          ...(iw.assignee !== undefined ? { assignee: iw.assignee } : {}),
-          ...(iw.milestone !== undefined ? { milestone: iw.milestone } : {}),
-          ...(iw.promptTemplate !== undefined ? { promptTemplate: iw.promptTemplate } : {}),
-          ...(iw.noIssueRetryMs !== undefined ? { noIssueRetryMs: iw.noIssueRetryMs } : {}),
-        };
+        actionSnap.iwIssues = iw.issues !== false;
+        actionSnap.iwPrDependabot = iw.pullRequests?.dependabot === true;
+        actionSnap.iwPrOwn = iw.pullRequests?.own === true;
+        actionSnap.iwPrOthers = iw.pullRequests?.others === true;
+        actionSnap.iwPrAutoMerge = iw.pullRequests?.autoMerge === true;
+        actionSnap.iwSaved = iw;
       }
     }
   } else if (sourceAction.kind === 'orch') {

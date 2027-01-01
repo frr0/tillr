@@ -17,9 +17,9 @@ import { ActionsMenu } from './schedules/ActionsMenu';
 import { ExternalApprovalSection } from './schedules/ExternalApprovalSection';
 import { Collapsible } from './schedules/fields';
 import { FeedbackBanner } from './schedules/FeedbackBanner';
-import { FormBackButton, FormPages } from './schedules/FormPages';
 import { FullPage } from './schedules/FullPage';
 import { HeldIssuesSection } from './schedules/HeldIssuesSection';
+import { FormStatus, ScheduleFields } from './schedules/ScheduleFields';
 import { useDismissLayer } from './schedules/layers';
 import { useScheduleForm, type ScheduleFormOptions } from './schedules/useScheduleForm';
 import {
@@ -56,6 +56,7 @@ export interface ScheduleDetailPageProps {
   activeSessionId?: string | null;
   activeSessionTitle?: string;
   onListModels?: ScheduleFormOptions['onListModels'];
+  onListGithubRepos?: ScheduleFormOptions['onListGithubRepos'];
   onUpdate: ScheduleFormOptions['onUpdate'];
   /** Another schedule was asked for: switch at once, or after discarding unsaved edits. */
   switchRequested?: boolean;
@@ -204,6 +205,7 @@ export function ScheduleDetailPage({
   activeSessionId,
   activeSessionTitle,
   onListModels,
+  onListGithubRepos,
   onUpdate,
   switchRequested = false,
   onSwitch,
@@ -241,6 +243,7 @@ export function ScheduleDetailPage({
     projects,
     generalDir,
     onListModels: tab === 'settings' ? onListModels : undefined,
+    onListGithubRepos: tab === 'settings' ? onListGithubRepos : undefined,
     onClose: () => {},
     onCreate: createUnavailable,
     onUpdate,
@@ -253,7 +256,7 @@ export function ScheduleDetailPage({
       setFeedback({ kind: 'info', message: 'Schedule saved.' });
     },
   });
-  const { dirty, page } = form;
+  const { dirty } = form;
 
   useEffect(() => {
     if (dirty || syncedKeyRef.current === configKey) return;
@@ -265,9 +268,6 @@ export function ScheduleDetailPage({
     syncedKeyRef.current = configKey;
     setFormJob({ ...job });
   };
-
-  // Declared before any nested layer: back closes dialogs, then the sub-page, then this page.
-  useDismissLayer(tab === 'settings' && page !== 'root', () => form.setPage('root'));
 
   useEffect(() => {
     if (switchRequested && !dirty) onSwitch?.();
@@ -322,7 +322,7 @@ export function ScheduleDetailPage({
     <>
     <FullPage
       label={job.name}
-      viewKey={tab === 'settings' ? `settings:${page}` : tab}
+      viewKey={tab}
       onDismiss={() => requestLeave(onClose)}
       header={
         <>
@@ -400,12 +400,13 @@ export function ScheduleDetailPage({
       footer={
         tab === 'settings' ? (
           <>
+            <FormStatus form={form} />
             <button type="button" disabled={!dirty} onClick={resetForm} className={SECONDARY_BUTTON}>
               Discard changes
             </button>
             <button
               type="button"
-              disabled={form.submitting}
+              disabled={form.submitting || Boolean(form.repoMismatch)}
               onClick={() => void form.submit()}
               className={SOLID_BUTTON}
             >
@@ -425,8 +426,7 @@ export function ScheduleDetailPage({
       >
       {tab === 'settings' && (
         <>
-          <FormBackButton form={form} />
-          <FormPages
+          <ScheduleFields
             form={form}
             projects={projects}
             activeSessionId={activeSessionId}

@@ -87,7 +87,7 @@ const click = async (name: string | RegExp) =>
   fireEvent.click(await screen.findByRole('button', { name }));
 
 describe('Android back in Schedules', () => {
-  it('closes menu, form sub-page, form, detail and then the screen', async () => {
+  it('closes menu, form, detail and then the screen', async () => {
     render(<App />);
     await screen.findByText('home');
     await click('open schedules');
@@ -100,8 +100,6 @@ describe('Android back in Schedules', () => {
 
     // Form opened by the screen
     await click('New schedule');
-    await click(/^Trigger/);
-    back();
     expect(screen.getByLabelText('Name')).toBeInTheDocument();
     back();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -123,12 +121,10 @@ describe('Android back in Schedules', () => {
     expect(mocks.minimize).not.toHaveBeenCalled();
   });
 
-  it('goes from a quick form sub-page to its root before closing it', async () => {
+  it('closes the quick form', async () => {
     render(<App />);
     await screen.findByText('home');
     await click('quick schedule');
-    await click(/^Action/);
-    back();
     expect(screen.getByLabelText('Name')).toBeInTheDocument();
     back();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();

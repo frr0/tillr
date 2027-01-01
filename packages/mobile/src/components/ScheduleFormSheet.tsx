@@ -1,6 +1,6 @@
 import { X } from 'lucide-react';
-import { FormBackButton, FormPages } from './schedules/FormPages';
 import { FullPage } from './schedules/FullPage';
+import { FormStatus, ScheduleFields } from './schedules/ScheduleFields';
 import { useScheduleForm, type ScheduleFormOptions } from './schedules/useScheduleForm';
 import { SOLID_BUTTON, SECONDARY_BUTTON } from './browseShared';
 import { CONTROL } from './shapes';
@@ -15,37 +15,32 @@ export function ScheduleFormSheet(props: ScheduleFormSheetProps) {
   const { open, onClose, editingJob } = props;
   if (!open) return null;
 
-  const { page } = form;
   const title = editingJob ? 'Edit Schedule' : 'New Schedule';
 
   return (
     <FullPage
       label={title}
-      viewKey={page}
-      onDismiss={() => (page === 'root' ? onClose() : form.setPage('root'))}
+      onDismiss={onClose}
       header={
-        page === 'root' ? (
-          <>
-            <div className="min-w-0">
-              <h2 className="text-lg font-semibold text-primary truncate">{title}</h2>
-              <p className="text-xs text-muted">Run an agent prompt, shell command or orch automatically</p>
-            </div>
-            <button type="button" onClick={onClose} aria-label="Close" className={ICON_BUTTON}>
-              <X className="w-5 h-5" />
-            </button>
-          </>
-        ) : (
-          <FormBackButton form={form} />
-        )
+        <>
+          <div className="min-w-0">
+            <h2 className="text-lg font-semibold text-primary truncate">{title}</h2>
+            <p className="text-xs text-muted">Run an agent prompt, shell command or orch automatically</p>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Close" className={ICON_BUTTON}>
+            <X className="w-5 h-5" />
+          </button>
+        </>
       }
       footer={
         <>
+          <FormStatus form={form} />
           <button type="button" onClick={onClose} className={SECONDARY_BUTTON}>
             Cancel
           </button>
           <button
             type="button"
-            disabled={form.submitting}
+            disabled={form.submitting || Boolean(form.repoMismatch)}
             onClick={() => void form.submit()}
             className={SOLID_BUTTON}
           >
@@ -54,7 +49,7 @@ export function ScheduleFormSheet(props: ScheduleFormSheetProps) {
         </>
       }
     >
-      <FormPages
+      <ScheduleFields
         form={form}
         projects={props.projects}
         activeSessionId={props.activeSessionId}

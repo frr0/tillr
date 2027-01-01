@@ -49,7 +49,7 @@ const build = (job: ScheduleJob, patch = {}) => {
   const { action } = initialSnapshots(job, null, '/x');
   const built = buildAction(
     { ...action, ...patch },
-    { isQuotaPaced: false, pacedBuckets: [], editingJob: job, availableEfforts: [] },
+    { isQuotaPaced: false, pacedBuckets: [], availableEfforts: [] },
   );
   if (isFieldIssue(built)) throw new Error(built.message);
   return built;
@@ -88,7 +88,6 @@ describe('serialization', () => {
         onUpdate={onUpdate}
       />,
     );
-    fireEvent.click(screen.getByRole('button', { name: /^Options/ }));
     const toggle = screen.getByRole('switch', { name: TOGGLE });
     expect(toggle).toBeChecked();
     fireEvent.click(toggle);

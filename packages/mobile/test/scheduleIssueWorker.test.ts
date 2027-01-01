@@ -29,7 +29,7 @@ const savedWorker = (job: ScheduleJob, issueWorkerEnabled: boolean) => {
   const { action } = initialSnapshots(job, null, '/x');
   const built = buildAction(
     { ...action, prompt: 'Changed', issueWorkerEnabled },
-    { isQuotaPaced: true, pacedBuckets: [], editingJob: job, availableEfforts: [] },
+    { isQuotaPaced: true, pacedBuckets: [], availableEfforts: [] },
   );
   if (isFieldIssue(built) || built.kind !== 'new_session') throw new Error('unexpected result');
   return built.issueWorker;

@@ -63,7 +63,9 @@ export function FullPage({
       </div>
       {footer && (
         <div className="shrink-0 border-t border-default px-5 py-2">
-          <div className="mx-auto flex w-full max-w-md items-center justify-end gap-2">{footer}</div>
+          <div className="mx-auto flex w-full max-w-md flex-wrap items-center justify-end gap-2">
+            {footer}
+          </div>
         </div>
       )}
     </div>

@@ -6,6 +6,7 @@ import type {
   ModelsResponse,
   ProjectInfo,
   ReleaseHeldIssueResponse,
+  ScheduleGithubReposResponse,
   DecideExternalApprovalRequest,
   ScheduleJob,
   ScheduleRun,
@@ -52,6 +53,7 @@ export interface SchedulesScreenProps {
   onOpenDrawer: () => void;
   onRefresh: () => Promise<void> | void;
   onListModels?: (agent: AgentType) => Promise<ModelsResponse>;
+  onListGithubRepos?: (cwd: string) => Promise<ScheduleGithubReposResponse>;
   onCreate: (req: CreateScheduleRequest) => Promise<ScheduleJob>;
   onUpdate: (id: string, req: UpdateScheduleRequest) => Promise<ScheduleJob>;
   onDelete: (id: string) => Promise<void>;
@@ -88,6 +90,7 @@ export function SchedulesScreen({
   onOpenDrawer,
   onRefresh,
   onListModels,
+  onListGithubRepos,
   onCreate,
   onUpdate,
   onDelete,
@@ -462,6 +465,7 @@ export function SchedulesScreen({
           activeSessionId={activeSessionId}
           activeSessionTitle={activeSessionTitle}
           onListModels={onListModels}
+          onListGithubRepos={onListGithubRepos}
           onUpdate={onUpdate}
           switchRequested={pendingJobId !== null}
           onSwitch={() => {
@@ -495,6 +499,7 @@ export function SchedulesScreen({
         activeSessionId={activeSessionId}
         activeSessionTitle={activeSessionTitle}
         onListModels={onListModels}
+        onListGithubRepos={onListGithubRepos}
         onClose={() => setShowForm(false)}
         onCreate={onCreate}
         onUpdate={onUpdate}
