@@ -9,7 +9,7 @@ CI builds the desktop client, terminal client and Android debug APK on `main` vi
 ```bash
 npm run install:desktop:prebuilt   # installs tillr to ~/.local/bin/tillr
 npm run install:tui:prebuilt       # installs lazytillr to ~/.local/bin/lazytillr
-npm run install:apk:prebuilt       # installs the debug APK on a connected device via adb
+npm run install:apk:prebuilt       # caches the debug APK for /api/apk and installs it if an adb device is connected
 ```
 
 Use `npm run install:desktop`, `npm run install:tui` or `npm run build:apk` only for unmerged code or when CI is unavailable.

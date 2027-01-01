@@ -194,14 +194,6 @@ flowchart LR
 
 Read [Authentication and billing](docs/authentication-and-billing.md) before relying on a subscription for automated use.
 
-## In progress
-
-Work currently underway (not yet merged to `main`):
-
-- **Prebuilt APK cache & fallback link:** cache the prebuilt debug APK locally for `/api/apk`, and show a GitHub Releases fallback link in Desktop and TUI Remote Access Settings when no local APK is available.
-- **Unified chat & session actions:** consolidate chat creation, handoff, and session menu actions across clients ([issue #434](https://github.com/frr0/tillr/issues/434)).
-- **Icon & splash palette:** align the app icon and Android splash screen background with the `DESIGN.md` palette ([issue #433](https://github.com/frr0/tillr/issues/433)).
-
 ## Documentation
 
 | Guide | Contents |
