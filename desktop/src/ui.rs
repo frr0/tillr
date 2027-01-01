@@ -30,165 +30,177 @@ const MAX_CHAT_COL_W: f32 = 820.0;
 
 impl eframe::App for TillrApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.set_window_focused(ctx.input(|i| i.viewport().focused).unwrap_or(true));
-        self.poll_channels();
-        handle_keyboard(self, ctx);
-        handle_dropped_files(self, ctx);
+        draw_app(self, ctx);
+    }
+}
 
-        if self.should_quit {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            return;
-        }
+/// One frame of the whole window; separate from `update` so tests can drive it.
+pub(crate) fn draw_app(app: &mut TillrApp, ctx: &egui::Context) {
+    app.set_window_focused(ctx.input(|i| i.viewport().focused).unwrap_or(true));
+    app.poll_channels();
+    handle_keyboard(app, ctx);
+    handle_dropped_files(app, ctx);
 
-        // Request smooth repaint while any tool, session, or activity is running
-        let any_running = self
-            .active_session
-            .as_ref()
-            .map(|s| s.status == SessionStatus::Running)
-            .unwrap_or(false)
-            || self
-                .subagents
-                .iter()
-                .any(|a| a.status == SubagentStatus::Running);
-        if any_running {
-            ctx.request_repaint_after(std::time::Duration::from_millis(33));
-        }
+    if app.should_quit {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        return;
+    }
 
-        // 1. Minimalist Bottom Status Bar
-        egui::TopBottomPanel::bottom("status_bar")
-            .exact_height(26.0)
+    // Request smooth repaint while any tool, session, or activity is running
+    let any_running = app
+        .active_session
+        .as_ref()
+        .map(|s| s.status == SessionStatus::Running)
+        .unwrap_or(false)
+        || app
+            .subagents
+            .iter()
+            .any(|a| a.status == SubagentStatus::Running);
+    if any_running {
+        ctx.request_repaint_after(std::time::Duration::from_millis(33));
+    }
+
+    // 1. Minimalist Bottom Status Bar
+    egui::TopBottomPanel::bottom("status_bar")
+        .exact_height(26.0)
+        .frame(
+            egui::Frame::new()
+                .fill(theme::BG_SIDEBAR)
+                .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                .inner_margin(Margin::symmetric(12, 3)),
+        )
+        .show(ctx, |ui| draw_status_bar(app, ui));
+
+    // 2. Collapsible Left Sidebar
+    if app.show_sidebar {
+        egui::SidePanel::left("sidebar")
+            .resizable(true)
+            .default_width(272.0)
+            .width_range(210.0..=400.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::BG_SIDEBAR)
+                    .stroke(Stroke::new(
+                        1.0_f32,
+                        if app.focus == Focus::Sidebar {
+                            theme::ACCENT_SOFT
+                        } else {
+                            theme::BORDER
+                        },
+                    ))
+                    .inner_margin(Margin::symmetric(12, 12)),
+            )
+            .show(ctx, |ui| draw_sidebar(app, ui));
+    }
+
+    // 2b. Collapsible Right Settings Sidebar (APK-style)
+    if app.show_right_sidebar && !app.schedules.page_open {
+        egui::SidePanel::right("settings_sidebar")
+            .resizable(true)
+            .default_width(370.0)
+            .width_range(310.0..=520.0)
             .frame(
                 egui::Frame::new()
                     .fill(theme::BG_SIDEBAR)
                     .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .inner_margin(Margin::symmetric(12, 3)),
+                    .inner_margin(Margin::symmetric(14, 12)),
             )
-            .show(ctx, |ui| draw_status_bar(self, ui));
-
-        // 2. Collapsible Left Sidebar
-        if self.show_sidebar {
-            egui::SidePanel::left("sidebar")
-                .resizable(true)
-                .default_width(272.0)
-                .width_range(210.0..=400.0)
-                .frame(
-                    egui::Frame::new()
-                        .fill(theme::BG_SIDEBAR)
-                        .stroke(Stroke::new(
-                            1.0_f32,
-                            if self.focus == Focus::Sidebar {
-                                theme::ACCENT_SOFT
-                            } else {
-                                theme::BORDER
-                            },
-                        ))
-                        .inner_margin(Margin::symmetric(12, 12)),
-                )
-                .show(ctx, |ui| draw_sidebar(self, ui));
-        }
-
-        // 2b. Collapsible Right Settings Sidebar (APK-style)
-        if self.show_right_sidebar {
-            egui::SidePanel::right("settings_sidebar")
-                .resizable(true)
-                .default_width(370.0)
-                .width_range(310.0..=520.0)
-                .frame(
-                    egui::Frame::new()
-                        .fill(theme::BG_SIDEBAR)
-                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                        .inner_margin(Margin::symmetric(14, 12)),
-                )
-                .show(ctx, |ui| draw_right_sidebar(self, ui));
-        }
-
-        // 3. Main Workspace (Session Header + Centered Chat + Centered Composer)
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::BG_BASE))
-            .show(ctx, |ui| {
-                // Top session header bar
-                egui::TopBottomPanel::top("session_header")
-                    .exact_height(48.0)
-                    .frame(
-                        egui::Frame::new()
-                            .fill(theme::BG_BASE)
-                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                            .inner_margin(Margin::symmetric(16, 8)),
-                    )
-                    .show_inside(ui, |ui| draw_session_header(self, ui));
-
-                // Bottom Terminal Drawer (VS Code / IntelliJ style). Available in a chat and on the
-                // home screen, where it runs in the selected folder before the session exists.
-                if self.show_terminal {
-                    let (session_id, default_cwd) = self.terminal_target();
-                    let mut close_term = false;
-                    let mut term_url = None;
-                    let max_term_h = (ui.available_height() - 100.0).max(260.0);
-                    egui::TopBottomPanel::bottom("terminal_drawer")
-                        .resizable(true)
-                        .default_height(260.0)
-                        .height_range(120.0..=max_term_h)
-                        .frame(
-                            egui::Frame::new()
-                                .fill(theme::BG_CODE)
-                                .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG)),
-                        )
-                        .show_inside(ui, |ui| {
-                            let out = crate::terminal::draw_terminal_drawer(
-                                ui,
-                                &mut self.terminal,
-                                &session_id,
-                                &default_cwd,
-                                &mut self.focus_terminal_input,
-                            );
-                            if out.close_requested {
-                                close_term = true;
-                            }
-                            term_url = out.open_url;
-                        });
-                    if let Some(url) = term_url {
-                        self.open_link(url);
-                    }
-                    if close_term {
-                        self.show_terminal = false;
-                    }
-                }
-
-                // Bottom Composer (allocated before Activity so Activity can never push it off-screen)
-                egui::TopBottomPanel::bottom("composer_panel")
-                    .show_separator_line(false)
-                    .frame(
-                        egui::Frame::new()
-                            .fill(theme::BG_BASE)
-                            .inner_margin(Margin {
-                                left: 16,
-                                right: 16,
-                                top: 6,
-                                bottom: 12,
-                            }),
-                    )
-                    .show_inside(ui, |ui| draw_composer(self, ui));
-
-                // Unified Activity panel above the composer (sized against remaining height)
-                if !self.subagents.is_empty() {
-                    draw_activity_bottom_panel(self, ui);
-                }
-
-                // Chat message stream
-                egui::CentralPanel::default()
-                    .frame(
-                        egui::Frame::new()
-                            .fill(theme::BG_BASE)
-                            .inner_margin(Margin::symmetric(16, 8)),
-                    )
-                    .show_inside(ui, |ui| draw_chat_messages(self, ui));
-            });
-
-        // 4. Floating Frameless Modals with Backdrop Scrim
-        draw_modals(self, ctx);
-
-        keep_prompt_focused(self, ctx);
+            .show(ctx, |ui| draw_right_sidebar(app, ui));
     }
+
+    // 3. Main Workspace (Session Header + Centered Chat + Centered Composer)
+    egui::CentralPanel::default()
+        .frame(egui::Frame::new().fill(theme::BG_BASE))
+        .show(ctx, |ui| {
+            if app.schedules.page_open {
+                crate::schedules_ui::draw_page(app, ui);
+                return;
+            }
+
+            // Top session header bar
+            egui::TopBottomPanel::top("session_header")
+                .exact_height(48.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::BG_BASE)
+                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                        .inner_margin(Margin::symmetric(16, 8)),
+                )
+                .show_inside(ui, |ui| draw_session_header(app, ui));
+
+            // Bottom Terminal Drawer (VS Code / IntelliJ style). Available in a chat and on the
+            // home screen, where it runs in the selected folder before the session exists.
+            if app.show_terminal {
+                let (session_id, default_cwd) = app.terminal_target();
+                let mut close_term = false;
+                let mut term_url = None;
+                let max_term_h = (ui.available_height() - 100.0).max(260.0);
+                egui::TopBottomPanel::bottom("terminal_drawer")
+                    .resizable(true)
+                    .default_height(260.0)
+                    .height_range(120.0..=max_term_h)
+                    .frame(
+                        egui::Frame::new()
+                            .fill(theme::BG_CODE)
+                            .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG)),
+                    )
+                    .show_inside(ui, |ui| {
+                        let out = crate::terminal::draw_terminal_drawer(
+                            ui,
+                            &mut app.terminal,
+                            &session_id,
+                            &default_cwd,
+                            &mut app.focus_terminal_input,
+                        );
+                        if out.close_requested {
+                            close_term = true;
+                        }
+                        term_url = out.open_url;
+                    });
+                if let Some(url) = term_url {
+                    app.open_link(url);
+                }
+                if close_term {
+                    app.show_terminal = false;
+                }
+            }
+
+            // Bottom Composer (allocated before Activity so Activity can never push it off-screen)
+            egui::TopBottomPanel::bottom("composer_panel")
+                .show_separator_line(false)
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::BG_BASE)
+                        .inner_margin(Margin {
+                            left: 16,
+                            right: 16,
+                            top: 6,
+                            bottom: 12,
+                        }),
+                )
+                .show_inside(ui, |ui| draw_composer(app, ui));
+
+            // Unified Activity panel above the composer (sized against remaining height)
+            if !app.subagents.is_empty() {
+                draw_activity_bottom_panel(app, ui);
+            }
+
+            // Chat message stream
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::BG_BASE)
+                        .inner_margin(Margin::symmetric(16, 8)),
+                )
+                .show_inside(ui, |ui| draw_chat_messages(app, ui));
+        });
+
+    crate::schedules_ui::close_orphan_menu(app, ctx);
+
+    // 4. Floating Frameless Modals with Backdrop Scrim
+    draw_modals(app, ctx);
+
+    keep_prompt_focused(app, ctx);
 }
 
 fn stored_id(ctx: &egui::Context, key: &str) -> Option<egui::Id> {
@@ -204,6 +216,7 @@ fn popup_open(app: &TillrApp, ctx: &egui::Context) -> bool {
 /// True when nothing else wants the keyboard, so the prompt may take it.
 fn prompt_can_take_focus(app: &TillrApp, ctx: &egui::Context) -> bool {
     app.modal.is_none()
+        && !app.schedules.page_open
         && !popup_open(app, ctx)
         && !app.focus_sidebar_search
         && !app.focus_terminal_input
@@ -225,7 +238,7 @@ fn keep_prompt_focused(app: &mut TillrApp, ctx: &egui::Context) {
     let Some(id) = stored_id(ctx, "tillr_composer_id") else {
         return;
     };
-    if app.modal.is_some() {
+    if app.modal.is_some() || app.schedules.page_open {
         ctx.memory_mut(|m| m.surrender_focus(id));
         return;
     }
@@ -255,6 +268,7 @@ fn handle_keyboard(app: &mut TillrApp, ctx: &egui::Context) {
     // Esc, Ctrl+V…); only Alt+T is kept, to close the drawer.
     if app.show_terminal
         && app.modal.is_none()
+        && !app.schedules.page_open
         && ctx.memory(|m| m.has_focus(crate::terminal::surface_id()))
     {
         app.alt_pending_key = None;
@@ -324,11 +338,13 @@ fn handle_keyboard(app: &mut TillrApp, ctx: &egui::Context) {
     // egui-winit swallows `Key::V` press on Ctrl+V (`is_paste_command` returns early),
     // emitting `Event::Paste(text)` for text or NOTHING on press when clipboard holds an image,
     // and then emitting `Event::Key { key: Key::V, pressed: false }` on release.
+    // The composer takes no images while a modal or the Schedules page covers it.
+    let composer_open = app.modal.is_none() && !app.schedules.page_open;
     ctx.input_mut(|i| {
         let mut remove_paste_indices = Vec::new();
         for (idx, ev) in i.events.iter().enumerate() {
             match ev {
-                egui::Event::Paste(text) if app.modal.is_none() => {
+                egui::Event::Paste(text) if composer_open => {
                     if let Some(img) = crate::clipboard::try_load_image_from_text(text) {
                         pasted_img_from_text = Some(img);
                         app.pasted_image_on_press = true;
@@ -347,7 +363,7 @@ fn handle_keyboard(app: &mut TillrApp, ctx: &egui::Context) {
                     pressed: false,
                     ..
                 } => {
-                    if !app.saw_v_press && !app.pasted_image_on_press && app.modal.is_none() {
+                    if !app.saw_v_press && !app.pasted_image_on_press && composer_open {
                         try_paste_img = true;
                     }
                     app.saw_v_press = false;
@@ -485,12 +501,12 @@ fn handle_keyboard(app: &mut TillrApp, ctx: &egui::Context) {
         app.open_command_palette();
         return;
     }
-    if open_model {
+    if open_model && !app.schedules.page_open {
         app.alt_pending_key = None;
         app.open_model_picker();
         return;
     }
-    if open_options && app.modal.is_none() {
+    if open_options && app.modal.is_none() && !app.schedules.page_open {
         app.alt_pending_key = None;
         app.open_options_modal(app.active_session.is_none());
         return;
@@ -498,9 +514,17 @@ fn handle_keyboard(app: &mut TillrApp, ctx: &egui::Context) {
     if refresh && app.modal.is_none() {
         app.alt_pending_key = None;
         app.status_text = "Refreshing...".to_string();
+        if app.schedules.page_open {
+            app.fetch_schedules();
+        }
         app.fetch_conversations();
         app.fetch_quota(true);
         app.fetch_system();
+        return;
+    }
+    // The page handles its own keys: nothing else may reach the hidden chat.
+    if app.schedules.page_open && app.modal.is_none() {
+        app.alt_pending_key = None;
         return;
     }
     if try_paste_img && app.modal.is_none() {
@@ -1103,6 +1127,9 @@ fn handle_sidebar_key(app: &mut TillrApp, key: Key, mods: egui::Modifiers) -> bo
 }
 
 fn handle_dropped_files(app: &mut TillrApp, ctx: &egui::Context) {
+    if app.schedules.page_open {
+        return;
+    }
     let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
         i.raw
             .dropped_files
@@ -9905,7 +9932,6 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
             }
         }
         Modal::BrowseInstall => crate::browse_ui::draw_install_modal(app, ctx, backdrop_clicked),
-        Modal::Schedules => crate::schedules_ui::draw_modal(app, ctx, backdrop_clicked),
         Modal::Rewind(rw) => {
             let pending = app.rewind.pending.is_some();
             let agent = app

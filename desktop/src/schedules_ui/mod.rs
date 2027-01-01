@@ -1,23 +1,29 @@
-//! Widgets for the Scheduler sidebar section, manager/detail modal, and composer quick-schedule.
+//! Widgets for the Scheduler sidebar section, the Schedules page and composer quick-schedule.
 
 mod detail;
 mod form;
 mod list;
+#[cfg(test)]
+mod page_tests;
 #[cfg(test)]
 mod tests;
 mod trigger;
 mod widgets;
 
 use crate::schedules::{
-    DetailTab, FormPage, ScheduleForm, ScheduleJob, ScheduleJobStatus, ScheduleModalView,
+    DetailTab, FormPage, ScheduleJob, ScheduleJobStatus, ScheduleLeave, ScheduleModalView,
     ScheduleRunStatus, format_action_summary, format_clock_time, format_schedule_subtitle,
     format_trigger_summary,
 };
 use crate::state::TillrApp;
 use crate::{icons, theme};
 use chrono::Utc;
-use egui::{Color32, CornerRadius, Key, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
-use widgets::apply_modal_style;
+use egui::{
+    Color32, CornerRadius, Key, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
+};
+use widgets::{
+    apply_modal_style, header_icon_button, neutral_box, primary_button, secondary_button,
+};
 
 fn paint_clock(p: &egui::Painter, r: Rect, color: Color32) {
     let c = r.center();
@@ -198,7 +204,7 @@ pub(crate) fn draw_sidebar_section(app: &mut TillrApp, ui: &mut Ui) {
     } else if open_manager {
         app.open_schedules_manager();
     } else if let Some(job_id) = open_job {
-        app.open_schedule_detail(&job_id, DetailTab::Config);
+        app.open_schedule_detail(&job_id, DetailTab::Status);
     }
 }
 
@@ -284,39 +290,31 @@ pub(crate) fn draw_depleted_quota_chip(app: &mut TillrApp, ui: &mut Ui) {
     }
 }
 
-/// Unified `Modal::Schedules` dialog (Manager list + Create / Detail & Run History).
 /// Height of the form footer: separator, padding, and one row of buttons.
 const FOOTER_HEIGHT: f32 = 52.0;
-const MODAL_WIDTH: f32 = 720.0;
-const MODAL_HEIGHT: f32 = 660.0;
-/// `crate::ui::modal_frame()` adds 20 px padding per side.
-const MODAL_FRAME_PAD: f32 = 40.0;
+const LIST_WIDTH: f32 = 260.0;
+/// Below this page width only one column is shown at a time.
+const TWO_COLUMN_WIDTH: f32 = 760.0;
+const CONTENT_MAX_WIDTH: f32 = 720.0;
 
-/// Leaves the create/edit form: back to the detail view it came from, or to the list.
-fn leave_form(app: &mut TillrApp) {
+/// Discards the form: Settings reverts to the saved job, Create goes back to the list.
+fn cancel_form(app: &mut TillrApp) {
     app.schedules.invalidate_submit();
-    app.schedules.confirm_delete_id = None;
-    app.schedules.confirm_release_issue = None;
+    app.schedules.pending_leave = None;
     app.schedules.form_warning = None;
     app.schedules.form_error = None;
     app.schedules.notice = None;
     app.schedules.skip_notice = None;
-    if let ScheduleModalView::Detail { job_id } = &app.schedules.view
-        && app.schedules.nav.editing
-        && let Some(job) = app.schedules.job_by_id(job_id)
-    {
-        app.schedules.form = ScheduleForm::from_job(job);
-        app.schedules.nav = Default::default();
+    app.schedules.mark_form_clean();
+    if app.schedules.view == ScheduleModalView::Create {
+        app.show_schedule_list();
     } else {
-        app.schedules.clear_held_issues();
-        app.schedules.nav = Default::default();
-        app.schedules.view = ScheduleModalView::Manager;
+        app.set_detail_tab(DetailTab::Settings);
     }
 }
 
-/// One Esc step: open menu, then sub-page, form, detail and finally the modal.
-/// Returns true when the modal itself must close.
-fn handle_escape(app: &mut TillrApp, ctx: &egui::Context) -> bool {
+/// One Esc step: open menu, confirmation, sub-page, form, job (narrow) and finally the page.
+fn handle_escape(app: &mut TillrApp, ctx: &egui::Context, narrow: bool) {
     if ctx.memory(|m| m.any_popup_open()) {
         // Dropdowns close themselves; the actions menu is closed here.
         if let Some(job_id) = app.schedules.nav.menu.take()
@@ -325,66 +323,158 @@ fn handle_escape(app: &mut TillrApp, ctx: &egui::Context) -> bool {
             ctx.memory_mut(|m| m.close_popup());
             app.schedules.confirm_delete_id = None;
         }
-        return false;
+        return;
+    }
+    if app.schedules.pending_leave.take().is_some()
+        || app.schedules.confirm_release_issue.take().is_some()
+    {
+        return;
     }
     let in_form = match app.schedules.view {
-        ScheduleModalView::Manager => return true,
+        ScheduleModalView::Manager => false,
         ScheduleModalView::Create => true,
-        ScheduleModalView::Detail { .. } => app.schedules.nav.editing,
+        ScheduleModalView::Detail { .. } => app.schedules.detail_tab == DetailTab::Settings,
     };
-    if !in_form && app.schedules.confirm_release_issue.is_some() {
-        app.schedules.confirm_release_issue = None;
-        return false;
-    }
     if in_form && app.schedules.nav.page != FormPage::Root {
         app.schedules.nav.page = FormPage::Root;
+    } else if app.schedules.view == ScheduleModalView::Create {
+        app.show_schedule_list();
+    } else if in_form {
+        app.set_detail_tab(DetailTab::Status);
+    } else if narrow && app.schedules.view != ScheduleModalView::Manager {
+        app.show_schedule_list();
     } else {
-        leave_form(app);
+        app.leave_schedules_page(ScheduleLeave::Close);
     }
-    false
 }
 
-pub(crate) fn draw_modal(app: &mut TillrApp, ctx: &egui::Context, backdrop_clicked: bool) {
-    let mut close = backdrop_clicked;
-    if ctx.input(|i| i.key_pressed(Key::Escape)) {
-        close |= handle_escape(app, ctx);
+/// Selects the first listed job without dropping the feedback of the last action.
+fn select_first_job(app: &mut TillrApp) {
+    let Some(id) = app
+        .schedules
+        .jobs_for_tab(app.schedules.tab)
+        .first()
+        .map(|j| j.id.clone())
+    else {
+        return;
+    };
+    let error = app.schedules.error.take();
+    let notice = app.schedules.notice.take();
+    let skip_notice = app.schedules.skip_notice.take();
+    app.open_schedule_detail(&id, DetailTab::Status);
+    app.schedules.error = error;
+    app.schedules.notice = notice;
+    app.schedules.skip_notice = skip_notice;
+}
+
+/// Inline question shown when leaving would lose the edits of the form.
+fn draw_unsaved_confirm(app: &mut TillrApp, ui: &mut Ui) {
+    let mut discard = false;
+    let mut keep = false;
+    neutral_box(ui, Margin::symmetric(10, 7), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            theme::status_dot(ui, theme::AMBER);
+            ui.label(
+                RichText::new("You have unsaved changes.")
+                    .size(11.5)
+                    .color(theme::TEXT_BODY),
+            );
+            keep = secondary_button(ui, "Keep editing", theme::TEXT_BODY, true).clicked();
+            discard = secondary_button(ui, "Discard", theme::RED, true).clicked();
+        });
+    });
+    if keep {
+        app.schedules.pending_leave = None;
+    } else if discard {
+        app.discard_schedule_changes();
+    }
+}
+
+/// A menu must not stay open in memory after its page is gone.
+pub(crate) fn close_orphan_menu(app: &mut TillrApp, ctx: &egui::Context) {
+    if !app.schedules.page_open
+        && let Some(job_id) = app.schedules.nav.menu.take()
+        && ctx.memory(|m| m.is_popup_open(list::menu_id(&job_id)))
+    {
+        ctx.memory_mut(|m| m.close_popup());
+    }
+}
+
+/// The Schedules page, shown in place of the chat: job list beside the selected job.
+pub(crate) fn draw_page(app: &mut TillrApp, ui: &mut Ui) {
+    apply_modal_style(ui);
+    let narrow = ui.available_width() < TWO_COLUMN_WIDTH;
+    if app.modal.is_none() && ui.input(|i| i.key_pressed(Key::Escape)) {
+        handle_escape(app, ui.ctx(), narrow);
+        if !app.schedules.page_open {
+            ui.ctx().request_repaint();
+            return;
+        }
     }
     form::route_new_error(app);
-    let view = app.schedules.view.clone();
+    if !narrow && app.schedules.view == ScheduleModalView::Manager {
+        select_first_job(app);
+    }
+    if !app.schedule_form_dirty() {
+        app.schedules.pending_leave = None;
+    }
 
-    let screen = ctx.screen_rect();
-    let modal_w = (screen.width() - MODAL_FRAME_PAD - 32.0).clamp(480.0, MODAL_WIDTH);
-    let modal_h = (screen.height() - MODAL_FRAME_PAD - 32.0).clamp(380.0, MODAL_HEIGHT);
-
-    egui::Window::new("schedules_modal")
-        .title_bar(false)
-        .collapsible(false)
-        .resizable(false)
-        .order(egui::Order::Foreground)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .fixed_size(vec2(modal_w, modal_h))
-        .frame(crate::ui::modal_frame())
-        .show(ctx, |ui| {
-            apply_modal_style(ui);
-            match view {
-                ScheduleModalView::Manager => list::draw_manager_view(app, ui, &mut close),
-                ScheduleModalView::Create => form::draw_form_view(app, ui, None, &mut close),
-                ScheduleModalView::Detail { job_id } => {
-                    if app.schedules.nav.editing {
-                        form::draw_form_view(app, ui, Some(job_id), &mut close);
-                    } else {
-                        detail::draw_detail_view(app, ui, &job_id, &mut close);
-                    }
+    let margin = |m: i8| egui::Frame::new().inner_margin(Margin::same(m));
+    if app.schedules.pending_leave.is_some() {
+        egui::TopBottomPanel::top("schedules_unsaved")
+            .frame(margin(12))
+            .show_inside(ui, |ui| draw_unsaved_confirm(app, ui));
+    }
+    if narrow {
+        egui::CentralPanel::default()
+            .frame(margin(12))
+            .show_inside(ui, |ui| {
+                if app.schedules.view == ScheduleModalView::Manager {
+                    list::draw_list(app, ui, true);
+                } else {
+                    draw_pane(app, ui, true);
                 }
-            }
-        });
+            });
+    } else {
+        egui::SidePanel::left("schedules_list")
+            .exact_width(LIST_WIDTH)
+            .resizable(false)
+            .frame(margin(12))
+            .show_inside(ui, |ui| list::draw_list(app, ui, false));
+        egui::CentralPanel::default()
+            .frame(margin(16))
+            .show_inside(ui, |ui| draw_pane(app, ui, false));
+    }
+}
 
-    if close {
-        ctx.memory_mut(|m| m.close_popup());
-        app.schedules.confirm_delete_id = None;
-        app.schedules.confirm_release_issue = None;
-        app.schedules.clear_held_issues();
-        app.schedules.invalidate_submit();
-        app.modal = None;
+fn draw_pane(app: &mut TillrApp, ui: &mut Ui, narrow: bool) {
+    ui.set_max_width(ui.available_width().min(CONTENT_MAX_WIDTH));
+    match app.schedules.view.clone() {
+        ScheduleModalView::Create => form::draw_form_view(app, ui, None),
+        ScheduleModalView::Detail { job_id } => {
+            detail::draw_detail_view(app, ui, &job_id, narrow);
+        }
+        ScheduleModalView::Manager => {
+            let mut close = false;
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                close = header_icon_button(ui, "Close (Esc)", icons::paint_close).clicked();
+            });
+            detail::draw_feedback(app, ui);
+            ui.add_space(48.0);
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    RichText::new("No schedule selected")
+                        .size(13.0)
+                        .color(theme::TEXT_DIM),
+                );
+                ui.add_space(8.0);
+                if primary_button(ui, "New schedule", !app.schedules.busy).clicked() {
+                    app.open_new_schedule_modal();
+                }
+            });
+            if close {
+                app.leave_schedules_page(ScheduleLeave::Close);
+            }
+        }
     }
 }

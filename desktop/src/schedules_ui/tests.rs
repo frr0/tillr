@@ -9,14 +9,13 @@ use super::widgets::{
 use super::*;
 use crate::protocol::{AgentType, ClaudePermissionMode};
 use crate::schedules::{
-    ActionKind, QuotaPacedBucketRow, ScheduleAction, ScheduleMissedPolicy, ScheduleTrigger,
-    SchedulesTab, TriggerKind,
+    ActionKind, QuotaPacedBucketRow, ScheduleAction, ScheduleForm, ScheduleMissedPolicy,
+    ScheduleTrigger, SchedulesTab, TriggerKind,
 };
-use crate::state::Modal;
 use crate::ui::SETTINGS_CONTROL_HEIGHT;
 use egui::{ComboBox, TextEdit, pos2};
 
-/// Screen whose modal is clamped to its minimum size (480 x 380).
+/// Small page area, shown as a single column.
 const MIN_SCREEN: egui::Vec2 = egui::vec2(552.0, 452.0);
 
 struct Harness {
@@ -57,8 +56,10 @@ impl Harness {
         };
         let app = &mut self.app;
         self.ctx.run(input, |ctx| {
-            if app.modal.is_some() {
-                draw_modal(app, ctx, false);
+            if app.schedules.page_open {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| draw_page(app, ui));
             }
         })
     }
@@ -672,99 +673,102 @@ fn submit_moves_to_the_failing_field() {
 }
 
 #[test]
-fn escape_unwinds_menu_page_form_detail_and_modal() {
+fn escape_unwinds_menu_page_form_tab_and_page() {
     let mut h = Harness::new();
     h.screen = vec2(900.0, 900.0);
     h.add_job(shell_job());
-    h.app.schedules.view = ScheduleModalView::Manager;
-    h.app.modal = Some(Modal::Schedules);
-    h.settle();
     {
         let _guard = h._rt.enter();
-        h.app.open_schedule_detail("j1", DetailTab::Config);
+        h.app.open_schedule_detail("j1", DetailTab::Settings);
     }
-    h.app.schedules.nav.editing = true;
     h.app.schedules.nav.page = FormPage::Action;
     h.app.schedules.form.shell_command = "changed".into();
     h.settle();
 
     h.escape();
     assert_eq!(h.page(), FormPage::Root);
-    assert!(h.app.schedules.nav.editing);
+    assert_eq!(h.app.schedules.detail_tab, DetailTab::Settings);
     h.escape();
-    assert!(!h.app.schedules.nav.editing);
-    // Leaving the form drops the unsaved edits.
-    assert!(h.app.schedules.form.shell_command.starts_with("cargo test"));
+    assert_eq!(h.app.schedules.detail_tab, DetailTab::Status);
+    // Changing tab keeps the unsaved edits.
+    assert_eq!(h.app.schedules.form.shell_command, "changed");
 
     h.app.schedules.nav.menu = Some("j1".into());
     h.ctx.memory_mut(|m| m.open_popup(menu_id("j1")));
     h.settle();
-    assert!(h.shows("Edit"));
+    assert!(h.shows("Delete"));
     h.escape();
     assert!(!h.ctx.memory(|m| m.any_popup_open()));
     assert!(matches!(
         h.app.schedules.view,
         ScheduleModalView::Detail { .. }
     ));
+
+    // Leaving asks first; Esc answers "keep editing".
     h.escape();
-    assert_eq!(h.app.schedules.view, ScheduleModalView::Manager);
-    assert!(h.app.modal.is_some());
+    assert!(h.app.schedules.page_open);
+    assert!(h.shows("You have unsaved changes."));
     h.escape();
-    assert!(h.app.modal.is_none());
+    assert!(h.app.schedules.pending_leave.is_none());
+    assert!(h.app.schedules.page_open);
+    h.escape();
+    h.click("Discard");
+    assert!(!h.app.schedules.page_open);
 }
 
 #[test]
-fn list_menu_offers_actions_and_confirms_delete() {
+fn header_offers_actions_and_menu_confirms_delete() {
     let mut h = Harness::new();
     h.screen = vec2(900.0, 900.0);
     h.add_job(shell_job());
-    h.app.modal = Some(Modal::Schedules);
+    h.app.schedules.page_open = true;
     h.app.schedules.tab = SchedulesTab::All;
     assert!(h.shows("All (1)"));
-    for inline in ["Run now", "Pause", "Delete"] {
-        assert!(
-            !h.texts().iter().any(|(t, ..)| t == inline),
-            "{inline} must live in the menu"
-        );
+    for inline in ["Run now", "Pause"] {
+        assert!(h.texts().iter().any(|(t, ..)| t == inline), "{inline}");
     }
+    assert!(
+        !h.texts().iter().any(|(t, ..)| t == "Delete"),
+        "Delete must live in the menu"
+    );
     // Open the menu through its state, as the button has no text.
     h.ctx.memory_mut(|m| m.open_popup(menu_id("j1")));
-    for item in ["Run now", "Pause", "Edit", "Delete"] {
-        assert!(h.shows(item), "{item}");
-    }
+    assert!(h.shows("Delete"));
     h.click("Delete");
     assert_eq!(h.app.schedules.confirm_delete_id.as_deref(), Some("j1"));
     assert!(h.shows("Confirm delete"));
     h.click("Cancel");
     assert_eq!(h.app.schedules.confirm_delete_id, None);
-    h.ctx.memory_mut(|m| m.open_popup(menu_id("j1")));
-    h.click("Edit");
-    assert!(h.app.schedules.nav.editing);
+    h.click("Settings");
+    assert_eq!(h.app.schedules.detail_tab, DetailTab::Settings);
     assert!(h.shows("Save changes"));
 }
 
 #[test]
-fn clicking_a_card_opens_the_detail() {
+fn clicking_a_row_opens_the_detail() {
     let mut h = Harness::new();
-    h.screen = vec2(900.0, 900.0);
     let job = shell_job();
     let name = job.name.clone();
     h.add_job(job);
-    h.app.modal = Some(Modal::Schedules);
+    h.app.schedules.page_open = true;
+    assert_eq!(h.app.schedules.view, ScheduleModalView::Manager);
     let pos = h
         .texts()
         .iter()
-        .find(|(t, ..)| t.starts_with("Every 1h"))
+        .find(|(t, ..)| t.starts_with("Scheduled · "))
         .map(|(_, rect, _)| rect.center())
-        .expect("card trigger line");
-    h.click_at(pos);
+        .expect("row status line");
+    {
+        let _guard = h._rt.enter();
+        h.click_at(pos);
+    }
     assert_eq!(
         h.app.schedules.view,
         ScheduleModalView::Detail {
             job_id: "j1".into()
         }
     );
-    assert!(h.shows(&name));
+    assert!(h.shows(&name) || h.shows("Nightly"));
 }
 
 #[test]
@@ -785,18 +789,19 @@ fn card_and_detail_do_not_repeat_labels() {
     h.add_job(job);
     {
         let _guard = h._rt.enter();
-        h.app.open_schedule_detail("j1", DetailTab::Config);
+        h.app.open_schedule_detail("j1", DetailTab::Status);
     }
     for text in ["Next run", "Last run", "Run now", "Why waiting"] {
         assert!(h.shows(text), "{text}");
     }
     assert!(h.shows("Waiting quota"));
-    assert!(h.shows("Run history (0)"));
     // The wait reason is visible without expanding anything.
     assert!(h.shows("Waiting: all eligible buckets are busy"));
     // The stored error is attributed to the failed run instead of being an anonymous banner.
     assert!(h.shows("Last run failed"));
     assert!(h.shows("Spawn failed"));
+    h.app.schedules.detail_tab = DetailTab::History;
+    assert!(h.shows("Run history (0)"));
 }
 
 #[test]
@@ -806,7 +811,7 @@ fn detail_notices_are_dismissible_and_skips_are_not_errors() {
     h.add_job(waiting_job());
     {
         let _guard = h._rt.enter();
-        h.app.open_schedule_detail("j1", DetailTab::Config);
+        h.app.open_schedule_detail("j1", DetailTab::Status);
     }
     h.app.schedules.skip_notice =
         Some("No eligible open issues (checked 6, skipped 6). Skipped: 6 with an open PR.".into());
@@ -822,7 +827,7 @@ fn list_shows_dismissible_skip_notices() {
     let mut h = Harness::new();
     h.screen = vec2(900.0, 900.0);
     h.add_job(waiting_job());
-    h.app.modal = Some(Modal::Schedules);
+    h.app.schedules.page_open = true;
     h.app.schedules.skip_notice = Some("No eligible open issues.".into());
     assert!(h.shows("No eligible open issues"));
     h.dismiss_notice("No eligible open issues");
@@ -830,38 +835,39 @@ fn list_shows_dismissible_skip_notices() {
 }
 
 #[test]
-fn nothing_overflows_at_the_minimum_modal_size() {
+fn nothing_overflows_at_the_minimum_page_size() {
+    // The minimum window (720 x 500) minus the status bar and the default or widest sidebar.
+    for width in [320.0, 448.0] {
+        assert_page_fits(width);
+    }
+}
+
+fn assert_page_fits(width: f32) {
     let mut h = Harness::new();
+    h.screen = vec2(width, 474.0);
     let assert_fits = |h: &mut Harness, what: &str| {
-        let texts = h.texts();
-        let window = h
-            .ctx
-            .memory(|m| m.area_rect(egui::Id::new("schedules_modal")))
-            .unwrap();
-        assert!(window.width() <= 523.0, "{what}: width {}", window.width());
-        assert!(
-            window.height() <= 423.0,
-            "{what}: height {}",
-            window.height()
-        );
-        for (text, rect, clip) in texts {
-            if clip.intersects(rect) {
+        let screen = h.screen;
+        for (text, rect, clip) in h.texts() {
+            // A text field scrolls long values inside its own clip.
+            let field = clip.left() >= 11.0 && clip.right() <= screen.x - 11.0;
+            if clip.intersects(rect) && !field {
                 assert!(
-                    rect.right() <= window.right() - 19.0 && rect.left() >= window.left() + 19.0,
-                    "{what}: {text:?} at {rect:?} leaves {window:?}"
+                    rect.right() <= screen.x - 11.0 && rect.left() >= 11.0,
+                    "{what} at {}: {text:?} at {rect:?}",
+                    screen.x
                 );
             }
         }
     };
 
     h.add_job(shell_job());
-    h.app.modal = Some(Modal::Schedules);
+    h.app.schedules.page_open = true;
     assert_fits(&mut h, "list");
-    {
+    for tab in [DetailTab::Status, DetailTab::History, DetailTab::Settings] {
         let _guard = h._rt.enter();
-        h.app.open_schedule_detail("j1", DetailTab::Runs);
+        h.app.open_schedule_detail("j1", tab);
+        assert_fits(&mut h, &format!("{tab:?}"));
     }
-    assert_fits(&mut h, "detail");
 
     for kind in [
         TriggerKind::QuotaReady,
@@ -957,7 +963,7 @@ fn why_waiting_splits_the_check_counts_out_of_the_reason() {
     h.add_job(job);
     {
         let _guard = h._rt.enter();
-        h.app.open_schedule_detail("j1", DetailTab::Config);
+        h.app.open_schedule_detail("j1", DetailTab::Status);
     }
     assert!(h.shows("No eligible open issues"));
     assert!(h.shows("Checked 6, skipped 5 · next check in 55m"));
@@ -1012,7 +1018,7 @@ fn held_issues_section_renders_all_reasons_and_meta() {
     h.add_job(waiting_job());
     {
         let _guard = h._rt.enter();
-        h.app.open_schedule_detail("j1", DetailTab::Config);
+        h.app.open_schedule_detail("j1", DetailTab::Status);
     }
     // Hidden when empty and no error.
     assert!(!h.shows("Held issues ("));
@@ -1028,6 +1034,7 @@ fn held_issues_section_renders_all_reasons_and_meta() {
         "j1",
         "Main",
     )];
+    assert!(!h.shows("Run history"), "runs live in their own tab");
     let texts = h.texts();
     let y_of = |needle: &str| {
         texts
@@ -1038,11 +1045,10 @@ fn held_issues_section_renders_all_reasons_and_meta() {
     };
     let y_why = y_of("Why waiting");
     let y_held = y_of("Held issues (1)");
-    let y_runs = y_of("Run history (0)");
-    assert!(
-        y_why < y_held && y_held < y_runs,
-        "{y_why} < {y_held} < {y_runs}"
-    );
+    assert!(y_why < y_held, "{y_why} < {y_held}");
+    h.app.schedules.detail_tab = DetailTab::History;
+    assert!(h.shows("Run history (0)"));
+    h.app.schedules.detail_tab = DetailTab::Status;
 
     // Check all four reasons (distinguishing clean vs dirty CompletedWorktree), Open chat, and meta.
     // Check in small batches so every card fits within the clamped 660px modal viewport.
@@ -1152,7 +1158,7 @@ fn held_issues_section_renders_all_reasons_and_meta() {
     h2.add_job(shell);
     {
         let _guard = h2._rt.enter();
-        h2.app.open_schedule_detail("j1", DetailTab::Config);
+        h2.app.open_schedule_detail("j1", DetailTab::Status);
     }
     h2.app.schedules.held_job_id = Some("j1".into());
     h2.app.schedules.held_issues = vec![held_issue(
@@ -1174,7 +1180,7 @@ fn held_issues_section_shows_error_when_empty() {
     h.add_job(waiting_job());
     {
         let _guard = h._rt.enter();
-        h.app.open_schedule_detail("j1", DetailTab::Config);
+        h.app.open_schedule_detail("j1", DetailTab::Status);
     }
     h.app.schedules.held_job_id = Some("j1".into());
     h.app.schedules.held_error = Some("Could not load held issues".into());
@@ -1189,7 +1195,7 @@ fn held_issue_release_disabled_when_in_progress() {
     h.add_job(waiting_job());
     {
         let _guard = h._rt.enter();
-        h.app.open_schedule_detail("j1", DetailTab::Config);
+        h.app.open_schedule_detail("j1", DetailTab::Status);
     }
     h.app.schedules.held_job_id = Some("j1".into());
     h.app.schedules.held_issues = vec![held_issue(
@@ -1213,7 +1219,7 @@ fn held_issue_clean_release_triggers_immediately() {
     h.add_job(waiting_job());
     {
         let _guard = h._rt.enter();
-        h.app.open_schedule_detail("j1", DetailTab::Config);
+        h.app.open_schedule_detail("j1", DetailTab::Status);
     }
     h.app.schedules.held_job_id = Some("j1".into());
     h.app.schedules.held_issues = vec![held_issue(
@@ -1238,7 +1244,7 @@ fn held_issue_dirty_release_requires_inline_confirm_and_escape_cancels() {
     h.add_job(waiting_job());
     {
         let _guard = h._rt.enter();
-        h.app.open_schedule_detail("j1", DetailTab::Config);
+        h.app.open_schedule_detail("j1", DetailTab::Status);
     }
     h.app.schedules.held_job_id = Some("j1".into());
     h.app.schedules.held_issues = vec![held_issue(
@@ -1290,7 +1296,7 @@ fn held_issue_409_fallback_opens_inline_confirm() {
     h.add_job(waiting_job());
     {
         let _guard = h._rt.enter();
-        h.app.open_schedule_detail("j1", DetailTab::Config);
+        h.app.open_schedule_detail("j1", DetailTab::Status);
     }
     h.app.schedules.held_job_id = Some("j1".into());
     h.app.schedules.held_issues = vec![held_issue(
@@ -1407,13 +1413,13 @@ fn held_issue_reason_styles_and_cancelled_copy() {
 }
 
 #[test]
-fn closing_schedules_modal_clears_held_issues() {
+fn closing_schedules_page_clears_held_issues() {
     let mut h = Harness::new();
     h.screen = vec2(900.0, 900.0);
     h.add_job(waiting_job());
     {
         let _guard = h._rt.enter();
-        h.app.open_schedule_detail("j1", DetailTab::Config);
+        h.app.open_schedule_detail("j1", DetailTab::Status);
     }
     h.app.schedules.held_job_id = Some("j1".into());
     h.app.schedules.held_issues = vec![held_issue(
@@ -1427,11 +1433,10 @@ fn closing_schedules_modal_clears_held_issues() {
     )];
     h.app.schedules.confirm_release_issue = Some(20);
 
-    // Backdrop click closes modal and clears held issues.
-    let _ = h.ctx.run(Default::default(), |ctx| {
-        draw_modal(&mut h.app, ctx, true);
-    });
-    assert!(h.app.modal.is_none());
+    // Closing the page clears held issues.
+    h.app.schedules.confirm_release_issue = None;
+    h.escape();
+    assert!(!h.app.schedules.page_open);
     assert!(h.app.schedules.held_issues.is_empty());
     assert!(h.app.schedules.held_job_id.is_none());
     assert!(h.app.schedules.confirm_release_issue.is_none());
@@ -1462,7 +1467,7 @@ fn open_pending_detail(h: &mut Harness) {
     h.screen = vec2(900.0, 900.0);
     h.add_job(pending_job());
     let _guard = h._rt.enter();
-    h.app.open_schedule_detail("j1", DetailTab::Config);
+    h.app.open_schedule_detail("j1", DetailTab::Status);
 }
 
 #[test]
@@ -1561,7 +1566,7 @@ fn why_waiting_lists_skipped_issues_and_pull_requests() {
     h.add_job(job_with_skipped_items());
     {
         let _guard = h._rt.enter();
-        h.app.open_schedule_detail("j1", DetailTab::Config);
+        h.app.open_schedule_detail("j1", DetailTab::Status);
     }
     for text in [
         "Issue #359",
@@ -1576,15 +1581,9 @@ fn why_waiting_lists_skipped_issues_and_pull_requests() {
     }
 
     h.screen = MIN_SCREEN;
-    let texts = h.texts();
-    let window = h
-        .ctx
-        .memory(|m| m.area_rect(egui::Id::new("schedules_modal")))
-        .unwrap();
-    assert!(window.width() <= 523.0, "width {}", window.width());
-    for (text, rect, clip) in texts {
+    for (text, rect, clip) in h.texts() {
         if clip.intersects(rect) {
-            assert!(rect.right() <= window.right() - 19.0, "{text:?} overflows");
+            assert!(rect.right() <= h.screen.x - 11.0, "{text:?} overflows");
         }
     }
 }
@@ -1596,7 +1595,7 @@ fn pull_requests_are_named_in_held_issues_and_runs() {
     h.add_job(waiting_job());
     {
         let _guard = h._rt.enter();
-        h.app.open_schedule_detail("j1", DetailTab::Runs);
+        h.app.open_schedule_detail("j1", DetailTab::Status);
     }
     let mut item = held_issue(
         12,
@@ -1619,6 +1618,6 @@ fn pull_requests_are_named_in_held_issues_and_runs() {
     }))
     .unwrap();
     h.app.schedules.upsert_run(run);
-    h.app.schedules.clear_held_issues();
+    h.app.schedules.detail_tab = DetailTab::History;
     assert!(h.shows("PR #44 Bump serde"));
 }

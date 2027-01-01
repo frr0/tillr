@@ -1,28 +1,27 @@
-//! Schedule list: tabs, job cards and the "⋯" actions menu.
+//! Schedule list: filters, job rows and the "⋯" actions menu.
 
 use super::detail::draw_feedback;
+use super::job_status_color;
 use super::widgets::{
-    header_icon_button, pointer_on_hover, primary_button, scroll_body, status_badge,
+    header_icon_button, pointer_on_hover, primary_button, scroll_body, secondary_button,
     underline_tab_button,
 };
-use super::{job_status_color, paint_clock};
 use crate::schedules::{
-    DetailTab, ScheduleJob, ScheduleJobStatus, ScheduleTrigger, SchedulesTab,
-    format_action_summary, format_clock_time, format_relative_time_from_now,
-    format_schedule_subtitle, format_trigger_summary, humanize_last_error,
+    DetailTab, ScheduleJob, ScheduleJobStatus, ScheduleLeave, ScheduleModalView, ScheduleTrigger,
+    SchedulesTab, format_action_summary, format_clock_time, format_relative_time_from_now,
+    format_schedule_subtitle, format_trigger_summary,
 };
 use crate::state::TillrApp;
 use crate::ui::{SETTINGS_CONTROL_HEIGHT, ext_separator};
 use crate::{icons, theme};
 use chrono::Utc;
-use egui::{Align, Layout, Margin, RichText, ScrollArea, Sense, Stroke, Ui, vec2};
+use egui::{Align, Layout, Margin, RichText, ScrollArea, Sense, Stroke, Ui, pos2, vec2};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum JobAction {
     Run,
     Pause,
     Resume,
-    Edit,
     Delete,
 }
 
@@ -85,7 +84,6 @@ pub(super) fn actions_menu(
     app: &mut TillrApp,
     ui: &mut Ui,
     job: &ScheduleJob,
-    include_run: bool,
 ) -> Option<JobAction> {
     let id = menu_id(&job.id);
     let busy = app.schedules.busy;
@@ -153,21 +151,6 @@ pub(super) fn actions_menu(
                             }
                             return;
                         }
-                        if include_run && item(ui, "Run now", theme::TEXT_BODY, !busy) {
-                            picked = Some(JobAction::Run);
-                        }
-                        if job.status == ScheduleJobStatus::Paused {
-                            if item(ui, "Resume", theme::TEXT_BODY, !busy) {
-                                picked = Some(JobAction::Resume);
-                            }
-                        } else if job.status.is_active()
-                            && item(ui, "Pause", theme::TEXT_BODY, !busy)
-                        {
-                            picked = Some(JobAction::Pause);
-                        }
-                        if item(ui, "Edit", theme::TEXT_BODY, true) {
-                            picked = Some(JobAction::Edit);
-                        }
                         if item(ui, "Delete", theme::RED, !busy) {
                             ask_delete = true;
                         }
@@ -188,114 +171,120 @@ pub(super) fn actions_menu(
     picked
 }
 
-/// Applies a menu action; Edit opens the form of the job.
 pub(super) fn run_action(app: &mut TillrApp, job_id: String, action: JobAction) {
     match action {
         JobAction::Run => app.run_schedule_now(job_id),
         JobAction::Pause => app.pause_schedule(job_id),
         JobAction::Resume => app.resume_schedule(job_id),
         JobAction::Delete => app.delete_schedule(job_id),
-        JobAction::Edit => {
-            app.open_schedule_detail(&job_id, DetailTab::Config);
-            app.schedules.nav.editing = true;
-        }
     }
 }
 
-/// One job card; returns true when the card itself was clicked.
-fn draw_job_card(
-    app: &mut TillrApp,
+/// Short status of a list row, such as "Waiting quota · in 55m".
+fn row_status_line(job: &ScheduleJob, now: chrono::DateTime<Utc>) -> String {
+    let mut line = job.status.label().to_string();
+    let next = job
+        .quota_status
+        .as_ref()
+        .and_then(|q| {
+            q.decision
+                .as_ref()
+                .and_then(|d| d.next_wakeup_at.as_deref())
+                .or(q.next_check_at.as_deref())
+        })
+        .or(job.next_run_at.as_deref());
+    if matches!(
+        job.status,
+        ScheduleJobStatus::Scheduled | ScheduleJobStatus::WaitingQuota
+    ) && let Some(at) = next
+    {
+        let rel = format_relative_time_from_now(at, now);
+        if !rel.is_empty() {
+            line = format!("{line} · {rel}");
+        }
+    }
+    line
+}
+
+/// One selectable job row; returns true when clicked.
+fn draw_job_row(
     ui: &mut Ui,
     job: &ScheduleJob,
     now: chrono::DateTime<Utc>,
-    picked: &mut Option<(String, JobAction)>,
+    selected: bool,
 ) -> bool {
-    let card_id = ui.id().with(("schedule_card", &job.id));
-    let previous = ui
-        .ctx()
-        .data(|d| d.get_temp::<egui::Rect>(card_id))
-        .unwrap_or(egui::Rect::NOTHING);
-    let hovered = ui.rect_contains_pointer(previous);
-    // Registered before the content so the menu button stays on top of it.
-    let card = ui.interact(previous, card_id.with("click"), Sense::click());
-    let resp = egui::Frame::new()
-        .fill(if hovered {
-            theme::BG_ELEVATED
-        } else {
-            theme::BG_SURFACE
-        })
-        .stroke(Stroke::new(
-            1.0_f32,
-            if hovered {
-                theme::BORDER_STRONG
-            } else {
-                theme::BORDER
-            },
-        ))
-        .corner_radius(egui::CornerRadius::same(theme::RADIUS_BOX))
-        .inner_margin(Margin::symmetric(12, 10))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            // Clicks on the text belong to the card.
-            ui.style_mut().interaction.selectable_labels = false;
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if let Some(action) = actions_menu(app, ui, job, true) {
-                        *picked = Some((job.id.clone(), action));
-                    }
-                    status_badge(ui, job.status.label(), job_status_color(job.status));
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        let (dot, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-                        ui.painter()
-                            .circle_filled(dot.center(), 4.0, job_status_color(job.status));
-                        let name = RichText::new(&job.name)
-                            .size(13.0)
-                            .strong()
-                            .color(theme::TEXT_PRIMARY);
-                        ui.add(egui::Label::new(name).truncate());
-                    });
-                });
-            });
-            let line = |ui: &mut Ui, text: String, color| {
-                ui.add(egui::Label::new(RichText::new(text).size(11.0).color(color)).wrap());
-            };
-            line(ui, card_trigger_line(job, now), theme::TEXT_BODY);
-            line(ui, format_action_summary(&job.action), theme::TEXT_MUTED);
-            if let Some(err) = &job.last_error {
-                line(
-                    ui,
-                    format!("Error: {}", humanize_last_error(err)),
-                    theme::RED,
-                );
-            }
-        });
-    ui.ctx()
-        .data_mut(|d| d.insert_temp(card_id, resp.response.rect));
-    if card.hovered() {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, &job.name)
+    });
+    let fill = if selected {
+        Some(theme::ACCENT_SOFT)
+    } else if resp.hovered() {
+        Some(theme::BG_ELEVATED)
+    } else {
+        None
+    };
+    let radius = egui::CornerRadius::same(theme::RADIUS_FIELD);
+    if let Some(fill) = fill {
+        ui.painter().rect_filled(rect, radius, fill);
+    }
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0_f32, theme::ACCENT),
+            egui::StrokeKind::Inside,
+        );
+    }
+    ui.painter().circle_filled(
+        pos2(rect.left() + 12.0, rect.top() + 13.0),
+        4.0,
+        job_status_color(job.status),
+    );
+    let mut text = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(
+        pos2(rect.left() + 24.0, rect.top() + 4.0),
+        pos2(rect.right() - 6.0, rect.bottom() - 2.0),
+    )));
+    text.spacing_mut().item_spacing.y = 1.0;
+    text.style_mut().interaction.selectable_labels = false;
+    let name = RichText::new(&job.name)
+        .size(13.0)
+        .color(theme::TEXT_PRIMARY);
+    text.add(egui::Label::new(name).truncate());
+    let line = RichText::new(row_status_line(job, now))
+        .size(11.0)
+        .color(theme::TEXT_MUTED);
+    text.add(egui::Label::new(line).truncate());
+    if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    card.clicked()
+    resp.on_hover_text(format!(
+        "{}\n{}\n{}",
+        job.name,
+        card_trigger_line(job, now),
+        format_action_summary(&job.action)
+    ))
+    .clicked()
 }
 
-pub(super) fn draw_manager_view(app: &mut TillrApp, ui: &mut Ui, close: &mut bool) {
+/// Left column of the page: title, New, filters and the job rows.
+pub(super) fn draw_list(app: &mut TillrApp, ui: &mut Ui, narrow: bool) {
     let (active_n, paused_n, history_n) = app.schedules.tab_counts();
     let all_n = app.schedules.jobs.len();
     let busy = app.schedules.busy;
 
     ui.horizontal(|ui| {
-        let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-        paint_clock(ui.painter(), r, theme::ACCENT);
         ui.label(
             RichText::new("Schedules")
-                .size(16.0)
+                .size(18.0)
                 .strong()
                 .color(theme::TEXT_PRIMARY),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if header_icon_button(ui, "Close (Esc)", icons::paint_close).clicked() {
-                *close = true;
+            if narrow && header_icon_button(ui, "Close (Esc)", icons::paint_close).clicked() {
+                app.leave_schedules_page(ScheduleLeave::Close);
             }
-            if primary_button(ui, "+ New Schedule", !busy).clicked() {
+            if secondary_button(ui, "+ New", theme::TEXT_BODY, !busy).clicked() {
                 app.open_new_schedule_modal();
             }
             if header_icon_button(ui, "Refresh schedules", icons::paint_refresh).clicked() {
@@ -304,9 +293,9 @@ pub(super) fn draw_manager_view(app: &mut TillrApp, ui: &mut Ui, close: &mut boo
         });
     });
 
-    ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
+    ui.add_space(8.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
         for (tab, label) in [
             (SchedulesTab::Active, format!("Active ({active_n})")),
             (SchedulesTab::Paused, format!("Paused ({paused_n})")),
@@ -320,8 +309,10 @@ pub(super) fn draw_manager_view(app: &mut TillrApp, ui: &mut Ui, close: &mut boo
         }
     });
     ext_separator(ui);
-
-    draw_feedback(app, ui);
+    // Beside a job, its pane shows the feedback.
+    if narrow {
+        draw_feedback(app, ui);
+    }
     ui.add_space(8.0);
 
     let jobs: Vec<ScheduleJob> = app
@@ -330,16 +321,20 @@ pub(super) fn draw_manager_view(app: &mut TillrApp, ui: &mut Ui, close: &mut boo
         .into_iter()
         .cloned()
         .collect();
+    let selected = match &app.schedules.view {
+        ScheduleModalView::Detail { job_id } => Some(job_id.clone()),
+        _ => None,
+    };
     let now = Utc::now();
-    let mut picked = None;
     let mut open = None;
+    let mut open_new = false;
 
     scroll_body(
         ui,
         ScrollArea::vertical().id_salt("schedules_manager_scroll"),
         |ui| {
             if jobs.is_empty() {
-                ui.add_space(40.0);
+                ui.add_space(32.0);
                 ui.vertical_centered(|ui| {
                     let msg = match app.schedules.tab {
                         SchedulesTab::Active => "No active schedules yet.",
@@ -348,21 +343,29 @@ pub(super) fn draw_manager_view(app: &mut TillrApp, ui: &mut Ui, close: &mut boo
                         SchedulesTab::All => "No schedules yet.",
                     };
                     ui.label(RichText::new(msg).size(13.0).color(theme::TEXT_DIM));
+                    // Beside an empty pane, that pane carries the button.
+                    if narrow {
+                        ui.add_space(8.0);
+                        open_new = primary_button(ui, "New schedule", !busy).clicked();
+                    }
                 });
                 return;
             }
+            ui.spacing_mut().item_spacing.y = 2.0;
             for job in &jobs {
-                if draw_job_card(app, ui, job, now, &mut picked) {
+                let current = selected.as_deref() == Some(job.id.as_str());
+                if draw_job_row(ui, job, now, current) {
                     open = Some(job.id.clone());
                 }
-                ui.add_space(8.0);
             }
         },
     );
 
-    if let Some((id, action)) = picked {
-        run_action(app, id, action);
-    } else if let Some(id) = open {
-        app.open_schedule_detail(&id, DetailTab::Config);
+    if open_new {
+        app.open_new_schedule_modal();
+    } else if let Some(id) = open
+        && selected.as_deref() != Some(id.as_str())
+    {
+        app.open_schedule_detail(&id, DetailTab::Status);
     }
 }
