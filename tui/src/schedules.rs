@@ -381,6 +381,26 @@ pub struct ScheduleQuotaStatus {
     pub skipped_issues: Vec<ScheduleSkippedIssue>,
 }
 
+/// An issue or pull request a past run still keeps from being picked again.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct HeldIssue {
+    pub issue_number: u64,
+    pub issue_title: Option<String>,
+    /// Absent means issue.
+    pub item_kind: Option<String>,
+    /// Strings so newer daemon values never break the list.
+    pub reason: String,
+    pub run_status: String,
+    pub has_unpublished_work: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeldIssuesResponse {
+    pub held_issues: Vec<HeldIssue>,
+}
+
 /// An open issue or pull request the last issue-worker check passed over.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -571,7 +591,13 @@ impl ScheduleJob {
                 issue_worker,
                 extra,
                 ..
-            } => issue_worker.is_some() || !extra.is_empty(),
+            } => {
+                // A worker is only representable with quota pacing and a readable shape.
+                issue_worker.as_ref().is_some_and(|worker| {
+                    !matches!(self.trigger, ScheduleTrigger::QuotaPaced { .. })
+                        || ScheduleIssueWorkerConfig::deserialize(worker).is_err()
+                }) || !extra.is_empty()
+            }
             _ => false,
         };
         (trigger_blocked || action_blocked || self.missed_policy == ScheduleMissedPolicy::Unknown)
@@ -667,6 +693,14 @@ pub enum ScheduleAppAction {
     Deleted {
         id: String,
         result: Result<(), String>,
+    },
+    ReposLoaded {
+        generation: u64,
+        result: Result<Option<Vec<String>>, String>,
+    },
+    HeldLoaded {
+        job_id: String,
+        result: Result<Vec<HeldIssue>, String>,
     },
     Toggled(Result<ScheduleJob, String>),
     RanNow(Result<ScheduleRun, String>),
@@ -1843,27 +1877,6 @@ pub enum ActionKind {
     Shell,
 }
 
-impl ActionKind {
-    pub const ALL: [Self; 3] = [Self::NewSession, Self::FollowUp, Self::Shell];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::NewSession => "New session",
-            Self::FollowUp => "Follow-up",
-            Self::Shell => "Shell",
-        }
-    }
-
-    pub fn cycle(self, forward: bool) -> Self {
-        let i = Self::ALL.iter().position(|k| *k == self).unwrap_or(0);
-        if forward {
-            Self::ALL[(i + 1) % Self::ALL.len()]
-        } else {
-            Self::ALL[(i + Self::ALL.len() - 1) % Self::ALL.len()]
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntervalUnit {
     Seconds,
@@ -1888,6 +1901,310 @@ impl IntervalUnit {
             Self::ALL[(i + 1) % Self::ALL.len()]
         } else {
             Self::ALL[(i + Self::ALL.len() - 1) % Self::ALL.len()]
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Issue worker form
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchedulePullRequestSources {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependabot: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub others: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_merge: Option<bool>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleIssueWorkerConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_labels: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_labels: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_keywords: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_numbers: Option<Vec<u64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_with_open_pr: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issues: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_requests: Option<SchedulePullRequestSources>,
+    /// Options this form does not edit (assignee, milestone, prompt template,
+    /// newer daemon keys), preserved on save.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueWorkerForm {
+    pub enabled: bool,
+    pub repo: String,
+    pub issues: bool,
+    pub dependabot: bool,
+    pub own: bool,
+    pub others: bool,
+    pub auto_merge: bool,
+    pub skip_with_open_pr: bool,
+    pub order: String,
+    pub include_labels: String,
+    pub exclude_labels: String,
+    pub exclude_keywords: String,
+    pub exclude_numbers: String,
+    saved: Option<Box<ScheduleIssueWorkerConfig>>,
+}
+
+impl Default for IssueWorkerForm {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            repo: String::new(),
+            issues: true,
+            dependabot: false,
+            own: false,
+            others: false,
+            auto_merge: false,
+            skip_with_open_pr: true,
+            order: "oldest".to_string(),
+            include_labels: String::new(),
+            exclude_labels: String::new(),
+            exclude_keywords: String::new(),
+            exclude_numbers: String::new(),
+            saved: None,
+        }
+    }
+}
+
+fn join_list<T: ToString>(items: &Option<Vec<T>>) -> String {
+    items
+        .iter()
+        .flatten()
+        .map(T::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn split_list(raw: &str) -> impl Iterator<Item = &str> {
+    raw.split(',').map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// Keeps the saved list while its text is untouched: labels may contain commas.
+fn labels_from(text: &str, saved: &Option<Vec<String>>) -> Option<Vec<String>> {
+    if text.trim() == join_list(saved).trim() {
+        return saved.clone();
+    }
+    let items: Vec<String> = split_list(text).map(str::to_string).collect();
+    (!items.is_empty()).then_some(items)
+}
+
+fn numbers_from(text: &str) -> Result<Option<Vec<u64>>, String> {
+    let mut numbers = Vec::new();
+    for part in split_list(text) {
+        let n: u64 = part
+            .parse()
+            .map_err(|_| format!("Invalid excluded issue number \"{part}\"."))?;
+        if n == 0 {
+            return Err("Excluded issue numbers must be positive integers.".to_string());
+        }
+        numbers.push(n);
+    }
+    Ok((!numbers.is_empty()).then_some(numbers))
+}
+
+impl IssueWorkerForm {
+    fn load(cfg: ScheduleIssueWorkerConfig) -> Self {
+        let prs = cfg.pull_requests.clone().unwrap_or_default();
+        Self {
+            enabled: cfg.enabled.unwrap_or(true),
+            repo: cfg.repo.clone().unwrap_or_default(),
+            issues: cfg.issues.unwrap_or(true),
+            dependabot: prs.dependabot.unwrap_or(false),
+            own: prs.own.unwrap_or(false),
+            others: prs.others.unwrap_or(false),
+            auto_merge: prs.auto_merge.unwrap_or(false),
+            skip_with_open_pr: cfg.skip_with_open_pr.unwrap_or(true),
+            order: cfg.order.clone().unwrap_or_else(|| "oldest".to_string()),
+            include_labels: join_list(&cfg.include_labels),
+            exclude_labels: join_list(&cfg.exclude_labels),
+            exclude_keywords: join_list(&cfg.exclude_keywords),
+            exclude_numbers: join_list(&cfg.exclude_numbers),
+            saved: Some(Box::new(cfg)),
+        }
+    }
+
+    /// Whether the action carries a worker: an enabled one, or a saved disabled one.
+    fn is_sent(&self) -> bool {
+        self.enabled
+            || self
+                .saved
+                .as_ref()
+                .is_some_and(|s| s.enabled == Some(false))
+    }
+
+    pub fn can_auto_merge(&self) -> bool {
+        self.dependabot || self.own
+    }
+
+    fn normalized(&self) -> Self {
+        let mut out = self.clone();
+        for text in [
+            &mut out.repo,
+            &mut out.include_labels,
+            &mut out.exclude_labels,
+            &mut out.exclude_keywords,
+            &mut out.exclude_numbers,
+        ] {
+            *text = text.trim().to_string();
+        }
+        out.auto_merge &= out.can_auto_merge();
+        out
+    }
+
+    fn build(&self) -> Result<ScheduleIssueWorkerConfig, String> {
+        let has_source = self.issues || self.can_auto_merge() || self.others;
+        if !has_source && self.enabled {
+            return Err(
+                "Issue worker needs at least one source: issues or pull requests.".to_string(),
+            );
+        }
+        let was_saved = self.saved.is_some();
+        let base = self.saved.as_deref().cloned().unwrap_or_default();
+        // Sent for a new worker; a saved one only gains a key when the value changes.
+        let explicit = |was: Option<bool>, value: bool| {
+            (!was_saved || was.is_some() || !value).then_some(value)
+        };
+        // Sent if it was already set or differs from the daemon default.
+        let flag = |was: Option<bool>, value: bool, default: bool| {
+            (was.is_some() || value != default).then_some(value)
+        };
+        let was = base.pull_requests.clone().unwrap_or_default();
+        let auto_merge = self.auto_merge && self.can_auto_merge();
+        let sources_untouched = was_saved && {
+            let old = Self::load(base.clone());
+            (
+                old.issues,
+                old.dependabot,
+                old.own,
+                old.others,
+                old.auto_merge,
+            ) == (
+                self.issues,
+                self.dependabot,
+                self.own,
+                self.others,
+                self.auto_merge,
+            )
+        };
+        let (issues, pull_requests) = if sources_untouched {
+            (base.issues, base.pull_requests.clone())
+        } else {
+            let prs = SchedulePullRequestSources {
+                dependabot: flag(was.dependabot, self.dependabot, false),
+                own: flag(was.own, self.own, false),
+                others: flag(was.others, self.others, false),
+                auto_merge: flag(was.auto_merge, auto_merge, false),
+                extra: was.extra,
+            };
+            (
+                // A disabled worker with no source would be rejected by the daemon.
+                has_source
+                    .then(|| flag(base.issues, self.issues, true))
+                    .flatten(),
+                (base.pull_requests.is_some() || prs != Default::default()).then_some(prs),
+            )
+        };
+        let repo = self.repo.trim();
+        let repo = if base.repo.as_deref().is_some_and(|r| r.trim() == repo) {
+            base.repo.clone()
+        } else {
+            (!repo.is_empty()).then(|| repo.to_string())
+        };
+        let exclude_numbers = if self.exclude_numbers.trim() == join_list(&base.exclude_numbers) {
+            base.exclude_numbers.clone()
+        } else {
+            match numbers_from(&self.exclude_numbers) {
+                Ok(numbers) => numbers,
+                // A disabled worker hides this field, so it keeps the saved value.
+                Err(_) if !self.enabled => base.exclude_numbers.clone(),
+                Err(e) => return Err(e),
+            }
+        };
+        Ok(ScheduleIssueWorkerConfig {
+            enabled: if was_saved {
+                flag(base.enabled, self.enabled, true)
+            } else {
+                Some(self.enabled)
+            },
+            repo,
+            include_labels: labels_from(&self.include_labels, &base.include_labels),
+            exclude_labels: labels_from(&self.exclude_labels, &base.exclude_labels),
+            exclude_keywords: labels_from(&self.exclude_keywords, &base.exclude_keywords),
+            exclude_numbers,
+            order: (!was_saved || base.order.is_some() || self.order != "oldest")
+                .then(|| self.order.clone()),
+            skip_with_open_pr: explicit(base.skip_with_open_pr, self.skip_with_open_pr),
+            issues,
+            pull_requests,
+            extra: base.extra,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum RepoStatus {
+    /// No folder to look up.
+    #[default]
+    Idle,
+    Loading,
+    Known(Vec<String>),
+    /// The daemon predates the lookup.
+    Unsupported,
+    Failed,
+}
+
+/// GitHub repositories of the folder in the form.
+#[derive(Debug, Clone, Default)]
+pub struct RepoLookup {
+    pub cwd: String,
+    pub status: RepoStatus,
+    /// Replies to a request of another generation are stale.
+    pub generation: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkChoice {
+    Issues,
+    Prompt,
+    FollowUp,
+    Shell,
+}
+
+impl WorkChoice {
+    const ALL: [Self; 4] = [Self::Issues, Self::Prompt, Self::FollowUp, Self::Shell];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Issues => "Issues and PRs",
+            Self::Prompt => "Prompt",
+            Self::FollowUp => "Follow-up",
+            Self::Shell => "Shell",
         }
     }
 }
@@ -2434,6 +2751,7 @@ struct ActionSnapshot {
     session_id: String,
     shell_command: String,
     shell_timeout_ms: String,
+    issue_worker: Option<IssueWorkerForm>,
 }
 
 #[derive(Debug, Clone)]
@@ -2477,6 +2795,10 @@ pub struct ScheduleForm {
     pub paced: PacedForm,
     /// Action to restore when leaving quota pacing, which only runs new sessions here.
     unpaced_action: Option<ActionKind>,
+    /// Trigger to restore when leaving the issue worker, which forces quota pacing.
+    trigger_before_work: Option<TriggerKind>,
+    pub issue_worker: IssueWorkerForm,
+    pub repos: RepoLookup,
     /// Until toggled by hand, new quota paced schedules default to a worktree.
     worktree_touched: bool,
     // Action: new_session
@@ -2521,6 +2843,9 @@ impl ScheduleForm {
             wait_for_reset: false,
             paced: PacedForm::default(),
             unpaced_action: None,
+            trigger_before_work: None,
+            issue_worker: IssueWorkerForm::default(),
+            repos: RepoLookup::default(),
             worktree_touched: false,
             cwd: defaults.cwd.clone(),
             agent: ScheduleAgent::Known(defaults.agent),
@@ -2624,8 +2949,15 @@ impl ScheduleForm {
                 require_approval_for_external_github,
                 disable_skills,
                 billing_mode,
+                issue_worker,
                 ..
             } => {
+                if let Some(cfg) = issue_worker
+                    .as_ref()
+                    .and_then(|v| ScheduleIssueWorkerConfig::deserialize(v).ok())
+                {
+                    form.issue_worker = IssueWorkerForm::load(cfg);
+                }
                 form.action_kind = ActionKind::NewSession;
                 form.cwd = cwd.clone();
                 form.agent = agent.clone();
@@ -2768,6 +3100,7 @@ impl ScheduleForm {
                 session_id: String::new(),
                 shell_command: String::new(),
                 shell_timeout_ms: String::new(),
+                issue_worker: self.sent_issue_worker().map(IssueWorkerForm::normalized),
             },
             ActionKind::FollowUp => ActionSnapshot {
                 kind: ActionKind::FollowUp,
@@ -2786,6 +3119,7 @@ impl ScheduleForm {
                 session_id: self.session_id.trim().to_string(),
                 shell_command: String::new(),
                 shell_timeout_ms: String::new(),
+                issue_worker: None,
             },
             ActionKind::Shell => ActionSnapshot {
                 kind: ActionKind::Shell,
@@ -2804,6 +3138,7 @@ impl ScheduleForm {
                 session_id: String::new(),
                 shell_command: self.shell_command.trim().to_string(),
                 shell_timeout_ms: self.shell_timeout_ms.trim().to_string(),
+                issue_worker: None,
             },
         }
     }
@@ -2817,7 +3152,86 @@ impl ScheduleForm {
         }
     }
 
+    fn sent_issue_worker(&self) -> Option<&IssueWorkerForm> {
+        (self.trigger_kind == TriggerKind::QuotaPaced
+            && self.action_kind == ActionKind::NewSession
+            && self.issue_worker.is_sent())
+        .then_some(&self.issue_worker)
+    }
+
+    pub fn work(&self) -> WorkChoice {
+        match self.action_kind {
+            ActionKind::NewSession
+                if self.trigger_kind == TriggerKind::QuotaPaced && self.issue_worker.enabled =>
+            {
+                WorkChoice::Issues
+            }
+            ActionKind::NewSession => WorkChoice::Prompt,
+            ActionKind::FollowUp => WorkChoice::FollowUp,
+            ActionKind::Shell => WorkChoice::Shell,
+        }
+    }
+
+    /// Switches the kind of work without dropping anything typed for the others.
+    pub fn set_work(&mut self, work: WorkChoice) {
+        self.unpaced_action = None;
+        self.action_kind = match work {
+            WorkChoice::Issues | WorkChoice::Prompt => ActionKind::NewSession,
+            WorkChoice::FollowUp => ActionKind::FollowUp,
+            WorkChoice::Shell => ActionKind::Shell,
+        };
+        self.issue_worker.enabled = work == WorkChoice::Issues;
+        if work == WorkChoice::Issues {
+            if self.trigger_kind != TriggerKind::QuotaPaced {
+                let previous = self.trigger_kind;
+                self.set_trigger_kind(TriggerKind::QuotaPaced);
+                self.trigger_before_work = Some(previous);
+            }
+        } else if let Some(previous) = self.trigger_before_work.take() {
+            self.set_trigger_kind(previous);
+        } else if self.trigger_kind == TriggerKind::QuotaPaced && work != WorkChoice::Prompt {
+            self.set_trigger_kind(TriggerKind::At);
+        }
+    }
+
+    /// The lookup result for the folder as currently typed.
+    pub fn repo_status(&self) -> &RepoStatus {
+        if self.repos.cwd == self.cwd.trim() {
+            &self.repos.status
+        } else {
+            &RepoStatus::Idle
+        }
+    }
+
+    /// Why the issue worker repository cannot be used in the folder, when that is known.
+    pub fn repo_mismatch(&self) -> Option<String> {
+        let repo = self.issue_worker.repo.trim();
+        if self.work() != WorkChoice::Issues || repo.is_empty() {
+            return None;
+        }
+        let RepoStatus::Known(repos) = self.repo_status() else {
+            return None;
+        };
+        if repos.is_empty() || repos.iter().any(|r| r.eq_ignore_ascii_case(repo)) {
+            return None;
+        }
+        Some(format!(
+            "Repository {repo} is not a GitHub remote of this folder ({}).",
+            repos.join(", ")
+        ))
+    }
+
+    /// A saved repository cannot be checked until the folder was looked up.
+    fn repo_check_pending(&self) -> bool {
+        let cwd = self.cwd.trim();
+        self.work() == WorkChoice::Issues
+            && !self.issue_worker.repo.trim().is_empty()
+            && !cwd.is_empty()
+            && (self.repos.cwd != cwd || self.repos.status == RepoStatus::Loading)
+    }
+
     pub fn set_trigger_kind(&mut self, kind: TriggerKind) {
+        self.trigger_before_work = None;
         let was_paced = self.trigger_kind == TriggerKind::QuotaPaced;
         let paced = kind == TriggerKind::QuotaPaced;
         self.trigger_kind = kind;
@@ -2970,8 +3384,16 @@ impl ScheduleForm {
                 if cwd.is_empty() {
                     return Err("Working directory is required.".to_string());
                 }
+                let issue_worker = self
+                    .sent_issue_worker()
+                    .map(IssueWorkerForm::build)
+                    .transpose()?;
                 let prompt = self.prompt.trim();
-                if prompt.is_empty() {
+                if prompt.is_empty()
+                    && !issue_worker
+                        .as_ref()
+                        .is_some_and(|_| self.issue_worker.enabled)
+                {
                     return Err("Prompt is required.".to_string());
                 }
                 let model = self.model.trim();
@@ -2994,7 +3416,10 @@ impl ScheduleForm {
                         .then_some(true),
                     disable_skills: self.disable_skills.then_some(true),
                     billing_mode: self.billing_mode.clone(),
-                    issue_worker: None,
+                    issue_worker: issue_worker
+                        .map(serde_json::to_value)
+                        .transpose()
+                        .map_err(|e| e.to_string())?,
                     extra: Default::default(),
                 })
             }
@@ -3050,6 +3475,15 @@ impl ScheduleForm {
 
 fn derive_default_name(action: &ScheduleAction) -> String {
     let raw = match action {
+        ScheduleAction::NewSession {
+            prompt,
+            issue_worker: Some(worker),
+            ..
+        } if prompt.trim().is_empty()
+            && worker.get("enabled") != Some(&serde_json::Value::Bool(false)) =>
+        {
+            "GitHub issue worker"
+        }
         ScheduleAction::NewSession { prompt, .. } | ScheduleAction::FollowUp { prompt, .. } => {
             prompt.lines().next().unwrap_or("Scheduled chat").trim()
         }
@@ -3091,6 +3525,9 @@ pub struct SchedulesState {
     pub op_busy: bool,
     /// Job whose external approval decision is in flight.
     pub approval_busy: Option<String>,
+    /// Last repository lookup sent; outlives forms so late replies stay stale.
+    pub repo_generation: u64,
+    pub held_by_job: HashMap<String, Vec<HeldIssue>>,
     pub list_loading: bool,
     pub list_error: Option<String>,
 }
@@ -3101,6 +3538,8 @@ impl SchedulesState {
         self.runs_by_job.clear();
         self.runs_loading.clear();
         self.runs_error.clear();
+        self.held_by_job.clear();
+        self.repo_generation = self.repo_generation.wrapping_add(1);
         self.submit_req_id = self.submit_req_id.wrapping_add(1);
         self.submit_busy = false;
         self.op_busy = false;
@@ -3240,6 +3679,21 @@ pub enum FormField {
     PacedGracePeriod,
     PacedMaxGlobal,
     Worktree,
+    IwRepoText,
+    IwRepoChoice,
+    IwRepoUse(usize),
+    IwRepoRetry,
+    IwIssues,
+    IwDependabot,
+    IwOwn,
+    IwOthers,
+    IwAutoMerge,
+    IwSkipOpenPr,
+    IwOrder,
+    IwIncludeLabels,
+    IwExcludeLabels,
+    IwExcludeKeywords,
+    IwExcludeNumbers,
     ActionKind,
     Agent,
     Cwd,
@@ -3283,6 +3737,11 @@ impl FormField {
                 | Self::PacedMaxDuration
                 | Self::PacedGracePeriod
                 | Self::PacedMaxGlobal
+                | Self::IwRepoText
+                | Self::IwIncludeLabels
+                | Self::IwExcludeLabels
+                | Self::IwExcludeKeywords
+                | Self::IwExcludeNumbers
         )
     }
 
@@ -3364,11 +3823,31 @@ pub fn visible_form_fields(form: &ScheduleForm) -> Vec<FormField> {
     f.push(FormField::ActionKind);
     match form.action_kind {
         ActionKind::NewSession => {
-            f.push(FormField::Agent);
-            f.push(FormField::Cwd);
-            f.push(FormField::Model);
-            if form.agent.supports_effort() {
-                f.push(FormField::Effort);
+            let issues = form.work() == WorkChoice::Issues;
+            if issues {
+                f.push(FormField::Cwd);
+                push_repo_fields(form, &mut f);
+                f.push(FormField::IwIssues);
+                f.push(FormField::IwDependabot);
+                f.push(FormField::IwOwn);
+                f.push(FormField::IwOthers);
+                if form.issue_worker.can_auto_merge() {
+                    f.push(FormField::IwAutoMerge);
+                }
+                f.push(FormField::IwSkipOpenPr);
+                f.push(FormField::Prompt);
+                f.push(FormField::IwOrder);
+                f.push(FormField::IwIncludeLabels);
+                f.push(FormField::IwExcludeLabels);
+                f.push(FormField::IwExcludeKeywords);
+                f.push(FormField::IwExcludeNumbers);
+            } else {
+                f.push(FormField::Agent);
+                f.push(FormField::Cwd);
+                f.push(FormField::Model);
+                if form.agent.supports_effort() {
+                    f.push(FormField::Effort);
+                }
             }
             f.push(FormField::PermissionMode);
             if form.trigger_kind == TriggerKind::QuotaPaced
@@ -3378,7 +3857,9 @@ pub fn visible_form_fields(form: &ScheduleForm) -> Vec<FormField> {
                 f.push(FormField::Worktree);
             }
             f.push(FormField::ExternalApproval);
-            f.push(FormField::Prompt);
+            if !issues {
+                f.push(FormField::Prompt);
+            }
         }
         ActionKind::FollowUp => {
             f.push(FormField::SessionId);
@@ -3400,6 +3881,24 @@ pub fn visible_form_fields(form: &ScheduleForm) -> Vec<FormField> {
     f.push(FormField::MissedPolicy);
     f.push(FormField::Submit);
     f
+}
+
+fn push_repo_fields(form: &ScheduleForm, f: &mut Vec<FormField>) {
+    match form.repo_status() {
+        RepoStatus::Known(repos) if !repos.is_empty() => {
+            if repos.len() > 1 {
+                f.push(FormField::IwRepoChoice);
+            }
+            if form.repo_mismatch().is_some() {
+                f.extend((0..repos.len()).map(FormField::IwRepoUse));
+            }
+        }
+        RepoStatus::Loading => {}
+        RepoStatus::Failed => f.extend([FormField::IwRepoText, FormField::IwRepoRetry]),
+        RepoStatus::Idle | RepoStatus::Unsupported | RepoStatus::Known(_) => {
+            f.push(FormField::IwRepoText)
+        }
+    }
 }
 
 pub const AT_PRESETS: [(&str, i64); 3] = [("+30m", 30), ("+2h", 120), ("tomorrow 09:00", -1)];
@@ -3519,6 +4018,11 @@ impl SchedulesModalState {
             FormField::PacedMaxConcurrent(i) => {
                 paced.buckets.get_mut(i).map(|b| &mut b.max_concurrent)
             }
+            FormField::IwRepoText => Some(&mut self.form.issue_worker.repo),
+            FormField::IwIncludeLabels => Some(&mut self.form.issue_worker.include_labels),
+            FormField::IwExcludeLabels => Some(&mut self.form.issue_worker.exclude_labels),
+            FormField::IwExcludeKeywords => Some(&mut self.form.issue_worker.exclude_keywords),
+            FormField::IwExcludeNumbers => Some(&mut self.form.issue_worker.exclude_numbers),
             FormField::PacedTimezone => Some(&mut paced.timezone),
             FormField::PacedWindowName(i) => paced.windows.get_mut(i).map(|w| &mut w.name),
             FormField::PacedWindowStart(i) => paced.windows.get_mut(i).map(|w| &mut w.start_time),
@@ -3995,6 +4499,59 @@ impl SchedulesModalState {
         }
     }
 
+    /// The repository lookup to send now, if the folder of the form needs one.
+    /// The folder is looked up once it is committed, not while it is typed.
+    pub fn poll_repo_lookup(&mut self, state: &mut SchedulesState) -> Option<(u64, String)> {
+        if !matches!(
+            self.view,
+            ScheduleModalView::Create | ScheduleModalView::Edit { .. }
+        ) || self.form.work() != WorkChoice::Issues
+        {
+            return None;
+        }
+        let field = self.active_form_field();
+        let cwd = self.form.cwd.trim().to_string();
+        if (self.form_editing && field == FormField::Cwd) || cwd == self.form.repos.cwd {
+            return None;
+        }
+        state.repo_generation = state.repo_generation.wrapping_add(1);
+        self.form.repos = RepoLookup {
+            status: if cwd.is_empty() {
+                RepoStatus::Idle
+            } else {
+                RepoStatus::Loading
+            },
+            cwd: cwd.clone(),
+            generation: state.repo_generation,
+        };
+        self.keep_focus(field);
+        (!cwd.is_empty()).then_some((state.repo_generation, cwd))
+    }
+
+    fn apply_repos(&mut self, generation: u64, result: Result<Option<Vec<String>>, String>) {
+        if self.form.repos.generation != generation || self.form.repos.status != RepoStatus::Loading
+        {
+            return;
+        }
+        let field = self.active_form_field();
+        self.form.repos.status = match result {
+            Ok(Some(repos)) => RepoStatus::Known(repos),
+            Ok(None) => RepoStatus::Unsupported,
+            Err(_) => RepoStatus::Failed,
+        };
+        self.keep_focus(field);
+    }
+
+    /// Fields can appear or vanish around the focus.
+    fn keep_focus(&mut self, field: FormField) {
+        self.focus_field(field);
+        let len = visible_form_fields(&self.form).len();
+        self.form_field_idx = self.form_field_idx.min(len.saturating_sub(1));
+        if self.active_form_field() != field {
+            self.form_editing = false;
+        }
+    }
+
     fn focus_field(&mut self, field: FormField) {
         if let Some(i) = visible_form_fields(&self.form)
             .iter()
@@ -4016,6 +4573,8 @@ impl SchedulesModalState {
 
     /// Removes the focused time window, or stops using the focused bucket.
     fn remove_entry(&mut self, field: FormField) {
+        self.error = None;
+        self.notice = None;
         let paced = &mut self.form.paced;
         if let Some(i) = field.paced_window() {
             if i >= paced.windows.len() {
@@ -4048,6 +4607,55 @@ impl SchedulesModalState {
     fn cycle_field(&mut self, field: FormField, forward: bool) {
         let paced = &mut self.form.paced;
         match field {
+            FormField::IwRepoChoice => {
+                let RepoStatus::Known(repos) = self.form.repo_status() else {
+                    return;
+                };
+                // 0 is "chosen by gh"; 1.. index the repositories.
+                let repo = self.form.issue_worker.repo.trim();
+                let len = repos.len() + 1;
+                let cur = repos
+                    .iter()
+                    .position(|r| r.eq_ignore_ascii_case(repo))
+                    .map_or(0, |i| i + 1);
+                let next = if forward {
+                    (cur + 1) % len
+                } else {
+                    (cur + len - 1) % len
+                };
+                let value = next.checked_sub(1).map(|i| repos[i].clone());
+                self.form.issue_worker.repo = value.unwrap_or_default();
+            }
+            FormField::IwRepoUse(i) => {
+                if let RepoStatus::Known(repos) = self.form.repo_status()
+                    && let Some(repo) = repos.get(i)
+                {
+                    self.form.issue_worker.repo = repo.clone();
+                    self.error = None;
+                    // The button vanishes: move to what precedes it.
+                    self.focus_field(FormField::Cwd);
+                    return;
+                }
+            }
+            FormField::IwRepoRetry => {
+                self.form.repos = RepoLookup::default();
+                self.focus_field(FormField::Cwd);
+                return;
+            }
+            FormField::IwIssues => self.form.issue_worker.issues ^= true,
+            FormField::IwDependabot => self.form.issue_worker.dependabot ^= true,
+            FormField::IwOwn => self.form.issue_worker.own ^= true,
+            FormField::IwOthers => self.form.issue_worker.others ^= true,
+            FormField::IwAutoMerge => self.form.issue_worker.auto_merge ^= true,
+            FormField::IwSkipOpenPr => self.form.issue_worker.skip_with_open_pr ^= true,
+            FormField::IwOrder => {
+                let order = &mut self.form.issue_worker.order;
+                *order = if order == "newest" {
+                    "oldest".to_string()
+                } else {
+                    "newest".to_string()
+                };
+            }
             FormField::PacedBucket(i) => {
                 if let Some(bucket) = paced.buckets.get_mut(i) {
                     bucket.enabled = Some(!bucket.is_enabled());
@@ -4081,8 +4689,12 @@ impl SchedulesModalState {
                 self.form.worktree_touched = true;
             }
             FormField::TriggerKind => {
-                let next = self.form.trigger_kind.cycle(forward);
-                self.form.set_trigger_kind(next);
+                if self.form.work() == WorkChoice::Issues {
+                    self.notice = Some("Issues and PRs run with quota pacing.".to_string());
+                } else {
+                    let next = self.form.trigger_kind.cycle(forward);
+                    self.form.set_trigger_kind(next);
+                }
             }
             FormField::AtPreset => {
                 let len = AT_PRESETS.len();
@@ -4121,13 +4733,17 @@ impl SchedulesModalState {
                 self.form.wait_for_reset = !self.form.wait_for_reset;
             }
             FormField::ActionKind => {
-                if self.form.trigger_kind == TriggerKind::QuotaPaced
-                    && self.form.action_kind == ActionKind::NewSession
-                {
-                    self.notice = Some("Quota pacing runs a new session.".to_string());
+                let len = WorkChoice::ALL.len();
+                let cur = WorkChoice::ALL
+                    .iter()
+                    .position(|w| *w == self.form.work())
+                    .unwrap_or(0);
+                let next = if forward {
+                    (cur + 1) % len
                 } else {
-                    self.form.action_kind = self.form.action_kind.cycle(forward);
-                }
+                    (cur + len - 1) % len
+                };
+                self.form.set_work(WorkChoice::ALL[next]);
             }
             FormField::Agent => {
                 let next = if forward {
@@ -4217,6 +4833,18 @@ impl SchedulesModalState {
         }
         self.error = None;
         self.notice = None;
+        if self.form.repo_check_pending() {
+            // Ending the edit of the folder starts its lookup.
+            self.form_editing = false;
+            self.notice = Some("Checking the repository of this folder…".to_string());
+            return Effect::None;
+        }
+        if let Some(mismatch) = self.form.repo_mismatch() {
+            self.form_editing = false;
+            self.focus_field(FormField::IwRepoUse(0));
+            self.error = Some(mismatch);
+            return Effect::None;
+        }
         match edit_job_id {
             None => match self.form.build_create_request() {
                 Ok(req) => {
@@ -4269,6 +4897,20 @@ pub fn apply_schedule_action(
     action: ScheduleAppAction,
 ) -> Option<String> {
     match action {
+        ScheduleAppAction::ReposLoaded { generation, result } => {
+            if let Some(m) = modal {
+                m.apply_repos(generation, result);
+            }
+            None
+        }
+        ScheduleAppAction::HeldLoaded { job_id, result } => {
+            // An older daemon or a failed request just leaves the list out.
+            match result {
+                Ok(held) => state.held_by_job.insert(job_id, held),
+                Err(_) => state.held_by_job.remove(&job_id),
+            };
+            None
+        }
         ScheduleAppAction::StreamEvent(ev) => {
             match ev {
                 ScheduleStreamEvent::Snapshot(ScheduleListResponse { jobs, skipped }) => {
@@ -5345,7 +5987,7 @@ mod tests {
         let mut future = worker.clone();
         future["action"] = serde_json::json!({"kind": "orch"});
         let mut paced_worker = paced_job_json("job-1");
-        paced_worker["action"]["issueWorker"] = serde_json::json!({"enabled": true});
+        paced_worker["action"]["issueWorker"] = serde_json::json!({"order": 5});
         let mut paced_orch = paced_job_json("job-1");
         paced_orch["action"] = serde_json::json!({"kind": "orch", "cwd": "/repo"});
         let mut odd_shape = paced_job_json("job-1");
@@ -5686,5 +6328,261 @@ mod tests {
                 serde_json::from_value(serde_json::json!({ "skippedIssues": bad })).unwrap();
             assert!(status.skipped_issues.is_empty());
         }
+    }
+
+    fn worker_job(worker: serde_json::Value) -> serde_json::Value {
+        let mut raw = paced_job_json("job-1");
+        raw["action"]["prompt"] = serde_json::json!("");
+        raw["action"]["issueWorker"] = worker;
+        raw
+    }
+
+    fn worker_patch(form: &ScheduleForm) -> serde_json::Value {
+        let req = form.build_update_request().unwrap();
+        assert!(req.trigger.is_none());
+        serde_json::to_value(req.action.expect("action patch")).unwrap()["issueWorker"].clone()
+    }
+
+    #[test]
+    fn issue_worker_round_trips_unedited_keys_when_enabled_or_disabled() {
+        for enabled in [true, false] {
+            let worker = serde_json::json!({
+                "enabled": enabled,
+                "repo": "o/r",
+                "includeLabels": ["needs, review"],
+                "excludeLabels": [],
+                "excludeNumbers": [3],
+                "assignee": "none",
+                "milestone": "v1",
+                "promptTemplate": "{{title}}",
+                "noIssueRetryMs": 5000,
+                "future": {"a": 1},
+                "pullRequests": {"own": true, "next": "x"}
+            });
+            let mut raw = worker_job(worker.clone());
+            if !enabled {
+                raw["action"]["prompt"] = serde_json::json!("go");
+            }
+            let (_state, mut modal) = open_edit(raw);
+            assert_eq!(
+                modal.form.build_update_request().unwrap(),
+                UpdateScheduleRequest::default()
+            );
+            modal.form.cwd = "/elsewhere".into();
+            assert_eq!(worker_patch(&modal.form), worker);
+        }
+    }
+
+    #[test]
+    fn issue_worker_edits_keep_unknown_pull_request_keys() {
+        let (_state, mut modal) = open_edit(worker_job(serde_json::json!({
+            "pullRequests": {"own": true, "next": "x"}, "future": true
+        })));
+        modal.form.issue_worker.dependabot = true;
+        modal.form.issue_worker.exclude_numbers = "4, 5".into();
+        assert_eq!(
+            worker_patch(&modal.form),
+            serde_json::json!({
+                "excludeNumbers": [4, 5],
+                "pullRequests": {"own": true, "dependabot": true, "next": "x"},
+                "future": true
+            })
+        );
+    }
+
+    #[test]
+    fn issue_worker_create_defaults_validation_and_kept_values() {
+        let mut form = ScheduleForm::new_default(&defaults());
+        form.action_kind = ActionKind::Shell;
+        form.shell_command = "ls".into();
+        form.set_work(WorkChoice::Issues);
+        assert_eq!(form.work(), WorkChoice::Issues);
+        assert_eq!(form.trigger_kind, TriggerKind::QuotaPaced);
+        let req = form.build_create_request().unwrap();
+        assert_eq!(req.name, "GitHub issue worker");
+        let action = serde_json::to_value(&req.action).unwrap();
+        assert_eq!(
+            action["issueWorker"],
+            serde_json::json!({"enabled": true, "order": "oldest", "skipWithOpenPr": true})
+        );
+        assert_eq!(action["worktree"], true);
+
+        form.issue_worker.issues = false;
+        form.issue_worker.auto_merge = true;
+        assert_eq!(
+            form.build_create_request().unwrap_err(),
+            "Issue worker needs at least one source: issues or pull requests."
+        );
+        form.issue_worker.others = true;
+        form.issue_worker.exclude_numbers = "a".into();
+        assert_eq!(
+            form.build_create_request().unwrap_err(),
+            "Invalid excluded issue number \"a\"."
+        );
+        form.issue_worker.exclude_numbers.clear();
+        let action = serde_json::to_value(form.build_create_request().unwrap().action).unwrap();
+        assert_eq!(
+            action["issueWorker"]["pullRequests"],
+            serde_json::json!({"others": true})
+        );
+        assert_eq!(action["issueWorker"]["issues"], false);
+
+        form.set_work(WorkChoice::Shell);
+        assert_eq!(form.trigger_kind, TriggerKind::At);
+        assert_eq!(form.shell_command, "ls");
+        form.set_work(WorkChoice::Prompt);
+        assert_eq!(
+            form.build_create_request().unwrap_err(),
+            "Prompt is required."
+        );
+        form.set_work(WorkChoice::Issues);
+        assert!(form.issue_worker.others);
+    }
+
+    fn issue_form() -> (SchedulesState, SchedulesModalState, u64) {
+        let d = defaults();
+        let mut state = SchedulesState::default();
+        let mut modal = SchedulesModalState::new_create(&d);
+        modal.focus_field(FormField::ActionKind);
+        press(&mut modal, &mut state, KeyCode::Left);
+        assert_eq!(modal.form.work(), WorkChoice::Issues);
+        assert_eq!(modal.active_form_field(), FormField::ActionKind);
+        let (generation, cwd) = modal.poll_repo_lookup(&mut state).unwrap();
+        assert_eq!(cwd, "/repo");
+        (state, modal, generation)
+    }
+
+    fn reply(
+        state: &mut SchedulesState,
+        modal: &mut SchedulesModalState,
+        generation: u64,
+        result: Result<Option<Vec<String>>, String>,
+    ) {
+        apply_schedule_action(
+            state,
+            Some(modal),
+            ScheduleAppAction::ReposLoaded { generation, result },
+        );
+    }
+
+    #[test]
+    fn stale_repo_replies_are_ignored_and_folder_is_looked_up_on_commit() {
+        let (mut state, mut modal, first) = issue_form();
+        modal.focus_field(FormField::Cwd);
+        press(&mut modal, &mut state, KeyCode::Enter);
+        press(&mut modal, &mut state, KeyCode::Char('2'));
+        assert_eq!(modal.poll_repo_lookup(&mut state), None);
+        press(&mut modal, &mut state, KeyCode::Enter);
+        let (second, cwd) = modal.poll_repo_lookup(&mut state).unwrap();
+        assert_eq!(cwd, "/repo2");
+        reply(
+            &mut state,
+            &mut modal,
+            first,
+            Ok(Some(vec!["a/old".into()])),
+        );
+        assert_eq!(modal.form.repo_status(), &RepoStatus::Loading);
+        reply(
+            &mut state,
+            &mut modal,
+            second,
+            Ok(Some(vec!["a/new".into()])),
+        );
+        assert_eq!(
+            modal.form.repo_status(),
+            &RepoStatus::Known(vec!["a/new".into()])
+        );
+        assert_eq!(modal.active_form_field(), FormField::Cwd);
+
+        // A new form never accepts replies meant for an older one.
+        state.reset_for_connection();
+        let mut next = SchedulesModalState::new_create(&defaults());
+        next.form.set_work(WorkChoice::Issues);
+        next.poll_repo_lookup(&mut state).unwrap();
+        reply(
+            &mut state,
+            &mut next,
+            second,
+            Ok(Some(vec!["a/new".into()])),
+        );
+        assert_eq!(next.form.repo_status(), &RepoStatus::Loading);
+    }
+
+    #[test]
+    fn repo_lookup_falls_back_to_a_field_and_offers_retry() {
+        let (mut state, mut modal, generation) = issue_form();
+        reply(&mut state, &mut modal, generation, Ok(None));
+        assert!(visible_form_fields(&modal.form).contains(&FormField::IwRepoText));
+        modal.focus_field(FormField::IwRepoText);
+        press(&mut modal, &mut state, KeyCode::Enter);
+        press(&mut modal, &mut state, KeyCode::Char('o'));
+        assert_eq!(modal.form.issue_worker.repo, "o");
+
+        let (mut state, mut modal, generation) = issue_form();
+        reply(&mut state, &mut modal, generation, Err("boom".into()));
+        modal.focus_field(FormField::IwRepoRetry);
+        press(&mut modal, &mut state, KeyCode::Enter);
+        assert!(modal.poll_repo_lookup(&mut state).is_some());
+        assert_eq!(modal.form.repo_status(), &RepoStatus::Loading);
+    }
+
+    #[test]
+    fn mismatched_repo_blocks_save_until_replaced() {
+        let (mut state, mut modal) = open_edit(worker_job(serde_json::json!({"repo": "x/y"})));
+        let (generation, _) = modal.poll_repo_lookup(&mut state).unwrap();
+        modal.form.name = "renamed".into();
+        let save = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+        let d = defaults();
+        assert_eq!(modal.handle_key(save, &mut state, &d), Effect::None);
+        assert!(modal.notice.as_deref().unwrap().starts_with("Checking"));
+
+        reply(
+            &mut state,
+            &mut modal,
+            generation,
+            Ok(Some(vec!["a/b".into()])),
+        );
+        assert_eq!(modal.handle_key(save, &mut state, &d), Effect::None);
+        assert!(
+            modal
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("not a GitHub remote")
+        );
+        assert_eq!(modal.active_form_field(), FormField::IwRepoUse(0));
+        press(&mut modal, &mut state, KeyCode::Enter);
+        assert_eq!(modal.form.issue_worker.repo, "a/b");
+        assert!(matches!(
+            modal.handle_key(save, &mut state, &d),
+            Effect::SubmitUpdate { .. }
+        ));
+    }
+
+    #[test]
+    fn several_repos_are_a_choice_and_remove_clears_messages() {
+        let (mut state, mut modal, generation) = issue_form();
+        let repos = vec!["a/b".to_string(), "c/d".to_string()];
+        reply(&mut state, &mut modal, generation, Ok(Some(repos)));
+        modal.focus_field(FormField::IwRepoChoice);
+        press(&mut modal, &mut state, KeyCode::Right);
+        assert_eq!(modal.form.issue_worker.repo, "a/b");
+        press(&mut modal, &mut state, KeyCode::Left);
+        assert_eq!(modal.form.issue_worker.repo, "");
+
+        modal.error = Some("old".into());
+        modal.focus_field(FormField::PacedWindow(0));
+        press(&mut modal, &mut state, KeyCode::Char('x'));
+        assert_eq!(modal.error, None);
+    }
+
+    #[test]
+    fn held_issues_decode_tolerantly() {
+        let res: HeldIssuesResponse = serde_json::from_value(serde_json::json!({
+            "heldIssues": [{"issueNumber": 4, "reason": "new_reason", "extra": 1}, {}]
+        }))
+        .unwrap();
+        assert_eq!(res.held_issues[0].reason, "new_reason");
+        assert_eq!(res.held_issues.len(), 2);
     }
 }

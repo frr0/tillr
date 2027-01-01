@@ -1,8 +1,9 @@
 use crate::config::TuiConfig;
 use crate::protocol::*;
 use crate::schedules::{
-    ApprovalFailure, CreateScheduleRequest, ScheduleJob, ScheduleListResponse, ScheduleRun,
-    ScheduleRunsResponse, ScheduleStreamEvent, UpdateScheduleRequest,
+    ApprovalFailure, CreateScheduleRequest, HeldIssue, HeldIssuesResponse, ScheduleJob,
+    ScheduleListResponse, ScheduleRun, ScheduleRunsResponse, ScheduleStreamEvent,
+    UpdateScheduleRequest,
 };
 use anyhow::{Context, Result, anyhow};
 use futures_util::StreamExt;
@@ -957,6 +958,30 @@ impl DaemonClient {
         let resp = self.http.get(url).send().await?;
         let parsed: ScheduleRunsResponse = Self::parse_response(resp).await?;
         Ok(parsed.runs)
+    }
+
+    /// `None` when the daemon predates the lookup.
+    pub async fn schedule_github_repos(&self, cwd: &str) -> Result<Option<Vec<String>>> {
+        #[derive(serde::Deserialize)]
+        struct Response {
+            repos: Vec<String>,
+        }
+        let mut url = self.api_url(&["api", "schedules", "github-repos"])?;
+        url.query_pairs_mut().append_pair("cwd", cwd);
+        let resp = self.http.get(url).send().await?;
+        // Older daemons take the path for a schedule id and answer 404.
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let parsed: Response = Self::parse_response(resp).await?;
+        Ok(Some(parsed.repos))
+    }
+
+    pub async fn list_schedule_held_issues(&self, id: &str) -> Result<Vec<HeldIssue>> {
+        let url = self.api_url(&["api", "schedules", id, "held-issues"])?;
+        let resp = self.http.get(url).send().await?;
+        let parsed: HeldIssuesResponse = Self::parse_response(resp).await?;
+        Ok(parsed.held_issues)
     }
 
     pub fn spawn_schedules_stream(
