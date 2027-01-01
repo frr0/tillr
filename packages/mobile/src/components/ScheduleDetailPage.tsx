@@ -1,27 +1,27 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { KeyboardEvent } from 'react';
 import type {
   DecideExternalApprovalRequest,
   HeldIssue,
+  ProjectInfo,
   ReleaseHeldIssueResponse,
   ScheduleJob,
   ScheduleRun,
+  ScheduleSkippedIssue,
 } from '@tillr/shared';
-import {
-  ChevronDown,
-  ChevronRight,
-  ExternalLink,
-  X,
-  Zap,
-} from 'lucide-react';
+import { ArrowLeft, ChevronDown, ChevronRight, ExternalLink, Pause, Play, Zap } from 'lucide-react';
 import { QuotaText } from './QuotaText';
-import { CARD_RADIUS, CONTROL } from './shapes';
+import { CARD_RADIUS, CONTROL, tabClass } from './shapes';
 import { SECONDARY_BUTTON, SOLID_BUTTON } from './browseShared';
 import { ActionsMenu } from './schedules/ActionsMenu';
 import { ExternalApprovalSection } from './schedules/ExternalApprovalSection';
 import { Collapsible } from './schedules/fields';
 import { FeedbackBanner } from './schedules/FeedbackBanner';
+import { FormBackButton, FormPages } from './schedules/FormPages';
 import { FullPage } from './schedules/FullPage';
 import { HeldIssuesSection } from './schedules/HeldIssuesSection';
+import { useDismissLayer } from './schedules/layers';
+import { useScheduleForm, type ScheduleFormOptions } from './schedules/useScheduleForm';
 import {
   canTogglePauseSchedule,
   describeActionFailure,
@@ -45,13 +45,22 @@ import {
   type ActionFeedback,
 } from '../schedules/scheduleFormat';
 
-export interface ScheduleDetailSheetProps {
-  open: boolean;
-  job: ScheduleJob | null;
+export interface ScheduleDetailPageProps {
+  job: ScheduleJob;
   runs: ScheduleRun[];
   loadingRuns?: boolean;
   heldIssues?: HeldIssue[];
   heldError?: string | null;
+  projects: ProjectInfo[];
+  generalDir?: string;
+  activeSessionId?: string | null;
+  activeSessionTitle?: string;
+  onListModels?: ScheduleFormOptions['onListModels'];
+  onUpdate: ScheduleFormOptions['onUpdate'];
+  /** Another schedule was asked for: switch at once, or after discarding unsaved edits. */
+  switchRequested?: boolean;
+  onSwitch?: () => void;
+  onCancelSwitch?: () => void;
   onClose: () => void;
   onLoadRuns: (id: string) => Promise<ScheduleRun[]>;
   onReleaseHeldIssue?: (
@@ -63,12 +72,97 @@ export interface ScheduleDetailSheetProps {
     id: string,
     body: DecideExternalApprovalRequest,
   ) => Promise<ScheduleJob>;
-  onEdit: (job: ScheduleJob) => void;
   onPause: (id: string) => Promise<ScheduleJob>;
   onResume: (id: string) => Promise<ScheduleJob>;
   onRunNow: (id: string) => Promise<ScheduleRun>;
   onDelete: (id: string) => Promise<void>;
   onOpenSession: (sessionId: string, job: ScheduleJob) => void;
+}
+
+const TABS = [
+  { id: 'status', label: 'Status' },
+  { id: 'settings', label: 'Settings' },
+  { id: 'history', label: 'History' },
+] as const;
+
+type DetailTab = (typeof TABS)[number]['id'];
+
+const ICON_BUTTON = `inline-flex shrink-0 items-center justify-center ${CONTROL} text-muted hover:bg-elevated hover:text-primary disabled:opacity-50`;
+
+const createUnavailable = () => Promise.reject(new Error('This page only edits schedules.'));
+
+/** Same texts as the desktop app, with a generic one for reasons added later. */
+function skipReasonText(item: ScheduleSkippedIssue): string {
+  switch (item.reason) {
+    case 'excluded':
+      return 'Excluded by number';
+    case 'in_flight':
+      return 'Already taken by another chat';
+    case 'open_pr':
+      return typeof item.prNumber === 'number'
+        ? `PR #${item.prNumber} already closes it`
+        : 'An open PR already closes it';
+    case 'labels':
+      return "Labels don't match";
+    case 'keywords':
+      return 'Contains an excluded keyword';
+    case 'assignee':
+      return "Assignee doesn't match";
+    case 'milestone':
+      return "Milestone doesn't match";
+    case 'rejected':
+      return 'Rejected by you';
+    case 'draft':
+      return 'Still a draft';
+    case 'handled':
+      return 'Already handled';
+    default:
+      return 'Skipped by the daemon';
+  }
+}
+
+function SkippedItems({ items }: { items: ScheduleSkippedIssue[] }) {
+  return (
+    <section aria-label="Skipped items" className="border-t border-default pt-2 space-y-1.5">
+      <h3 className="text-xs font-medium text-primary">Skipped</h3>
+      <ul className="space-y-1.5">
+        {items.map((item) => (
+          <li key={`${item.itemKind ?? 'issue'}-${item.number}`} className="min-w-0">
+            <p className="text-xs text-body break-words">
+              {item.itemKind === 'pr' ? 'PR ' : ''}#{item.number}
+              {item.title.trim() ? ` · ${item.title.trim()}` : ''}
+            </p>
+            <p className="text-[11px] text-muted break-words">{skipReasonText(item)}</p>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function DiscardDialog({ onKeep, onDiscard }: { onKeep: () => void; onDiscard: () => void }) {
+  useDismissLayer(true, onKeep);
+  return (
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-5">
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-label="Discard changes?"
+        className={`w-full max-w-sm ${CARD_RADIUS} border border-default bg-surface p-4 space-y-3 shadow-2xl`}
+      >
+        <h2 className="text-base font-semibold text-primary">Discard changes?</h2>
+        <p className="text-xs text-muted">Your edits to this schedule are not saved.</p>
+        <div className="flex flex-wrap justify-end gap-2">
+          <button type="button" autoFocus onClick={onKeep} className={SECONDARY_BUTTON}>
+            Keep editing
+          </button>
+          <button type="button" onClick={onDiscard} className={`${SECONDARY_BUTTON} text-danger`}>
+            Discard
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function OrchBadge({ outcome }: { outcome: string }) {
@@ -98,37 +192,99 @@ function OrchLink({ url, label }: { url?: string; label: string }) {
   );
 }
 
-export function ScheduleDetailSheet({
-  open,
+/** Full-screen page of one schedule. Mount it with `key={job.id}`. */
+export function ScheduleDetailPage({
   job,
   runs,
   loadingRuns = false,
   heldIssues = [],
   heldError = null,
+  projects,
+  generalDir,
+  activeSessionId,
+  activeSessionTitle,
+  onListModels,
+  onUpdate,
+  switchRequested = false,
+  onSwitch,
+  onCancelSwitch,
   onClose,
   onLoadRuns,
   onReleaseHeldIssue,
   onDecideExternalApproval,
-  onEdit,
   onPause,
   onResume,
   onRunNow,
   onDelete,
   onOpenSession,
-}: ScheduleDetailSheetProps) {
+}: ScheduleDetailPageProps) {
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<ActionFeedback | null>(null);
   const [expandedOutputs, setExpandedOutputs] = useState<Record<string, boolean>>({});
 
+  const [tab, setTab] = useState<DetailTab>('status');
+  const [leaving, setLeaving] = useState<(() => void) | null>(null);
+
+  // The form edits a snapshot of the job, so that live updates never overwrite unsaved edits.
+  const configKey = JSON.stringify([job.name, job.trigger, job.action, job.missedPolicy]);
+  const syncedKeyRef = useRef(configKey);
+  const [formJob, setFormJob] = useState(job);
+  const form = useScheduleForm({
+    open: true,
+    editingJob: formJob,
+    projects,
+    generalDir,
+    onListModels: tab === 'settings' ? onListModels : undefined,
+    onClose: () => {},
+    onCreate: createUnavailable,
+    onUpdate,
+    onSaved: (saved) => {
+      setFormJob({ ...saved });
+      setFeedback({ kind: 'info', message: 'Schedule saved.' });
+    },
+  });
+  const { dirty, page } = form;
+
   useEffect(() => {
-    if (!open || !job) return;
+    if (dirty || syncedKeyRef.current === configKey) return;
+    syncedKeyRef.current = configKey;
+    setFormJob(job);
+  }, [configKey, dirty]);
+
+  const resetForm = () => {
+    syncedKeyRef.current = configKey;
+    setFormJob({ ...job });
+  };
+
+  // Declared before any nested layer: back closes dialogs, then the sub-page, then this page.
+  useDismissLayer(tab === 'settings' && page !== 'root', () => form.setPage('root'));
+
+  useEffect(() => {
+    if (switchRequested && !dirty) onSwitch?.();
+  }, [switchRequested, dirty, onSwitch]);
+
+  const requestLeave = (go: () => void) => {
+    if (dirty) setLeaving(() => go);
+    else go();
+  };
+
+  useEffect(() => {
     setFeedback(null);
     void onLoadRuns(job.id).catch((err) => {
       setFeedback(describeActionFailure(err, 'Failed to load run history.'));
     });
-  }, [open, job?.id, onLoadRuns]);
+  }, [job.id, onLoadRuns]);
 
-  if (!open || !job) return null;
+  const openSession = (sessionId: string) => requestLeave(() => onOpenSession(sessionId, job));
+
+  const onTabKey = (e: KeyboardEvent, index: number) => {
+    const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const next = TABS[(index + step + TABS.length) % TABS.length].id;
+    setTab(next);
+    document.getElementById(`schedule-tab-${next}`)?.focus();
+  };
 
   const isPaused = job.status === 'paused';
   const canTogglePause = canTogglePauseSchedule(job.status);
@@ -145,32 +301,57 @@ export function ScheduleDetailSheet({
     }
   };
 
+  const skipped = job.quotaStatus?.skippedIssues ?? [];
+
   return (
+    <>
     <FullPage
       label={job.name}
-      onDismiss={onClose}
+      viewKey={tab === 'settings' ? `settings:${page}` : tab}
+      onDismiss={() => requestLeave(onClose)}
       header={
         <>
-          <div className="min-w-0">
-            <h2 className="text-lg font-semibold text-primary break-words">{job.name}</h2>
+          <button
+            type="button"
+            onClick={() => requestLeave(onClose)}
+            aria-label="Back to schedules"
+            className={`-ml-1.5 ${ICON_BUTTON}`}
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+          <div className="min-w-0 flex-1">
+            <h2 className="text-lg font-semibold text-primary truncate">{job.name}</h2>
             <p className="text-xs text-muted truncate">{formatTriggerSummary(job.trigger)}</p>
           </div>
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex shrink-0 items-center">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void runAction(() => onRunNow(job.id), 'Failed to trigger schedule.')}
+              aria-label="Run now"
+              className={ICON_BUTTON}
+            >
+              <Zap className="w-5 h-5" />
+            </button>
+            {canTogglePause && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void runAction(
+                    () => (isPaused ? onResume(job.id) : onPause(job.id)),
+                    isPaused ? 'Failed to resume schedule.' : 'Failed to pause schedule.',
+                  )
+                }
+                aria-label={isPaused ? 'Resume' : 'Pause'}
+                className={ICON_BUTTON}
+              >
+                {isPaused ? <Play className="w-5 h-5" /> : <Pause className="w-5 h-5" />}
+              </button>
+            )}
             <ActionsMenu
-              key={job.id}
               name={job.name}
               disabled={busy}
-              paused={isPaused}
-              onTogglePause={
-                canTogglePause
-                  ? () =>
-                      void runAction(
-                        () => (isPaused ? onResume(job.id) : onPause(job.id)),
-                        isPaused ? 'Failed to resume schedule.' : 'Failed to pause schedule.',
-                      )
-                  : undefined
-              }
-              onEdit={() => onEdit(job)}
               onDelete={() =>
                 void runAction(async () => {
                   await onDelete(job.id);
@@ -178,20 +359,68 @@ export function ScheduleDetailSheet({
                 }, 'Failed to delete schedule.')
               }
             />
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close"
-              className={`inline-flex items-center justify-center ${CONTROL} text-muted hover:bg-elevated hover:text-primary`}
-            >
-              <X className="w-5 h-5" />
-            </button>
           </div>
         </>
+      }
+      toolbar={
+        <div role="tablist" aria-label="Schedule sections" className="flex gap-1.5">
+          {TABS.map(({ id, label }, index) => (
+            <button
+              key={id}
+              id={`schedule-tab-${id}`}
+              type="button"
+              role="tab"
+              aria-selected={tab === id}
+              aria-controls={tab === id ? `schedule-panel-${id}` : undefined}
+              tabIndex={tab === id ? 0 : -1}
+              onClick={() => setTab(id)}
+              onKeyDown={(e) => onTabKey(e, index)}
+              className={`flex-1 ${tabClass(tab === id)}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      }
+      footer={
+        tab === 'settings' ? (
+          <>
+            <button type="button" disabled={!dirty} onClick={resetForm} className={SECONDARY_BUTTON}>
+              Discard changes
+            </button>
+            <button
+              type="button"
+              disabled={form.submitting}
+              onClick={() => void form.submit()}
+              className={SOLID_BUTTON}
+            >
+              {form.submitting ? 'Saving...' : 'Save changes'}
+            </button>
+          </>
+        ) : undefined
       }
     >
       {feedback && <FeedbackBanner feedback={feedback} onDismiss={() => setFeedback(null)} />}
 
+      <div
+        role="tabpanel"
+        id={`schedule-panel-${tab}`}
+        aria-labelledby={`schedule-tab-${tab}`}
+        className="space-y-5"
+      >
+      {tab === 'settings' && (
+        <>
+          <FormBackButton form={form} />
+          <FormPages
+            form={form}
+            projects={projects}
+            activeSessionId={activeSessionId}
+            activeSessionTitle={activeSessionTitle}
+          />
+        </>
+      )}
+      {tab === 'status' && (
+        <>
       {job.pendingExternalApproval && (
         <ExternalApprovalSection
           key={`${job.id}-${job.pendingExternalApproval.key}`}
@@ -222,17 +451,6 @@ export function ScheduleDetailSheet({
             <dd className="text-body">{formatTimestamp(job.lastRunAt)}</dd>
           </div>
         </dl>
-
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void runAction(() => onRunNow(job.id), 'Failed to trigger schedule.')}
-          // Only one primary action per view: Approve takes it while an approval is pending.
-          className={`${job.pendingExternalApproval ? SECONDARY_BUTTON : SOLID_BUTTON} w-full gap-1.5`}
-        >
-          <Zap className="w-3.5 h-3.5" />
-          Run now
-        </button>
 
         <div className="border-t border-default pt-2.5">
           <div className="space-y-1 text-body">
@@ -315,7 +533,7 @@ export function ScheduleDetailSheet({
               return failedRun?.sessionId ? (
                 <button
                   type="button"
-                  onClick={() => onOpenSession(failedRun.sessionId!, job)}
+                  onClick={() => openSession(failedRun.sessionId!)}
                   className="inline-flex items-center gap-1 text-[11px] text-accent hover:underline"
                 >
                   <ExternalLink className="w-3 h-3" />
@@ -399,6 +617,8 @@ export function ScheduleDetailSheet({
         );
       })()}
 
+      {skipped.length > 0 && <SkippedItems items={skipped} />}
+
       {/* Held issues (issue-worker jobs only) */}
       {isIssueWorkerActionEnabled(job.action) && (heldIssues.length > 0 || Boolean(heldError)) && (
         <HeldIssuesSection
@@ -406,14 +626,20 @@ export function ScheduleDetailSheet({
           job={job}
           heldIssues={heldIssues}
           heldError={heldError}
-          onOpenSession={onOpenSession}
+          onOpenSession={openSession}
           onReleaseHeldIssue={onReleaseHeldIssue}
           onFeedback={setFeedback}
         />
       )}
 
-      {/* Run History */}
-      <Collapsible key={`runs-${job.id}`} title="Run history" defaultOpen>
+        </>
+      )}
+      {tab === 'history' && (
+        <section aria-label="Run history" className="space-y-2">
+          <div className="flex items-baseline justify-between gap-2">
+            <h3 className="text-xs font-medium text-primary">Run history</h3>
+            <span className="text-xs text-dim tabular-nums">{job.runCount} runs</span>
+          </div>
         {loadingRuns && runs.length === 0 ? (
           <p className="text-xs text-dim py-3">Loading runs...</p>
         ) : runs.length === 0 ? (
@@ -448,7 +674,7 @@ export function ScheduleDetailSheet({
                     {run.sessionId && (
                       <button
                         type="button"
-                        onClick={() => onOpenSession(run.sessionId!, job)}
+                        onClick={() => openSession(run.sessionId!)}
                         className={`inline-flex items-center gap-1.5 ${CONTROL} border border-default hover:bg-elevated px-3 text-xs font-medium text-body transition-colors`}
                       >
                         <ExternalLink className="w-3.5 h-3.5" />
@@ -563,7 +789,23 @@ export function ScheduleDetailSheet({
             })}
           </div>
         )}
-      </Collapsible>
+        </section>
+      )}
+      </div>
     </FullPage>
+    {(leaving || (switchRequested && dirty)) && (
+      <DiscardDialog
+        onKeep={() => {
+          setLeaving(null);
+          if (switchRequested) onCancelSwitch?.();
+        }}
+        onDiscard={() => {
+          setLeaving(null);
+          if (switchRequested) onSwitch?.();
+          else leaving?.();
+        }}
+      />
+    )}
+    </>
   );
 }
