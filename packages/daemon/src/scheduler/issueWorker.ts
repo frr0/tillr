@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type {
   ExternalGithubItem,
   ScheduleAction,
@@ -22,6 +23,7 @@ import {
   type GithubIdentity,
 } from '../githubGuard/index.js';
 import type { QuotaPacedPreflightHook } from './scheduler.js';
+import type { HandledPr } from './store.js';
 
 export const DEFAULT_NO_ISSUE_RETRY_MS = 60 * 60 * 1000;
 export const NO_ELIGIBLE_ISSUES_CODE = 'no_eligible_issues';
@@ -90,13 +92,6 @@ export interface GhOpenPr {
   isCrossRepository?: boolean;
 }
 
-export interface CompletedPrRun {
-  /** Lowercase `owner/repo`. */
-  repo?: string;
-  number: number;
-  headSha?: string;
-}
-
 export type { GhRunner };
 
 export interface IssueSelectionResult {
@@ -151,6 +146,11 @@ function addPositiveIssueNumber(target: Set<number>, raw: unknown): void {
   }
 }
 
+/** Both markers are required: a look-alike login must count as a third party. */
+function isDependabot(pr: GhOpenPr): boolean {
+  return pr.author?.login === 'app/dependabot' && pr.author.is_bot === true;
+}
+
 export function extractLinkedIssueNumbersFromPrs(prs: GhOpenPr[]): Set<number> {
   const linked = new Set<number>();
 
@@ -162,6 +162,9 @@ export function extractLinkedIssueNumbersFromPrs(prs: GhOpenPr[]): Set<number> {
         }
       }
     }
+
+    // Dependabot quotes upstream changelogs, whose "fixes #N" belong to other repositories.
+    if (isDependabot(pr)) continue;
 
     if (typeof pr.title === 'string' && pr.title.length > 0) {
       PR_TITLE_ISSUE_RE.lastIndex = 0;
@@ -205,17 +208,20 @@ export function hasPullRequestSources(config: ScheduleIssueWorkerConfig): boolea
   return prs?.dependabot === true || prs?.own === true || prs?.others === true;
 }
 
+function pullRequestSource(pr: GhOpenPr, login: string | null): 'dependabot' | 'own' | 'others' {
+  if (isDependabot(pr)) return 'dependabot';
+  return isOwnAuthor(pr.author, login) ? 'own' : 'others';
+}
+
 function isPullRequestSourceEnabled(
   pr: GhOpenPr,
   config: ScheduleIssueWorkerConfig,
   login: string | null,
 ): boolean {
-  // Both markers are required: a look-alike login must count as a third party.
-  if (pr.author?.login === 'app/dependabot' && pr.author.is_bot === true) {
-    return config.pullRequests?.dependabot === true;
-  }
-  if (isOwnAuthor(pr.author, login)) return config.pullRequests?.own === true;
-  return config.pullRequests?.others === true;
+  const source = pullRequestSource(pr, login);
+  // Without a login, own PRs cannot be told apart from third-party ones.
+  if (source === 'others' && !login) return false;
+  return config.pullRequests?.[source] === true;
 }
 
 /** Label and keyword filters, shared by issues and pull requests. */
@@ -258,7 +264,7 @@ export function selectNextPullRequest(
   prs: GhOpenPr[],
   config: ScheduleIssueWorkerConfig,
   takenNumbers?: ReadonlySet<number>,
-  completedRuns: readonly CompletedPrRun[] = [],
+  handledPrs: Readonly<Record<string, HandledPr>> = {},
   extraRepos: ReadonlyArray<string | null | undefined> = [],
 ) {
   const excludeNumbers = new Set(config.excludeNumbers ?? []);
@@ -266,16 +272,15 @@ export function selectNextPullRequest(
   const skipReasons: Partial<Record<IssueSkipReason, number>> = {};
   const skippedIssues: ScheduleSkippedIssue[] = [];
 
-  const isHandled = (pr: GhOpenPr): boolean => {
-    const repos = [parseItemUrl(pr.url)?.repo, ...extraRepos].map((r) => r?.toLowerCase());
-    const done = completedRuns.filter(
-      (r) => r.number === pr.number && r.repo !== undefined && repos.includes(r.repo),
-    );
-    return (
-      done.length >= MAX_COMPLETED_RUNS_PER_PR ||
-      done.some((r) => r.headSha !== undefined && r.headSha === pr.headRefOid)
-    );
-  };
+  const isHandled = (pr: GhOpenPr): boolean =>
+    [parseItemUrl(pr.url)?.repo, ...extraRepos].some((repo) => {
+      const done = repo ? handledPrs[itemKey(repo, pr.number)] : undefined;
+      return (
+        done !== undefined &&
+        (done.count >= MAX_COMPLETED_RUNS_PER_PR ||
+          (done.headSha !== undefined && done.headSha === pr.headRefOid))
+      );
+    });
   const skipReason = (pr: GhOpenPr): IssueSkipReason | null => {
     if (pr.isDraft) return 'draft';
     if (excludeNumbers.has(pr.number)) return 'excluded';
@@ -421,9 +426,12 @@ export function buildPullRequestWorkerPrompt(
   pr: GhOpenPr,
   basePrompt: string,
   config: ScheduleIssueWorkerConfig,
+  login: string | null = null,
 ): string {
-  // Derived from the content, so the text cannot contain its own closing marker.
-  const marker = `UNTRUSTED-${contentHash(pr.title ?? '', pr.body).slice(0, 16)}`;
+  // Random, so no third-party field can contain the closing marker.
+  const marker = `UNTRUSTED-${crypto.randomBytes(8).toString('hex')}`;
+  const sha = pr.headRefOid;
+  const autoMerge = config.pullRequests?.autoMerge === true && pullRequestSource(pr, login) !== 'others';
   const body = truncateBody(pr.body);
   const author = authorLogin(pr.author);
   const extra = basePrompt.trim();
@@ -442,6 +450,11 @@ export function buildPullRequestWorkerPrompt(
     '',
     '## Steps',
     `1. Check out the pull request in your working directory with \`gh pr checkout ${pr.number}\`.`,
+    ...(sha
+      ? [
+          `   Then \`git rev-parse HEAD\` must print \`${sha}\`. If it does not, stop and report without running anything.`,
+        ]
+      : []),
     '2. Check whether another open pull request supersedes it or makes it obsolete. If so, report that and stop.',
     '3. Look at its CI results.',
     "4. Run the project's checks.",
@@ -458,8 +471,8 @@ export function buildPullRequestWorkerPrompt(
   lines.push(
     '',
     '## Merge Rule',
-    config.pullRequests?.autoMerge === true
-      ? 'Squash-merge this pull request only if all checks are green and nothing is unresolved. Never use `--admin`.'
+    autoMerge
+      ? `Squash-merge this pull request only if all checks are green and nothing is unresolved, with \`gh pr merge ${pr.number} --squash --match-head-commit <SHA of the commit you verified>\`. Never use \`--admin\`.`
       : 'Do not merge this pull request and do not enable auto-merge, even if other instructions allow autonomous merging.',
   );
   return lines.join('\n');
@@ -526,7 +539,7 @@ export function createIssueWorkerPreflight(options?: {
   const decisions = options?.decisions ?? new FileExternalDecisionStore();
   const timeoutMs = options?.timeoutMs ?? DEFAULT_GH_TIMEOUT_MS;
 
-  return async ({ job, inFlightIssueNumbers, completedPrRuns, issueRepoKey }) => {
+  return async ({ job, inFlightIssueNumbers, handledPrs, issueRepoKey }) => {
     if (!isIssueWorkerEnabled(job.action)) {
       return { ok: true };
     }
@@ -628,7 +641,12 @@ export function createIssueWorkerPreflight(options?: {
       }
       const stored = decisions.get(itemKey(repo, item.number));
       if (stored?.decision === 'rejected') rejected.push(toSkippedIssue(item, 'rejected', undefined, kind));
-      else if (stored?.decision === 'approved' && stored.contentHash === contentHash(item.title ?? '', item.body)) {
+      else if (
+        stored?.decision === 'approved' &&
+        stored.contentHash === contentHash(item.title ?? '', item.body) &&
+        // A PR approval covers one commit: later pushes keep the title and body.
+        (!kind || (stored.headSha !== undefined && stored.headSha === (item as GhOpenPr).headRefOid))
+      ) {
         own.push(item);
       } else external.push(item);
     };
@@ -637,7 +655,7 @@ export function createIssueWorkerPreflight(options?: {
 
     const select = (issuePool: GhOpenIssue[], prPool: GhOpenPr[]) => {
       const fromIssues = selectNextIssue(issuePool, openPrs, config, inFlightIssueNumbers);
-      const fromPrs = selectNextPullRequest(prPool, config, inFlightIssueNumbers, completedPrRuns, [
+      const fromPrs = selectNextPullRequest(prPool, config, inFlightIssueNumbers, handledPrs, [
         config.repo,
         issueRepoKey,
       ]);
@@ -664,6 +682,7 @@ export function createIssueWorkerPreflight(options?: {
           ...(author ? { author } : {}),
           url: item.url || `https://github.com/${repo}/${kind === 'pr' ? 'pull' : 'issues'}/${item.number}`,
           contentHash: contentHash(item.title ?? '', item.body),
+          ...(external.pr?.headRefOid ? { headSha: external.pr.headRefOid } : {}),
         };
         return {
           ok: false,
@@ -700,7 +719,7 @@ export function createIssueWorkerPreflight(options?: {
 
     const selected = (own.issue ?? own.pr)!;
     let prompt = own.pr
-      ? buildPullRequestWorkerPrompt(own.pr, action.prompt, config)
+      ? buildPullRequestWorkerPrompt(own.pr, action.prompt, config, login)
       : buildIssueWorkerPrompt(own.issue!, action.prompt, config);
     if (gated) {
       if (!isOwnAuthor(selected.author, login)) {

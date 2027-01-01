@@ -1089,6 +1089,7 @@ export interface ScheduleIssueWorkerConfig {
     dependabot?: boolean;
     own?: boolean;
     others?: boolean;
+    /** Squash-merge when green. Never applies to PRs from `others`. */
     autoMerge?: boolean;
   };
 }

@@ -47,7 +47,6 @@ import {
   DEFAULT_NO_ISSUE_RETRY_MS,
   isIssueWorkerEnabled,
   NO_ELIGIBLE_ISSUES_CODE,
-  type CompletedPrRun,
 } from './issueWorker.js';
 import {
   checkOrchRepoConfig,
@@ -85,6 +84,8 @@ import {
   defaultSchedulesPath,
   emptyScheduleState,
   MAX_RUNS_PER_JOB,
+  recordHandledPr,
+  type HandledPr,
   MAX_SHELL_OUTPUT_BYTES,
   type QuotaPacedBackoffState,
   ScheduleStore,
@@ -154,7 +155,7 @@ export type QuotaPacedPreflightResult =
       skippedIssues?: ScheduleSkippedIssue[];
       nextWakeupMs?: number;
       /** Third-party item the user has to approve before the run can start. */
-      pendingApproval?: ExternalGithubItem & { contentHash: string };
+      pendingApproval?: ExternalGithubItem & { contentHash: string; headSha?: string };
     };
 
 export type QuotaPacedPreflightHook = (ctx: {
@@ -163,8 +164,8 @@ export type QuotaPacedPreflightHook = (ctx: {
   decision: QuotaPacedDecision;
   nowMs: number;
   inFlightIssueNumbers?: ReadonlySet<number>;
-  /** Completed pull request runs of every job, when the schedule picks pull requests. */
-  completedPrRuns?: readonly CompletedPrRun[];
+  /** PRs that completed runs worked on, when the schedule picks pull requests. */
+  handledPrs?: Readonly<Record<string, HandledPr>>;
   issueRepoKey?: string | null;
 }) => Promise<QuotaPacedPreflightResult> | QuotaPacedPreflightResult;
 
@@ -624,12 +625,13 @@ function formatDecisionSummary(
   decision: QuotaPacedDecision,
   manual = false,
   issueNumber?: number,
+  itemKind?: 'issue' | 'pr',
 ): string {
   const bucket = decision.selectedBucket ?? 'none';
   const cand = decision.candidates.find((c) => c.bucket === decision.selectedBucket);
   const parts: string[] = [];
   if (issueNumber !== undefined) {
-    parts.push(`#${issueNumber}`);
+    parts.push(`${itemKind === 'pr' ? 'PR ' : ''}#${issueNumber}`);
   }
   if (cand?.fiveHourRemaining !== undefined) {
     parts.push(`5h ${Math.round(cand.fiveHourRemaining)}%`);
@@ -1392,6 +1394,7 @@ export class SchedulerService {
     delete this.state.runs[id];
     delete this.state.quotaWaitMeta[id];
     delete this.state.externalApprovalHashes?.[id];
+    delete this.state.externalApprovalHeadShas?.[id];
     this.persist();
     this.broadcast({ type: 'job_deleted', id });
 
@@ -1499,7 +1502,13 @@ export class SchedulerService {
         });
       }
       // Throws on a failed write, so the request stays pending.
-      this.externalDecisions.set(pending, req.decision === 'approve' ? 'approved' : 'rejected', hash);
+      const approve = req.decision === 'approve';
+      this.externalDecisions.set(
+        pending,
+        approve ? 'approved' : 'rejected',
+        hash,
+        approve ? this.state.externalApprovalHeadShas?.[id] : undefined,
+      );
 
       const nowIso = new Date(this.now()).toISOString();
       this.clearPendingExternalApproval(job);
@@ -1520,6 +1529,7 @@ export class SchedulerService {
   private clearPendingExternalApproval(job: ScheduleJob): void {
     delete job.pendingExternalApproval;
     delete this.state.externalApprovalHashes?.[job.id];
+    delete this.state.externalApprovalHeadShas?.[job.id];
   }
 
   /**
@@ -1534,17 +1544,20 @@ export class SchedulerService {
     if (!result.pendingApproval) return;
     if (job.action.kind !== 'new_session' || !job.action.requireApprovalForExternalGithub) return;
 
-    const { contentHash, ...item } = result.pendingApproval;
+    const { contentHash, headSha, ...item } = result.pendingApproval;
     const hashes = (this.state.externalApprovalHashes ??= Object.create(null) as Record<string, string>);
     const previous = job.pendingExternalApproval;
     const sameKey = previous?.key === item.key;
-    if (sameKey && hashes[job.id] === contentHash) return;
+    const headShas = (this.state.externalApprovalHeadShas ??= Object.create(null) as Record<string, string>);
+    if (sameKey && hashes[job.id] === contentHash && headShas[job.id] === headSha) return;
 
     job.pendingExternalApproval = {
       ...item,
       requestedAt: sameKey ? previous.requestedAt : new Date(this.now()).toISOString(),
     };
     hashes[job.id] = contentHash;
+    if (headSha) headShas[job.id] = headSha;
+    else delete headShas[job.id];
     this.persist();
     this.notificationStore?.push({
       sessionId: '',
@@ -1575,14 +1588,14 @@ export class SchedulerService {
     }
     const repoKey = isIssueWorkerEnabled(action) ? await this.resolveIssueRepoKey(action) : null;
     const inFlightIssueNumbers = await this.getTakenIssueNumbers(action, repoKey, cwdKey);
-    const completedPrRuns =
+    const handledPrs =
       isIssueWorkerEnabled(action) && hasPullRequestSources(action.issueWorker)
-        ? this.getCompletedPrRuns()
+        ? structuredClone({ ...this.state.handledPrs })
         : undefined;
     const result = await this.preflight!({
       ...ctx,
       inFlightIssueNumbers,
-      ...(completedPrRuns ? { completedPrRuns, issueRepoKey: repoKey } : {}),
+      ...(handledPrs ? { handledPrs, issueRepoKey: repoKey } : {}),
     });
     return result.ok && repoKey ? { ...result, issueRepo: repoKey } : result;
   }
@@ -2538,12 +2551,10 @@ export class SchedulerService {
     return out;
   }
 
-  /** Limited by the run history, which keeps the last MAX_RUNS_PER_JOB runs of each job. */
-  private getCompletedPrRuns(): CompletedPrRun[] {
-    return Object.values(this.state.runs)
-      .flat()
-      .filter((r) => r.itemKind === 'pr' && r.status === 'completed' && r.issueNumber !== undefined)
-      .map((r) => ({ repo: r.issueRepo, number: r.issueNumber!, headSha: r.prHeadSha }));
+  private rememberHandledPr(run: ScheduleRun): void {
+    if (run.status !== 'completed' || run.itemKind !== 'pr' || !run.issueRepo) return;
+    const record = (this.state.handledPrs ??= Object.create(null) as Record<string, HandledPr>);
+    recordHandledPr(record, `${run.issueRepo}#${run.issueNumber}`, run.prHeadSha);
   }
 
   private hasRunningIssueRun(cwdKey: string, repoKey: string | null, issueNumber: number): boolean {
@@ -2996,6 +3007,7 @@ export class SchedulerService {
               quotaPacedDecision,
               isManual,
               preflightResult?.issueNumber,
+              preflightResult?.itemKind,
             ),
             decision: structuredClone(quotaPacedDecision),
           }
@@ -3450,6 +3462,7 @@ export class SchedulerService {
     run.completedAt = doneIso;
     if (error !== undefined) run.error = error;
     if (timedOut) run.timedOut = true;
+    this.rememberHandledPr(run);
 
     const current = this.findJob(active.jobId);
     if (!current) {
@@ -3660,6 +3673,7 @@ export class SchedulerService {
     doneMs: number,
     doneIso: string,
   ): void {
+    this.rememberHandledPr(run);
     // Re-lookup in case job was deleted while executing.
     const current = this.findJob(job.id);
     if (!current) {
