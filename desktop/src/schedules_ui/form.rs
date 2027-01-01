@@ -209,6 +209,7 @@ pub(super) fn route_error(error: &str) -> (FormPage, Option<Expand>) {
         "Shell command",
         "Timeout",
         "Repository",
+        "Issue worker",
         "Max issues",
     ]) {
         (FormPage::Action, None)
@@ -655,6 +656,26 @@ fn draw_issue_worker(ui: &mut Ui, f: &mut ScheduleForm, nav: &mut ScheduleNav) {
             },
         );
     });
+    toggle_row(ui, "Issues", &mut f.issue_worker_issues);
+    toggle_row(
+        ui,
+        "Dependabot pull requests",
+        &mut f.issue_worker_pr_dependabot,
+    );
+    toggle_row(ui, "My pull requests", &mut f.issue_worker_pr_own);
+    toggle_row(ui, "Others' pull requests", &mut f.issue_worker_pr_others);
+    if f.issue_worker_pr_dependabot || f.issue_worker_pr_own {
+        toggle_row(
+            ui,
+            "Merge when checks pass",
+            &mut f.issue_worker_pr_auto_merge,
+        );
+        ui.label(
+            RichText::new("Never applies to others' pull requests.")
+                .size(11.0)
+                .color(theme::TEXT_DIM),
+        );
+    }
     toggle_row(
         ui,
         "Skip issues with open PR",

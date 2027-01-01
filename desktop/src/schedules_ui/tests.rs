@@ -79,6 +79,22 @@ impl Harness {
         texts
     }
 
+    /// Scrolls the modal body to its end.
+    fn scroll_down(&mut self) {
+        let center = (self.screen / 2.0).to_pos2();
+        self.run(vec![
+            egui::Event::PointerMoved(center),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -4000.0),
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        for _ in 0..30 {
+            self.run(Vec::new());
+        }
+    }
+
     fn shows(&mut self, text: &str) -> bool {
         self.texts().iter().any(|(t, ..)| t.contains(text))
     }
@@ -244,6 +260,7 @@ fn waiting_job() -> ScheduleJob {
                 skip_with_open_pr: None,
                 prompt_template: None,
                 no_issue_retry_ms: None,
+                ..Default::default()
             })),
         },
     );
@@ -960,6 +977,7 @@ fn held_issue(
     crate::client::HeldIssue {
         issue_number,
         issue_title: Some(format!("Issue title {issue_number}")),
+        item_kind: None,
         run_id: format!("r-{issue_number}"),
         job_id: job_id.into(),
         job_name: job_name.into(),
@@ -1495,4 +1513,112 @@ fn external_approval_results_update_the_job_or_show_the_error() {
     decide(&mut h, Ok(updated));
     assert!(!h.shows("Approval needed"));
     assert!(!h.shows("This request is no longer pending."));
+}
+
+#[test]
+fn issue_worker_without_any_source_is_a_field_error() {
+    let mut h = Harness::new();
+    h.screen = vec2(900.0, 2000.0);
+    h.new_form();
+    let form = &mut h.app.schedules.form;
+    form.set_trigger_kind(TriggerKind::QuotaPaced);
+    form.issue_worker_enabled = true;
+    h.app.schedules.nav.page = FormPage::Action;
+    assert!(h.shows("Dependabot pull requests"));
+    assert!(h.shows("Others' pull requests"));
+    assert!(!h.shows("Merge when checks pass"));
+    h.app.schedules.form.issue_worker_pr_own = true;
+    h.scroll_down();
+    assert!(h.shows("Merge when checks pass"));
+    assert!(h.shows("Never applies to others' pull requests"));
+
+    h.app.schedules.form.issue_worker_pr_own = false;
+    h.app.schedules.form.issue_worker_issues = false;
+    let error = h.app.schedules.form.build_create_request().unwrap_err();
+    assert_eq!(route_error(&error), (FormPage::Action, None), "{error}");
+}
+
+fn job_with_skipped_items() -> ScheduleJob {
+    let mut job = waiting_job();
+    job.quota_status = Some(
+        serde_json::from_value(serde_json::json!({
+            "reason": "No eligible open issues",
+            "skippedIssues": [
+                { "number": 359, "title": "Fix the parser", "reason": "open_pr", "prNumber": 360 },
+                { "number": 362, "title": "Bump serde", "reason": "draft", "itemKind": "pr" },
+                { "number": 7, "title": "x".repeat(200), "reason": "from_the_future" }
+            ]
+        }))
+        .unwrap(),
+    );
+    job
+}
+
+#[test]
+fn why_waiting_lists_skipped_issues_and_pull_requests() {
+    let mut h = Harness::new();
+    h.screen = vec2(900.0, 900.0);
+    h.add_job(job_with_skipped_items());
+    {
+        let _guard = h._rt.enter();
+        h.app.open_schedule_detail("j1", DetailTab::Config);
+    }
+    for text in [
+        "Issue #359",
+        "Fix the parser",
+        "PR #360 already closes it",
+        "PR #362",
+        "Still a draft",
+        "Issue #7",
+        "Skipped by the daemon",
+    ] {
+        assert!(h.shows(text), "{text}");
+    }
+
+    h.screen = MIN_SCREEN;
+    let texts = h.texts();
+    let window = h
+        .ctx
+        .memory(|m| m.area_rect(egui::Id::new("schedules_modal")))
+        .unwrap();
+    assert!(window.width() <= 523.0, "width {}", window.width());
+    for (text, rect, clip) in texts {
+        if clip.intersects(rect) {
+            assert!(rect.right() <= window.right() - 19.0, "{text:?} overflows");
+        }
+    }
+}
+
+#[test]
+fn pull_requests_are_named_in_held_issues_and_runs() {
+    let mut h = Harness::new();
+    h.screen = vec2(900.0, 2000.0);
+    h.add_job(waiting_job());
+    {
+        let _guard = h._rt.enter();
+        h.app.open_schedule_detail("j1", DetailTab::Runs);
+    }
+    let mut item = held_issue(
+        12,
+        crate::client::HeldIssueReason::InProgress,
+        false,
+        false,
+        None,
+        "j1",
+        "Job",
+    );
+    item.item_kind = Some("pr".to_string());
+    h.app.schedules.held_job_id = Some("j1".into());
+    h.app.schedules.held_issues = vec![item];
+    assert!(h.shows("PR #12 Issue title 12"));
+
+    let run: crate::schedules::ScheduleRun = serde_json::from_value(serde_json::json!({
+        "id": "r1", "jobId": "j1", "status": "completed",
+        "triggeredAt": "2026-12-29T18:07:00Z", "triggerReason": "quota_paced",
+        "issueNumber": 44, "issueTitle": "Bump serde", "itemKind": "pr"
+    }))
+    .unwrap();
+    h.app.schedules.upsert_run(run);
+    h.app.schedules.clear_held_issues();
+    assert!(h.shows("PR #44 Bump serde"));
 }

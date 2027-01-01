@@ -1317,6 +1317,9 @@ pub enum HeldIssueReason {
 #[serde(rename_all = "camelCase")]
 pub struct HeldIssue {
     pub issue_number: u64,
+    /// "pr" for pull requests; absent means issue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue_title: Option<String>,
     pub run_id: String,
