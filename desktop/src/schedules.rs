@@ -249,6 +249,65 @@ pub struct ScheduleIssueWorkerConfig {
     pub prompt_template: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_issue_retry_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issues: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_requests: Option<SchedulePullRequestSources>,
+    /// Options added by newer daemons, preserved on save.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Open pull requests an issue worker may pick besides issues.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchedulePullRequestSources {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependabot: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub others: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_merge: Option<bool>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// An open issue or pull request the last issue-worker check passed over.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleSkippedIssue {
+    pub number: u64,
+    #[serde(default)]
+    pub title: String,
+    /// Stays a string so newer daemon values never break the job list.
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_number: Option<u64>,
+    /// "pr" for pull requests; absent means issue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_kind: Option<String>,
+}
+
+/// `Issue #12` or `PR #12`, from an optional `itemKind`.
+pub fn item_ref(item_kind: Option<&str>, number: u64) -> String {
+    let noun = if item_kind == Some("pr") {
+        "PR"
+    } else {
+        "Issue"
+    };
+    format!("{noun} #{number}")
+}
+
+/// Like [`item_ref`] but issues stay a bare `#12`.
+pub fn short_item_ref(item_kind: Option<&str>, number: u64) -> String {
+    if item_kind == Some("pr") {
+        item_ref(item_kind, number)
+    } else {
+        format!("#{number}")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -419,6 +478,8 @@ pub struct ScheduleQuotaStatus {
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<Box<QuotaPacedDecision>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_issues: Vec<ScheduleSkippedIssue>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -451,6 +512,8 @@ pub struct ScheduleRun {
     pub issue_number: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrap_up_sent_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1389,6 +1452,8 @@ struct IssueWorkerSnapshot {
     milestone: Option<String>,
     prompt_template: Option<String>,
     no_issue_retry_ms: Option<u64>,
+    /// Issues, Dependabot, own, others, auto-merge.
+    sources: [bool; 5],
     was_present_disabled: bool,
 }
 
@@ -1476,7 +1541,14 @@ pub struct ScheduleForm {
     pub issue_worker_milestone: Option<String>,
     pub issue_worker_prompt_template: Option<String>,
     pub issue_worker_no_issue_retry_ms: Option<u64>,
+    pub issue_worker_issues: bool,
+    pub issue_worker_pr_dependabot: bool,
+    pub issue_worker_pr_own: bool,
+    pub issue_worker_pr_others: bool,
+    pub issue_worker_pr_auto_merge: bool,
     issue_worker_was_present_disabled: bool,
+    /// The loaded config: keeps unknown keys and which optional keys were set.
+    issue_worker_base: ScheduleIssueWorkerConfig,
     // Action: follow_up
     pub session_id: String,
     // Action: shell
@@ -1540,7 +1612,13 @@ impl ScheduleForm {
             issue_worker_milestone: None,
             issue_worker_prompt_template: None,
             issue_worker_no_issue_retry_ms: None,
+            issue_worker_issues: true,
+            issue_worker_pr_dependabot: false,
+            issue_worker_pr_own: false,
+            issue_worker_pr_others: false,
+            issue_worker_pr_auto_merge: false,
             issue_worker_was_present_disabled: false,
+            issue_worker_base: ScheduleIssueWorkerConfig::default(),
             session_id: String::new(),
             shell_command: String::new(),
             shell_timeout_ms: String::new(),
@@ -1695,6 +1773,13 @@ impl ScheduleForm {
                     form.issue_worker_milestone = iw.milestone.clone();
                     form.issue_worker_prompt_template = iw.prompt_template.clone();
                     form.issue_worker_no_issue_retry_ms = iw.no_issue_retry_ms;
+                    form.issue_worker_issues = iw.issues.unwrap_or(true);
+                    let prs = iw.pull_requests.clone().unwrap_or_default();
+                    form.issue_worker_pr_dependabot = prs.dependabot.unwrap_or(false);
+                    form.issue_worker_pr_own = prs.own.unwrap_or(false);
+                    form.issue_worker_pr_others = prs.others.unwrap_or(false);
+                    form.issue_worker_pr_auto_merge = prs.auto_merge.unwrap_or(false);
+                    form.issue_worker_base = (**iw).clone();
                 }
             }
             ScheduleAction::FollowUp {
@@ -1819,6 +1904,13 @@ impl ScheduleForm {
             milestone: self.issue_worker_milestone.clone(),
             prompt_template: self.issue_worker_prompt_template.clone(),
             no_issue_retry_ms: self.issue_worker_no_issue_retry_ms,
+            sources: [
+                self.issue_worker_issues,
+                self.issue_worker_pr_dependabot,
+                self.issue_worker_pr_own,
+                self.issue_worker_pr_others,
+                self.issue_worker_pr_auto_merge,
+            ],
             was_present_disabled: self.issue_worker_was_present_disabled,
         })
     }
@@ -2244,41 +2336,47 @@ impl ScheduleForm {
     }
 
     fn build_issue_worker(&self) -> Result<Option<Box<ScheduleIssueWorkerConfig>>, String> {
-        if self.trigger_kind != TriggerKind::QuotaPaced {
+        if self.trigger_kind != TriggerKind::QuotaPaced
+            || (!self.issue_worker_enabled && !self.issue_worker_was_present_disabled)
+        {
             return Ok(None);
         }
-        if !self.issue_worker_enabled {
-            if self.issue_worker_was_present_disabled {
-                let repo = self.issue_worker_repo.trim();
-                return Ok(Some(Box::new(ScheduleIssueWorkerConfig {
-                    enabled: Some(false),
-                    repo: (!repo.is_empty()).then(|| repo.to_string()),
-                    include_labels: parse_csv_strings(&self.issue_worker_include_labels),
-                    exclude_labels: parse_csv_strings(&self.issue_worker_exclude_labels),
-                    exclude_keywords: parse_csv_strings(&self.issue_worker_exclude_keywords),
-                    exclude_numbers: parse_csv_numbers(&self.issue_worker_exclude_numbers)?,
-                    assignee: self.issue_worker_assignee.clone(),
-                    milestone: self.issue_worker_milestone.clone(),
-                    order: Some(if self.issue_worker_order == "newest" {
-                        "newest".to_string()
-                    } else {
-                        "oldest".to_string()
-                    }),
-                    skip_with_open_pr: Some(self.issue_worker_skip_with_open_pr),
-                    prompt_template: self.issue_worker_prompt_template.clone(),
-                    no_issue_retry_ms: self.issue_worker_no_issue_retry_ms,
-                })));
-            }
-            return Ok(None);
+        Ok(Some(Box::new(self.issue_worker_config()?)))
+    }
+
+    fn issue_worker_config(&self) -> Result<ScheduleIssueWorkerConfig, String> {
+        // An optional flag is sent if it was already set or differs from the daemon default.
+        let flag = |was: Option<bool>, value: bool, default: bool| {
+            (was.is_some() || value != default).then_some(value)
+        };
+        let mergeable = self.issue_worker_pr_dependabot || self.issue_worker_pr_own;
+        let has_source = self.issue_worker_issues || mergeable || self.issue_worker_pr_others;
+        if !has_source && self.issue_worker_enabled {
+            return Err(
+                "Issue worker needs at least one source: issues or pull requests.".to_string(),
+            );
         }
+        let base = self.issue_worker_base.clone();
+        let was = base.pull_requests.clone().unwrap_or_default();
+        let prs = SchedulePullRequestSources {
+            dependabot: flag(was.dependabot, self.issue_worker_pr_dependabot, false),
+            own: flag(was.own, self.issue_worker_pr_own, false),
+            others: flag(was.others, self.issue_worker_pr_others, false),
+            auto_merge: flag(
+                was.auto_merge,
+                self.issue_worker_pr_auto_merge && mergeable,
+                false,
+            ),
+            extra: was.extra,
+        };
         let repo = self.issue_worker_repo.trim();
         let order = if self.issue_worker_order == "newest" {
             "newest"
         } else {
             "oldest"
         };
-        Ok(Some(Box::new(ScheduleIssueWorkerConfig {
-            enabled: Some(true),
+        Ok(ScheduleIssueWorkerConfig {
+            enabled: Some(self.issue_worker_enabled),
             repo: (!repo.is_empty()).then(|| repo.to_string()),
             include_labels: parse_csv_strings(&self.issue_worker_include_labels),
             exclude_labels: parse_csv_strings(&self.issue_worker_exclude_labels),
@@ -2290,7 +2388,14 @@ impl ScheduleForm {
             skip_with_open_pr: Some(self.issue_worker_skip_with_open_pr),
             prompt_template: self.issue_worker_prompt_template.clone(),
             no_issue_retry_ms: self.issue_worker_no_issue_retry_ms,
-        })))
+            // A disabled worker with no source would be rejected by the daemon.
+            issues: has_source
+                .then(|| flag(base.issues, self.issue_worker_issues, true))
+                .flatten(),
+            pull_requests: (base.pull_requests.is_some() || prs != Default::default())
+                .then_some(prs),
+            extra: base.extra,
+        })
     }
 
     fn build_action(&self) -> Result<ScheduleAction, String> {
@@ -4162,6 +4267,7 @@ mod tests {
                     decision_summary: None,
                     decision: None,
                     issue_number: None,
+                    item_kind: None,
                     issue_title: None,
                     wrap_up_sent_at: None,
                     timed_out: None,
@@ -4594,6 +4700,106 @@ mod tests {
         }
     }
 
+    fn issue_worker_job(issue_worker: serde_json::Value) -> ScheduleJob {
+        serde_json::from_value(serde_json::json!({
+            "id": "j-iw",
+            "name": "Worker",
+            "trigger": {
+                "kind": "quota_paced",
+                "buckets": [{ "bucket": "claude", "enabled": true, "priority": 1 }]
+            },
+            "action": {
+                "kind": "new_session",
+                "cwd": "/repo",
+                "agent": "claude",
+                "prompt": "Go",
+                "issueWorker": issue_worker
+            },
+            "missedPolicy": "skip",
+            "status": "scheduled",
+            "createdAt": "2026-12-31T08:00:00Z",
+            "updatedAt": "2026-12-31T08:00:00Z",
+            "runCount": 0
+        }))
+        .unwrap()
+    }
+
+    /// The `issueWorker` sent after editing only the prompt of `form`.
+    fn patched_issue_worker(mut form: ScheduleForm) -> serde_json::Value {
+        form.prompt = "Changed".into();
+        let patch = form.build_update_request().unwrap();
+        serde_json::to_value(patch).unwrap()["action"]["issueWorker"].clone()
+    }
+
+    #[test]
+    fn issue_worker_pull_request_options_survive_an_edit() {
+        for enabled in [true, false] {
+            let worker = serde_json::json!({
+                "enabled": enabled,
+                "repo": "o/r",
+                "order": "oldest",
+                "skipWithOpenPr": true,
+                "pullRequests": { "dependabot": true, "autoMerge": false }
+            });
+            let mut form = ScheduleForm::from_job(&issue_worker_job(worker.clone()));
+            assert_eq!(
+                form.build_update_request().unwrap(),
+                UpdateScheduleRequest::default()
+            );
+            // A disabled worker still needs a prompt-independent round trip.
+            form.issue_worker_enabled = enabled;
+            assert_eq!(patched_issue_worker(form), worker);
+        }
+    }
+
+    #[test]
+    fn issue_worker_unknown_keys_round_trip() {
+        for enabled in [true, false] {
+            let worker = serde_json::json!({
+                "enabled": enabled,
+                "order": "oldest",
+                "skipWithOpenPr": true,
+                "issues": false,
+                "pullRequests": { "others": true, "futureFlag": 3 },
+                "futureOption": { "nested": 1 }
+            });
+            let form = ScheduleForm::from_job(&issue_worker_job(worker.clone()));
+            assert_eq!(patched_issue_worker(form), worker);
+        }
+    }
+
+    #[test]
+    fn issue_worker_sources_are_sent_only_when_meaningful() {
+        let worker = serde_json::json!({
+            "enabled": true, "order": "oldest", "skipWithOpenPr": true
+        });
+        let form = ScheduleForm::from_job(&issue_worker_job(worker.clone()));
+        assert!(form.issue_worker_issues);
+        assert_eq!(patched_issue_worker(form.clone()), worker);
+
+        let mut edit = form.clone();
+        edit.issue_worker_pr_own = true;
+        edit.issue_worker_pr_auto_merge = true;
+        assert_eq!(
+            patched_issue_worker(edit.clone())["pullRequests"],
+            serde_json::json!({ "own": true, "autoMerge": true })
+        );
+        // Without a mergeable source the hidden merge switch is not sent.
+        edit.issue_worker_pr_own = false;
+        edit.issue_worker_pr_others = true;
+        assert_eq!(
+            patched_issue_worker(edit)["pullRequests"],
+            serde_json::json!({ "others": true })
+        );
+
+        let mut none = form;
+        none.issue_worker_issues = false;
+        assert!(none.build_update_request().is_err());
+        // A disabled worker must not send a combination the daemon rejects.
+        none.issue_worker_enabled = false;
+        assert!(patched_issue_worker(none).get("issues").is_none());
+    }
+
     #[test]
     fn quota_paced_formatting_summary_and_subtitle() {
         let trigger = ScheduleTrigger::QuotaPaced {
@@ -5006,6 +5212,7 @@ mod tests {
                     skip_with_open_pr: None,
                     prompt_template: None,
                     no_issue_retry_ms: None,
+                    ..Default::default()
                 })),
             },
             missed_policy: ScheduleMissedPolicy::Skip,
@@ -5028,6 +5235,7 @@ mod tests {
         crate::client::HeldIssue {
             issue_number,
             issue_title: Some(format!("Issue {issue_number}")),
+            item_kind: None,
             run_id: format!("r-{issue_number}"),
             job_id: "a".into(),
             job_name: "Worker a".into(),

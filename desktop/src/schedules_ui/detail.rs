@@ -9,11 +9,11 @@ use super::{job_status_color, run_status_color};
 use crate::client::{HeldIssue, HeldIssueReason};
 use crate::schedules::{
     OrchRunItem, OrchTone, QuotaPacedBucketDecision, ScheduleAction, ScheduleJob,
-    ScheduleJobStatus, ScheduleModalView, ScheduleRun, ScheduleRunStatus, format_action_summary,
-    format_candidate_weekly, format_clock_time, format_duration_ms, format_pct_compact,
-    format_relative_epoch_ms, format_relative_time_from_now, format_timestamp,
+    ScheduleJobStatus, ScheduleModalView, ScheduleRun, ScheduleRunStatus, ScheduleSkippedIssue,
+    format_action_summary, format_candidate_weekly, format_clock_time, format_duration_ms,
+    format_pct_compact, format_relative_epoch_ms, format_relative_time_from_now, format_timestamp,
     format_trigger_summary, format_wakeup_reason, humanize_last_error, is_issue_worker_enabled,
-    orch_outcome_style, web_url,
+    item_ref, orch_outcome_style, short_item_ref, web_url,
 };
 use crate::state::TillrApp;
 use crate::ui::{draw_collapsible_header, ext_separator, settings_back_button};
@@ -288,9 +288,12 @@ fn draw_last_error(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob, err: &str
 }
 
 fn has_decision_data(job: &ScheduleJob) -> bool {
-    job.quota_status
-        .as_ref()
-        .is_some_and(|qs| qs.decision.is_some() || qs.reason.is_some() || qs.note.is_some())
+    job.quota_status.as_ref().is_some_and(|qs| {
+        qs.decision.is_some()
+            || qs.reason.is_some()
+            || qs.note.is_some()
+            || !qs.skipped_issues.is_empty()
+    })
 }
 
 pub(super) fn draw_decision_banner(ui: &mut Ui, job: &ScheduleJob) {
@@ -425,7 +428,51 @@ pub(super) fn draw_decision_banner(ui: &mut Ui, job: &ScheduleJob) {
                 });
             }
         }
+
+        for item in qs.map_or(&[][..], |q| &q.skipped_issues) {
+            ui.add_space(4.0);
+            let title = format!(
+                "{} · {}",
+                item_ref(item.item_kind.as_deref(), item.number),
+                item.title.trim()
+            );
+            ui.add(
+                egui::Label::new(RichText::new(title).size(11.5).color(theme::TEXT_PRIMARY))
+                    .truncate(),
+            );
+            ui.add(
+                egui::Label::new(
+                    RichText::new(skip_reason_text(item))
+                        .size(11.0)
+                        .color(theme::TEXT_MUTED),
+                )
+                .wrap(),
+            );
+        }
     });
+}
+
+/// Why the daemon passed over an item, with a generic text for values it may add later.
+fn skip_reason_text(item: &ScheduleSkippedIssue) -> String {
+    match item.reason.as_str() {
+        "excluded" => "Excluded by number",
+        "in_flight" => "Already taken by another chat",
+        "open_pr" => {
+            return match item.pr_number {
+                Some(n) => format!("PR #{n} already closes it"),
+                None => "An open PR already closes it".to_string(),
+            };
+        }
+        "labels" => "Labels don't match",
+        "keywords" => "Contains an excluded keyword",
+        "assignee" => "Assignee doesn't match",
+        "milestone" => "Milestone doesn't match",
+        "rejected" => "Rejected by you",
+        "draft" => "Still a draft",
+        "handled" => "Already handled",
+        _ => "Skipped by the daemon",
+    }
+    .to_string()
 }
 
 fn orch_tone_color(tone: OrchTone) -> Color32 {
@@ -776,9 +823,10 @@ fn draw_held_issues(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
     for item in items {
         let is_releasing_any = releasing_issue.is_some();
         let release_enabled = item.releasable && !is_releasing_any;
+        let item_label = short_item_ref(item.item_kind.as_deref(), item.issue_number);
         let title = match item.issue_title.as_deref().filter(|t| !t.trim().is_empty()) {
-            Some(title) => format!("#{} {}", item.issue_number, title.trim()),
-            None => format!("#{}", item.issue_number),
+            Some(title) => format!("{item_label} {}", title.trim()),
+            None => item_label.clone(),
         };
         let (dot_color, reason_text) = held_issue_reason_style(&item);
         let meta = held_issue_meta(&item, &job.id, now);
@@ -848,8 +896,8 @@ fn draw_held_issues(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(format!(
-                                        "This worktree has uncommitted or unpushed changes. Releasing #{} lets another run pick it up; the existing worktree and branch will not be deleted.",
-                                        item.issue_number
+                                        "This worktree has uncommitted or unpushed changes. Releasing {} lets another run pick it up; the existing worktree and branch will not be deleted.",
+                                        item_label
                                     ))
                                     .size(11.5)
                                     .color(theme::TEXT_BODY),
@@ -959,10 +1007,11 @@ fn draw_runs(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
                 });
             });
             if let Some(num) = run.issue_number {
+                let item_label = short_item_ref(run.item_kind.as_deref(), num);
                 ui.add_space(3.0);
                 let title = match run.issue_title.as_deref().filter(|t| !t.trim().is_empty()) {
-                    Some(title) => format!("#{num} {title}"),
-                    None => format!("#{num}"),
+                    Some(title) => format!("{item_label} {title}"),
+                    None => item_label,
                 };
                 ui.add(
                     egui::Label::new(RichText::new(title).size(11.5).color(theme::TEXT_PRIMARY))
