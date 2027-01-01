@@ -17,6 +17,16 @@ pub const MAX_INTERVAL_MS: u64 = 365 * 24 * 60 * 60_000;
 pub const MIN_SHELL_TIMEOUT_MS: u64 = 1_000;
 pub const MAX_SHELL_TIMEOUT_MS: u64 = 1_800_000;
 
+pub const DEFAULT_PACED_BUCKETS: [&str; 3] = ["claude", "agy:gemini", "agy:claude"];
+const PACED_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+const MIN_PACED_DURATION_MS: u64 = 60_000;
+const MAX_PACED_DURATION_MS: u64 = 12 * 60 * 60_000;
+const DEFAULT_MIN_PACED_MS: u64 = 10 * 60_000;
+const DEFAULT_MAX_PACED_MS: u64 = 45 * 60_000;
+const MIN_GRACE_PERIOD_MS: u64 = 10_000;
+const MAX_GRACE_PERIOD_MS: u64 = 30 * 60_000;
+const MAX_CONCURRENT_LIMIT: u32 = 10;
+
 pub const UNATTENDED_AUTO_PERMISSION_WARNING: &str = "Warning: auto mode may block waiting for approval during unattended runs. Use bypassPermissions only for trusted prompts, or plan for read-only runs.";
 pub const UNATTENDED_PLAN_PERMISSION_WARNING: &str =
     "Note: plan mode is read-only and may pause waiting for confirmation in unattended runs.";
@@ -213,6 +223,9 @@ pub struct QuotaPacedBucketConfig {
     pub priority: Option<serde_json::Number>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_concurrent: Option<serde_json::Number>,
+    /// Keys added by newer daemons; preserved on edit.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -235,6 +248,9 @@ pub struct QuotaPacedTimeWindow {
     pub expiring_threshold_ms: Option<serde_json::Number>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_duration_ms: Option<serde_json::Number>,
+    /// Keys added by newer daemons; preserved on edit.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -275,6 +291,9 @@ pub enum ScheduleTrigger {
         grace_period_ms: Option<serde_json::Number>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_concurrent_global: Option<serde_json::Number>,
+        /// Keys added by newer daemons; preserved on edit.
+        #[serde(flatten)]
+        extra: serde_json::Map<String, serde_json::Value>,
     },
     /// A trigger this client cannot decode; the raw JSON is preserved.
     #[serde(untagged)]
@@ -354,6 +373,48 @@ pub struct ScheduleQuotaStatus {
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<QuotaDecisionSummary>,
+    #[serde(
+        default,
+        deserialize_with = "tolerant_skipped_issues",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub skipped_issues: Vec<ScheduleSkippedIssue>,
+}
+
+/// An open issue or pull request the last issue-worker check passed over.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleSkippedIssue {
+    pub number: u64,
+    pub title: String,
+    /// Stays a string so newer daemon values never break the job list.
+    pub reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pr_number: Option<u64>,
+    /// "pr" for pull requests; absent means issue.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_kind: Option<String>,
+}
+
+/// Entries without a number are dropped; any other bad field is left empty.
+fn tolerant_skipped_issues<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<ScheduleSkippedIssue>, D::Error> {
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    let items = raw.as_array().map(Vec::as_slice).unwrap_or_default();
+    Ok(items
+        .iter()
+        .filter_map(|item| {
+            let text = |key: &str| item.get(key).and_then(|v| v.as_str());
+            Some(ScheduleSkippedIssue {
+                number: item.get("number")?.as_u64()?,
+                title: text("title").unwrap_or_default().to_string(),
+                reason: text("reason").unwrap_or_default().to_string(),
+                pr_number: item.get("prNumber").and_then(|v| v.as_u64()),
+                item_kind: text("itemKind").map(str::to_string),
+            })
+        })
+        .collect())
 }
 
 /// One quota bucket considered by the scheduler.
@@ -503,10 +564,7 @@ pub const EDIT_ELSEWHERE_MESSAGE: &str = "Edit this schedule from desktop or mob
 impl ScheduleJob {
     /// Why the TUI form cannot edit this job without losing data.
     pub fn edit_blocker(&self) -> Option<&'static str> {
-        let trigger_blocked = matches!(
-            self.trigger,
-            ScheduleTrigger::QuotaPaced { .. } | ScheduleTrigger::Unsupported(_)
-        );
+        let trigger_blocked = matches!(self.trigger, ScheduleTrigger::Unsupported(_));
         let action_blocked = match &self.action {
             ScheduleAction::Unsupported(_) => true,
             ScheduleAction::NewSession {
@@ -1737,10 +1795,17 @@ pub enum TriggerKind {
     At,
     Interval,
     Cron,
+    QuotaPaced,
 }
 
 impl TriggerKind {
-    pub const ALL: [Self; 4] = [Self::QuotaReady, Self::At, Self::Interval, Self::Cron];
+    pub const ALL: [Self; 5] = [
+        Self::QuotaReady,
+        Self::At,
+        Self::Interval,
+        Self::Cron,
+        Self::QuotaPaced,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -1748,6 +1813,7 @@ impl TriggerKind {
             Self::At => "At time",
             Self::Interval => "Interval",
             Self::Cron => "Cron",
+            Self::QuotaPaced => "When quota is available",
         }
     }
 
@@ -1763,7 +1829,9 @@ impl TriggerKind {
     pub fn default_missed_policy(self) -> ScheduleMissedPolicy {
         match self {
             Self::At => ScheduleMissedPolicy::RunNow,
-            Self::Interval | Self::Cron | Self::QuotaReady => ScheduleMissedPolicy::Skip,
+            Self::Interval | Self::Cron | Self::QuotaReady | Self::QuotaPaced => {
+                ScheduleMissedPolicy::Skip
+            }
         }
     }
 }
@@ -1824,6 +1892,515 @@ impl IntervalUnit {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Quota paced trigger form
+// ---------------------------------------------------------------------------
+
+pub fn is_agy_bucket(bucket: &str) -> bool {
+    bucket.starts_with("agy:")
+}
+
+fn format_ms_as_minutes(ms: f64) -> String {
+    let mins = ms / 60_000.0;
+    if mins.fract().abs() < 1e-6 {
+        format!("{}", mins.round() as u64)
+    } else {
+        format!("{mins:.1}")
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_string()
+    }
+}
+
+fn compact_number(n: &serde_json::Number) -> String {
+    match n.as_f64() {
+        Some(v) if v.fract() == 0.0 => format!("{}", v as i64),
+        _ => n.to_string(),
+    }
+}
+
+fn is_valid_hhmm(value: &str) -> bool {
+    let Some((h, m)) = value.split_once(':') else {
+        return false;
+    };
+    let two_digits = |v: &str| v.len() == 2 && v.bytes().all(|b| b.is_ascii_digit());
+    two_digits(h) && two_digits(m) && h < "24" && m < "60"
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PacedBucketRow {
+    pub bucket: String,
+    pub enabled: Option<bool>,
+    pub priority: String,
+    pub model: String,
+    pub effort: Option<String>,
+    pub max_concurrent: String,
+    /// Offered by the form but absent from the loaded schedule.
+    padding: bool,
+    extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl PacedBucketRow {
+    fn default_for(bucket: &str) -> Self {
+        Self {
+            bucket: bucket.to_string(),
+            enabled: Some(true),
+            priority: "1".to_string(),
+            model: String::new(),
+            effort: None,
+            max_concurrent: "1".to_string(),
+            padding: false,
+            extra: Default::default(),
+        }
+    }
+
+    fn padding_for(bucket: &str) -> Self {
+        Self {
+            enabled: Some(false),
+            padding: true,
+            ..Self::default_for(bucket)
+        }
+    }
+
+    fn from_config(cfg: &QuotaPacedBucketConfig) -> Self {
+        let number = |n: &Option<serde_json::Number>| n.as_ref().map(compact_number);
+        Self {
+            bucket: cfg.bucket.clone(),
+            enabled: cfg.enabled,
+            priority: number(&cfg.priority).unwrap_or_default(),
+            model: cfg.model.clone().unwrap_or_default(),
+            effort: cfg.effort.clone(),
+            max_concurrent: number(&cfg.max_concurrent).unwrap_or_default(),
+            padding: false,
+            extra: cfg.extra.clone(),
+        }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
+
+    /// An agy bucket always runs one job; its value is only editable when invalid.
+    pub fn max_concurrent_editable(&self) -> bool {
+        !is_agy_bucket(&self.bucket) || !matches!(self.max_concurrent.trim(), "" | "1")
+    }
+
+    pub fn to_config(&self) -> Result<QuotaPacedBucketConfig, String> {
+        let bucket = self.bucket.trim();
+        if bucket.is_empty() {
+            return Err("Bucket ID cannot be empty.".to_string());
+        }
+        let prio_raw = self.priority.trim();
+        let priority = if prio_raw.is_empty() {
+            None
+        } else {
+            let p: f64 = prio_raw
+                .parse()
+                .map_err(|_| format!("Priority for {bucket} must be a number in (0, 100]."))?;
+            if !p.is_finite() || p <= 0.0 || p > 100.0 {
+                return Err(format!(
+                    "Priority for {bucket} must be between 0 (exclusive) and 100."
+                ));
+            }
+            if p.fract() == 0.0 {
+                Some(serde_json::Number::from(p as u64))
+            } else {
+                serde_json::Number::from_f64(p)
+            }
+        };
+        let mc_raw = self.max_concurrent.trim();
+        let max_concurrent = if mc_raw.is_empty() {
+            None
+        } else {
+            let mc: u32 = mc_raw
+                .parse()
+                .map_err(|_| format!("Max concurrent for {bucket} must be a whole number."))?;
+            if !(1..=MAX_CONCURRENT_LIMIT).contains(&mc) {
+                return Err(format!(
+                    "Max concurrent for {bucket} must be between 1 and {MAX_CONCURRENT_LIMIT}."
+                ));
+            }
+            if is_agy_bucket(bucket) && mc > 1 {
+                return Err(format!(
+                    "Max concurrent must be 1 for agy bucket \"{bucket}\"."
+                ));
+            }
+            Some(serde_json::Number::from(mc))
+        };
+        let model = self.model.trim();
+        Ok(QuotaPacedBucketConfig {
+            bucket: bucket.to_string(),
+            enabled: self.enabled,
+            model: (!model.is_empty()).then(|| model.to_string()),
+            effort: self.effort.clone().filter(|e| !e.trim().is_empty()),
+            priority,
+            max_concurrent,
+            extra: self.extra.clone(),
+        })
+    }
+
+    fn cycle_effort(&mut self, forward: bool) {
+        let len = PACED_EFFORTS.len() + 1;
+        // 0 is "auto"; 1.. index PACED_EFFORTS.
+        let cur = self
+            .effort
+            .as_deref()
+            .and_then(|e| PACED_EFFORTS.iter().position(|o| *o == e))
+            .map_or(0, |i| i + 1);
+        let next = if forward {
+            (cur + 1) % len
+        } else {
+            (cur + len - 1) % len
+        };
+        self.effort = next.checked_sub(1).map(|i| PACED_EFFORTS[i].to_string());
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PacedWindowRow {
+    pub name: String,
+    pub start_time: String,
+    pub end_time: String,
+    pub min_five_hour_pct: String,
+    pub allow_run: Option<bool>,
+    pub allow_expiring_surplus: Option<bool>,
+    // Not editable in any client; preserved so edits don't drop them.
+    days: Option<Vec<u8>>,
+    min_weekly_pct: Option<serde_json::Number>,
+    expiring_threshold_ms: Option<serde_json::Number>,
+    max_duration_ms: Option<serde_json::Number>,
+    extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl PacedWindowRow {
+    fn new_blank() -> Self {
+        Self {
+            name: String::new(),
+            start_time: "09:00".to_string(),
+            end_time: "18:00".to_string(),
+            min_five_hour_pct: "20".to_string(),
+            allow_run: Some(true),
+            allow_expiring_surplus: Some(true),
+            days: None,
+            min_weekly_pct: None,
+            expiring_threshold_ms: None,
+            max_duration_ms: None,
+            extra: Default::default(),
+        }
+    }
+
+    fn preset(name: &str, start: &str, end: &str, floor: &str, drain: bool) -> Self {
+        Self {
+            name: name.to_string(),
+            start_time: start.to_string(),
+            end_time: end.to_string(),
+            min_five_hour_pct: floor.to_string(),
+            allow_expiring_surplus: Some(drain),
+            ..Self::new_blank()
+        }
+    }
+
+    fn day_night() -> Vec<Self> {
+        vec![
+            Self::preset("Interactive", "09:00", "20:00", "35", false),
+            Self::preset("Off-peak", "20:00", "09:00", "10", true),
+        ]
+    }
+
+    fn from_window(w: &QuotaPacedTimeWindow) -> Self {
+        Self {
+            name: w.name.clone().unwrap_or_default(),
+            start_time: w.start_time.clone(),
+            end_time: w.end_time.clone(),
+            min_five_hour_pct: compact_number(&w.min_five_hour_pct),
+            allow_run: w.allow_run,
+            allow_expiring_surplus: w.allow_expiring_surplus,
+            days: w.days.clone(),
+            min_weekly_pct: w.min_weekly_pct.clone(),
+            expiring_threshold_ms: w.expiring_threshold_ms.clone(),
+            max_duration_ms: w.max_duration_ms.clone(),
+            extra: w.extra.clone(),
+        }
+    }
+
+    /// `index` is zero based; messages count from one.
+    pub fn to_window(&self, index: usize) -> Result<QuotaPacedTimeWindow, String> {
+        let n = index + 1;
+        let start = self.start_time.trim();
+        let end = self.end_time.trim();
+        if !is_valid_hhmm(start) {
+            return Err(format!(
+                "Window {n} start time must be HH:MM (00:00–23:59)."
+            ));
+        }
+        if !is_valid_hhmm(end) {
+            return Err(format!("Window {n} end time must be HH:MM (00:00–23:59)."));
+        }
+        let raw = self.min_five_hour_pct.trim();
+        let floor: f64 = raw
+            .parse()
+            .map_err(|_| format!("Window {n} min 5h % must be a number (0–100)."))?;
+        if !(0.0..=100.0).contains(&floor) {
+            return Err(format!("Window {n} min 5h % must be between 0 and 100."));
+        }
+        let floor = if floor.fract() == 0.0 {
+            serde_json::Number::from(floor as u64)
+        } else {
+            serde_json::Number::from_f64(floor)
+                .ok_or_else(|| format!("Window {n} min 5h % must be a number (0–100)."))?
+        };
+        let name = self.name.trim();
+        Ok(QuotaPacedTimeWindow {
+            name: (!name.is_empty()).then(|| name.to_string()),
+            days: self.days.clone(),
+            start_time: start.to_string(),
+            end_time: end.to_string(),
+            min_five_hour_pct: floor,
+            min_weekly_pct: self.min_weekly_pct.clone(),
+            allow_run: self.allow_run,
+            allow_expiring_surplus: self.allow_expiring_surplus,
+            expiring_threshold_ms: self.expiring_threshold_ms.clone(),
+            max_duration_ms: self.max_duration_ms.clone(),
+            extra: self.extra.clone(),
+        })
+    }
+}
+
+/// A duration typed in minutes that remembers the milliseconds it was loaded from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PacedMinutes {
+    pub text: String,
+    original: Option<serde_json::Number>,
+}
+
+impl PacedMinutes {
+    fn new(text: &str) -> Self {
+        Self {
+            text: text.to_string(),
+            original: None,
+        }
+    }
+
+    fn from_ms(ms: &Option<serde_json::Number>) -> Self {
+        Self {
+            text: ms
+                .as_ref()
+                .and_then(|n| n.as_f64())
+                .map(format_ms_as_minutes)
+                .unwrap_or_default(),
+            original: ms.clone(),
+        }
+    }
+
+    fn to_ms(
+        &self,
+        label: &str,
+        min_ms: u64,
+        max_ms: u64,
+    ) -> Result<Option<serde_json::Number>, String> {
+        let trimmed = self.text.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        // Untouched values keep their exact milliseconds.
+        if let Some(orig) = &self.original
+            && orig.as_f64().map(format_ms_as_minutes).as_deref() == Some(trimmed)
+        {
+            return Ok(Some(orig.clone()));
+        }
+        let mins: f64 = trimmed
+            .parse()
+            .map_err(|_| format!("{label} must be a valid number."))?;
+        if !mins.is_finite() || mins < 0.0 {
+            return Err(format!("{label} must be a positive number."));
+        }
+        let ms = (mins * 60_000.0).round() as u64;
+        if ms < min_ms || ms > max_ms {
+            return Err(format!(
+                "{label} must be between {} and {}.",
+                format_duration_ms(min_ms),
+                format_duration_ms(max_ms)
+            ));
+        }
+        Ok(Some(serde_json::Number::from(ms)))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PacedForm {
+    pub buckets: Vec<PacedBucketRow>,
+    pub timezone: String,
+    pub windows: Vec<PacedWindowRow>,
+    /// The loaded schedule sent an explicit empty window list.
+    empty_windows_listed: bool,
+    pub min_duration: PacedMinutes,
+    pub max_duration: PacedMinutes,
+    pub grace_period: PacedMinutes,
+    pub max_concurrent_global: String,
+    extra: serde_json::Map<String, serde_json::Value>,
+    /// Which time window shows its fields.
+    pub open_window: Option<usize>,
+}
+
+impl Default for PacedForm {
+    fn default() -> Self {
+        Self {
+            buckets: DEFAULT_PACED_BUCKETS
+                .iter()
+                .map(|b| PacedBucketRow::default_for(b))
+                .collect(),
+            timezone: String::new(),
+            windows: PacedWindowRow::day_night(),
+            empty_windows_listed: false,
+            min_duration: PacedMinutes::new("10"),
+            max_duration: PacedMinutes::new("45"),
+            grace_period: PacedMinutes::new("3"),
+            max_concurrent_global: "1".to_string(),
+            extra: Default::default(),
+            open_window: None,
+        }
+    }
+}
+
+impl PacedForm {
+    fn load(trigger: &ScheduleTrigger) -> Option<Self> {
+        let ScheduleTrigger::QuotaPaced {
+            buckets,
+            timezone,
+            windows,
+            min_duration_ms,
+            max_duration_ms,
+            grace_period_ms,
+            max_concurrent_global,
+            extra,
+        } = trigger
+        else {
+            return None;
+        };
+        let mut rows: Vec<_> = buckets.iter().map(PacedBucketRow::from_config).collect();
+        for bucket in DEFAULT_PACED_BUCKETS {
+            if !rows.iter().any(|r| r.bucket == bucket) {
+                rows.push(PacedBucketRow::padding_for(bucket));
+            }
+        }
+        Some(Self {
+            buckets: rows,
+            timezone: timezone.clone().unwrap_or_default(),
+            windows: windows
+                .iter()
+                .flatten()
+                .map(PacedWindowRow::from_window)
+                .collect(),
+            empty_windows_listed: windows.as_ref().is_some_and(Vec::is_empty),
+            min_duration: PacedMinutes::from_ms(min_duration_ms),
+            max_duration: PacedMinutes::from_ms(max_duration_ms),
+            grace_period: PacedMinutes::from_ms(grace_period_ms),
+            max_concurrent_global: max_concurrent_global
+                .as_ref()
+                .map(compact_number)
+                .unwrap_or_default(),
+            extra: extra.clone(),
+            open_window: None,
+        })
+    }
+
+    /// The comparable content: trimmed text and no view state.
+    fn normalized(&self) -> Self {
+        let mut out = self.clone();
+        let trim = |s: &mut String| *s = s.trim().to_string();
+        for b in &mut out.buckets {
+            trim(&mut b.priority);
+            trim(&mut b.model);
+            trim(&mut b.max_concurrent);
+        }
+        for w in &mut out.windows {
+            trim(&mut w.name);
+            trim(&mut w.start_time);
+            trim(&mut w.end_time);
+            trim(&mut w.min_five_hour_pct);
+        }
+        trim(&mut out.timezone);
+        trim(&mut out.min_duration.text);
+        trim(&mut out.max_duration.text);
+        trim(&mut out.grace_period.text);
+        trim(&mut out.max_concurrent_global);
+        out.open_window = None;
+        out
+    }
+
+    fn build(&self) -> Result<ScheduleTrigger, String> {
+        if self.buckets.is_empty() {
+            return Err("Configure at least one quota bucket.".to_string());
+        }
+        if !self.buckets.iter().any(PacedBucketRow::is_enabled) {
+            return Err("Enable at least one quota bucket.".to_string());
+        }
+        let mut buckets = Vec::with_capacity(self.buckets.len());
+        for row in &self.buckets {
+            // A bucket the schedule never had is not added while it stays off.
+            if row.padding && *row == PacedBucketRow::padding_for(&row.bucket) {
+                continue;
+            }
+            buckets.push(row.to_config()?);
+        }
+        let windows = self
+            .windows
+            .iter()
+            .enumerate()
+            .map(|(i, w)| w.to_window(i))
+            .collect::<Result<Vec<_>, _>>()?;
+        let windows = (!windows.is_empty() || self.empty_windows_listed).then_some(windows);
+        let min_duration_ms = self.min_duration.to_ms(
+            "Min duration (m)",
+            MIN_PACED_DURATION_MS,
+            MAX_PACED_DURATION_MS,
+        )?;
+        let max_duration_ms = self.max_duration.to_ms(
+            "Max duration (m)",
+            MIN_PACED_DURATION_MS,
+            MAX_PACED_DURATION_MS,
+        )?;
+        let ms = |n: &Option<serde_json::Number>, default: u64| {
+            n.as_ref()
+                .and_then(|n| n.as_f64())
+                .unwrap_or(default as f64)
+        };
+        if ms(&min_duration_ms, DEFAULT_MIN_PACED_MS) > ms(&max_duration_ms, DEFAULT_MAX_PACED_MS) {
+            return Err("Min duration must not exceed max duration.".to_string());
+        }
+        let grace_period_ms = self.grace_period.to_ms(
+            "Grace period (m)",
+            MIN_GRACE_PERIOD_MS,
+            MAX_GRACE_PERIOD_MS,
+        )?;
+        let global = self.max_concurrent_global.trim();
+        let max_concurrent_global = if global.is_empty() {
+            None
+        } else {
+            let v: u32 = global
+                .parse()
+                .map_err(|_| "Max concurrent global must be a whole number.".to_string())?;
+            if !(1..=MAX_CONCURRENT_LIMIT).contains(&v) {
+                return Err(format!(
+                    "Max concurrent global must be between 1 and {MAX_CONCURRENT_LIMIT}."
+                ));
+            }
+            Some(serde_json::Number::from(v))
+        };
+        let tz = self.timezone.trim();
+        Ok(ScheduleTrigger::QuotaPaced {
+            buckets,
+            timezone: (!tz.is_empty()).then(|| tz.to_string()),
+            windows,
+            min_duration_ms,
+            max_duration_ms,
+            grace_period_ms,
+            max_concurrent_global,
+            extra: self.extra.clone(),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TriggerSnapshot {
     kind: TriggerKind,
@@ -1836,6 +2413,7 @@ struct TriggerSnapshot {
     min_five_hour_pct: String,
     require_weekly_available: bool,
     wait_for_reset: bool,
+    paced: Option<PacedForm>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1895,6 +2473,12 @@ pub struct ScheduleForm {
     pub min_five_hour_pct: String,
     pub require_weekly_available: bool,
     pub wait_for_reset: bool,
+    // Trigger: quota_paced
+    pub paced: PacedForm,
+    /// Action to restore when leaving quota pacing, which only runs new sessions here.
+    unpaced_action: Option<ActionKind>,
+    /// Until toggled by hand, new quota paced schedules default to a worktree.
+    worktree_touched: bool,
     // Action: new_session
     pub cwd: String,
     pub agent: ScheduleAgent,
@@ -1935,6 +2519,9 @@ impl ScheduleForm {
             min_five_hour_pct: String::new(),
             require_weekly_available: true,
             wait_for_reset: false,
+            paced: PacedForm::default(),
+            unpaced_action: None,
+            worktree_touched: false,
             cwd: defaults.cwd.clone(),
             agent: ScheduleAgent::Known(defaults.agent),
             prompt: String::new(),
@@ -2016,8 +2603,12 @@ impl ScheduleForm {
                 form.require_weekly_available = require_weekly_available.unwrap_or(true);
                 form.wait_for_reset = wait_for_reset.unwrap_or(false);
             }
+            ScheduleTrigger::QuotaPaced { .. } => {
+                form.trigger_kind = TriggerKind::QuotaPaced;
+                form.paced = PacedForm::load(&job.trigger).unwrap_or_default();
+            }
             // Not editable here: see `ScheduleJob::edit_blocker`.
-            ScheduleTrigger::QuotaPaced { .. } | ScheduleTrigger::Unsupported(_) => {}
+            ScheduleTrigger::Unsupported(_) => {}
         }
         match &job.action {
             ScheduleAction::NewSession {
@@ -2097,6 +2688,7 @@ impl ScheduleForm {
                 min_five_hour_pct: String::new(),
                 require_weekly_available: false,
                 wait_for_reset: false,
+                paced: None,
             },
             TriggerKind::Interval => TriggerSnapshot {
                 kind: TriggerKind::Interval,
@@ -2109,6 +2701,7 @@ impl ScheduleForm {
                 min_five_hour_pct: String::new(),
                 require_weekly_available: false,
                 wait_for_reset: false,
+                paced: None,
             },
             TriggerKind::Cron => TriggerSnapshot {
                 kind: TriggerKind::Cron,
@@ -2121,6 +2714,20 @@ impl ScheduleForm {
                 min_five_hour_pct: String::new(),
                 require_weekly_available: false,
                 wait_for_reset: false,
+                paced: None,
+            },
+            TriggerKind::QuotaPaced => TriggerSnapshot {
+                kind: TriggerKind::QuotaPaced,
+                at_input: String::new(),
+                interval_value: String::new(),
+                interval_unit: IntervalUnit::Minutes,
+                cron_expression: String::new(),
+                cron_timezone: String::new(),
+                quota_bucket: String::new(),
+                min_five_hour_pct: String::new(),
+                require_weekly_available: false,
+                wait_for_reset: false,
+                paced: Some(self.paced.normalized()),
             },
             TriggerKind::QuotaReady => TriggerSnapshot {
                 kind: TriggerKind::QuotaReady,
@@ -2133,6 +2740,7 @@ impl ScheduleForm {
                 min_five_hour_pct: self.min_five_hour_pct.trim().to_string(),
                 require_weekly_available: self.require_weekly_available,
                 wait_for_reset: self.wait_for_reset,
+                paced: None,
             },
         }
     }
@@ -2210,7 +2818,20 @@ impl ScheduleForm {
     }
 
     pub fn set_trigger_kind(&mut self, kind: TriggerKind) {
+        let was_paced = self.trigger_kind == TriggerKind::QuotaPaced;
+        let paced = kind == TriggerKind::QuotaPaced;
         self.trigger_kind = kind;
+        if was_paced != paced {
+            if paced && self.action_kind != ActionKind::NewSession {
+                self.unpaced_action = Some(self.action_kind);
+                self.action_kind = ActionKind::NewSession;
+            } else if !paced && let Some(action) = self.unpaced_action.take() {
+                self.action_kind = action;
+            }
+            if self.original.is_none() && !self.worktree_touched {
+                self.worktree = paced;
+            }
+        }
         if !self.missed_policy_touched {
             self.missed_policy = kind.default_missed_policy();
         }
@@ -2278,6 +2899,7 @@ impl ScheduleForm {
 
     fn build_trigger(&self) -> Result<ScheduleTrigger, String> {
         match self.trigger_kind {
+            TriggerKind::QuotaPaced => self.paced.build(),
             TriggerKind::At => {
                 let run_at = parse_datetime_local_to_iso(&self.at_input).ok_or_else(|| {
                     "Enter a valid date/time (e.g. YYYY-MM-DD HH:MM or RFC 3339).".to_string()
@@ -2598,6 +3220,26 @@ pub enum FormField {
     QuotaMinPct,
     QuotaRequireWeekly,
     QuotaWaitReset,
+    PacedBucket(usize),
+    PacedPriority(usize),
+    PacedModel(usize),
+    PacedEffort(usize),
+    PacedMaxConcurrent(usize),
+    PacedTimezone,
+    PacedWindow(usize),
+    PacedWindowName(usize),
+    PacedWindowStart(usize),
+    PacedWindowEnd(usize),
+    PacedWindowMinPct(usize),
+    PacedWindowAllowRun(usize),
+    PacedWindowDrain(usize),
+    PacedAddWindow,
+    PacedPreset,
+    PacedMinDuration,
+    PacedMaxDuration,
+    PacedGracePeriod,
+    PacedMaxGlobal,
+    Worktree,
     ActionKind,
     Agent,
     Cwd,
@@ -2629,7 +3271,43 @@ impl FormField {
                 | Self::Prompt
                 | Self::ShellCommand
                 | Self::ShellTimeoutMs
+                | Self::PacedPriority(_)
+                | Self::PacedModel(_)
+                | Self::PacedMaxConcurrent(_)
+                | Self::PacedTimezone
+                | Self::PacedWindowName(_)
+                | Self::PacedWindowStart(_)
+                | Self::PacedWindowEnd(_)
+                | Self::PacedWindowMinPct(_)
+                | Self::PacedMinDuration
+                | Self::PacedMaxDuration
+                | Self::PacedGracePeriod
+                | Self::PacedMaxGlobal
         )
+    }
+
+    pub fn paced_bucket(self) -> Option<usize> {
+        match self {
+            Self::PacedBucket(i)
+            | Self::PacedPriority(i)
+            | Self::PacedModel(i)
+            | Self::PacedEffort(i)
+            | Self::PacedMaxConcurrent(i) => Some(i),
+            _ => None,
+        }
+    }
+
+    pub fn paced_window(self) -> Option<usize> {
+        match self {
+            Self::PacedWindow(i)
+            | Self::PacedWindowName(i)
+            | Self::PacedWindowStart(i)
+            | Self::PacedWindowEnd(i)
+            | Self::PacedWindowMinPct(i)
+            | Self::PacedWindowAllowRun(i)
+            | Self::PacedWindowDrain(i) => Some(i),
+            _ => None,
+        }
     }
 }
 
@@ -2654,6 +3332,34 @@ pub fn visible_form_fields(form: &ScheduleForm) -> Vec<FormField> {
             f.push(FormField::QuotaRequireWeekly);
             f.push(FormField::QuotaWaitReset);
         }
+        TriggerKind::QuotaPaced => {
+            for (i, bucket) in form.paced.buckets.iter().enumerate() {
+                f.push(FormField::PacedBucket(i));
+                // An invalid value must stay reachable even on a disabled bucket.
+                if bucket.is_enabled() || bucket.to_config().is_err() {
+                    f.push(FormField::PacedPriority(i));
+                    f.push(FormField::PacedModel(i));
+                    f.push(FormField::PacedEffort(i));
+                    if bucket.max_concurrent_editable() {
+                        f.push(FormField::PacedMaxConcurrent(i));
+                    }
+                }
+            }
+            f.push(FormField::PacedTimezone);
+            for i in 0..form.paced.windows.len() {
+                f.push(FormField::PacedWindow(i));
+                if form.paced.open_window == Some(i) {
+                    f.push(FormField::PacedWindowName(i));
+                    f.push(FormField::PacedWindowStart(i));
+                    f.push(FormField::PacedWindowEnd(i));
+                    f.push(FormField::PacedWindowMinPct(i));
+                    f.push(FormField::PacedWindowAllowRun(i));
+                    f.push(FormField::PacedWindowDrain(i));
+                }
+            }
+            f.push(FormField::PacedAddWindow);
+            f.push(FormField::PacedPreset);
+        }
     }
     f.push(FormField::ActionKind);
     match form.action_kind {
@@ -2665,6 +3371,12 @@ pub fn visible_form_fields(form: &ScheduleForm) -> Vec<FormField> {
                 f.push(FormField::Effort);
             }
             f.push(FormField::PermissionMode);
+            if form.trigger_kind == TriggerKind::QuotaPaced
+                || form.worktree
+                || form.worktree_touched
+            {
+                f.push(FormField::Worktree);
+            }
             f.push(FormField::ExternalApproval);
             f.push(FormField::Prompt);
         }
@@ -2678,6 +3390,12 @@ pub fn visible_form_fields(form: &ScheduleForm) -> Vec<FormField> {
             f.push(FormField::ShellCommand);
             f.push(FormField::ShellTimeoutMs);
         }
+    }
+    if form.trigger_kind == TriggerKind::QuotaPaced {
+        f.push(FormField::PacedMinDuration);
+        f.push(FormField::PacedMaxDuration);
+        f.push(FormField::PacedGracePeriod);
+        f.push(FormField::PacedMaxGlobal);
     }
     f.push(FormField::MissedPolicy);
     f.push(FormField::Submit);
@@ -2793,7 +3511,25 @@ impl SchedulesModalState {
     }
 
     fn active_field_text_mut(&mut self) -> Option<&mut String> {
-        match self.active_form_field() {
+        let field = self.active_form_field();
+        let paced = &mut self.form.paced;
+        match field {
+            FormField::PacedPriority(i) => paced.buckets.get_mut(i).map(|b| &mut b.priority),
+            FormField::PacedModel(i) => paced.buckets.get_mut(i).map(|b| &mut b.model),
+            FormField::PacedMaxConcurrent(i) => {
+                paced.buckets.get_mut(i).map(|b| &mut b.max_concurrent)
+            }
+            FormField::PacedTimezone => Some(&mut paced.timezone),
+            FormField::PacedWindowName(i) => paced.windows.get_mut(i).map(|w| &mut w.name),
+            FormField::PacedWindowStart(i) => paced.windows.get_mut(i).map(|w| &mut w.start_time),
+            FormField::PacedWindowEnd(i) => paced.windows.get_mut(i).map(|w| &mut w.end_time),
+            FormField::PacedWindowMinPct(i) => {
+                paced.windows.get_mut(i).map(|w| &mut w.min_five_hour_pct)
+            }
+            FormField::PacedMinDuration => Some(&mut paced.min_duration.text),
+            FormField::PacedMaxDuration => Some(&mut paced.max_duration.text),
+            FormField::PacedGracePeriod => Some(&mut paced.grace_period.text),
+            FormField::PacedMaxGlobal => Some(&mut paced.max_concurrent_global),
             FormField::Name => Some(&mut self.form.name),
             FormField::AtInput => Some(&mut self.form.at_input),
             FormField::IntervalValue => Some(&mut self.form.interval_value),
@@ -3232,6 +3968,14 @@ impl SchedulesModalState {
                 }
                 Effect::None
             }
+            KeyCode::Char('a') if self.form.trigger_kind == TriggerKind::QuotaPaced => {
+                self.add_window();
+                Effect::None
+            }
+            KeyCode::Char('x') | KeyCode::Delete => {
+                self.remove_entry(field);
+                Effect::None
+            }
             KeyCode::Char('l') if field == FormField::SessionId => {
                 self.prefill_live_session(defaults);
                 Effect::None
@@ -3251,6 +3995,47 @@ impl SchedulesModalState {
         }
     }
 
+    fn focus_field(&mut self, field: FormField) {
+        if let Some(i) = visible_form_fields(&self.form)
+            .iter()
+            .position(|f| *f == field)
+        {
+            self.form_field_idx = i;
+        }
+    }
+
+    fn add_window(&mut self) {
+        let paced = &mut self.form.paced;
+        paced.windows.push(PacedWindowRow::new_blank());
+        let i = paced.windows.len() - 1;
+        paced.open_window = Some(i);
+        self.error = None;
+        self.notice = None;
+        self.focus_field(FormField::PacedWindowName(i));
+    }
+
+    /// Removes the focused time window, or stops using the focused bucket.
+    fn remove_entry(&mut self, field: FormField) {
+        let paced = &mut self.form.paced;
+        if let Some(i) = field.paced_window() {
+            if i >= paced.windows.len() {
+                return;
+            }
+            paced.windows.remove(i);
+            paced.open_window = None;
+            let next = match paced.windows.len() {
+                0 => FormField::PacedAddWindow,
+                len => FormField::PacedWindow(i.min(len - 1)),
+            };
+            self.focus_field(next);
+        } else if let Some(i) = field.paced_bucket() {
+            if let Some(bucket) = paced.buckets.get_mut(i) {
+                bucket.enabled = Some(false);
+            }
+            self.focus_field(FormField::PacedBucket(i));
+        }
+    }
+
     fn prefill_live_session(&mut self, defaults: &ScheduleDefaults) {
         if let Some(sid) = &defaults.live_session_id {
             self.form.session_id = sid.clone();
@@ -3261,7 +4046,40 @@ impl SchedulesModalState {
     }
 
     fn cycle_field(&mut self, field: FormField, forward: bool) {
+        let paced = &mut self.form.paced;
         match field {
+            FormField::PacedBucket(i) => {
+                if let Some(bucket) = paced.buckets.get_mut(i) {
+                    bucket.enabled = Some(!bucket.is_enabled());
+                }
+            }
+            FormField::PacedEffort(i) => {
+                if let Some(bucket) = paced.buckets.get_mut(i) {
+                    bucket.cycle_effort(forward);
+                }
+            }
+            FormField::PacedWindow(i) => {
+                paced.open_window = (paced.open_window != Some(i)).then_some(i);
+            }
+            FormField::PacedWindowAllowRun(i) => {
+                if let Some(w) = paced.windows.get_mut(i) {
+                    w.allow_run = Some(!w.allow_run.unwrap_or(true));
+                }
+            }
+            FormField::PacedWindowDrain(i) => {
+                if let Some(w) = paced.windows.get_mut(i) {
+                    w.allow_expiring_surplus = Some(!w.allow_expiring_surplus.unwrap_or(true));
+                }
+            }
+            FormField::PacedAddWindow => return self.add_window(),
+            FormField::PacedPreset => {
+                paced.windows = PacedWindowRow::day_night();
+                paced.open_window = None;
+            }
+            FormField::Worktree => {
+                self.form.worktree = !self.form.worktree;
+                self.form.worktree_touched = true;
+            }
             FormField::TriggerKind => {
                 let next = self.form.trigger_kind.cycle(forward);
                 self.form.set_trigger_kind(next);
@@ -3303,7 +4121,13 @@ impl SchedulesModalState {
                 self.form.wait_for_reset = !self.form.wait_for_reset;
             }
             FormField::ActionKind => {
-                self.form.action_kind = self.form.action_kind.cycle(forward);
+                if self.form.trigger_kind == TriggerKind::QuotaPaced
+                    && self.form.action_kind == ActionKind::NewSession
+                {
+                    self.notice = Some("Quota pacing runs a new session.".to_string());
+                } else {
+                    self.form.action_kind = self.form.action_kind.cycle(forward);
+                }
             }
             FormField::Agent => {
                 let next = if forward {
@@ -3356,11 +4180,31 @@ impl SchedulesModalState {
             }
             _ => {}
         }
-        // Keep focus index in bounds when visible fields shrink/grow.
+        // Rows above the focus can appear or vanish: stay on the same field.
+        self.focus_field(field);
         let len = visible_form_fields(&self.form).len();
         if self.form_field_idx >= len {
             self.form_field_idx = len.saturating_sub(1);
         }
+    }
+
+    fn show_submit_error(&mut self, error: String) {
+        // Open and focus a collapsed window that holds the invalid value.
+        let invalid = (self.form.trigger_kind == TriggerKind::QuotaPaced)
+            .then(|| {
+                let windows = &self.form.paced.windows;
+                windows
+                    .iter()
+                    .enumerate()
+                    .position(|(i, w)| w.to_window(i).is_err_and(|e| e == error))
+            })
+            .flatten();
+        if let Some(i) = invalid {
+            self.form.paced.open_window = Some(i);
+            self.form_editing = false;
+            self.focus_field(FormField::PacedWindow(i));
+        }
+        self.error = Some(error);
     }
 
     fn try_submit_form(
@@ -3383,7 +4227,7 @@ impl SchedulesModalState {
                     }
                 }
                 Err(e) => {
-                    self.error = Some(e);
+                    self.show_submit_error(e);
                     Effect::None
                 }
             },
@@ -3409,7 +4253,7 @@ impl SchedulesModalState {
                     }
                 }
                 Err(e) => {
-                    self.error = Some(e);
+                    self.show_submit_error(e);
                     Effect::None
                 }
             },
@@ -4500,7 +5344,13 @@ mod tests {
         worker["action"]["issueWorker"] = serde_json::json!({"enabled": true});
         let mut future = worker.clone();
         future["action"] = serde_json::json!({"kind": "orch"});
-        for raw in [paced_job_json("job-1"), worker, future] {
+        let mut paced_worker = paced_job_json("job-1");
+        paced_worker["action"]["issueWorker"] = serde_json::json!({"enabled": true});
+        let mut paced_orch = paced_job_json("job-1");
+        paced_orch["action"] = serde_json::json!({"kind": "orch", "cwd": "/repo"});
+        let mut odd_shape = paced_job_json("job-1");
+        odd_shape["trigger"]["windows"][0]["days"] = serde_json::json!("weekend");
+        for raw in [paced_worker, paced_orch, odd_shape, worker, future] {
             let mut state = SchedulesState {
                 jobs: decode_list(vec![raw]).jobs,
                 ..Default::default()
@@ -4637,5 +5487,204 @@ mod tests {
             modal.error.as_deref(),
             Some("This request is no longer pending.")
         );
+    }
+
+    fn open_edit(raw: serde_json::Value) -> (SchedulesState, SchedulesModalState) {
+        let mut state = SchedulesState {
+            jobs: decode_list(vec![raw]).jobs,
+            ..Default::default()
+        };
+        let d = defaults();
+        let mut modal = SchedulesModalState::new_list(&d);
+        modal.handle_key(key(KeyCode::Char('e')), &mut state, &d);
+        assert!(matches!(modal.view, ScheduleModalView::Edit { .. }));
+        (state, modal)
+    }
+
+    fn press(modal: &mut SchedulesModalState, state: &mut SchedulesState, code: KeyCode) -> Effect {
+        modal.handle_key(key(code), state, &defaults())
+    }
+
+    fn paced_trigger_json(req: &UpdateScheduleRequest) -> serde_json::Value {
+        serde_json::to_value(req.trigger.as_ref().expect("trigger patch")).unwrap()
+    }
+
+    #[test]
+    fn quota_paced_edit_keeps_unknown_keys_and_absent_fields() {
+        let mut raw = paced_job_json("job-1");
+        raw["trigger"]["future"] = serde_json::json!({"a": [1]});
+        raw["trigger"]["buckets"] = serde_json::json!([
+            {"bucket": "claude", "priority": 2.5, "shiny": true}
+        ]);
+        raw["trigger"]["windows"][0]["extraKey"] = serde_json::json!("kept");
+        raw["trigger"]["windows"][0]["expiringThresholdMs"] = serde_json::json!(90000);
+        raw["trigger"]["gracePeriodMs"] = serde_json::json!(10000);
+        let (_state, mut modal) = open_edit(raw.clone());
+
+        assert_eq!(
+            modal.form.build_update_request().unwrap(),
+            UpdateScheduleRequest::default()
+        );
+
+        modal.form.paced.timezone = "UTC".into();
+        let req = modal.form.build_update_request().unwrap();
+        assert!(req.action.is_none());
+        let mut expected = raw["trigger"].clone();
+        expected["timezone"] = serde_json::json!("UTC");
+        assert_eq!(paced_trigger_json(&req), expected);
+    }
+
+    #[test]
+    fn quota_paced_unmodified_save_sends_nothing() {
+        let mut raw = paced_job_json("job-1");
+        raw["trigger"]["windows"] = serde_json::json!([]);
+        raw["trigger"]
+            .as_object_mut()
+            .unwrap()
+            .remove("maxDurationMs");
+        let (mut state, mut modal) = open_edit(raw);
+        let effect = modal.handle_key(
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+            &mut state,
+            &defaults(),
+        );
+        assert_eq!(effect, Effect::None);
+        assert_eq!(modal.notice.as_deref(), Some("No changes to save."));
+    }
+
+    #[test]
+    fn quota_paced_create_uses_desktop_defaults_and_restores_action() {
+        let mut form = ScheduleForm::new_default(&defaults());
+        form.prompt = "go".into();
+        form.action_kind = ActionKind::FollowUp;
+        form.set_trigger_kind(TriggerKind::QuotaPaced);
+        assert_eq!(form.action_kind, ActionKind::NewSession);
+        let req = form.build_create_request().unwrap();
+        assert_eq!(req.missed_policy, Some(ScheduleMissedPolicy::Skip));
+        assert!(matches!(
+            req.action,
+            ScheduleAction::NewSession {
+                worktree: Some(true),
+                ..
+            }
+        ));
+        let trigger = serde_json::to_value(&req.trigger).unwrap();
+        assert_eq!(trigger["buckets"].as_array().unwrap().len(), 3);
+        assert_eq!(trigger["windows"][0]["minFiveHourPct"], 35);
+        assert_eq!(trigger["windows"][0]["allowExpiringSurplus"], false);
+        assert_eq!(trigger["minDurationMs"], 600000);
+        assert_eq!(trigger["maxDurationMs"], 2700000);
+        assert_eq!(trigger["gracePeriodMs"], 180000);
+        assert_eq!(trigger["maxConcurrentGlobal"], 1);
+
+        form.set_trigger_kind(TriggerKind::Interval);
+        assert_eq!(form.action_kind, ActionKind::FollowUp);
+        assert!(!form.worktree);
+    }
+
+    #[test]
+    fn quota_paced_validation_matches_desktop() {
+        let mut base = ScheduleForm::new_default(&defaults());
+        base.prompt = "go".into();
+        base.set_trigger_kind(TriggerKind::QuotaPaced);
+        let error = |change: fn(&mut PacedForm)| {
+            let mut form = base.clone();
+            change(&mut form.paced);
+            form.build_create_request().unwrap_err()
+        };
+        assert_eq!(
+            error(|p| p.buckets.iter_mut().for_each(|b| b.enabled = Some(false))),
+            "Enable at least one quota bucket."
+        );
+        assert_eq!(
+            error(|p| p.buckets[0].priority = "0".into()),
+            "Priority for claude must be between 0 (exclusive) and 100."
+        );
+        assert_eq!(
+            error(|p| p.buckets[1].max_concurrent = "2".into()),
+            "Max concurrent must be 1 for agy bucket \"agy:gemini\"."
+        );
+        assert_eq!(
+            error(|p| p.windows[1].start_time = "9:00".into()),
+            "Window 2 start time must be HH:MM (00:00–23:59)."
+        );
+        assert_eq!(
+            error(|p| p.windows[0].min_five_hour_pct = "101".into()),
+            "Window 1 min 5h % must be between 0 and 100."
+        );
+        assert_eq!(
+            error(|p| p.min_duration.text = "60".into()),
+            "Min duration must not exceed max duration."
+        );
+        assert!(
+            error(|p| p.grace_period.text = "31".into())
+                .starts_with("Grace period (m) must be between")
+        );
+        assert_eq!(
+            error(|p| p.max_concurrent_global = "11".into()),
+            "Max concurrent global must be between 1 and 10."
+        );
+    }
+
+    #[test]
+    fn quota_paced_lists_are_edited_by_keyboard() {
+        let (mut state, mut modal) = open_edit(paced_job_json("job-1"));
+        press(&mut modal, &mut state, KeyCode::Char('a'));
+        assert_eq!(modal.form.paced.windows.len(), 2);
+        assert_eq!(modal.active_form_field(), FormField::PacedWindowName(1));
+        press(&mut modal, &mut state, KeyCode::Enter);
+        press(&mut modal, &mut state, KeyCode::Char('x'));
+        press(&mut modal, &mut state, KeyCode::Enter);
+        assert_eq!(modal.form.paced.windows[1].name, "x");
+        press(&mut modal, &mut state, KeyCode::Char('x'));
+        assert_eq!(modal.form.paced.windows.len(), 1);
+        assert_eq!(modal.active_form_field(), FormField::PacedWindow(0));
+
+        press(&mut modal, &mut state, KeyCode::Enter);
+        assert!(visible_form_fields(&modal.form).contains(&FormField::PacedWindowDrain(0)));
+        press(&mut modal, &mut state, KeyCode::Enter);
+        assert!(!visible_form_fields(&modal.form).contains(&FormField::PacedWindowDrain(0)));
+
+        modal.focus_field(FormField::PacedPriority(0));
+        press(&mut modal, &mut state, KeyCode::Char('x'));
+        assert_eq!(modal.active_form_field(), FormField::PacedBucket(0));
+        assert!(!visible_form_fields(&modal.form).contains(&FormField::PacedPriority(0)));
+        press(&mut modal, &mut state, KeyCode::Char(' '));
+        assert!(visible_form_fields(&modal.form).contains(&FormField::PacedPriority(0)));
+    }
+
+    #[test]
+    fn invalid_collapsed_window_is_opened_on_submit() {
+        let (mut state, mut modal) = open_edit(paced_job_json("job-1"));
+        modal.form.paced.windows[0].end_time = "25:00".into();
+        modal.handle_key(
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+            &mut state,
+            &defaults(),
+        );
+        assert_eq!(modal.active_form_field(), FormField::PacedWindow(0));
+        assert_eq!(modal.form.paced.open_window, Some(0));
+    }
+
+    #[test]
+    fn skipped_issues_decode_tolerantly() {
+        let status: ScheduleQuotaStatus = serde_json::from_value(serde_json::json!({
+            "skippedIssues": [
+                {"number": 1, "title": "t", "reason": "brand_new", "itemKind": "pr"},
+                {"number": 2, "title": 5, "prNumber": "x"},
+                {"title": "no number"},
+                "junk"
+            ]
+        }))
+        .unwrap();
+        assert_eq!(status.skipped_issues.len(), 2);
+        assert_eq!(status.skipped_issues[0].reason, "brand_new");
+        assert_eq!(status.skipped_issues[1].title, "");
+        assert_eq!(status.skipped_issues[1].pr_number, None);
+        for bad in [serde_json::json!(null), serde_json::json!({"a": 1})] {
+            let status: ScheduleQuotaStatus =
+                serde_json::from_value(serde_json::json!({ "skippedIssues": bad })).unwrap();
+            assert!(status.skipped_issues.is_empty());
+        }
     }
 }

@@ -1,10 +1,11 @@
 //! Ratatui modal renderer for `/schedules` (`List`, `Create`/`Edit`, `History`, `DeleteConfirm`).
 
 use crate::schedules::{
-    AT_PRESETS, FormField, LIVE_SESSION_ONLY_HINT, ScheduleAction, ScheduleJob, ScheduleJobStatus,
-    ScheduleModalView, ScheduleRun, ScheduleRunStatus, ScheduleTrigger, SchedulesModalState,
-    SchedulesState, SchedulesTab, describe_run_usage, format_action_summary, format_next_check,
-    format_run_range, format_schedule_subtitle, format_trigger_summary, permission_mode_warning,
+    AT_PRESETS, FormField, LIVE_SESSION_ONLY_HINT, ScheduleAction, ScheduleForm, ScheduleJob,
+    ScheduleJobStatus, ScheduleModalView, ScheduleRun, ScheduleRunStatus, ScheduleSkippedIssue,
+    ScheduleTrigger, SchedulesModalState, SchedulesState, SchedulesTab, TriggerKind,
+    describe_run_usage, format_action_summary, format_next_check, format_run_range,
+    format_schedule_subtitle, format_trigger_summary, is_agy_bucket, permission_mode_warning,
     quota_parts, split_decision_reason, visible_form_fields,
 };
 use crate::theme;
@@ -320,6 +321,119 @@ fn draw_list(frame: &mut Frame, area: Rect, modal: &SchedulesModalState, state: 
     );
 }
 
+fn check_box(on: bool) -> &'static str {
+    if on { "[x]" } else { "[ ]" }
+}
+
+/// Label and value of a quota paced field; `cursor` is empty unless it is being typed.
+fn paced_row(form: &ScheduleForm, field: FormField, cursor: &str) -> (&'static str, String) {
+    let paced = &form.paced;
+    let text = |v: &str, empty: &str| {
+        if v.is_empty() && cursor.is_empty() {
+            empty.to_string()
+        } else {
+            format!("{v}{cursor}")
+        }
+    };
+    let bucket = field.paced_bucket().and_then(|i| paced.buckets.get(i));
+    let window = field.paced_window().and_then(|i| paced.windows.get(i));
+    match (field, bucket, window) {
+        (FormField::PacedBucket(_), Some(b), _) => (
+            "Bucket",
+            format!(
+                "{} {}{}",
+                check_box(b.is_enabled()),
+                plain_text(&b.bucket),
+                if is_agy_bucket(&b.bucket) && b.is_enabled() {
+                    "  (max concurrent: 1, shared)"
+                } else {
+                    ""
+                }
+            ),
+        ),
+        (FormField::PacedPriority(_), Some(b), _) => ("Priority", text(&b.priority, "(default)")),
+        (FormField::PacedModel(_), Some(b), _) => ("Model (optional)", text(&b.model, "(default)")),
+        (FormField::PacedEffort(_), Some(b), _) => (
+            "Effort",
+            format!(
+                "‹ {} ›",
+                b.effort.as_deref().map_or("auto".into(), plain_text)
+            ),
+        ),
+        (FormField::PacedMaxConcurrent(_), Some(b), _) => {
+            ("Max concurrent", text(&b.max_concurrent, "(default)"))
+        }
+        (FormField::PacedWindow(i), _, Some(w)) => {
+            let name = match plain_text(w.name.trim()) {
+                name if name.is_empty() => format!("Window {}", i + 1),
+                name => name.chars().take(24).collect(),
+            };
+            (
+                if paced.open_window == Some(i) {
+                    "▾ Window"
+                } else {
+                    "▸ Window"
+                },
+                format!(
+                    "{name} · {}–{} · ≥{}%",
+                    plain_text(&w.start_time),
+                    plain_text(&w.end_time),
+                    plain_text(&w.min_five_hour_pct)
+                ),
+            )
+        }
+        (FormField::PacedWindowName(_), _, Some(w)) => ("Window name", text(&w.name, "(unnamed)")),
+        (FormField::PacedWindowStart(_), _, Some(w)) => ("Start", text(&w.start_time, "09:00")),
+        (FormField::PacedWindowEnd(_), _, Some(w)) => ("End", text(&w.end_time, "20:00")),
+        (FormField::PacedWindowMinPct(_), _, Some(w)) => {
+            ("Min 5h %", text(&w.min_five_hour_pct, "20"))
+        }
+        (FormField::PacedWindowAllowRun(_), _, Some(w)) => (
+            "Allow run",
+            check_box(w.allow_run.unwrap_or(true)).to_string(),
+        ),
+        (FormField::PacedWindowDrain(_), _, Some(w)) => (
+            "Drain expiring",
+            check_box(w.allow_expiring_surplus.unwrap_or(true)).to_string(),
+        ),
+        (FormField::PacedTimezone, ..) => ("Timezone (IANA)", text(&paced.timezone, "(local)")),
+        (FormField::PacedMinDuration, ..) => (
+            "Min duration (min)",
+            text(&paced.min_duration.text, "(daemon default)"),
+        ),
+        (FormField::PacedMaxDuration, ..) => (
+            "Max duration (min)",
+            text(&paced.max_duration.text, "(daemon default)"),
+        ),
+        (FormField::PacedGracePeriod, ..) => (
+            "Grace period (min)",
+            text(&paced.grace_period.text, "(daemon default)"),
+        ),
+        (FormField::PacedMaxGlobal, ..) => (
+            "Max concurrent",
+            text(&paced.max_concurrent_global, "(daemon default)"),
+        ),
+        _ => ("", String::new()),
+    }
+}
+
+fn section_line(title: &'static str) -> Line<'static> {
+    Line::from(Span::styled(
+        format!("  {title}"),
+        Style::default()
+            .fg(theme::TEXT_PRIMARY)
+            .add_modifier(Modifier::BOLD),
+    ))
+}
+
+/// Rows a line takes once wrapped to `width`.
+fn wrapped_rows(line: &Line<'_>, width: u16) -> usize {
+    Paragraph::new(line.clone())
+        .wrap(Wrap { trim: false })
+        .line_count(width.max(1))
+        .max(1)
+}
+
 fn draw_form(
     frame: &mut Frame,
     area: Rect,
@@ -327,9 +441,13 @@ fn draw_form(
     state: &SchedulesState,
     is_edit: bool,
 ) {
+    // Long validation messages get more room in narrow terminals.
+    let footer_rows = modal.error.as_ref().map_or(2, |e| {
+        wrapped_rows(&Line::from(e.as_str()), area.width).clamp(2, 4) as u16
+    });
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Min(4), Constraint::Length(2)])
+        .constraints([Constraint::Min(4), Constraint::Length(footer_rows)])
         .split(area);
 
     let fields = visible_form_fields(&modal.form);
@@ -338,6 +456,21 @@ fn draw_form(
     let mut sel_line = 0usize;
 
     for (idx, field) in fields.iter().enumerate() {
+        if *field == FormField::PacedBucket(0) {
+            lines.push(section_line("Models and priority"));
+        }
+        if *field == FormField::PacedTimezone {
+            lines.push(section_line("Time windows"));
+            if modal.form.paced.windows.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    "    No windows configured (uses default 15% 5h floor).",
+                    Style::default().fg(theme::TEXT_DIM),
+                )));
+            }
+        }
+        if *field == FormField::PacedMinDuration {
+            lines.push(section_line("Limits"));
+        }
         let is_sel = idx == sel;
         if is_sel {
             sel_line = lines.len();
@@ -410,6 +543,38 @@ fn draw_form(
                 } else {
                     "[ ] no".to_string()
                 },
+            ),
+            FormField::PacedBucket(_)
+            | FormField::PacedPriority(_)
+            | FormField::PacedModel(_)
+            | FormField::PacedEffort(_)
+            | FormField::PacedMaxConcurrent(_)
+            | FormField::PacedTimezone
+            | FormField::PacedWindow(_)
+            | FormField::PacedWindowName(_)
+            | FormField::PacedWindowStart(_)
+            | FormField::PacedWindowEnd(_)
+            | FormField::PacedWindowMinPct(_)
+            | FormField::PacedWindowAllowRun(_)
+            | FormField::PacedWindowDrain(_)
+            | FormField::PacedMinDuration
+            | FormField::PacedMaxDuration
+            | FormField::PacedGracePeriod
+            | FormField::PacedMaxGlobal => paced_row(&modal.form, *field, cursor),
+            FormField::PacedAddWindow | FormField::PacedPreset => (
+                "",
+                if *field == FormField::PacedAddWindow {
+                    "[ Add window ]".to_string()
+                } else {
+                    "[ Day/Night preset ]".to_string()
+                },
+            ),
+            FormField::Worktree => (
+                "Worktree",
+                format!(
+                    "{} Use isolated git worktree",
+                    check_box(modal.form.worktree)
+                ),
             ),
             FormField::ActionKind => ("Action", format!("‹ {} ›", modal.form.action_kind.label())),
             FormField::Agent => ("Agent", format!("‹ {} ›", modal.form.agent.label())),
@@ -507,10 +672,20 @@ fn draw_form(
             }
         };
 
+        // Bucket and window settings sit one step under their entry.
+        let nested = !matches!(field, FormField::PacedBucket(_) | FormField::PacedWindow(_))
+            && (field.paced_bucket().is_some() || field.paced_window().is_some());
+        let label = if nested {
+            format!("  {label}")
+        } else {
+            label.to_string()
+        };
+        let pad = if label.len() < 16 { "" } else { " " };
+
         lines.push(Line::from(vec![
             Span::styled(marker, Style::default().fg(theme::TEXT_ACCENT).bg(bg)),
             Span::styled(
-                format!("{label:<16}"),
+                format!("{label:<16}{pad}"),
                 Style::default().fg(theme::TEXT_MUTED).bg(bg),
             ),
             Span::styled(
@@ -548,13 +723,11 @@ fn draw_form(
     }
 
     let h = chunks[0].height as usize;
-    let w = chunks[0].width.max(1) as usize;
     let mut rendered_rows = 0usize;
     let mut sel_row_start = 0usize;
     let mut sel_row_len = 1usize;
     for (i, line) in lines.iter().enumerate() {
-        let len = line.width().max(1);
-        let wrapped = len.div_ceil(w);
+        let wrapped = wrapped_rows(line, chunks[0].width);
         if i == sel_line {
             sel_row_start = rendered_rows;
             sel_row_len = wrapped;
@@ -571,8 +744,15 @@ fn draw_form(
         chunks[0],
     );
 
+    let focused = fields.get(sel).copied().unwrap_or(FormField::Name);
     let hints = if modal.form_editing {
         "Type to edit  Ctrl+U Clear  Enter/Esc Done editing  Tab Next field  Ctrl+S Save"
+    } else if focused.paced_window().is_some() {
+        "j/k Field  Enter Edit/Open  Space Toggle  a Add window  x Remove window  Ctrl+S Save  Esc Back"
+    } else if focused.paced_bucket().is_some() {
+        "j/k Field  Enter Edit  Space Use/skip  x Remove bucket  a Add window  Ctrl+S Save  Esc Back"
+    } else if modal.form.trigger_kind == TriggerKind::QuotaPaced {
+        "j/k Field  Enter Edit/Apply  ←/→/Space Cycle  a Add window  Ctrl+S Save  Esc Back"
     } else {
         "j/k/Tab Field  Enter Edit/Apply  ←/→/Space Cycle  Ctrl+S Save  Esc Back"
     };
@@ -631,20 +811,33 @@ fn draw_history(
         detail.unwrap_or_default(),
         Style::default().fg(theme::TEXT_MUTED),
     )));
-    header.extend(why);
-    // The explanation never takes more than half of a short terminal.
-    let width = usize::from(area.width.max(1));
-    let header_rows: usize = header
-        .iter()
-        .map(|line| line.width().max(1).div_ceil(width))
-        .sum();
-    let header_height = (header_rows.min(u16::MAX as usize) as u16).min((area.height / 2).max(2));
+    // The explanation never takes more than half of a short terminal: when it does not
+    // fit, it moves to the scrollable pane below.
+    let cap = (area.height / 2).max(2);
+    let rows = |lines: &[Line]| -> usize {
+        lines
+            .iter()
+            .map(|line| wrapped_rows(line, area.width))
+            .sum()
+    };
+    let mut overflow = Vec::new();
+    if rows(&header) + rows(&why) > usize::from(cap) {
+        overflow = why;
+    } else {
+        header.extend(why);
+    }
+    let header_height = rows(&header).min(usize::from(cap)) as u16;
+    let no_runs = state.runs_by_job.get(job_id).is_none_or(Vec::is_empty);
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(header_height),
-            Constraint::Percentage(35),
+            if no_runs {
+                Constraint::Length(2)
+            } else {
+                Constraint::Percentage(35)
+            },
             Constraint::Min(4),
             Constraint::Length(2),
         ])
@@ -724,8 +917,9 @@ fn draw_history(
     let detail_inner = detail_block.inner(chunks[2]);
     frame.render_widget(detail_block, chunks[2]);
 
+    let mut lines = overflow;
     if let Some(run) = runs.get(selected_run.min(runs.len().saturating_sub(1))) {
-        let mut lines = run_details(run, job);
+        lines.extend(run_details(run, job));
         if let Some(out) = &run.output
             && !out.is_empty()
         {
@@ -741,13 +935,13 @@ fn draw_history(
                 Style::default().fg(theme::TEXT_DIM),
             )));
         }
-        frame.render_widget(
-            Paragraph::new(lines)
-                .scroll((output_scroll.min(u16::MAX as usize) as u16, 0))
-                .wrap(Wrap { trim: false }),
-            detail_inner,
-        );
     }
+    frame.render_widget(
+        Paragraph::new(lines)
+            .scroll((output_scroll.min(u16::MAX as usize) as u16, 0))
+            .wrap(Wrap { trim: false }),
+        detail_inner,
+    );
 
     let pending = job.is_some_and(|j| j.pending_external_approval.is_some());
     draw_status_footer(
@@ -784,7 +978,7 @@ fn why_waiting(job: &ScheduleJob) -> Vec<Line<'static>> {
         .reason
         .as_deref()
         .or_else(|| decision.and_then(|d| d.reason.as_deref()));
-    if reason.is_none() && decision.is_none() {
+    if reason.is_none() && decision.is_none() && qs.skipped_issues.is_empty() {
         return lines;
     }
     lines.push(Line::from(Span::styled(
@@ -827,7 +1021,50 @@ fn why_waiting(job: &ScheduleJob) -> Vec<Line<'static>> {
             Span::styled(parts.join(" · "), Style::default().fg(theme::TEXT_DIM)),
         ]));
     }
+    for item in &qs.skipped_issues {
+        let noun = if item.item_kind.as_deref() == Some("pr") {
+            "PR"
+        } else {
+            "Issue"
+        };
+        let mut title = format!("{noun} #{}", item.number);
+        let name = plain_text(item.title.trim());
+        if !name.is_empty() {
+            title = format!("{title} · {name}");
+        }
+        lines.push(Line::from(Span::styled(
+            title,
+            Style::default().fg(theme::TEXT_PRIMARY),
+        )));
+        lines.push(Line::from(Span::styled(
+            format!("  {}", skip_reason_text(item)),
+            Style::default().fg(theme::TEXT_MUTED),
+        )));
+    }
     lines
+}
+
+/// Why the daemon passed over an item, with a generic text for values it may add later.
+fn skip_reason_text(item: &ScheduleSkippedIssue) -> String {
+    match item.reason.as_str() {
+        "excluded" => "Excluded by number",
+        "in_flight" => "Already taken by another chat",
+        "open_pr" => {
+            return match item.pr_number {
+                Some(n) => format!("PR #{n} already closes it"),
+                None => "An open PR already closes it".to_string(),
+            };
+        }
+        "labels" => "Labels don't match",
+        "keywords" => "Contains an excluded keyword",
+        "assignee" => "Assignee doesn't match",
+        "milestone" => "Milestone doesn't match",
+        "rejected" => "Rejected by you",
+        "draft" => "Still a draft",
+        "handled" => "Already handled",
+        _ => "Skipped by the daemon",
+    }
+    .to_string()
 }
 
 /// Selected run: status, issue, agent and quotas once, then whatever went wrong.
@@ -1090,5 +1327,87 @@ mod tests {
             assert!(text.contains(expected), "missing {expected}");
         }
         assert!(!text.contains("javascript:"));
+    }
+
+    fn screen(
+        width: u16,
+        height: u16,
+        modal: &SchedulesModalState,
+        state: &SchedulesState,
+    ) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|f| {
+                draw(f, modal, state);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        buf.content().iter().map(|c| c.symbol()).collect()
+    }
+
+    #[test]
+    fn quota_paced_form_keeps_the_focus_visible_and_survives_tiny_sizes() {
+        let (state, defaults) = sample_state();
+        let mut modal = SchedulesModalState::new_create(&defaults);
+        modal.form.set_trigger_kind(TriggerKind::QuotaPaced);
+        modal.form.paced.open_window = Some(1);
+        let fields = crate::schedules::visible_form_fields(&modal.form);
+        for (w, h) in [(80u16, 24u16), (40, 16)] {
+            for (idx, field) in fields.iter().enumerate() {
+                modal.form_field_idx = idx;
+                assert!(
+                    screen(w, h, &modal, &state).contains('▸'),
+                    "{field:?} is off screen at {w}x{h}"
+                );
+            }
+        }
+        modal.error = Some("Window 1 start time must be HH:MM (00:00–23:59).".into());
+        for (w, h) in [(1u16, 1u16), (10, 4), (20, 8), (80, 3), (3, 24)] {
+            screen(w, h, &modal, &state);
+        }
+    }
+
+    #[test]
+    fn why_waiting_lists_skipped_items_with_a_fallback_reason() {
+        let (mut state, defaults) = sample_state();
+        state.jobs[0].trigger = serde_json::from_value(serde_json::json!({
+            "kind": "quota_paced", "buckets": [{"bucket": "claude"}]
+        }))
+        .unwrap();
+        state.jobs[0].quota_status = Some(Box::new(
+            serde_json::from_value(serde_json::json!({
+                "skippedIssues": [
+                    {"number": 7, "title": "Bad\u{1b}\u{202e} title", "reason": "open_pr", "prNumber": 9},
+                    {"number": 8, "title": "", "reason": "from_the_future", "itemKind": "pr"}
+                ]
+            }))
+            .unwrap(),
+        ));
+        let mut modal = SchedulesModalState::new_list(&defaults);
+        modal.view = ScheduleModalView::History {
+            job_id: "job-123456".into(),
+            selected_run: 0,
+            output_scroll: 0,
+        };
+        let expected = [
+            "Why waiting",
+            "Issue #7 · Bad title",
+            "PR #9 already closes it",
+            "PR #8",
+            "Skipped by the daemon",
+        ];
+        let text = screen(100, 32, &modal, &state);
+        for part in expected {
+            assert!(text.contains(part), "missing {part}");
+        }
+        // Too tall for the header: the list moves to the scrollable pane.
+        state.runs_by_job.clear();
+        let text = screen(80, 20, &modal, &state);
+        for part in expected {
+            assert!(text.contains(part), "missing {part} without runs");
+        }
+        for (w, h) in [(1u16, 1u16), (12, 5), (30, 10)] {
+            screen(w, h, &modal, &state);
+        }
     }
 }
