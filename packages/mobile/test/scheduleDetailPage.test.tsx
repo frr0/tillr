@@ -63,6 +63,11 @@ describe('schedule detail page', () => {
     expect(tabs[0]).toHaveAttribute('aria-selected', 'true');
     expect(within(dialog).getByRole('tabpanel', { name: 'Status' })).toHaveTextContent('Next run');
 
+    fireEvent.keyDown(tabs[0], { key: 'End' });
+    expect(tabs[2]).toHaveAttribute('aria-selected', 'true');
+    fireEvent.keyDown(tabs[2], { key: 'Home' });
+    expect(tabs[0]).toHaveAttribute('aria-selected', 'true');
+
     fireEvent.keyDown(tabs[0], { key: 'ArrowRight' });
     expect(tabs[1]).toHaveAttribute('aria-selected', 'true');
     expect(within(dialog).getByRole('tabpanel', { name: 'Settings' })).toContainElement(nameField());
@@ -202,4 +207,51 @@ describe('schedule detail page', () => {
     update({ jobs: [makeJob()] });
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
+  it('drops a queued schedule when the page closes another way', async () => {
+    const jobs = [
+      makeJob(),
+      makeJob({ id: 'job-2', name: 'Weekly' }),
+      makeJob({ id: 'job-3', name: 'Monthly' }),
+    ];
+    let deleted!: () => void;
+    const onDelete = vi.fn(() => new Promise<void>((resolve) => (deleted = resolve)));
+    const { update } = setup({ jobs, onDelete });
+    open();
+    tab('Settings');
+    rename('Renamed');
+    const dialog = screen.getByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Actions for Nightly' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Confirm delete' }));
+    update({ jobs, initialSelectedJobId: 'job-2' });
+    expect(confirm()).toBeInTheDocument();
+    await act(async () => deleted());
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    open('Monthly');
+    expect(screen.getByRole('dialog', { name: 'Monthly' })).toBeInTheDocument();
+  });
+
+  it('opens a requested schedule when the selected one has no page', () => {
+    const { update } = setup({ initialSelectedJobId: 'missing' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    update({ initialSelectedJobId: 'job-1' });
+    expect(screen.getByRole('dialog', { name: 'Nightly' })).toBeInTheDocument();
+  });
+
+  it('keeps the saved values over a stale job, and still follows later changes', async () => {
+    const onUpdate = vi.fn(async () => makeJob({ name: 'Mine' }));
+    const { update } = setup({ onUpdate });
+    open();
+    tab('Settings');
+    rename('Mine');
+    // A live change arrives during the edit; the prop is still that one when the save resolves.
+    update({ onUpdate, jobs: [makeJob({ name: 'Theirs' })] });
+    await act(async () => press('Save changes'));
+    expect(nameField()).toHaveValue('Mine');
+
+    update({ onUpdate, jobs: [makeJob({ name: 'Later' })] });
+    expect(nameField()).toHaveValue('Later');
+  });
+
 });

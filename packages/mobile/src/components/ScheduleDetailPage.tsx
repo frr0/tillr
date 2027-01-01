@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import type {
   DecideExternalApprovalRequest,
@@ -148,7 +148,7 @@ function DiscardDialog({ onKeep, onDiscard }: { onKeep: () => void; onDiscard: (
         role="alertdialog"
         aria-modal="true"
         aria-label="Discard changes?"
-        className={`w-full max-w-sm ${CARD_RADIUS} border border-default bg-surface p-4 space-y-3 shadow-2xl`}
+        className={`w-full max-w-sm ${CARD_RADIUS} border border-strong bg-surface p-4 space-y-3 shadow-2xl`}
       >
         <h2 className="text-base font-semibold text-primary">Discard changes?</h2>
         <p className="text-xs text-muted">Your edits to this schedule are not saved.</p>
@@ -223,11 +223,17 @@ export function ScheduleDetailPage({
   const [expandedOutputs, setExpandedOutputs] = useState<Record<string, boolean>>({});
 
   const [tab, setTab] = useState<DetailTab>('status');
+  const idPrefix = useId();
+  const tabId = (id: DetailTab) => `${idPrefix}tab-${id}`;
+  const panelId = (id: DetailTab) => `${idPrefix}panel-${id}`;
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
 
   // The form edits a snapshot of the job, so that live updates never overwrite unsaved edits.
   const configKey = JSON.stringify([job.name, job.trigger, job.action, job.missedPolicy]);
   const syncedKeyRef = useRef(configKey);
+  // Read when a save resolves, which may be several renders after it was sent.
+  const latestRef = useRef({ job, configKey });
+  latestRef.current = { job, configKey };
   const [formJob, setFormJob] = useState(job);
   const form = useScheduleForm({
     open: true,
@@ -239,7 +245,11 @@ export function ScheduleDetailPage({
     onCreate: createUnavailable,
     onUpdate,
     onSaved: (saved) => {
-      setFormJob({ ...saved });
+      const latest = latestRef.current;
+      // The job prop seen so far predates this save: only a later change may reload the form.
+      syncedKeyRef.current = latest.configKey;
+      // Nothing was sent when the form hands its own job back: reload the current one.
+      setFormJob({ ...(saved === formJob ? latest.job : saved) });
       setFeedback({ kind: 'info', message: 'Schedule saved.' });
     },
   });
@@ -278,12 +288,17 @@ export function ScheduleDetailPage({
   const openSession = (sessionId: string) => requestLeave(() => onOpenSession(sessionId, job));
 
   const onTabKey = (e: KeyboardEvent, index: number) => {
-    const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
-    if (!step) return;
+    const target = {
+      ArrowRight: (index + 1) % TABS.length,
+      ArrowLeft: (index - 1 + TABS.length) % TABS.length,
+      Home: 0,
+      End: TABS.length - 1,
+    }[e.key];
+    if (target === undefined) return;
     e.preventDefault();
-    const next = TABS[(index + step + TABS.length) % TABS.length].id;
+    const next = TABS[target].id;
     setTab(next);
-    document.getElementById(`schedule-tab-${next}`)?.focus();
+    document.getElementById(tabId(next))?.focus();
   };
 
   const isPaused = job.status === 'paused';
@@ -367,11 +382,11 @@ export function ScheduleDetailPage({
           {TABS.map(({ id, label }, index) => (
             <button
               key={id}
-              id={`schedule-tab-${id}`}
+              id={tabId(id)}
               type="button"
               role="tab"
               aria-selected={tab === id}
-              aria-controls={tab === id ? `schedule-panel-${id}` : undefined}
+              aria-controls={tab === id ? panelId(id) : undefined}
               tabIndex={tab === id ? 0 : -1}
               onClick={() => setTab(id)}
               onKeyDown={(e) => onTabKey(e, index)}
@@ -404,8 +419,8 @@ export function ScheduleDetailPage({
 
       <div
         role="tabpanel"
-        id={`schedule-panel-${tab}`}
-        aria-labelledby={`schedule-tab-${tab}`}
+        id={panelId(tab)}
+        aria-labelledby={tabId(tab)}
         className="space-y-5"
       >
       {tab === 'settings' && (
@@ -534,7 +549,7 @@ export function ScheduleDetailPage({
                 <button
                   type="button"
                   onClick={() => openSession(failedRun.sessionId!)}
-                  className="inline-flex items-center gap-1 text-[11px] text-accent hover:underline"
+                  className="inline-flex min-h-11 items-center gap-1 text-[11px] text-accent hover:underline"
                 >
                   <ExternalLink className="w-3 h-3" />
                   Open failed session

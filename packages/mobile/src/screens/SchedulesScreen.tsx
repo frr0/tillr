@@ -105,8 +105,9 @@ export function SchedulesScreen({
   const [showForm, setShowForm] = useState(false);
   // A schedule asked for while another one is open: the detail page decides when to switch.
   const [pendingJobId, setPendingJobId] = useState<string | null>(null);
-  const selectedJobIdRef = useRef<string | null>(null);
-  selectedJobIdRef.current = selectedJobId;
+  // The schedule whose page is on screen: a selected id may be missing from the list.
+  const openJobIdRef = useRef<string | null>(null);
+  openJobIdRef.current = jobs.some((j) => j.id === selectedJobId) ? selectedJobId : null;
   const seenJobIdRef = useRef<string | null>(null);
   const [feedback, setFeedback] = useState<ActionFeedback | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -125,9 +126,13 @@ export function SchedulesScreen({
 
   useEffect(() => {
     if (!initialSelectedJobId) return;
-    const current = selectedJobIdRef.current;
-    if (current && current !== initialSelectedJobId) setPendingJobId(initialSelectedJobId);
-    else setSelectedJobId(initialSelectedJobId);
+    const current = openJobIdRef.current;
+    if (current && current !== initialSelectedJobId) {
+      setPendingJobId(initialSelectedJobId);
+    } else {
+      setSelectedJobId(initialSelectedJobId);
+      setPendingJobId(null);
+    }
     onInitialSelectedConsumed?.();
   }, [initialSelectedJobId, onInitialSelectedConsumed]);
 
@@ -464,7 +469,10 @@ export function SchedulesScreen({
             setPendingJobId(null);
           }}
           onCancelSwitch={() => setPendingJobId(null)}
-          onClose={() => setSelectedJobId(null)}
+          onClose={() => {
+            setSelectedJobId(null);
+            setPendingJobId(null);
+          }}
           onLoadRuns={handleLoadRuns}
           onReleaseHeldIssue={onReleaseHeldIssue ? handleReleaseHeldIssue : undefined}
           onDecideExternalApproval={onDecideExternalApproval}
@@ -474,6 +482,7 @@ export function SchedulesScreen({
           onDelete={onDelete}
           onOpenSession={(sessionId, job) => {
             setSelectedJobId(null);
+            setPendingJobId(null);
             onOpenSession(sessionId, job);
           }}
         />

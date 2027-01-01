@@ -58,7 +58,7 @@ export function FullPage({
           <div className="mx-auto w-full max-w-md">{toolbar}</div>
         </div>
       )}
-      <div key={viewKey} className="min-h-0 flex-1 overflow-y-auto px-5 pb-6">
+      <div key={viewKey} className={`min-h-0 flex-1 overflow-y-auto px-5 pb-6 ${toolbar ? 'pt-4' : ''}`}>
         <div className="mx-auto w-full max-w-md space-y-5">{children}</div>
       </div>
       {footer && (
