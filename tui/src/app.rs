@@ -2314,7 +2314,6 @@ impl App {
         }
         if let Some(Modal::Schedules(m)) = self.modal.as_mut() {
             m.handle_paste(&text);
-            self.poll_schedule_repos();
             return;
         }
         if self.modal.is_some() {
@@ -4454,15 +4453,11 @@ impl App {
 
     fn fetch_schedule_held_issues(&self, job_id: String) {
         // Only issue workers hold issues.
-        if !self.schedules.job_by_id(&job_id).is_some_and(|j| {
-            matches!(
-                j.action,
-                schedules::ScheduleAction::NewSession {
-                    issue_worker: Some(_),
-                    ..
-                }
-            )
-        }) {
+        if !self
+            .schedules
+            .job_by_id(&job_id)
+            .is_some_and(schedules::ScheduleJob::has_issue_worker)
+        {
             return;
         }
         let client = self.client.clone();
@@ -7009,6 +7004,8 @@ impl App {
                     }
                     _ => schedules::apply_schedule_action(&mut self.schedules, None, ev),
                 };
+                // A saved job can come back with another folder.
+                self.poll_schedule_repos();
                 if let Some(m) = msg {
                     self.status_banner = m;
                 }

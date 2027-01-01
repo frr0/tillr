@@ -582,6 +582,16 @@ pub struct UpdateScheduleRequest {
 pub const EDIT_ELSEWHERE_MESSAGE: &str = "Edit this schedule from desktop or mobile";
 
 impl ScheduleJob {
+    pub fn has_issue_worker(&self) -> bool {
+        matches!(
+            self.action,
+            ScheduleAction::NewSession {
+                issue_worker: Some(_),
+                ..
+            }
+        )
+    }
+
     /// Why the TUI form cannot edit this job without losing data.
     pub fn edit_blocker(&self) -> Option<&'static str> {
         let trigger_blocked = matches!(self.trigger, ScheduleTrigger::Unsupported(_));
@@ -4528,6 +4538,20 @@ impl SchedulesModalState {
         (!cwd.is_empty()).then_some((state.repo_generation, cwd))
     }
 
+    /// Rebuilds the form from the saved job without losing its view state.
+    fn reload_form(&mut self, job: &ScheduleJob) {
+        let field = self.active_form_field();
+        let mut form = ScheduleForm::from_job(job);
+        form.paced.open_window = self.form.paced.open_window;
+        // A changed folder is left unknown, so the next poll looks it up.
+        if form.cwd.trim() == self.form.repos.cwd {
+            form.repos = std::mem::take(&mut self.form.repos);
+        }
+        self.form = form;
+        self.form_editing = false;
+        self.keep_focus(field);
+    }
+
     fn apply_repos(&mut self, generation: u64, result: Result<Option<Vec<String>>, String>) {
         if self.form.repos.generation != generation || self.form.repos.status != RepoStatus::Loading
         {
@@ -4630,10 +4654,16 @@ impl SchedulesModalState {
                 if let RepoStatus::Known(repos) = self.form.repo_status()
                     && let Some(repo) = repos.get(i)
                 {
+                    let repos_len = repos.len();
                     self.form.issue_worker.repo = repo.clone();
                     self.error = None;
                     // The button vanishes: move to what precedes it.
-                    self.focus_field(FormField::Cwd);
+                    let previous = if repos_len > 1 {
+                        FormField::IwRepoChoice
+                    } else {
+                        FormField::Cwd
+                    };
+                    self.focus_field(previous);
                     return;
                 }
             }
@@ -4893,6 +4923,21 @@ impl SchedulesModalState {
 /// Returns an optional status banner update.
 pub fn apply_schedule_action(
     state: &mut SchedulesState,
+    modal: Option<&mut SchedulesModalState>,
+    action: ScheduleAppAction,
+) -> Option<String> {
+    let message = apply_action(state, modal, action);
+    // Held issues only make sense while their job still has an issue worker. This
+    // covers every way a job can change, and late replies too.
+    let jobs = &state.jobs;
+    state
+        .held_by_job
+        .retain(|id, _| jobs.iter().any(|j| &j.id == id && j.has_issue_worker()));
+    message
+}
+
+fn apply_action(
+    state: &mut SchedulesState,
     mut modal: Option<&mut SchedulesModalState>,
     action: ScheduleAppAction,
 ) -> Option<String> {
@@ -5068,8 +5113,7 @@ pub fn apply_schedule_action(
                             ScheduleModalView::Edit { job_id: open_id } if open_id == &updated_job.id
                         )
                     {
-                        m.form = ScheduleForm::from_job(&updated_job);
-                        m.form_editing = false;
+                        m.reload_form(&updated_job);
                         m.error = None;
                         m.notice = Some(format!("Saved \"{name}\""));
                     }
@@ -6553,6 +6597,7 @@ mod tests {
         assert_eq!(modal.active_form_field(), FormField::IwRepoUse(0));
         press(&mut modal, &mut state, KeyCode::Enter);
         assert_eq!(modal.form.issue_worker.repo, "a/b");
+        assert_eq!(modal.active_form_field(), FormField::Cwd);
         assert!(matches!(
             modal.handle_key(save, &mut state, &d),
             Effect::SubmitUpdate { .. }
@@ -6570,6 +6615,11 @@ mod tests {
         press(&mut modal, &mut state, KeyCode::Left);
         assert_eq!(modal.form.issue_worker.repo, "");
 
+        modal.form.issue_worker.repo = "x/y".into();
+        modal.focus_field(FormField::IwRepoUse(1));
+        press(&mut modal, &mut state, KeyCode::Enter);
+        assert_eq!(modal.active_form_field(), FormField::IwRepoChoice);
+
         modal.error = Some("old".into());
         modal.focus_field(FormField::PacedWindow(0));
         press(&mut modal, &mut state, KeyCode::Char('x'));
@@ -6584,5 +6634,93 @@ mod tests {
         .unwrap();
         assert_eq!(res.held_issues[0].reason, "new_reason");
         assert_eq!(res.held_issues.len(), 2);
+    }
+
+    fn saved(state: &mut SchedulesState, modal: &mut SchedulesModalState, job: ScheduleJob) {
+        let req_id = state.next_submit_req();
+        apply_schedule_action(
+            state,
+            Some(modal),
+            ScheduleAppAction::Updated {
+                req_id,
+                job_id: job.id.clone(),
+                result: Ok(job),
+            },
+        );
+    }
+
+    #[test]
+    fn saving_keeps_the_repo_lookup_and_the_focused_field() {
+        let (mut state, mut modal) = open_edit(worker_job(serde_json::json!({})));
+        let (generation, _) = modal.poll_repo_lookup(&mut state).unwrap();
+        let repos = vec!["a/b".to_string(), "c/d".to_string()];
+        reply(&mut state, &mut modal, generation, Ok(Some(repos.clone())));
+        modal.focus_field(FormField::IwIncludeLabels);
+
+        let job = state.jobs[0].clone();
+        saved(&mut state, &mut modal, job.clone());
+        assert_eq!(modal.form.repo_status(), &RepoStatus::Known(repos));
+        assert_eq!(modal.active_form_field(), FormField::IwIncludeLabels);
+        assert_eq!(modal.poll_repo_lookup(&mut state), None);
+
+        modal.focus_field(FormField::PacedWindow(0));
+        press(&mut modal, &mut state, KeyCode::Enter);
+        modal.focus_field(FormField::PacedWindowEnd(0));
+        saved(&mut state, &mut modal, job.clone());
+        assert_eq!(modal.active_form_field(), FormField::PacedWindowEnd(0));
+
+        // A folder the daemon stored differently is looked up again.
+        let mut moved = job;
+        if let ScheduleAction::NewSession { cwd, .. } = &mut moved.action {
+            *cwd = "/moved".into();
+        }
+        modal.focus_field(FormField::IwIncludeLabels);
+        saved(&mut state, &mut modal, moved);
+        assert_eq!(modal.active_form_field(), FormField::IwIncludeLabels);
+        assert_eq!(modal.poll_repo_lookup(&mut state).unwrap().1, "/moved");
+        assert_eq!(modal.active_form_field(), FormField::IwIncludeLabels);
+    }
+
+    #[test]
+    fn held_issues_are_dropped_with_their_job_or_worker() {
+        let with_worker = decode_list(vec![worker_job(serde_json::json!({}))]).jobs;
+        let without = decode_list(vec![paced_job_json("job-1")]).jobs;
+        let held = || ScheduleAppAction::HeldLoaded {
+            job_id: "job-1".into(),
+            result: Ok(vec![HeldIssue::default()]),
+        };
+        let stream = ScheduleAppAction::StreamEvent;
+        let removals = [
+            stream(ScheduleStreamEvent::JobDeleted { id: "job-1".into() }),
+            ScheduleAppAction::Deleted {
+                id: "job-1".into(),
+                result: Ok(()),
+            },
+            stream(ScheduleStreamEvent::JobUpdated {
+                job: Box::new(without[0].clone()),
+            }),
+            stream(ScheduleStreamEvent::Snapshot(ScheduleListResponse {
+                jobs: Vec::new(),
+                skipped: Vec::new(),
+            })),
+            ScheduleAppAction::ListLoaded(Ok(ScheduleListResponse {
+                jobs: without.clone(),
+                skipped: Vec::new(),
+            })),
+            ScheduleAppAction::Toggled(Ok(without[0].clone())),
+        ];
+        for (i, removal) in removals.into_iter().enumerate() {
+            let mut state = SchedulesState {
+                jobs: with_worker.clone(),
+                ..Default::default()
+            };
+            apply_schedule_action(&mut state, None, held());
+            assert!(state.held_by_job.contains_key("job-1"));
+            apply_schedule_action(&mut state, None, removal);
+            assert!(state.held_by_job.is_empty(), "case {i} kept the list");
+            // A late reply must not bring it back.
+            apply_schedule_action(&mut state, None, held());
+            assert!(state.held_by_job.is_empty(), "case {i} restored the list");
+        }
     }
 }
