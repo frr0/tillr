@@ -1,4 +1,10 @@
-import type { ExternalGithubItem, ScheduleAction, ScheduleIssueWorkerConfig } from '@tillr/shared';
+import type {
+  ExternalGithubItem,
+  ScheduleAction,
+  ScheduleIssueSkipReason,
+  ScheduleIssueWorkerConfig,
+  ScheduleSkippedIssue,
+} from '@tillr/shared';
 import {
   authorLogin,
   buildExternalGithubGuardrail,
@@ -24,6 +30,9 @@ export const GH_REPO_REGEX = /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+$/;
 export const EXTERNAL_APPROVAL_CODE = 'external_approval_required';
 const MAX_GH_ERROR_RETRY_MS = 5 * 60 * 1000;
 const MAX_GH_ERROR_CHARS = 240;
+// The list is persisted with the job status, so keep it small.
+const MAX_SKIPPED_ISSUES = 20;
+const MAX_SKIPPED_TITLE_CHARS = 120;
 
 const ISSUE_LIST_FIELDS = 'number,title,body,url,labels,assignees,milestone,createdAt,author';
 const PR_LIST_FIELDS = 'number,title,body,headRefName,closingIssuesReferences,author,url';
@@ -81,17 +90,10 @@ export interface IssueSelectionResult {
   eligibleCount: number;
   /** Per-cause tally of skipped issues (an issue is counted once, under its first matching cause). */
   skipReasons: Partial<Record<IssueSkipReason, number>>;
+  skippedIssues: ScheduleSkippedIssue[];
 }
 
-export type IssueSkipReason =
-  | 'excluded'
-  | 'in_flight'
-  | 'open_pr'
-  | 'labels'
-  | 'keywords'
-  | 'assignee'
-  | 'milestone'
-  | 'rejected';
+export type IssueSkipReason = ScheduleIssueSkipReason;
 
 const SKIP_REASON_LABELS: Record<IssueSkipReason, string> = {
   excluded: 'excluded by number',
@@ -188,7 +190,12 @@ export function selectNextIssue(
 ): IssueSelectionResult {
   const totalOpen = issues.length;
   const skipWithOpenPr = config.skipWithOpenPr !== false;
-  const linkedByPr = skipWithOpenPr ? extractLinkedIssueNumbersFromPrs(openPrs) : new Set<number>();
+  const linkedByPr = new Map<number, number>();
+  for (const pr of skipWithOpenPr ? openPrs : []) {
+    for (const number of extractLinkedIssueNumbersFromPrs([pr])) {
+      if (!linkedByPr.has(number)) linkedByPr.set(number, pr.number);
+    }
+  }
   const excludeNumbers = new Set(config.excludeNumbers ?? []);
   const includeLabels = (config.includeLabels ?? [])
     .map((l) => l.trim().toLowerCase())
@@ -205,20 +212,23 @@ export function selectNextIssue(
 
   const eligible: GhOpenIssue[] = [];
   const skipReasons: Partial<Record<IssueSkipReason, number>> = {};
-  const skip = (reason: IssueSkipReason): void => {
+  const skippedIssues: ScheduleSkippedIssue[] = [];
+  const skip = (issue: GhOpenIssue, reason: IssueSkipReason): void => {
     skipReasons[reason] = (skipReasons[reason] ?? 0) + 1;
+    const prNumber = reason === 'open_pr' ? linkedByPr.get(issue.number) : undefined;
+    skippedIssues.push(toSkippedIssue(issue, reason, prNumber));
   };
   for (const issue of issues) {
     if (excludeNumbers.has(issue.number)) {
-      skip('excluded');
+      skip(issue, 'excluded');
       continue;
     }
     if (inFlightIssueNumbers?.has(issue.number)) {
-      skip('in_flight');
+      skip(issue, 'in_flight');
       continue;
     }
     if (linkedByPr.has(issue.number)) {
-      skip('open_pr');
+      skip(issue, 'open_pr');
       continue;
     }
 
@@ -227,18 +237,18 @@ export function selectNextIssue(
       .filter(Boolean);
 
     if (includeLabelSet.size > 0 && !issueLabels.some((l) => includeLabelSet.has(l))) {
-      skip('labels');
+      skip(issue, 'labels');
       continue;
     }
     if (excludeLabelSet.size > 0 && issueLabels.some((l) => excludeLabelSet.has(l))) {
-      skip('labels');
+      skip(issue, 'labels');
       continue;
     }
 
     if (excludeKeywords.length > 0) {
       const haystack = `${issue.title ?? ''}\n${issue.body ?? ''}`.toLowerCase();
       if (excludeKeywords.some((kw) => haystack.includes(kw))) {
-        skip('keywords');
+        skip(issue, 'keywords');
         continue;
       }
     }
@@ -247,7 +257,7 @@ export function selectNextIssue(
       const assignees = issue.assignees ?? [];
       if (assigneeFilter === 'none') {
         if (assignees.length > 0) {
-          skip('assignee');
+          skip(issue, 'assignee');
           continue;
         }
       } else if (
@@ -255,7 +265,7 @@ export function selectNextIssue(
           (a) => typeof a?.login === 'string' && a.login.trim().toLowerCase() === assigneeFilter,
         )
       ) {
-        skip('assignee');
+        skip(issue, 'assignee');
         continue;
       }
     }
@@ -266,7 +276,7 @@ export function selectNextIssue(
           ? issue.milestone.title.trim().toLowerCase()
           : undefined;
       if (milestoneTitle !== milestoneFilter) {
-        skip('milestone');
+        skip(issue, 'milestone');
         continue;
       }
     }
@@ -295,6 +305,20 @@ export function selectNextIssue(
     skippedCount: totalOpen - eligible.length,
     eligibleCount: eligible.length,
     skipReasons,
+    skippedIssues,
+  };
+}
+
+function toSkippedIssue(
+  issue: GhOpenIssue,
+  reason: IssueSkipReason,
+  prNumber?: number,
+): ScheduleSkippedIssue {
+  return {
+    number: issue.number,
+    title: oneLine(issue.title ?? '').slice(0, MAX_SKIPPED_TITLE_CHARS),
+    reason,
+    ...(prNumber !== undefined ? { prNumber } : {}),
   };
 }
 
@@ -437,7 +461,7 @@ export function createIssueWorkerPreflight(options?: {
     const login = gated ? await identity.login(action.cwd) : null;
     const trusted: GhOpenIssue[] = [];
     const undecided: GhOpenIssue[] = [];
-    let rejected = 0;
+    const rejected: ScheduleSkippedIssue[] = [];
     let unidentified = 0;
     for (const issue of issues) {
       if (!gated || isOwnAuthor(issue.author, login)) {
@@ -450,7 +474,7 @@ export function createIssueWorkerPreflight(options?: {
         continue;
       }
       const stored = decisions.get(itemKey(repo, issue.number));
-      if (stored?.decision === 'rejected') rejected++;
+      if (stored?.decision === 'rejected') rejected.push(toSkippedIssue(issue, 'rejected'));
       else if (stored?.decision === 'approved' && stored.contentHash === contentHash(issue.title, issue.body)) {
         trusted.push(issue);
       } else undecided.push(issue);
@@ -484,13 +508,19 @@ export function createIssueWorkerPreflight(options?: {
       for (const [reason, count] of Object.entries(external.skipReasons) as [IssueSkipReason, number][]) {
         skipReasons[reason] = (skipReasons[reason] ?? 0) + count;
       }
-      if (rejected > 0) skipReasons.rejected = rejected;
-      const skipped = selection.skippedCount + external.skippedCount + rejected + unidentified;
+      if (rejected.length > 0) skipReasons.rejected = rejected.length;
+      const skipped = selection.skippedCount + external.skippedCount + rejected.length + unidentified;
+      // Rejections first: they are the ones the user can revisit, so the cap must not drop them.
+      const skippedIssues = [...rejected, ...selection.skippedIssues, ...external.skippedIssues].slice(
+        0,
+        MAX_SKIPPED_ISSUES,
+      );
       return {
         ok: false,
         reason: `No eligible open issues (checked ${issues.length}, skipped ${skipped})`,
         code: NO_ELIGIBLE_ISSUES_CODE,
         detail: formatSkipReasons(skipReasons) || undefined,
+        ...(skippedIssues.length > 0 ? { skippedIssues } : {}),
         nextWakeupMs: noIssueRetryMs,
       };
     }

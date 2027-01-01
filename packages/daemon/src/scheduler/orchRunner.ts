@@ -750,6 +750,22 @@ export async function getGitHubRepoForCwd(
   return parseGitHubRepoFromRemote(res.stdout);
 }
 
+/** GitHub repos behind any remote of the checkout: forks keep the issues on `upstream`. */
+export async function listGitHubReposForCwd(
+  cwd: string,
+  gitRunner: GitRunner = defaultGitRunner,
+): Promise<GitHubRepoRef[]> {
+  const res = await gitRunner(['remote', '-v'], cwd);
+  if (res.exitCode !== 0) return [];
+  const repos = new Map<string, GitHubRepoRef>();
+  for (const line of res.stdout.split(/\r?\n/)) {
+    const url = line.split(/\s+/)[1];
+    const ref = url ? parseGitHubRepoFromRemote(url) : null;
+    if (ref) repos.set(`${ref.owner}/${ref.repo}`.toLowerCase(), ref);
+  }
+  return [...repos.values()];
+}
+
 function asPositiveInt(value: unknown): number | undefined {
   if (typeof value === 'number' && Number.isInteger(value) && value > 0) {
     return value;
