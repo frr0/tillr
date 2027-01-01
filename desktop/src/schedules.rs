@@ -570,6 +570,22 @@ pub struct ScheduleJob {
     pub pending_external_approval: Option<Box<PendingExternalApproval>>,
 }
 
+impl ScheduleJob {
+    /// Status shown on the page: a pending approval explains the wait better than quota does.
+    pub fn status_label(&self) -> &'static str {
+        if self.pending_external_approval.is_some()
+            && matches!(
+                self.status,
+                ScheduleJobStatus::Scheduled | ScheduleJobStatus::WaitingQuota
+            )
+        {
+            "Needs approval"
+        } else {
+            self.status.label()
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateScheduleRequest {
@@ -1205,7 +1221,7 @@ pub enum ScheduleLeave {
     /// Back to the job list.
     List,
     New,
-    Job(String),
+    Job(String, DetailTab),
     Home,
     Settings,
     Terminal,
@@ -1508,7 +1524,7 @@ struct ActionSnapshot {
     max_issues: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct FormSnapshot {
     name: String,
     missed_policy: ScheduleMissedPolicy,
@@ -1516,7 +1532,7 @@ struct FormSnapshot {
     action: ActionSnapshot,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ScheduleForm {
     pub name: String,
     pub trigger_kind: TriggerKind,
@@ -2689,8 +2705,13 @@ pub struct SchedulesState {
     /// The Schedules page replaces the chat area.
     pub page_open: bool,
     pub pending_leave: Option<ScheduleLeave>,
-    /// Snapshot of `form` as loaded, to detect unsaved edits.
-    pub form_baseline: String,
+    /// `form` as loaded, to detect unsaved edits.
+    pub form_baseline: ScheduleForm,
+    /// Geometry of the page in the last frame.
+    pub page_rect: egui::Rect,
+    pub narrow: bool,
+    /// A text field outside the page held the keyboard at the end of the last frame.
+    pub outside_field: Option<egui::Id>,
     pub view: ScheduleModalView,
     pub tab: SchedulesTab,
     pub detail_tab: DetailTab,
@@ -2709,6 +2730,7 @@ pub struct SchedulesState {
 
 impl Default for SchedulesState {
     fn default() -> Self {
+        let form = ScheduleForm::new_default(String::new(), AgentType::Agy);
         Self {
             jobs: Vec::new(),
             runs_by_job: HashMap::new(),
@@ -2726,11 +2748,14 @@ impl Default for SchedulesState {
             sidebar_open: true,
             page_open: false,
             pending_leave: None,
-            form_baseline: String::new(),
+            form_baseline: form.clone(),
+            page_rect: egui::Rect::NOTHING,
+            narrow: false,
+            outside_field: None,
             view: ScheduleModalView::Manager,
             tab: SchedulesTab::Active,
             detail_tab: DetailTab::Status,
-            form: ScheduleForm::new_default(String::new(), AgentType::Agy),
+            form,
             nav: ScheduleNav::default(),
             form_warning: None,
             form_error: None,
@@ -2762,7 +2787,7 @@ impl SchedulesState {
     }
 
     pub fn mark_form_clean(&mut self) {
-        self.form_baseline = format!("{:?}", self.form);
+        self.form_baseline = self.form.clone();
     }
 
     pub fn reset_for_connection(&mut self) {
@@ -3005,9 +3030,7 @@ impl TillrApp {
     /// Whether the open page holds a form with edits that would be lost.
     pub fn schedule_form_dirty(&self) -> bool {
         let s = &self.schedules;
-        s.page_open
-            && s.view != ScheduleModalView::Manager
-            && format!("{:?}", s.form) != s.form_baseline
+        s.page_open && s.view != ScheduleModalView::Manager && s.form != s.form_baseline
     }
 
     /// Asks for confirmation instead of navigating when there are unsaved edits; true if held.
@@ -3071,7 +3094,7 @@ impl TillrApp {
             ScheduleLeave::Close => self.close_schedules_page(),
             ScheduleLeave::List => self.show_schedule_list(),
             ScheduleLeave::New => self.open_new_schedule_modal(),
-            ScheduleLeave::Job(id) => self.open_schedule_detail(&id, DetailTab::Status),
+            ScheduleLeave::Job(id, tab) => self.open_schedule_detail(&id, tab),
             ScheduleLeave::Home => self.go_home(),
             ScheduleLeave::Settings => self.open_right_sidebar(),
             ScheduleLeave::Terminal => self.toggle_terminal(),
@@ -3133,6 +3156,10 @@ impl TillrApp {
 
     pub fn open_schedules_manager(&mut self) {
         if self.schedules.page_open {
+            // One column shows either the list or a job.
+            if self.schedules.narrow {
+                self.show_schedule_list();
+            }
             self.fetch_schedules();
             return;
         }
@@ -3239,7 +3266,7 @@ impl TillrApp {
             if current {
                 self.set_detail_tab(tab);
             } else {
-                self.hold_unsaved_schedule(ScheduleLeave::Job(job_id.to_string()));
+                self.hold_unsaved_schedule(ScheduleLeave::Job(job_id.to_string(), tab));
             }
             return;
         }
@@ -3751,7 +3778,7 @@ impl TillrApp {
                 self.schedules.form_error = None;
                 match result {
                     Ok(job) => {
-                        let status = job.status.label();
+                        let status = job.status_label();
                         self.schedules.upsert_job(job);
                         self.schedules.notice = Some(format!("Schedule is now {status}."));
                     }

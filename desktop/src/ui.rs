@@ -201,6 +201,7 @@ pub(crate) fn draw_app(app: &mut TillrApp, ctx: &egui::Context) {
     draw_modals(app, ctx);
 
     keep_prompt_focused(app, ctx);
+    crate::schedules_ui::track_outside_field(app, ctx);
 }
 
 fn stored_id(ctx: &egui::Context, key: &str) -> Option<egui::Id> {
@@ -1172,7 +1173,7 @@ fn draw_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                 app.toggle_sidebar();
             }
 
-            let settings_open = app.show_right_sidebar;
+            let settings_open = app.show_right_sidebar && !app.schedules.page_open;
             let settings = icons::icon_button(
                 ui,
                 26.0,
@@ -7682,7 +7683,7 @@ fn draw_status_bar(app: &mut TillrApp, ui: &mut Ui) {
                 let r = ui
                     .add(
                         egui::Button::new(RichText::new(txt).size(11.0).color(
-                            if app.show_right_sidebar {
+                            if app.show_right_sidebar && !app.schedules.page_open {
                                 theme::CLAUDE
                             } else {
                                 theme::TEXT_DIM

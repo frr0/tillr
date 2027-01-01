@@ -400,11 +400,38 @@ pub(crate) fn close_orphan_menu(app: &mut TillrApp, ctx: &egui::Context) {
     }
 }
 
+/// Remembers a focused text field beside the page, as Esc blurs it before the page draws.
+pub(crate) fn track_outside_field(app: &mut TillrApp, ctx: &egui::Context) {
+    let page = app.schedules.page_rect;
+    app.schedules.outside_field = ctx
+        .memory(|m| m.focused())
+        .filter(|_| app.schedules.page_open && ctx.wants_keyboard_input())
+        .filter(|id| {
+            ctx.read_response(*id)
+                .is_some_and(|r| !page.contains(r.rect.center()))
+        });
+}
+
 /// The Schedules page, shown in place of the chat: job list beside the selected job.
 pub(crate) fn draw_page(app: &mut TillrApp, ui: &mut Ui) {
     apply_modal_style(ui);
     let narrow = ui.available_width() < TWO_COLUMN_WIDTH;
-    if app.modal.is_none() && ui.input(|i| i.key_pressed(Key::Escape)) {
+    app.schedules.narrow = narrow;
+    app.schedules.page_rect = ui.max_rect();
+    let outside_field = app.schedules.outside_field.take();
+    let mut escape = app.modal.is_none() && ui.input(|i| i.key_pressed(Key::Escape));
+    if escape && let Some(id) = outside_field {
+        // egui already took the focus away: the key was for that field, not the page.
+        if ui
+            .data(|d| d.get_temp::<egui::Id>(egui::Id::new("tillr_sidebar_search_id")))
+            .is_some_and(|search| search == id)
+        {
+            app.sidebar_search.clear();
+            app.selected_conv_idx = 0;
+        }
+        escape = false;
+    }
+    if escape {
         handle_escape(app, ui.ctx(), narrow);
         if !app.schedules.page_open {
             ui.ctx().request_repaint();

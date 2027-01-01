@@ -328,3 +328,66 @@ fn right_sidebar_hides_on_the_page_and_returns() {
     assert!(!w.app.schedules.page_open);
     assert!(w.shows(HEADER));
 }
+
+#[test]
+fn escape_in_the_sidebar_search_stays_there() {
+    let mut w = Window::new();
+    w.app.show_sidebar = true;
+    w.open_page();
+    let search = egui::Id::new("tillr_sidebar_search_id");
+    let search = w.ctx.data(|d| d.get_temp::<egui::Id>(search)).unwrap();
+    w.ctx.memory_mut(|m| m.request_focus(search));
+    w.app.sidebar_search = "abc".into();
+    w.frame(Vec::new());
+    w.frame(Vec::new());
+
+    w.key(Key::Escape, Modifiers::NONE);
+    assert!(w.app.schedules.page_open);
+    assert!(w.app.sidebar_search.is_empty());
+    assert!(!w.ctx.memory(|m| m.has_focus(search)));
+    w.key(Key::Escape, Modifiers::NONE);
+    assert!(!w.app.schedules.page_open);
+}
+
+#[test]
+fn manage_all_goes_to_the_list_of_a_narrow_page() {
+    let mut w = Window::new();
+    w.size = vec2(720.0, 900.0);
+    w.app.show_sidebar = true;
+    w.open_page();
+    w.click("Beta");
+    assert_eq!(w.selected(), "b");
+    w.click("Manage all…");
+    assert_eq!(w.app.schedules.view, ScheduleModalView::Manager);
+
+    w.click("Beta");
+    w.edit();
+    w.click("Manage all…");
+    assert_eq!(w.selected(), "b");
+    assert!(w.shows("You have unsaved changes."));
+    w.click("Discard");
+    assert_eq!(w.app.schedules.view, ScheduleModalView::Manager);
+}
+
+#[test]
+fn held_navigation_keeps_its_tab_and_settings_stay_closed() {
+    let mut w = Window::new();
+    w.open_page();
+    w.edit();
+    {
+        let _guard = w.rt.enter();
+        w.app.open_schedule_detail("b", DetailTab::History);
+        w.app.discard_schedule_changes();
+    }
+    assert_eq!(w.selected(), "b");
+    assert_eq!(w.app.schedules.detail_tab, DetailTab::History);
+
+    w.edit();
+    {
+        let _guard = w.rt.enter();
+        w.app
+            .open_extensions_settings(crate::protocol::AgentType::Claude);
+    }
+    assert!(w.app.schedules.page_open);
+    assert!(w.app.settings_section.is_none());
+}

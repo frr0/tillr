@@ -1852,6 +1852,9 @@ impl TillrApp {
 
     /// Opens the right sidebar on Settings › Extensions for `agent`.
     pub fn open_extensions_settings(&mut self, agent: AgentType) {
+        if self.leave_schedules_page(ScheduleLeave::Settings) {
+            return;
+        }
         self.open_right_sidebar();
         self.ext_settings.agent = agent;
         self.open_settings_section(SettingsSection::Extensions);

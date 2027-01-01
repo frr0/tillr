@@ -1621,3 +1621,128 @@ fn pull_requests_are_named_in_held_issues_and_runs() {
     h.app.schedules.detail_tab = DetailTab::History;
     assert!(h.shows("PR #44 Bump serde"));
 }
+
+fn rects_filled(shape: &egui::Shape, out: &mut Vec<(Rect, Color32)>) {
+    match shape {
+        egui::Shape::Rect(r) => out.push((r.rect, r.fill)),
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| rects_filled(s, out)),
+        _ => {}
+    }
+}
+
+#[test]
+fn cards_are_only_as_tall_as_their_content() {
+    let mut h = Harness::new();
+    h.screen = vec2(900.0, 2000.0);
+    h.add_job(pending_job());
+    open_pending_detail(&mut h);
+    h.app.schedules.held_job_id = Some("j1".into());
+    h.app.schedules.held_issues = vec![held_issue(
+        20,
+        crate::client::HeldIssueReason::CompletedWorktree,
+        true,
+        true,
+        None,
+        "j1",
+        "Main",
+    )];
+    h.app.schedules.confirm_release_issue = Some(20);
+    assert!(h.shows("Approval needed") && h.shows("Release anyway"));
+
+    let mut rects = Vec::new();
+    for clipped in &h.settle().shapes {
+        rects_filled(&clipped.shape, &mut rects);
+    }
+    // Cards and the confirmation inside one; page backgrounds use another fill.
+    let cards: Vec<Rect> = rects
+        .into_iter()
+        .filter(|(r, fill)| {
+            r.width() > 200.0 && (*fill == theme::BG_SURFACE || *fill == theme::BG_ELEVATED)
+        })
+        .map(|(r, _)| r)
+        .collect();
+    assert!(cards.len() >= 4, "{cards:?}");
+    for card in cards {
+        assert!(card.height() < 220.0, "stretched card: {card:?}");
+    }
+}
+
+#[test]
+fn filters_stay_on_one_row_at_any_count() {
+    for jobs in [0, 2, 120] {
+        let mut h = Harness::new();
+        h.screen = vec2(900.0, 900.0);
+        for n in 0..jobs {
+            let mut job = shell_job();
+            job.id = format!("j{n}");
+            if n % 3 == 1 {
+                job.status = ScheduleJobStatus::Paused;
+            } else if n % 3 == 2 {
+                job.status = ScheduleJobStatus::Completed;
+            }
+            h.add_job(job);
+        }
+        h.app.schedules.page_open = true;
+        let texts = h.texts();
+        let rects: Vec<Rect> = ["Active", "Paused", "History", "All"]
+            .iter()
+            .map(|name| {
+                texts
+                    .iter()
+                    .find(|(t, ..)| t == name || t.starts_with(&format!("{name} (")))
+                    .unwrap_or_else(|| panic!("{name} missing with {jobs} jobs"))
+                    .1
+            })
+            .collect();
+        for rect in &rects {
+            assert_eq!(rect.center().y, rects[0].center().y, "{jobs} jobs");
+            assert!(rect.right() <= 260.0 - 12.0, "{jobs} jobs: {rect:?}");
+        }
+        assert!(!h.shows("(0)"));
+    }
+}
+
+#[test]
+fn pending_approval_replaces_the_quota_status() {
+    let mut h = Harness::new();
+    h.screen = vec2(900.0, 900.0);
+    let mut job = pending_job();
+    job.status = ScheduleJobStatus::WaitingQuota;
+    h.add_job(job);
+    open_pending_detail(&mut h);
+    // List row and summary badge.
+    let labels = h
+        .texts()
+        .iter()
+        .filter(|(t, ..)| t == "Needs approval")
+        .count();
+    assert_eq!(labels, 2);
+    assert!(!h.shows("Waiting quota"));
+}
+
+#[test]
+fn run_history_says_when_only_the_last_runs_are_listed() {
+    let mut h = Harness::new();
+    h.screen = vec2(900.0, 900.0);
+    let mut job = shell_job();
+    job.run_count = 50;
+    h.add_job(job);
+    {
+        let _guard = h._rt.enter();
+        h.app.open_schedule_detail("j1", DetailTab::History);
+    }
+    h.app.schedules.runs_loading.clear();
+    // Nothing loaded yet: the plain count.
+    assert!(h.shows("Run history (50)"));
+    for n in 0..2 {
+        let run: crate::schedules::ScheduleRun = serde_json::from_value(serde_json::json!({
+            "id": format!("r{n}"), "jobId": "j1", "status": "completed",
+            "triggeredAt": "2026-12-29T18:07:00Z", "triggerReason": "manual"
+        }))
+        .unwrap();
+        h.app.schedules.upsert_run(run);
+    }
+    assert!(h.shows("Run history (last 2 of 50)"));
+    h.app.schedules.runs_loading.insert("j1".into());
+    assert!(h.shows("Run history (50)"));
+}

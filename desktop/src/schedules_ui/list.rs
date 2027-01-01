@@ -3,8 +3,8 @@
 use super::detail::draw_feedback;
 use super::job_status_color;
 use super::widgets::{
-    header_icon_button, pointer_on_hover, primary_button, scroll_body, secondary_button,
-    underline_tab_button,
+    filter_tab_button, filter_tab_width, header_icon_button, pointer_on_hover, primary_button,
+    scroll_body, secondary_button,
 };
 use crate::schedules::{
     DetailTab, ScheduleJob, ScheduleJobStatus, ScheduleLeave, ScheduleModalView, ScheduleTrigger,
@@ -182,7 +182,7 @@ pub(super) fn run_action(app: &mut TillrApp, job_id: String, action: JobAction) 
 
 /// Short status of a list row, such as "Waiting quota · in 55m".
 fn row_status_line(job: &ScheduleJob, now: chrono::DateTime<Utc>) -> String {
-    let mut line = job.status.label().to_string();
+    let mut line = job.status_label().to_string();
     let next = job
         .quota_status
         .as_ref()
@@ -196,7 +196,8 @@ fn row_status_line(job: &ScheduleJob, now: chrono::DateTime<Utc>) -> String {
     if matches!(
         job.status,
         ScheduleJobStatus::Scheduled | ScheduleJobStatus::WaitingQuota
-    ) && let Some(at) = next
+    ) && job.pending_external_approval.is_none()
+        && let Some(at) = next
     {
         let rel = format_relative_time_from_now(at, now);
         if !rel.is_empty() {
@@ -267,6 +268,41 @@ fn draw_job_row(
     .clicked()
 }
 
+/// The four filters on one row: zero counts are left out, and all counts if they do not fit.
+fn draw_filters(app: &mut TillrApp, ui: &mut Ui, counts: [usize; 4]) {
+    let tabs = [
+        (SchedulesTab::Active, "Active"),
+        (SchedulesTab::Paused, "Paused"),
+        (SchedulesTab::History, "History"),
+        (SchedulesTab::All, "All"),
+    ];
+    let mut labels: Vec<String> = tabs
+        .iter()
+        .zip(counts)
+        .map(|((_, name), n)| match n {
+            0 => name.to_string(),
+            n => format!("{name} ({n})"),
+        })
+        .collect();
+    let width: f32 = labels
+        .iter()
+        .zip(tabs)
+        .map(|(label, (tab, _))| filter_tab_width(ui, label, app.schedules.tab == tab))
+        .sum();
+    if width > ui.available_width() {
+        labels = tabs.iter().map(|(_, name)| name.to_string()).collect();
+    }
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for (label, (tab, _)) in labels.iter().zip(tabs) {
+            if filter_tab_button(ui, label, app.schedules.tab == tab).clicked() {
+                app.schedules.tab = tab;
+                app.schedules.confirm_delete_id = None;
+            }
+        }
+    });
+}
+
 /// Left column of the page: title, New, filters and the job rows.
 pub(super) fn draw_list(app: &mut TillrApp, ui: &mut Ui, narrow: bool) {
     let (active_n, paused_n, history_n) = app.schedules.tab_counts();
@@ -294,20 +330,7 @@ pub(super) fn draw_list(app: &mut TillrApp, ui: &mut Ui, narrow: bool) {
     });
 
     ui.add_space(8.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        for (tab, label) in [
-            (SchedulesTab::Active, format!("Active ({active_n})")),
-            (SchedulesTab::Paused, format!("Paused ({paused_n})")),
-            (SchedulesTab::History, format!("History ({history_n})")),
-            (SchedulesTab::All, format!("All ({all_n})")),
-        ] {
-            if underline_tab_button(ui, &label, app.schedules.tab == tab).clicked() {
-                app.schedules.tab = tab;
-                app.schedules.confirm_delete_id = None;
-            }
-        }
-    });
+    draw_filters(app, ui, [active_n, paused_n, history_n, all_n]);
     ext_separator(ui);
     // Beside a job, its pane shows the feedback.
     if narrow {

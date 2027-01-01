@@ -180,6 +180,13 @@ fn draw_status(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
     }
 }
 
+/// Right-aligned buttons in one line: a bare right-to-left layout would take all the height.
+fn button_row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), add);
+    });
+}
+
 fn section_label(ui: &mut Ui, text: &str) {
     ui.label(
         RichText::new(text)
@@ -208,7 +215,7 @@ fn when_text(at: Option<&str>, now: chrono::DateTime<Utc>) -> String {
 fn draw_summary_card(ui: &mut Ui, job: &ScheduleJob) {
     card_frame(Margin::symmetric(14, 12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        status_badge(ui, job.status.label(), job_status_color(job.status));
+        status_badge(ui, job.status_label(), job_status_color(job.status));
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -371,7 +378,7 @@ pub(super) fn draw_decision_banner(ui: &mut Ui, job: &ScheduleJob) {
         ui.spacing_mut().interact_size.y = 18.0;
         ui.spacing_mut().item_spacing.y = 3.0;
         // Top row: headline leading the banner (no duplicate status pill from the header).
-        let (headline, counts) = split_check_counts(reason.unwrap_or(job.status.label()));
+        let (headline, counts) = split_check_counts(reason.unwrap_or(job.status_label()));
         ui.horizontal(|ui| {
             theme::status_dot(ui, accent);
             ui.add(
@@ -752,7 +759,7 @@ fn draw_external_approval(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
                 }
             }
             ui.add_space(6.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            button_row(ui, |ui| {
                 if secondary_button(ui, "Approve", theme::TEXT_BODY, enabled).clicked() {
                     decide = Some((item.key.clone(), true));
                 }
@@ -946,7 +953,7 @@ fn draw_held_issues(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
                             );
                         });
                         ui.add_space(6.0);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        button_row(ui, |ui| {
                             if secondary_button(
                                 ui,
                                 "Release anyway",
@@ -992,7 +999,13 @@ fn draw_runs(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
     let runs_loading = app.schedules.runs_loading.contains(&job.id);
     let runs_error = app.schedules.runs_error.get(&job.id).cloned();
     let loaded = app.schedules.runs_by_job.get(&job.id).map_or(0, Vec::len);
-    let count = (job.run_count as usize).max(loaded);
+    let total = job.run_count as usize;
+    // The daemon keeps only the most recent runs.
+    let count = if !runs_loading && loaded > 0 && total > loaded {
+        format!("last {loaded} of {total}")
+    } else {
+        total.max(loaded).to_string()
+    };
 
     ui.horizontal(|ui| {
         section_label(ui, &format!("Run history ({count})"));
