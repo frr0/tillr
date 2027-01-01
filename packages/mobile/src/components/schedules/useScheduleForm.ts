@@ -68,6 +68,14 @@ export function useScheduleForm({
   const [modelsByAgent, setModelsByAgent] = useState<Record<string, ModelsResponse>>({});
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<FieldIssue | null>(null);
+  // Values as loaded, to tell whether the user changed anything.
+  const [baseline, setBaseline] = useState<{
+    name: string;
+    missedPolicy: ScheduleMissedPolicy;
+    trigger: TriggerSnapshot;
+    action: ActionSnapshot;
+  } | null>(null);
+  const loadedIdRef = useRef<string | null>(null);
 
   const patchTrigger = useCallback(
     (patch: Partial<TriggerSnapshot>) => setTrigger((prev) => ({ ...prev, ...patch })),
@@ -79,16 +87,25 @@ export function useScheduleForm({
   );
 
   useEffect(() => {
-    if (!open) return;
-    setPage('root');
+    if (!open) {
+      loadedIdRef.current = null;
+      return;
+    }
+    // Reloading the job already being edited keeps the user on the same page.
+    const reload = Boolean(editingJob) && loadedIdRef.current === editingJob?.id;
+    loadedIdRef.current = editingJob?.id ?? null;
+    if (!reload) setPage('root');
     setError(null);
     setSubmitting(false);
 
     const snapshots = initialSnapshots(editingJob, initial, defaultCwdRef.current);
     initialRef.current = editingJob ? snapshots : null;
 
-    setName(editingJob?.name ?? initial?.name ?? '');
-    setMissedPolicy(editingJob?.missedPolicy ?? initial?.missedPolicy ?? 'skip');
+    const loadedName = editingJob?.name ?? initial?.name ?? '';
+    const loadedPolicy = editingJob?.missedPolicy ?? initial?.missedPolicy ?? 'skip';
+    setBaseline({ name: loadedName, missedPolicy: loadedPolicy, ...snapshots });
+    setName(loadedName);
+    setMissedPolicy(loadedPolicy);
     setTrigger(snapshots.trigger);
     setAction(snapshots.action);
   }, [open, editingJob, initial]);
@@ -182,6 +199,14 @@ export function useScheduleForm({
     }));
     return id;
   };
+
+  const dirty =
+    open &&
+    baseline !== null &&
+    (name !== baseline.name ||
+      missedPolicy !== baseline.missedPolicy ||
+      !triggerSnapshotsEqual(trigger, baseline.trigger) ||
+      !actionSnapshotsEqual(action, baseline.action));
 
   const fail = (issue: FieldIssue) => {
     setPage(issue.page);
@@ -294,6 +319,7 @@ export function useScheduleForm({
     isOrch,
     isSession,
     submitting,
+    dirty,
     error,
     errorFor,
     submit,

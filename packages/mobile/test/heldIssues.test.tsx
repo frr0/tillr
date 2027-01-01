@@ -7,7 +7,7 @@ import type {
   ScheduleRun,
   ScheduleStreamEvent,
 } from '@tillr/shared';
-import { ScheduleDetailSheet } from '../src/components/ScheduleDetailSheet';
+import { ScheduleDetailPage } from '../src/components/ScheduleDetailPage';
 import { SchedulesScreen } from '../src/screens/SchedulesScreen';
 import { useSchedules } from '../src/hooks/useSchedules';
 import type { TillrClient } from '../src/api/client';
@@ -181,8 +181,8 @@ describe('held issue formatters', () => {
   });
 });
 
-describe('ScheduleDetailSheet held issues section', () => {
-  const renderSheet = (over: Partial<Parameters<typeof ScheduleDetailSheet>[0]> = {}) => {
+describe('ScheduleDetailPage held issues section', () => {
+  const renderSheet = (over: Partial<Parameters<typeof ScheduleDetailPage>[0]> = {}) => {
     const onOpenSession = vi.fn();
     const onReleaseHeldIssue = vi.fn<
       (jobId: string, issueNumber: number, confirmUnpublished?: boolean) => Promise<ReleaseHeldIssueResponse>
@@ -193,14 +193,14 @@ describe('ScheduleDetailSheet held issues section', () => {
     }));
     const onClose = vi.fn();
     const result = render(
-      <ScheduleDetailSheet
-        open
+      <ScheduleDetailPage
+        projects={projects}
+        onUpdate={vi.fn()}
         job={makeIssueWorkerJob()}
         runs={[makeRun()]}
         onClose={onClose}
         onLoadRuns={vi.fn(async () => [])}
         onReleaseHeldIssue={onReleaseHeldIssue}
-        onEdit={vi.fn()}
         onPause={vi.fn()}
         onResume={vi.fn()}
         onRunNow={vi.fn()}
@@ -217,8 +217,9 @@ describe('ScheduleDetailSheet held issues section', () => {
     expect(screen.queryByRole('region', { name: 'Held issues' })).not.toBeInTheDocument();
 
     rerender(
-      <ScheduleDetailSheet
-        open
+      <ScheduleDetailPage
+        projects={projects}
+        onUpdate={vi.fn()}
         job={makeIssueWorkerJob({
           action: { kind: 'shell', cwd: '/home/u/shellgui', command: 'echo hi' },
         })}
@@ -226,7 +227,6 @@ describe('ScheduleDetailSheet held issues section', () => {
         heldIssues={[makeHeld()]}
         onClose={vi.fn()}
         onLoadRuns={vi.fn(async () => [])}
-        onEdit={vi.fn()}
         onPause={vi.fn()}
         onResume={vi.fn()}
         onRunNow={vi.fn()}
@@ -237,7 +237,7 @@ describe('ScheduleDetailSheet held issues section', () => {
     expect(screen.queryByRole('region', { name: 'Held issues' })).not.toBeInTheDocument();
   });
 
-  it('renders between Why waiting and Run history with all four hold reasons and actions', () => {
+  it('renders after Why waiting with all four hold reasons and actions, apart from Run history', () => {
     const job = makeIssueWorkerJob();
     const items: HeldIssue[] = [
       makeHeld({
@@ -289,11 +289,10 @@ describe('ScheduleDetailSheet held issues section', () => {
 
     const whyWaiting = screen.getByRole('region', { name: 'Scheduler decision' });
     const heldRegion = screen.getByRole('region', { name: 'Held issues' });
-    const runHistoryHeading = screen.getByRole('button', { name: 'Run history' });
 
-    // DOM order: Why waiting < Held issues < Run history
+    // DOM order: Why waiting < Held issues. Run history lives in its own tab.
     expect(whyWaiting.compareDocumentPosition(heldRegion) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(heldRegion.compareDocumentPosition(runHistoryHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Run history' })).not.toBeInTheDocument();
 
     expect(within(heldRegion).getByRole('button', { name: 'Held issues (5)' })).toHaveAttribute(
       'aria-expanded',
@@ -425,15 +424,15 @@ describe('ScheduleDetailSheet held issues section', () => {
 
     // Switching job clears confirmation
     rerender(
-      <ScheduleDetailSheet
-        open
+      <ScheduleDetailPage
+        projects={projects}
+        onUpdate={vi.fn()}
         job={jobB}
         runs={[]}
         heldIssues={[item]}
         onClose={vi.fn()}
         onLoadRuns={vi.fn(async () => [])}
         onReleaseHeldIssue={vi.fn()}
-        onEdit={vi.fn()}
         onPause={vi.fn()}
         onResume={vi.fn()}
         onRunNow={vi.fn()}
@@ -447,32 +446,18 @@ describe('ScheduleDetailSheet held issues section', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Release' }));
     expect(screen.getByRole('button', { name: 'Release anyway' })).toBeInTheDocument();
     rerender(
-      <ScheduleDetailSheet
-        open={false}
-        job={jobB}
-        runs={[]}
-        heldIssues={[item]}
-        onClose={vi.fn()}
-        onLoadRuns={vi.fn(async () => [])}
-        onReleaseHeldIssue={vi.fn()}
-        onEdit={vi.fn()}
-        onPause={vi.fn()}
-        onResume={vi.fn()}
-        onRunNow={vi.fn()}
-        onDelete={vi.fn()}
-        onOpenSession={vi.fn()}
-      />,
+      <></>,
     );
     rerender(
-      <ScheduleDetailSheet
-        open
+      <ScheduleDetailPage
+        projects={projects}
+        onUpdate={vi.fn()}
         job={jobB}
         runs={[]}
         heldIssues={[item]}
         onClose={vi.fn()}
         onLoadRuns={vi.fn(async () => [])}
         onReleaseHeldIssue={vi.fn()}
-        onEdit={vi.fn()}
         onPause={vi.fn()}
         onResume={vi.fn()}
         onRunNow={vi.fn()}
@@ -546,15 +531,15 @@ describe('ScheduleDetailSheet held issues section', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Release' }));
     expect(screen.getByRole('button', { name: 'Release anyway' })).toBeInTheDocument();
     rerender(
-      <ScheduleDetailSheet
-        open
+      <ScheduleDetailPage
+        projects={projects}
+        onUpdate={vi.fn()}
         job={makeIssueWorkerJob()}
         runs={[]}
         heldIssues={[]}
         onClose={vi.fn()}
         onLoadRuns={vi.fn(async () => [])}
         onReleaseHeldIssue={onReleaseHeldIssue}
-        onEdit={vi.fn()}
         onPause={vi.fn()}
         onResume={vi.fn()}
         onRunNow={vi.fn()}
@@ -563,15 +548,15 @@ describe('ScheduleDetailSheet held issues section', () => {
       />,
     );
     rerender(
-      <ScheduleDetailSheet
-        open
+      <ScheduleDetailPage
+        projects={projects}
+        onUpdate={vi.fn()}
         job={makeIssueWorkerJob()}
         runs={[]}
         heldIssues={[dirtyItem]}
         onClose={vi.fn()}
         onLoadRuns={vi.fn(async () => [])}
         onReleaseHeldIssue={onReleaseHeldIssue}
-        onEdit={vi.fn()}
         onPause={vi.fn()}
         onResume={vi.fn()}
         onRunNow={vi.fn()}
@@ -585,15 +570,15 @@ describe('ScheduleDetailSheet held issues section', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Release' }));
     expect(screen.getByRole('button', { name: 'Release anyway' })).toBeInTheDocument();
     rerender(
-      <ScheduleDetailSheet
-        open
+      <ScheduleDetailPage
+        projects={projects}
+        onUpdate={vi.fn()}
         job={makeIssueWorkerJob()}
         runs={[]}
         heldIssues={[{ ...dirtyItem, releasable: false }]}
         onClose={vi.fn()}
         onLoadRuns={vi.fn(async () => [])}
         onReleaseHeldIssue={onReleaseHeldIssue}
-        onEdit={vi.fn()}
         onPause={vi.fn()}
         onResume={vi.fn()}
         onRunNow={vi.fn()}
@@ -664,7 +649,7 @@ describe('SchedulesScreen held issues loading & release wiring', () => {
     // Non-issue-worker job does not trigger held-issues load
     fireEvent.click(screen.getByText('Shell Job'));
     expect(onLoadHeldIssues).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to schedules' }));
 
     // Issue-worker job triggers load on open
     fireEvent.click(screen.getByText('Worker Job'));

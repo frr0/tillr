@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { MoreHorizontal, Pause, Pencil, Play, Trash2, Zap } from 'lucide-react';
+import { MoreHorizontal, Pause, Play, Trash2, Zap } from 'lucide-react';
 import { BOX_RADIUS, CONTROL } from '../shapes';
 import { useDismissLayer } from './layers';
 
@@ -12,7 +12,6 @@ export function ActionsMenu({
   paused,
   onRunNow,
   onTogglePause,
-  onEdit,
   onDelete,
 }: {
   name: string;
@@ -20,7 +19,6 @@ export function ActionsMenu({
   paused?: boolean;
   onRunNow?: () => void;
   onTogglePause?: () => void;
-  onEdit: () => void;
   onDelete: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -91,7 +89,6 @@ export function ActionsMenu({
               <>
                 {onRunNow && item('Run now', Zap, choose(onRunNow))}
                 {onTogglePause && item(paused ? 'Resume' : 'Pause', paused ? Play : Pause, choose(onTogglePause))}
-                {item('Edit', Pencil, choose(onEdit))}
                 {item('Delete', Trash2, () => setConfirming(true), 'text-danger')}
               </>
             )}

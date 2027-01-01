@@ -11,6 +11,7 @@ export function FullPage({
   viewKey = '',
   onDismiss,
   header,
+  toolbar,
   footer,
   children,
 }: {
@@ -18,6 +19,8 @@ export function FullPage({
   viewKey?: string;
   onDismiss: () => void;
   header: ReactNode;
+  /** Fixed row under the header, e.g. tabs. */
+  toolbar?: ReactNode;
   footer?: ReactNode;
   children: ReactNode;
 }) {
@@ -50,7 +53,12 @@ export function FullPage({
       <div className="shrink-0 px-5 pt-4 pb-3">
         <div className="mx-auto flex w-full max-w-md items-center justify-between gap-2">{header}</div>
       </div>
-      <div key={viewKey} className="min-h-0 flex-1 overflow-y-auto px-5 pb-6">
+      {toolbar && (
+        <div className="shrink-0 border-b border-default px-5 pb-2">
+          <div className="mx-auto w-full max-w-md">{toolbar}</div>
+        </div>
+      )}
+      <div key={viewKey} className={`min-h-0 flex-1 overflow-y-auto px-5 pb-6 ${toolbar ? 'pt-4' : ''}`}>
         <div className="mx-auto w-full max-w-md space-y-5">{children}</div>
       </div>
       {footer && (

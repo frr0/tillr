@@ -8,7 +8,7 @@ import type {
 } from '@tillr/shared';
 import { ChatsDrawer } from '../src/components/ChatsDrawer';
 import { Composer } from '../src/components/Composer';
-import { ScheduleDetailSheet } from '../src/components/ScheduleDetailSheet';
+import { ScheduleDetailPage } from '../src/components/ScheduleDetailPage';
 import { ScheduleFormSheet } from '../src/components/ScheduleFormSheet';
 import { SchedulesScreen } from '../src/screens/SchedulesScreen';
 import { NewChatPage } from '../src/screens/NewChatPage';
@@ -89,6 +89,10 @@ const openPage = (page: 'Trigger' | 'Action' | 'Options') => {
 const openRoot = () => fireEvent.click(screen.getByRole('button', { name: 'Back to schedule' }));
 const pick = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 const openSection = (name: RegExp) => fireEvent.click(screen.getByRole('button', { name }));
+const openTab = (name: 'Status' | 'Settings' | 'History', root: HTMLElement = document.body) => {
+  const dialog = within(root).queryByRole('dialog') ?? root;
+  fireEvent.click(within(dialog).getByRole('tab', { name }));
+};
 const menuAction = (job: string, action: string, root: HTMLElement = document.body) => {
   fireEvent.click(within(root).getByRole('button', { name: `Actions for ${job}` }));
   fireEvent.click(within(root).getByRole('menuitem', { name: action }));
@@ -529,6 +533,7 @@ describe('SchedulesScreen', () => {
     // Open Active Job detail & click Open Session
     fireEvent.click(screen.getByText('Active Job'));
     expect(onLoadRuns).toHaveBeenCalledWith('j-active');
+    openTab('History', screen.getByRole('dialog', { name: 'Active Job' }));
     const openBtn = await screen.findByRole('button', { name: /Open Session/i });
     fireEvent.click(openBtn);
     expect(onOpenSession).toHaveBeenCalledWith('sess-123', activeJob);
@@ -543,6 +548,7 @@ describe('SchedulesScreen', () => {
     fireEvent.click(screen.getByRole('tab', { name: /History/ }));
     fireEvent.click(screen.getByText('Shell Done'));
     const dialog = screen.getByRole('dialog', { name: 'Shell Done' });
+    openTab('History', dialog);
     expect(within(dialog).getByText('exit 0')).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole('button', { name: /View output/i }));
     expect(within(dialog).getByText(/hello from shell/)).toBeInTheDocument();
@@ -639,7 +645,7 @@ describe('SchedulesScreen', () => {
       />,
     );
 
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Back to schedules' }));
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: 'Preselected Job' })).not.toBeInTheDocument();
     });
@@ -1008,7 +1014,7 @@ describe('quota_paced helpers, UI, and tests', () => {
     });
   });
 
-  it('renders scheduler decision panel, candidate rows, and run telemetry in ScheduleDetailSheet', () => {
+  it('renders scheduler decision panel, candidate rows, and run telemetry in ScheduleDetailPage', () => {
     const job = makeJob({
       id: 'job-paced-detail',
       name: 'Quota Paced Detail',
@@ -1073,13 +1079,13 @@ describe('quota_paced helpers, UI, and tests', () => {
     ];
 
     render(
-      <ScheduleDetailSheet
-        open
+      <ScheduleDetailPage
+        projects={projects}
+        onUpdate={vi.fn()}
         job={job}
         runs={runs}
         onClose={() => {}}
         onLoadRuns={vi.fn(async () => runs)}
-        onEdit={() => {}}
         onPause={vi.fn()}
         onResume={vi.fn()}
         onRunNow={vi.fn()}
@@ -1107,6 +1113,8 @@ describe('quota_paced helpers, UI, and tests', () => {
     ).toBeInTheDocument();
     expect(within(decisionSection).getByText(/· expiring ·/)).toBeInTheDocument();
 
+    expect(screen.queryByText('Quota status')).not.toBeInTheDocument();
+    openTab('History');
     expect(screen.getByText('#363 Quota-paced UI')).toBeInTheDocument();
     expect(screen.getByText('claude · cap 45m')).toBeInTheDocument();
     expect(
@@ -1116,13 +1124,13 @@ describe('quota_paced helpers, UI, and tests', () => {
     ).toBeInTheDocument();
     expect(screen.getByText('Wrap-up sent')).toBeInTheDocument();
     expect(screen.getByText('Timed out')).toBeInTheDocument();
-    expect(screen.queryByText('Quota status')).not.toBeInTheDocument();
   });
 
   it('hides the scheduler decision section without decision data', () => {
     render(
-      <ScheduleDetailSheet
-        open
+      <ScheduleDetailPage
+        projects={projects}
+        onUpdate={vi.fn()}
         job={makeJob({
           trigger: { kind: 'quota_paced', buckets: [] },
           action: { kind: 'orch', cwd: '/home/u/shellgui' },
@@ -1131,7 +1139,6 @@ describe('quota_paced helpers, UI, and tests', () => {
         runs={[]}
         onClose={() => {}}
         onLoadRuns={vi.fn(async () => [])}
-        onEdit={() => {}}
         onPause={vi.fn()}
         onResume={vi.fn()}
         onRunNow={vi.fn()}
@@ -1566,13 +1573,13 @@ describe('orch schedules', () => {
       makeRun({ id: 'r2', jobId: 'job-orch', orchOutcome: 'deferred_locked', exitCode: 2 }),
     ];
     render(
-      <ScheduleDetailSheet
-        open
+      <ScheduleDetailPage
+        projects={projects}
+        onUpdate={vi.fn()}
         job={orchJob()}
         runs={runs}
         onClose={() => {}}
         onLoadRuns={vi.fn(async () => runs)}
-        onEdit={() => {}}
         onPause={vi.fn()}
         onResume={vi.fn()}
         onRunNow={vi.fn()}
@@ -1580,6 +1587,7 @@ describe('orch schedules', () => {
         onOpenSession={() => {}}
       />,
     );
+    openTab('History');
     expect(screen.getByRole('link', { name: '#7' })).toHaveAttribute(
       'href',
       'https://github.com/a/b/issues/7',

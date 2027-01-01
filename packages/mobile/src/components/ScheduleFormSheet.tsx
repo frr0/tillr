@@ -1,9 +1,6 @@
-import { ArrowLeft, X } from 'lucide-react';
-import { ActionPage } from './schedules/ActionPage';
+import { X } from 'lucide-react';
+import { FormBackButton, FormPages } from './schedules/FormPages';
 import { FullPage } from './schedules/FullPage';
-import { OptionsPage } from './schedules/OptionsPage';
-import { RootPage } from './schedules/RootPage';
-import { TriggerPage } from './schedules/TriggerPage';
 import { useScheduleForm, type ScheduleFormOptions } from './schedules/useScheduleForm';
 import { SOLID_BUTTON, SECONDARY_BUTTON } from './browseShared';
 import { CONTROL } from './shapes';
@@ -11,7 +8,6 @@ import { CONTROL } from './shapes';
 export type { ScheduleFormInitial } from './schedules/formModel';
 export type ScheduleFormSheetProps = ScheduleFormOptions;
 
-const PAGE_TITLES = { trigger: 'Trigger', action: 'Action', options: 'Options' } as const;
 const ICON_BUTTON = `inline-flex shrink-0 items-center justify-center ${CONTROL} text-muted hover:bg-elevated hover:text-primary`;
 
 export function ScheduleFormSheet(props: ScheduleFormSheetProps) {
@@ -39,15 +35,7 @@ export function ScheduleFormSheet(props: ScheduleFormSheetProps) {
             </button>
           </>
         ) : (
-          <button
-            type="button"
-            onClick={() => form.setPage('root')}
-            aria-label="Back to schedule"
-            className={`-ml-1.5 inline-flex items-center gap-2 px-1.5 ${CONTROL} text-primary hover:bg-elevated`}
-          >
-            <ArrowLeft className="w-5 h-5 text-body" />
-            <span className="text-lg font-semibold">{PAGE_TITLES[page]}</span>
-          </button>
+          <FormBackButton form={form} />
         )
       }
       footer={
@@ -66,17 +54,12 @@ export function ScheduleFormSheet(props: ScheduleFormSheetProps) {
         </>
       }
     >
-      {page === 'root' && <RootPage form={form} />}
-      {page === 'trigger' && <TriggerPage form={form} />}
-      {page === 'action' && (
-        <ActionPage
-          form={form}
-          projects={props.projects}
-          activeSessionId={props.activeSessionId}
-          activeSessionTitle={props.activeSessionTitle}
-        />
-      )}
-      {page === 'options' && <OptionsPage form={form} />}
+      <FormPages
+        form={form}
+        projects={props.projects}
+        activeSessionId={props.activeSessionId}
+        activeSessionTitle={props.activeSessionTitle}
+      />
     </FullPage>
   );
 }

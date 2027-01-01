@@ -13,7 +13,7 @@ import type {
 } from '@tillr/shared';
 import { CalendarClock, Plus, RefreshCw } from 'lucide-react';
 import { TillrWordmark } from '../components/TillrLogo';
-import { ScheduleDetailSheet } from '../components/ScheduleDetailSheet';
+import { ScheduleDetailPage } from '../components/ScheduleDetailPage';
 import { ScheduleFormSheet } from '../components/ScheduleFormSheet';
 import { ActionsMenu } from '../components/schedules/ActionsMenu';
 import { FeedbackBanner } from '../components/schedules/FeedbackBanner';
@@ -103,7 +103,12 @@ export function SchedulesScreen({
   const [filter, setFilter] = useState<FilterTab>('active');
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
-  const [editingJob, setEditingJob] = useState<ScheduleJob | null>(null);
+  // A schedule asked for while another one is open: the detail page decides when to switch.
+  const [pendingJobId, setPendingJobId] = useState<string | null>(null);
+  // The schedule whose page is on screen: a selected id may be missing from the list.
+  const openJobIdRef = useRef<string | null>(null);
+  openJobIdRef.current = jobs.some((j) => j.id === selectedJobId) ? selectedJobId : null;
+  const seenJobIdRef = useRef<string | null>(null);
   const [feedback, setFeedback] = useState<ActionFeedback | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [loadingRunsId, setLoadingRunsId] = useState<string | null>(null);
@@ -121,7 +126,13 @@ export function SchedulesScreen({
 
   useEffect(() => {
     if (!initialSelectedJobId) return;
-    setSelectedJobId(initialSelectedJobId);
+    const current = openJobIdRef.current;
+    if (current && current !== initialSelectedJobId) {
+      setPendingJobId(initialSelectedJobId);
+    } else {
+      setSelectedJobId(initialSelectedJobId);
+      setPendingJobId(null);
+    }
     onInitialSelectedConsumed?.();
   }, [initialSelectedJobId, onInitialSelectedConsumed]);
 
@@ -165,6 +176,16 @@ export function SchedulesScreen({
     [jobs, selectedJobId],
   );
   const selectedIsIssueWorker = selectedJob ? isIssueWorkerActionEnabled(selectedJob.action) : false;
+
+  // Forget a schedule deleted while open (but not one preselected before the list arrived).
+  useEffect(() => {
+    if (selectedJob) {
+      seenJobIdRef.current = selectedJob.id;
+    } else if (selectedJobId && seenJobIdRef.current === selectedJobId) {
+      setSelectedJobId(pendingJobId);
+      setPendingJobId(null);
+    }
+  }, [selectedJob, selectedJobId, pendingJobId]);
 
   const loadHeldIssues = useCallback(
     async (jobId: string) => {
@@ -234,16 +255,7 @@ export function SchedulesScreen({
     return () => onBackHandlerChange(null);
   }, [onBackHandlerChange]);
 
-  const openCreate = () => {
-    setEditingJob(null);
-    setShowForm(true);
-  };
-
-  const openEdit = (job: ScheduleJob) => {
-    setSelectedJobId(null);
-    setEditingJob(job);
-    setShowForm(true);
-  };
+  const openCreate = () => setShowForm(true);
 
   const quickAction = async (jobId: string, fn: () => Promise<unknown>, fallback: string) => {
     setBusyId(jobId);
@@ -425,7 +437,6 @@ export function SchedulesScreen({
                               )
                           : undefined
                       }
-                      onEdit={() => openEdit(job)}
                       onDelete={() =>
                         void quickAction(job.id, () => onDelete(job.id), 'Failed to delete schedule.')
                       }
@@ -438,40 +449,53 @@ export function SchedulesScreen({
         )}
       </main>
 
-      <ScheduleDetailSheet
-        open={Boolean(selectedJob)}
-        job={selectedJob}
-        runs={selectedJob ? (runsByJob[selectedJob.id] ?? []) : []}
-        loadingRuns={Boolean(selectedJob && loadingRunsId === selectedJob.id)}
-        heldIssues={selectedJob ? (heldIssuesByJob[selectedJob.id] ?? []) : []}
-        heldError={selectedJob ? (heldErrorByJob[selectedJob.id] ?? null) : null}
-        onClose={() => setSelectedJobId(null)}
-        onLoadRuns={handleLoadRuns}
-        onReleaseHeldIssue={onReleaseHeldIssue ? handleReleaseHeldIssue : undefined}
-        onDecideExternalApproval={onDecideExternalApproval}
-        onEdit={openEdit}
-        onPause={onPause}
-        onResume={onResume}
-        onRunNow={onRunNow}
-        onDelete={onDelete}
-        onOpenSession={(sessionId, job) => {
-          setSelectedJobId(null);
-          onOpenSession(sessionId, job);
-        }}
-      />
+      {selectedJob && (
+        <ScheduleDetailPage
+          key={selectedJob.id}
+          job={selectedJob}
+          runs={runsByJob[selectedJob.id] ?? []}
+          loadingRuns={loadingRunsId === selectedJob.id}
+          heldIssues={heldIssuesByJob[selectedJob.id] ?? []}
+          heldError={heldErrorByJob[selectedJob.id] ?? null}
+          projects={projects}
+          generalDir={generalDir}
+          activeSessionId={activeSessionId}
+          activeSessionTitle={activeSessionTitle}
+          onListModels={onListModels}
+          onUpdate={onUpdate}
+          switchRequested={pendingJobId !== null}
+          onSwitch={() => {
+            setSelectedJobId(pendingJobId);
+            setPendingJobId(null);
+          }}
+          onCancelSwitch={() => setPendingJobId(null)}
+          onClose={() => {
+            setSelectedJobId(null);
+            setPendingJobId(null);
+          }}
+          onLoadRuns={handleLoadRuns}
+          onReleaseHeldIssue={onReleaseHeldIssue ? handleReleaseHeldIssue : undefined}
+          onDecideExternalApproval={onDecideExternalApproval}
+          onPause={onPause}
+          onResume={onResume}
+          onRunNow={onRunNow}
+          onDelete={onDelete}
+          onOpenSession={(sessionId, job) => {
+            setSelectedJobId(null);
+            setPendingJobId(null);
+            onOpenSession(sessionId, job);
+          }}
+        />
+      )}
 
       <ScheduleFormSheet
         open={showForm}
-        editingJob={editingJob}
         projects={projects}
         generalDir={generalDir}
         activeSessionId={activeSessionId}
         activeSessionTitle={activeSessionTitle}
         onListModels={onListModels}
-        onClose={() => {
-          setShowForm(false);
-          setEditingJob(null);
-        }}
+        onClose={() => setShowForm(false)}
         onCreate={onCreate}
         onUpdate={onUpdate}
       />

@@ -169,7 +169,7 @@ describe('schedule list menu', () => {
     renderScreen('completed');
     expect(screen.queryByRole('button', { name: /Pause|Run/ })).not.toBeInTheDocument();
     openMenu();
-    expect(items()).toEqual(['Run now', 'Edit', 'Delete']);
+    expect(items()).toEqual(['Run now', 'Delete']);
     fireEvent.click(screen.getByTestId('menu-backdrop'));
     expect(screen.queryByRole('menu')).not.toBeInTheDocument();
     openMenu();
@@ -177,17 +177,19 @@ describe('schedule list menu', () => {
     expect(screen.queryByRole('menu')).not.toBeInTheDocument();
   });
 
-  it('asks before deleting and opens the edit form', async () => {
+  it('asks before deleting and edits from the Settings tab', async () => {
     const { onDelete } = renderScreen('scheduled');
     openMenu();
-    expect(items()).toEqual(['Run now', 'Pause', 'Edit', 'Delete']);
+    expect(items()).toEqual(['Run now', 'Pause', 'Delete']);
     fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
     expect(onDelete).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Confirm delete' }));
     expect(onDelete).toHaveBeenCalledWith('job-1');
     openMenu();
-    await waitFor(() => expect(screen.getByRole('menuitem', { name: 'Edit' })).not.toBeDisabled());
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }));
-    expect(screen.getByRole('dialog', { name: 'Edit Schedule' })).toBeInTheDocument();
+    escape();
+    fireEvent.click(screen.getByText('Nightly'));
+    fireEvent.click(screen.getByRole('tab', { name: 'Settings' }));
+    expect(screen.getByLabelText('Name')).toHaveValue('Nightly');
+    expect(screen.getByRole('button', { name: 'Save changes' })).toBeInTheDocument();
   });
 });
