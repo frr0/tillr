@@ -251,6 +251,25 @@ export function buildAction(
       return issue('action', 'prompt', 'Enter a prompt for the scheduled session.');
     }
 
+    const savedIssueWorker =
+      editingJob?.action.kind === 'new_session' ? editingJob.action.issueWorker : undefined;
+    // Keys this form does not edit (pull request sources, newer daemon options) are kept.
+    const {
+      enabled: _enabled,
+      order: _order,
+      skipWithOpenPr: _skipWithOpenPr,
+      repo: _repo,
+      includeLabels: _includeLabels,
+      excludeLabels: _excludeLabels,
+      excludeKeywords: _excludeKeywords,
+      excludeNumbers: _excludeNumbers,
+      assignee: _assignee,
+      milestone: _milestone,
+      promptTemplate: _promptTemplate,
+      noIssueRetryMs: _noIssueRetryMs,
+      ...preserved
+    } = savedIssueWorker ?? {};
+
     const buildIssueWorkerPayload = (enabled: boolean): ScheduleIssueWorkerConfig | FieldIssue => {
       const trimmedRepo = iwRepo.trim();
       if (enabled && trimmedRepo && !GH_REPO_RE.test(trimmedRepo)) {
@@ -261,6 +280,7 @@ export function buildAction(
       const excludeKeywords = parseCommaList(iwExcludeKeywords);
       const excludeNumbers = parseIssueNumberList(iwExcludeNumbers);
       return {
+        ...preserved,
         enabled,
         order: iwOrder,
         skipWithOpenPr: iwSkipWithOpenPr,
@@ -285,7 +305,7 @@ export function buildAction(
       const built = buildIssueWorkerPayload(true);
       if (isFieldIssue(built)) return built;
       issueWorker = built;
-    } else if (editingJob?.action.kind === 'new_session' && editingJob.action.issueWorker) {
+    } else if (savedIssueWorker) {
       const built = buildIssueWorkerPayload(false);
       if (isFieldIssue(built)) return built;
       issueWorker = built;
