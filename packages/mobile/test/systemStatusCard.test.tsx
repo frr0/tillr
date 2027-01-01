@@ -195,4 +195,134 @@ describe('SystemStatusCard keep awake', () => {
     expect(toggle).toBeDisabled();
     expect(screen.getByText('Unsupported on this host')).toBeInTheDocument();
   });
+
+  it('keeps PATCH error visible and clears Refresh spinner when a poll runs during a pending PATCH', async () => {
+    let rejectPatch!: (reason?: unknown) => void;
+    let resolvePoll!: (value: Response) => void;
+    let getCount = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/api/system')) {
+          getCount += 1;
+          if (getCount === 1) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify(
+                  makeMetrics({ enabled: false, active: false, supported: true, backend: 'systemd-inhibit' }),
+                ),
+                { status: 200 },
+              ),
+            );
+          }
+          return new Promise<Response>((resolve) => {
+            resolvePoll = resolve;
+          });
+        }
+        if (url.endsWith('/api/system/keep-awake') && init?.method === 'PATCH') {
+          return new Promise<Response>((_, reject) => {
+            rejectPatch = reject;
+          });
+        }
+        return Promise.resolve(new Response('{}', { status: 404 }));
+      }),
+    );
+
+    render(<SystemStatusCard config={config} />);
+    const toggle = await screen.findByRole('switch', { name: 'Keep awake' });
+    const refreshBtn = screen.getByRole('button', { name: 'Refresh PC status' });
+
+    fireEvent.click(toggle);
+    fireEvent.click(refreshBtn);
+    expect(refreshBtn).toBeDisabled();
+
+    rejectPatch(new Error('PATCH failed during refresh'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('PATCH failed during refresh');
+
+    resolvePoll(
+      new Response(
+        JSON.stringify(
+          makeMetrics({ enabled: false, active: false, supported: true, backend: 'systemd-inhibit' }),
+        ),
+        { status: 200 },
+      ),
+    );
+    await waitFor(() => {
+      expect(refreshBtn).not.toBeDisabled();
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent('PATCH failed during refresh');
+  });
+
+  it('applies PATCH result and ignores a concurrent poll started while PATCH was pending', async () => {
+    let resolvePatch!: (value: Response) => void;
+    let resolvePoll!: (value: Response) => void;
+    let getCount = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/api/system')) {
+          getCount += 1;
+          if (getCount === 1) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify(
+                  makeMetrics({ enabled: false, active: false, supported: true, backend: 'systemd-inhibit' }),
+                ),
+                { status: 200 },
+              ),
+            );
+          }
+          return new Promise<Response>((resolve) => {
+            resolvePoll = resolve;
+          });
+        }
+        if (url.endsWith('/api/system/keep-awake') && init?.method === 'PATCH') {
+          return new Promise<Response>((resolve) => {
+            resolvePatch = resolve;
+          });
+        }
+        return Promise.resolve(new Response('{}', { status: 404 }));
+      }),
+    );
+
+    render(<SystemStatusCard config={config} />);
+    const toggle = await screen.findByRole('switch', { name: 'Keep awake' });
+    const refreshBtn = screen.getByRole('button', { name: 'Refresh PC status' });
+
+    fireEvent.click(toggle);
+    fireEvent.click(refreshBtn);
+
+    // Resolve PATCH first with enabled: true
+    resolvePatch(
+      new Response(
+        JSON.stringify(
+          makeMetrics({ enabled: true, active: true, supported: true, backend: 'systemd-inhibit' }),
+        ),
+        { status: 200 },
+      ),
+    );
+    await waitFor(() => {
+      expect(toggle).toHaveAttribute('aria-checked', 'true');
+      expect(screen.getByText('Active')).toBeInTheDocument();
+    });
+
+    // Resolve stale concurrent poll afterwards with enabled: false
+    resolvePoll(
+      new Response(
+        JSON.stringify(
+          makeMetrics({ enabled: false, active: false, supported: true, backend: 'systemd-inhibit' }),
+        ),
+        { status: 200 },
+      ),
+    );
+    await waitFor(() => {
+      expect(refreshBtn).not.toBeDisabled();
+    });
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByText('Active')).toBeInTheDocument();
+  });
 });

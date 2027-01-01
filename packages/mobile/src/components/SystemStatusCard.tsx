@@ -50,25 +50,33 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
   const [saving, setSaving] = useState(false);
   const [keepAwakeSaving, setKeepAwakeSaving] = useState(false);
   const [keepAwakeError, setKeepAwakeError] = useState<string | null>(null);
-  const metricsSeqRef = useRef(0);
+  const pollGenRef = useRef(0);
+  const keepAwakePendingRef = useRef(false);
+  const activeFetchesRef = useRef(0);
 
-  const fetchMetrics = useCallback(async () => {
-    const seq = ++metricsSeqRef.current;
+  const fetchMetrics = useCallback(async (silent = false) => {
+    const gen = ++pollGenRef.current;
+    activeFetchesRef.current += 1;
     setLoading(true);
     try {
       const client = new TillrClient(config);
       const data = await client.getSystemMetrics();
-      if (seq !== metricsSeqRef.current) return;
-      setMetrics(data);
-      setError(null);
-      setKeepAwakeError(null);
-      setPriceInput((prev) => (showSettings ? prev : String(data.energy.pricePerKwh)));
-      setOverheadInput((prev) => (showSettings ? prev : String(data.power.overheadWatts)));
+      if (gen === pollGenRef.current && !keepAwakePendingRef.current) {
+        setMetrics(data);
+        setError(null);
+        if (!silent) {
+          setKeepAwakeError(null);
+        }
+        setPriceInput((prev) => (showSettings ? prev : String(data.energy.pricePerKwh)));
+        setOverheadInput((prev) => (showSettings ? prev : String(data.power.overheadWatts)));
+      }
     } catch (err) {
-      if (seq !== metricsSeqRef.current) return;
-      setError((err as Error).message || 'Unable to read PC data');
+      if (gen === pollGenRef.current) {
+        setError((err as Error).message || 'Unable to read PC data');
+      }
     } finally {
-      if (seq === metricsSeqRef.current) {
+      activeFetchesRef.current -= 1;
+      if (activeFetchesRef.current === 0) {
         setLoading(false);
       }
     }
@@ -78,11 +86,11 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
     let cancelled = false;
     const run = async () => {
       if (cancelled) return;
-      await fetchMetrics();
+      await fetchMetrics(true);
     };
     void run();
     const id = setInterval(() => {
-      if (!cancelled) void fetchMetrics();
+      if (!cancelled) void fetchMetrics(true);
     }, 5000);
     return () => {
       cancelled = true;
@@ -132,19 +140,20 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
   const handleToggleKeepAwake = async () => {
     const current = metrics?.keepAwake;
     if (!current || !current.supported || keepAwakeSaving) return;
-    const seq = ++metricsSeqRef.current;
+    keepAwakePendingRef.current = true;
     setKeepAwakeSaving(true);
     setKeepAwakeError(null);
     try {
       const client = new TillrClient(config);
       const updated = await client.updateKeepAwake({ enabled: !current.enabled });
-      if (seq !== metricsSeqRef.current) return;
+      pollGenRef.current += 1;
       setMetrics(updated);
       setError(null);
     } catch (err) {
-      if (seq !== metricsSeqRef.current) return;
+      pollGenRef.current += 1;
       setKeepAwakeError((err as Error).message || 'Failed to update keep awake');
     } finally {
+      keepAwakePendingRef.current = false;
       setKeepAwakeSaving(false);
     }
   };
@@ -180,7 +189,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
         </div>
         <button
           type="button"
-          onClick={() => void fetchMetrics()}
+          onClick={() => void fetchMetrics(false)}
           disabled={loading}
           aria-label="Refresh PC status"
           className={`${COMPACT_BUTTON} shrink-0 border-default hover:bg-elevated font-medium text-body`}
