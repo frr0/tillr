@@ -1350,6 +1350,13 @@ export interface ScheduleListResponse {
   jobs: ScheduleJob[];
 }
 
+export interface ScheduleGithubReposResponse {
+  /** `owner/name` of every GitHub remote of the folder; empty when there is none or git fails. */
+  repos: string[];
+  /** Folder that was inspected, as resolved by the daemon. */
+  cwd: string;
+}
+
 export interface ScheduleRunsResponse {
   runs: ScheduleRun[];
 }

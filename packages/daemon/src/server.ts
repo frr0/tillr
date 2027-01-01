@@ -52,6 +52,7 @@ import type {
   NativeConfigInfo,
   NotificationsResponse,
   OpenObsidianRequest,
+  ScheduleGithubReposResponse,
   ScheduleListResponse,
   ScheduleRunsResponse,
   SendMessageRequest,
@@ -2233,6 +2234,21 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     try {
       const job = await schedulerService.createJob(request.body as CreateScheduleRequest);
       return reply.code(201).send(job);
+    } catch (err) {
+      return handleScheduleError(err, reply);
+    }
+  });
+
+  // Read-only lookup for the schedule forms: which repos an issue worker in `cwd` may use.
+  app.get('/api/schedules/github-repos', async (request, reply) => {
+    const { cwd } = request.query as { cwd?: unknown };
+    if (typeof cwd !== 'string' || !cwd.trim()) {
+      return reply.code(400).send({ error: 'cwd query param is required' });
+    }
+    try {
+      const validCwd = await validateCwd(cwd);
+      const repos = await schedulerService.listGithubRepos(validCwd);
+      return { repos, cwd: validCwd } satisfies ScheduleGithubReposResponse;
     } catch (err) {
       return handleScheduleError(err, reply);
     }

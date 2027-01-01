@@ -73,6 +73,13 @@ describe('schedules client', () => {
     expect(requests[10].body).toBe('{"confirmUnpublished":true}');
   });
 
+  it('looks up the GitHub repos of a folder', async () => {
+    const { client, requests } = makeClient();
+    await client.listScheduleGithubRepos('/home/me/a project&x');
+    expect(requests[0].method ?? 'GET').toBe('GET');
+    expect(requests[0].url).toContain('/api/schedules/github-repos?cwd=%2Fhome%2Fme%2Fa%20project%26x');
+  });
+
   it('exposes structured error code on release conflict responses', async () => {
     const client = new TillrClient(
       { host: '127.0.0.1', port: 4200, token: 'tok' },

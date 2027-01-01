@@ -52,6 +52,7 @@ import type {
   RewindSessionRequest,
   RewindSessionResponse,
   ScheduleJob,
+  ScheduleGithubReposResponse,
   ScheduleListResponse,
   ScheduleRun,
   ScheduleRunsResponse,
@@ -817,6 +818,13 @@ export class TillrClient {
 
   listSchedules(): Promise<ScheduleListResponse> {
     return this.request<ScheduleListResponse>('/api/schedules');
+  }
+
+  /** Older daemons do not have this route and answer 404. */
+  listScheduleGithubRepos(cwd: string): Promise<ScheduleGithubReposResponse> {
+    return this.request<ScheduleGithubReposResponse>(
+      `/api/schedules/github-repos?cwd=${encodeURIComponent(cwd)}`,
+    );
   }
 
   getSchedule(id: string): Promise<ScheduleJob> {

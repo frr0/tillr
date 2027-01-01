@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -518,5 +519,28 @@ describe('scheduler HTTP & WS routes', () => {
     expect(okRelease.statusCode).toBe(200);
     expect(okRelease.json()).toEqual({ released: true, issueNumber: 10, heldIssues: [] });
     spyRelease.mockRestore();
+  });
+
+  it('lists the GitHub repos of a validated folder', async () => {
+    const lookup = (cwd: string, headers: Record<string, string> = authHeaders) =>
+      app.inject({ method: 'GET', url: `/api/schedules/github-repos?cwd=${encodeURIComponent(cwd)}`, headers });
+
+    expect((await lookup(projDir, {})).statusCode).toBe(401);
+
+    // Not a git checkout: nothing to report, and the :id route must not answer instead.
+    const plain = await lookup(projDir);
+    expect(plain.statusCode).toBe(200);
+    expect(plain.json()).toEqual({ repos: [], cwd: projDir });
+
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: projDir });
+    git('init', '-q');
+    git('remote', 'add', 'origin', 'git@github.com:me/fork.git');
+    git('remote', 'add', 'upstream', 'https://github.com/them/project.git');
+    git('remote', 'add', 'mirror', 'https://example.com/me/other.git');
+    expect((await lookup(projDir)).json().repos).toEqual(['me/fork', 'them/project']);
+
+    const missing = await app.inject({ method: 'GET', url: '/api/schedules/github-repos', headers: authHeaders });
+    expect(missing.statusCode).toBe(400);
+    expect((await lookup(path.join(tmpDir, 'nope'))).statusCode).toBe(400);
   });
 });
