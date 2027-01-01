@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SystemMetricsResponse } from '@tillr/shared';
 import { RefreshCw, RotateCcw } from 'lucide-react';
 import { TillrClient, type ConnectionConfig } from '../api/client';
@@ -50,20 +50,27 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
   const [saving, setSaving] = useState(false);
   const [keepAwakeSaving, setKeepAwakeSaving] = useState(false);
   const [keepAwakeError, setKeepAwakeError] = useState<string | null>(null);
+  const metricsSeqRef = useRef(0);
 
   const fetchMetrics = useCallback(async () => {
+    const seq = ++metricsSeqRef.current;
     setLoading(true);
     try {
       const client = new TillrClient(config);
       const data = await client.getSystemMetrics();
+      if (seq !== metricsSeqRef.current) return;
       setMetrics(data);
       setError(null);
+      setKeepAwakeError(null);
       setPriceInput((prev) => (showSettings ? prev : String(data.energy.pricePerKwh)));
       setOverheadInput((prev) => (showSettings ? prev : String(data.power.overheadWatts)));
     } catch (err) {
+      if (seq !== metricsSeqRef.current) return;
       setError((err as Error).message || 'Unable to read PC data');
     } finally {
-      setLoading(false);
+      if (seq === metricsSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [config, showSettings]);
 
@@ -125,14 +132,17 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
   const handleToggleKeepAwake = async () => {
     const current = metrics?.keepAwake;
     if (!current || !current.supported || keepAwakeSaving) return;
+    const seq = ++metricsSeqRef.current;
     setKeepAwakeSaving(true);
     setKeepAwakeError(null);
     try {
       const client = new TillrClient(config);
       const updated = await client.updateKeepAwake({ enabled: !current.enabled });
+      if (seq !== metricsSeqRef.current) return;
       setMetrics(updated);
       setError(null);
     } catch (err) {
+      if (seq !== metricsSeqRef.current) return;
       setKeepAwakeError((err as Error).message || 'Failed to update keep awake');
     } finally {
       setKeepAwakeSaving(false);

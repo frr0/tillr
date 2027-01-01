@@ -7,6 +7,7 @@ import {
 } from '../src/keepAwake.js';
 
 class FakeChild extends EventEmitter {
+  stdin = { end: vi.fn() };
   stderr = new EventEmitter();
   exitCode: number | null = null;
   signalCode: NodeJS.Signals | null = null;
@@ -34,10 +35,15 @@ class FakeChild extends EventEmitter {
 }
 
 function makeSpawnMock() {
-  const spawned: Array<{ command: string; args: string[]; child: FakeChild }> = [];
-  const spawnFn: KeepAwakeSpawnFn = (command, args) => {
+  const spawned: Array<{
+    command: string;
+    args: string[];
+    options: { stdio: ['pipe', 'ignore', 'pipe'] };
+    child: FakeChild;
+  }> = [];
+  const spawnFn: KeepAwakeSpawnFn = (command, args, options) => {
     const child = new FakeChild();
-    spawned.push({ command, args, child });
+    spawned.push({ command, args, options, child });
     return child as unknown as ChildProcess;
   };
   return { spawned, spawnFn };
@@ -69,13 +75,13 @@ describe('KeepAwakeController', () => {
     });
     expect(spawned).toHaveLength(1);
     expect(spawned[0].command).toBe('systemd-inhibit');
+    expect(spawned[0].options).toEqual({ stdio: ['pipe', 'ignore', 'pipe'] });
     expect(spawned[0].args).toEqual([
       '--what=sleep:idle',
       '--who=tillr',
       '--why=Keep awake enabled in tillr',
       '--mode=block',
-      'sleep',
-      'infinity',
+      'cat',
     ]);
 
     // Calling setEnabled(true) again while active does not spawn a second process.
@@ -90,6 +96,7 @@ describe('KeepAwakeController', () => {
       supported: true,
       backend: 'systemd-inhibit',
     });
+    expect(spawned[0].child.stdin.end).toHaveBeenCalledTimes(1);
     expect(spawned[0].child.killSignals).toEqual(['SIGTERM']);
   });
 
@@ -110,7 +117,7 @@ describe('KeepAwakeController', () => {
       backend: 'caffeinate',
     });
     expect(spawned[0].command).toBe('caffeinate');
-    expect(spawned[0].args).toEqual(['-i', '-s']);
+    expect(spawned[0].args).toEqual(['-i', '-s', '-w', String(process.pid)]);
 
     await controller.dispose();
     expect(spawned[0].child.killSignals).toEqual(['SIGTERM']);
@@ -134,6 +141,7 @@ describe('KeepAwakeController', () => {
     });
     expect(spawned[0].command).toBe('powershell');
     expect(spawned[0].args.slice(0, 3)).toEqual(['-NoProfile', '-NonInteractive', '-Command']);
+    expect(spawned[0].args[3]).toContain(`'[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint esFlags);'`);
     expect(spawned[0].args[3]).toContain('SetThreadExecutionState(2147483649)');
 
     await controller.dispose();
@@ -186,12 +194,15 @@ describe('KeepAwakeController', () => {
     expect(status.error).toContain('ENOENT');
   });
 
-  it('handles early non-zero exit with stderr during startup', async () => {
+  it('handles early non-zero close after stderr is flushed during startup', async () => {
     const spawnFn: KeepAwakeSpawnFn = () => {
       const child = new FakeChild();
       queueMicrotask(() => {
+        child.exitCode = 1;
+        child.emit('exit', 1, null);
+        // Simulate stderr arriving between exit and close.
         child.stderr.emit('data', Buffer.from('Failed to inhibit: Access denied\n'));
-        child.triggerExit(1);
+        child.emit('close', 1, null);
       });
       return child as unknown as ChildProcess;
     };

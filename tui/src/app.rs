@@ -565,6 +565,7 @@ pub enum Modal {
 #[derive(Debug)]
 pub enum SettingsMutation {
     Energy(Box<SystemMetricsResponse>),
+    KeepAwake(Box<SystemMetricsResponse>),
     Keys(ProviderKeysResponse),
     Handoff(HandoffConfigResponse),
     Mcp(ManagedMcpConfig),
@@ -5893,7 +5894,7 @@ impl App {
             let result = client
                 .update_keep_awake(enabled)
                 .await
-                .map(|m| SettingsMutation::Energy(Box::new(m)))
+                .map(|m| SettingsMutation::KeepAwake(Box::new(m)))
                 .map_err(|e| e.to_string());
             let _ = tx.send(AppAction::SettingsMutated { id, result });
         });
@@ -6188,8 +6189,15 @@ impl App {
         let owns_modal = matches!(&self.modal, Some(Modal::Input(m)) if m.req_id == Some(id));
         match result {
             Ok(mutation) => {
+                let mut banner = "Settings updated".to_string();
                 match mutation {
                     SettingsMutation::Energy(m) => self.system = Some(*m),
+                    SettingsMutation::KeepAwake(m) => {
+                        if let Some(err) = m.keep_awake.as_ref().and_then(|k| k.error.as_deref()) {
+                            banner = format!("Keep awake error: {err}");
+                        }
+                        self.system = Some(*m);
+                    }
                     SettingsMutation::Keys(k) => self.provider_keys = Some(k.keys),
                     SettingsMutation::Handoff(h) => self.handoff_config = Some(h),
                     SettingsMutation::Mcp(c) => {
@@ -6202,7 +6210,7 @@ impl App {
                         self.fetch_extensions_data();
                     }
                 }
-                self.status_banner = "Settings updated".to_string();
+                self.status_banner = banner;
                 match self.modal.take() {
                     Some(Modal::Input(m)) if owns_modal => self.show_settings_at(m.back),
                     other => {
@@ -18455,5 +18463,52 @@ mod tests {
             picker.models[0].description.as_deref(),
             Some("Currently M1")
         );
+    }
+
+    #[test]
+    fn keep_awake_mutation_reports_backend_error_in_banner() {
+        let mut app = effort_app(idle_claude());
+        let sys_with_ka = |error: Option<&str>| -> SystemMetricsResponse {
+            serde_json::from_value(serde_json::json!({
+                "timestamp": "t",
+                "hostname": "host",
+                "uptimeSeconds": 100,
+                "cpu": {"usagePercent": 5.0, "cores": 4, "loadAvg": [0.1, 0.2, 0.3]},
+                "memory": {"usedBytes": 1000, "totalBytes": 4000, "usedPercent": 25.0},
+                "temperatures": {"cpuC": 40.0, "gpuC": null, "nvmeC": null},
+                "fanRpm": null,
+                "battery": {"present": false, "acOnline": true, "status": "Unknown", "capacityPercent": null, "powerWatts": null},
+                "power": {"currentWatts": 10.0, "apuWatts": 4.0, "overheadWatts": 6.0, "source": "est"},
+                "energy": {
+                    "pricePerKwh": 0.25, "todayKey": "d", "todayKwh": 0.1, "todayCostEur": 0.025,
+                    "todaySeconds": 60, "monthKey": "m", "monthKwh": 1.0, "monthCostEur": 0.25,
+                    "monthSeconds": 600, "projectedDayCostEur": 0.1, "projectedMonthCostEur": 3.0
+                },
+                "keepAwake": {
+                    "enabled": true,
+                    "active": error.is_none(),
+                    "supported": true,
+                    "backend": "systemd-inhibit",
+                    "error": error
+                }
+            }))
+            .unwrap()
+        };
+
+        app.settings_pending = Some(1);
+        app.finish_settings_mutation(
+            1,
+            Ok(SettingsMutation::KeepAwake(Box::new(sys_with_ka(Some(
+                "inhibit failed",
+            ))))),
+        );
+        assert_eq!(app.status_banner, "Keep awake error: inhibit failed");
+
+        app.settings_pending = Some(2);
+        app.finish_settings_mutation(
+            2,
+            Ok(SettingsMutation::KeepAwake(Box::new(sys_with_ka(None)))),
+        );
+        assert_eq!(app.status_banner, "Settings updated");
     }
 }

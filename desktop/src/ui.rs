@@ -11331,7 +11331,7 @@ fn draw_keep_awake_row(app: &mut TillrApp, ui: &mut Ui) {
                 }
             });
             ui.label(
-                RichText::new("Prevent sleep and hibernation while on")
+                RichText::new("Prevent sleep and hibernation")
                     .size(10.5)
                     .color(theme::TEXT_DIM),
             );
@@ -11346,7 +11346,9 @@ fn draw_keep_awake_row(app: &mut TillrApp, ui: &mut Ui) {
             }
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let tip = if !supported {
+            let tip = if status.is_none() {
+                "Status unavailable"
+            } else if !supported {
                 "Unsupported on this host"
             } else if saving {
                 "Updating keep awake..."

@@ -14,7 +14,7 @@ export interface KeepAwakeCommand {
 export type KeepAwakeSpawnFn = (
   command: string,
   args: string[],
-  options: { stdio: ['ignore', 'ignore', 'pipe'] },
+  options: { stdio: ['pipe', 'ignore', 'pipe'] },
 ) => ChildProcess;
 
 export interface KeepAwakeControllerOptions {
@@ -35,15 +35,14 @@ export function resolveKeepAwakeCommand(platform: NodeJS.Platform): KeepAwakeCom
           '--who=tillr',
           '--why=Keep awake enabled in tillr',
           '--mode=block',
-          'sleep',
-          'infinity',
+          'cat',
         ],
       };
     case 'darwin':
       return {
         backend: 'caffeinate',
         command: 'caffeinate',
-        args: ['-i', '-s'],
+        args: ['-i', '-s', '-w', String(process.pid)],
       };
     case 'win32':
       return {
@@ -53,7 +52,7 @@ export function resolveKeepAwakeCommand(platform: NodeJS.Platform): KeepAwakeCom
           '-NoProfile',
           '-NonInteractive',
           '-Command',
-          'Add-Type -Name Win32 -Namespace Native -MemberDefinition "[DllImport(\\"kernel32.dll\\")] public static extern uint SetThreadExecutionState(uint esFlags);"; [Native.Win32]::SetThreadExecutionState(2147483649) | Out-Null; while ($true) { Start-Sleep -Seconds 60 }',
+          `Add-Type -Name Win32 -Namespace Native -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint esFlags);'; [Native.Win32]::SetThreadExecutionState(2147483649) | Out-Null; while ($true) { Start-Sleep -Seconds 60 }`,
         ],
       };
     default:
@@ -142,7 +141,7 @@ export class KeepAwakeController {
     let child: ChildProcess;
     try {
       child = this.spawnFn(this.spec.command, this.spec.args, {
-        stdio: ['ignore', 'ignore', 'pipe'],
+        stdio: ['pipe', 'ignore', 'pipe'],
       });
     } catch (err) {
       this.enabled = false;
@@ -167,7 +166,7 @@ export class KeepAwakeController {
         settled = true;
         clearTimeout(timer);
         child.off('error', onStartupError);
-        child.off('exit', onStartupExit);
+        child.off('close', onStartupClose);
         resolve(failure);
       };
 
@@ -175,7 +174,7 @@ export class KeepAwakeController {
         finish(err.message || `Failed to start ${this.spec!.command}`);
       };
 
-      const onStartupExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      const onStartupClose = (code: number | null, signal: NodeJS.Signals | null) => {
         const detail = stderrBuf.trim();
         if (detail) {
           finish(detail);
@@ -192,7 +191,7 @@ export class KeepAwakeController {
       timer.unref?.();
 
       child.once('error', onStartupError);
-      child.once('exit', onStartupExit);
+      child.once('close', onStartupClose);
     });
 
     if (startupFailure !== null) {
@@ -236,7 +235,7 @@ export class KeepAwakeController {
       this.error = err.message || `${this.spec!.command} failed`;
     };
 
-    child.once('exit', onUnexpectedExit);
+    child.once('close', onUnexpectedExit);
     child.once('error', onUnexpectedError);
 
     return this.getStatus();
@@ -285,6 +284,11 @@ export class KeepAwakeController {
         }, this.killTimeoutMs);
         killTimer.unref?.();
 
+        try {
+          child.stdin?.end();
+        } catch {
+          // Stdin may already be closed.
+        }
         try {
           child.kill('SIGTERM');
         } catch {

@@ -96,6 +96,55 @@ describe('SystemStatusCard keep awake', () => {
         body: JSON.stringify({ enabled: true }),
       }),
     );
+
+    fireEvent.click(toggle);
+
+    await waitFor(() => {
+      expect(toggle).toHaveAttribute('aria-checked', 'false');
+      expect(screen.queryByText('Active')).not.toBeInTheDocument();
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining('/api/system/keep-awake'),
+      expect.objectContaining({
+        method: 'PATCH',
+        body: JSON.stringify({ enabled: false }),
+      }),
+    );
+  });
+
+  it('shows error text when updateKeepAwake rejects and clears it on next refresh', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/system')) {
+        return new Response(
+          JSON.stringify(
+            makeMetrics({
+              enabled: false,
+              active: false,
+              supported: true,
+              backend: 'systemd-inhibit',
+            }),
+          ),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/api/system/keep-awake') && init?.method === 'PATCH') {
+        return new Response(JSON.stringify({ error: 'Network boom' }), { status: 500 });
+      }
+      return new Response('{}', { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<SystemStatusCard config={config} />);
+    const toggle = await screen.findByRole('switch', { name: 'Keep awake' });
+
+    fireEvent.click(toggle);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Network boom');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh PC status' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
   });
 
   it('shows error text when keep awake status contains an error', async () => {

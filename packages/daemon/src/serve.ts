@@ -213,7 +213,6 @@ export async function serve(options: ServeOptions): Promise<void> {
     delegationManager?.cancelAll();
     await tunnel.close();
     await server.close();
-    await keepAwake.dispose();
     await extra?.close();
     await tillrMcp?.close();
     await harnessLog.flush();
