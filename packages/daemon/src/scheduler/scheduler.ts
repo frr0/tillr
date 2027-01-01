@@ -4211,6 +4211,11 @@ export class SchedulerService {
     return this.resolveRepoKeyForCwd(action.cwd);
   }
 
+  /** GitHub repos behind the remotes of an already validated folder. */
+  listGithubRepos(cwd: string): Promise<string[]> {
+    return this.listRemoteRepoKeys(cwd);
+  }
+
   private async listRemoteRepoKeys(cwd: string): Promise<string[]> {
     try {
       const refs = await listGitHubReposForCwd(cwd, this.orchGitRunner);
