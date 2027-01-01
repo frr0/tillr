@@ -15,7 +15,7 @@ import type {
 import { KNOWN_QUOTA_BUCKETS, NATIVE_BILLING_MODES } from '@tillr/shared';
 import { isAgentType } from '../agents.js';
 import { isValidTimezone, validateCronExpression } from './cron.js';
-import { GH_REPO_REGEX, isIssueWorkerEnabled } from './issueWorker.js';
+import { GH_REPO_REGEX, hasPullRequestSources, isIssueWorkerEnabled } from './issueWorker.js';
 import {
   DEFAULT_MAX_DURATION_MS,
   DEFAULT_MIN_DURATION_MS,
@@ -597,6 +597,37 @@ export function validateIssueWorkerConfig(
       };
     }
     out.noIssueRetryMs = Math.round(w.noIssueRetryMs);
+  }
+
+  if (w.issues !== undefined) {
+    if (typeof w.issues !== 'boolean') {
+      return { ok: false, error: 'action.issueWorker.issues must be a boolean' };
+    }
+    out.issues = w.issues;
+  }
+
+  if (w.pullRequests !== undefined) {
+    const raw = w.pullRequests;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return { ok: false, error: 'action.issueWorker.pullRequests must be an object' };
+    }
+    const prs: NonNullable<ScheduleIssueWorkerConfig['pullRequests']> = {};
+    for (const field of ['dependabot', 'own', 'others', 'autoMerge'] as const) {
+      const value = (raw as Record<string, unknown>)[field];
+      if (value === undefined) continue;
+      if (typeof value !== 'boolean') {
+        return { ok: false, error: `action.issueWorker.pullRequests.${field} must be a boolean` };
+      }
+      prs[field] = value;
+    }
+    out.pullRequests = prs;
+  }
+
+  if (out.issues === false && !hasPullRequestSources(out)) {
+    return {
+      ok: false,
+      error: 'action.issueWorker must enable issues or at least one pull request source',
+    };
   }
 
   return { ok: true, value: out };

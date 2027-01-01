@@ -20,7 +20,8 @@ export class FileExternalDecisionStore implements ExternalDecisionStore {
       const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf8')) as { items?: unknown };
       for (const item of Array.isArray(raw?.items) ? (raw.items as StoredExternalDecision[]) : []) {
         if (typeof item?.key === 'string' && (item.decision === 'approved' || item.decision === 'rejected')) {
-          items.set(item.key, item);
+          const { headSha, ...rest } = item;
+          items.set(item.key, typeof headSha === 'string' && headSha ? item : rest);
         }
       }
     } catch (err) {
@@ -39,7 +40,7 @@ export class FileExternalDecisionStore implements ExternalDecisionStore {
     return this.load().get(key);
   }
 
-  set(item: ExternalGithubItem, decision: ExternalDecision, hash?: string): void {
+  set(item: ExternalGithubItem, decision: ExternalDecision, hash?: string, headSha?: string): void {
     const { key, kind, number, title, author, url } = item;
     const items = this.load();
     if (this.unreadable) {
@@ -55,6 +56,7 @@ export class FileExternalDecisionStore implements ExternalDecisionStore {
       decision,
       decidedAt: new Date().toISOString(),
       ...(hash ? { contentHash: hash } : {}),
+      ...(headSha ? { headSha } : {}),
     });
     fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
     const tmp = `${this.filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;

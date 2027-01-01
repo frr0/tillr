@@ -43,6 +43,7 @@ import { getNextCronDate } from './cron.js';
 import { hasUnpublishedWork } from './unpublishedWork.js';
 import {
   createIssueWorkerPreflight,
+  hasPullRequestSources,
   DEFAULT_NO_ISSUE_RETRY_MS,
   isIssueWorkerEnabled,
   NO_ELIGIBLE_ISSUES_CODE,
@@ -83,6 +84,8 @@ import {
   defaultSchedulesPath,
   emptyScheduleState,
   MAX_RUNS_PER_JOB,
+  recordHandledPr,
+  type HandledPr,
   MAX_SHELL_OUTPUT_BYTES,
   type QuotaPacedBackoffState,
   ScheduleStore,
@@ -133,6 +136,9 @@ export type QuotaPacedPreflightOkResult = {
   issueTitle?: string;
   /** Set by the scheduler to the repo the taken issues were matched against. */
   issueRepo?: string;
+  /** Set when the picked item is a pull request; the issue fields describe it. */
+  itemKind?: 'pr';
+  prHeadSha?: string;
   /** The prompt already carries the GitHub guardrail and the issue passed the author check. */
   guardrailApplied?: boolean;
 };
@@ -149,7 +155,7 @@ export type QuotaPacedPreflightResult =
       skippedIssues?: ScheduleSkippedIssue[];
       nextWakeupMs?: number;
       /** Third-party item the user has to approve before the run can start. */
-      pendingApproval?: ExternalGithubItem & { contentHash: string };
+      pendingApproval?: ExternalGithubItem & { contentHash: string; headSha?: string };
     };
 
 export type QuotaPacedPreflightHook = (ctx: {
@@ -158,6 +164,9 @@ export type QuotaPacedPreflightHook = (ctx: {
   decision: QuotaPacedDecision;
   nowMs: number;
   inFlightIssueNumbers?: ReadonlySet<number>;
+  /** PRs that completed runs worked on, when the schedule picks pull requests. */
+  handledPrs?: Readonly<Record<string, HandledPr>>;
+  issueRepoKey?: string | null;
 }) => Promise<QuotaPacedPreflightResult> | QuotaPacedPreflightResult;
 
 export class ScheduleNotFoundError extends Error {
@@ -267,6 +276,7 @@ interface ActiveQuotaPacedRun {
   issueNumber?: number;
   issueTitle?: string;
   issueRepo?: string;
+  itemKind?: 'pr';
   startedAtMs: number;
   computedMaxDurationMs?: number;
   previousStatus: ScheduleJobStatus;
@@ -287,6 +297,7 @@ interface ActiveQuotaPacedRun {
 interface HoldingRunRecord {
   issueNumber: number;
   issueTitle?: string;
+  itemKind?: 'issue' | 'pr';
   runId: string;
   jobId: string;
   jobName: string;
@@ -328,6 +339,7 @@ function summarizeHoldingGroups(groups: Map<number, HoldingRunRecord[]>): HeldIs
     heldIssues.push({
       issueNumber,
       ...(winner.issueTitle !== undefined ? { issueTitle: winner.issueTitle } : {}),
+      ...(winner.itemKind ? { itemKind: winner.itemKind } : {}),
       runId: winner.runId,
       jobId: winner.jobId,
       jobName: winner.jobName,
@@ -613,12 +625,13 @@ function formatDecisionSummary(
   decision: QuotaPacedDecision,
   manual = false,
   issueNumber?: number,
+  itemKind?: 'issue' | 'pr',
 ): string {
   const bucket = decision.selectedBucket ?? 'none';
   const cand = decision.candidates.find((c) => c.bucket === decision.selectedBucket);
   const parts: string[] = [];
   if (issueNumber !== undefined) {
-    parts.push(`#${issueNumber}`);
+    parts.push(`${itemKind === 'pr' ? 'PR ' : ''}#${issueNumber}`);
   }
   if (cand?.fiveHourRemaining !== undefined) {
     parts.push(`5h ${Math.round(cand.fiveHourRemaining)}%`);
@@ -1381,6 +1394,7 @@ export class SchedulerService {
     delete this.state.runs[id];
     delete this.state.quotaWaitMeta[id];
     delete this.state.externalApprovalHashes?.[id];
+    delete this.state.externalApprovalHeadShas?.[id];
     this.persist();
     this.broadcast({ type: 'job_deleted', id });
 
@@ -1488,7 +1502,13 @@ export class SchedulerService {
         });
       }
       // Throws on a failed write, so the request stays pending.
-      this.externalDecisions.set(pending, req.decision === 'approve' ? 'approved' : 'rejected', hash);
+      const approve = req.decision === 'approve';
+      this.externalDecisions.set(
+        pending,
+        approve ? 'approved' : 'rejected',
+        hash,
+        approve ? this.state.externalApprovalHeadShas?.[id] : undefined,
+      );
 
       const nowIso = new Date(this.now()).toISOString();
       this.clearPendingExternalApproval(job);
@@ -1509,6 +1529,7 @@ export class SchedulerService {
   private clearPendingExternalApproval(job: ScheduleJob): void {
     delete job.pendingExternalApproval;
     delete this.state.externalApprovalHashes?.[job.id];
+    delete this.state.externalApprovalHeadShas?.[job.id];
   }
 
   /**
@@ -1523,24 +1544,27 @@ export class SchedulerService {
     if (!result.pendingApproval) return;
     if (job.action.kind !== 'new_session' || !job.action.requireApprovalForExternalGithub) return;
 
-    const { contentHash, ...item } = result.pendingApproval;
+    const { contentHash, headSha, ...item } = result.pendingApproval;
     const hashes = (this.state.externalApprovalHashes ??= Object.create(null) as Record<string, string>);
     const previous = job.pendingExternalApproval;
     const sameKey = previous?.key === item.key;
-    if (sameKey && hashes[job.id] === contentHash) return;
+    const headShas = (this.state.externalApprovalHeadShas ??= Object.create(null) as Record<string, string>);
+    if (sameKey && hashes[job.id] === contentHash && headShas[job.id] === headSha) return;
 
     job.pendingExternalApproval = {
       ...item,
       requestedAt: sameKey ? previous.requestedAt : new Date(this.now()).toISOString(),
     };
     hashes[job.id] = contentHash;
+    if (headSha) headShas[job.id] = headSha;
+    else delete headShas[job.id];
     this.persist();
     this.notificationStore?.push({
       sessionId: '',
       scheduleId: job.id,
       agent: job.action.agent,
       cwd: job.action.cwd,
-      preview: `Schedule "${job.name}" needs approval: issue #${item.number} "${item.title}" by ${item.author ? `@${item.author}` : 'an unknown author'}`,
+      preview: `Schedule "${job.name}" needs approval: ${item.kind === 'pr' ? 'PR' : 'issue'} #${item.number} "${item.title}" by ${item.author ? `@${item.author}` : 'an unknown author'}`,
       kind: 'question',
     });
   }
@@ -1564,7 +1588,15 @@ export class SchedulerService {
     }
     const repoKey = isIssueWorkerEnabled(action) ? await this.resolveIssueRepoKey(action) : null;
     const inFlightIssueNumbers = await this.getTakenIssueNumbers(action, repoKey, cwdKey);
-    const result = await this.preflight!({ ...ctx, inFlightIssueNumbers });
+    const handledPrs =
+      isIssueWorkerEnabled(action) && hasPullRequestSources(action.issueWorker)
+        ? structuredClone({ ...this.state.handledPrs })
+        : undefined;
+    const result = await this.preflight!({
+      ...ctx,
+      inFlightIssueNumbers,
+      ...(handledPrs ? { handledPrs, issueRepoKey: repoKey } : {}),
+    });
     return result.ok && repoKey ? { ...result, issueRepo: repoKey } : result;
   }
 
@@ -1772,7 +1804,8 @@ export class SchedulerService {
         preflightResult.issueNumber !== undefined &&
         this.getInFlightIssueNumbers(postCwdKey, preflightResult.issueRepo).has(preflightResult.issueNumber)
       ) {
-        const reason = `Issue #${preflightResult.issueNumber} is already in flight`;
+        const noun = preflightResult.itemKind === 'pr' ? 'Pull request' : 'Issue';
+        const reason = `${noun} #${preflightResult.issueNumber} is already in flight`;
         throw new ScheduleBusyError(id, reason);
       }
       await this.assertNoSameRepoOverlap(postJob.action, postJob.id);
@@ -2518,6 +2551,12 @@ export class SchedulerService {
     return out;
   }
 
+  private rememberHandledPr(run: ScheduleRun): void {
+    if (run.status !== 'completed' || run.itemKind !== 'pr' || !run.issueRepo) return;
+    const record = (this.state.handledPrs ??= Object.create(null) as Record<string, HandledPr>);
+    recordHandledPr(record, `${run.issueRepo}#${run.issueNumber}`, run.prHeadSha);
+  }
+
   private hasRunningIssueRun(cwdKey: string, repoKey: string | null, issueNumber: number): boolean {
     if (this.getInFlightIssueNumbers(cwdKey, repoKey).has(issueNumber)) return true;
     for (const job of this.state.jobs) {
@@ -2547,6 +2586,7 @@ export class SchedulerService {
   ): Promise<Map<number, HoldingRunRecord[]>> {
     const groups = new Map<number, HoldingRunRecord[]>();
     const addRecord = (rec: HoldingRunRecord) => {
+      rec.itemKind ??= this.state.runs[rec.jobId]?.find((r) => r.id === rec.runId)?.itemKind;
       const list = groups.get(rec.issueNumber);
       if (list) list.push(rec);
       else groups.set(rec.issueNumber, [rec]);
@@ -2572,6 +2612,7 @@ export class SchedulerService {
       activeRunIds.add(active.runId);
       addRecord({
         repo: active.issueRepo,
+        itemKind: active.itemKind,
         issueNumber: active.issueNumber,
         issueTitle: active.issueTitle ?? run?.issueTitle,
         runId: active.runId,
@@ -2966,6 +3007,7 @@ export class SchedulerService {
               quotaPacedDecision,
               isManual,
               preflightResult?.issueNumber,
+              preflightResult?.itemKind,
             ),
             decision: structuredClone(quotaPacedDecision),
           }
@@ -2979,6 +3021,8 @@ export class SchedulerService {
       ...(preflightResult?.issueNumber !== undefined && preflightResult.issueRepo
         ? { issueRepo: preflightResult.issueRepo }
         : {}),
+      ...(preflightResult?.itemKind ? { itemKind: preflightResult.itemKind } : {}),
+      ...(preflightResult?.prHeadSha ? { prHeadSha: preflightResult.prHeadSha } : {}),
     };
     // Work was found, so the last list of skipped issues is stale.
     delete job.quotaStatus?.skippedIssues;
@@ -2997,6 +3041,7 @@ export class SchedulerService {
           ? { issueTitle: preflightResult.issueTitle }
           : {}),
         ...(run.issueRepo ? { issueRepo: run.issueRepo } : {}),
+        ...(run.itemKind === 'pr' ? { itemKind: run.itemKind } : {}),
         startedAtMs: nowMs,
         computedMaxDurationMs: quotaPacedDecision.computedMaxDurationMs,
         previousStatus,
@@ -3417,6 +3462,7 @@ export class SchedulerService {
     run.completedAt = doneIso;
     if (error !== undefined) run.error = error;
     if (timedOut) run.timedOut = true;
+    this.rememberHandledPr(run);
 
     const current = this.findJob(active.jobId);
     if (!current) {
@@ -3627,6 +3673,7 @@ export class SchedulerService {
     doneMs: number,
     doneIso: string,
   ): void {
+    this.rememberHandledPr(run);
     // Re-lookup in case job was deleted while executing.
     const current = this.findJob(job.id);
     if (!current) {

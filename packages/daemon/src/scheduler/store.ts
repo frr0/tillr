@@ -5,6 +5,7 @@ import type { QuotaBucketId, ScheduleJob, ScheduleJobStatus, ScheduleRun } from 
 import { tillrConfigDir } from '../legacy.js';
 
 export const MAX_RUNS_PER_JOB = 25;
+export const MAX_HANDLED_PRS = 200;
 export const MAX_SHELL_OUTPUT_BYTES = 64 * 1024;
 const TRUNCATION_PREFIX = '... [output truncated]\n';
 
@@ -34,6 +35,20 @@ export interface ActiveOrchRunRecord {
   selectedBucket?: QuotaBucketId;
 }
 
+/** What is remembered about a PR a run completed on, beyond the capped run history. */
+export interface HandledPr {
+  count: number;
+  headSha?: string;
+}
+
+/** Insertion order is recency, so the oldest entries are dropped first. */
+export function recordHandledPr(record: Record<string, HandledPr>, key: string, headSha?: string): void {
+  const count = (record[key]?.count ?? 0) + 1;
+  delete record[key];
+  record[key] = { count, ...(headSha ? { headSha } : {}) };
+  for (const old of Object.keys(record).slice(0, -MAX_HANDLED_PRS)) delete record[old];
+}
+
 export interface PersistedScheduleState {
   version: 1;
   jobs: ScheduleJob[];
@@ -41,6 +56,10 @@ export interface PersistedScheduleState {
   quotaWaitMeta: Record<string, QuotaWaitMeta>;
   /** Job id -> content hash of its pending external approval. */
   externalApprovalHashes?: Record<string, string>;
+  /** Job id -> head commit of its pending PR approval. */
+  externalApprovalHeadShas?: Record<string, string>;
+  /** `owner/repo#number` -> handled state; independent of jobs and their run history. */
+  handledPrs?: Record<string, HandledPr>;
   quotaPacedBackoff?: Record<string, QuotaPacedBackoffState>;
   activeOrchRuns?: Record<string, ActiveOrchRunRecord>;
 }
@@ -81,6 +100,8 @@ export function emptyScheduleState(): PersistedScheduleState {
     runs: Object.create(null) as Record<string, ScheduleRun[]>,
     quotaWaitMeta: Object.create(null) as Record<string, QuotaWaitMeta>,
     externalApprovalHashes: Object.create(null) as Record<string, string>,
+    externalApprovalHeadShas: Object.create(null) as Record<string, string>,
+    handledPrs: Object.create(null) as Record<string, HandledPr>,
     quotaPacedBackoff: Object.create(null) as Record<string, QuotaPacedBackoffState>,
     activeOrchRuns: Object.create(null) as Record<string, ActiveOrchRunRecord>,
   };
@@ -231,12 +252,29 @@ export class ScheduleStore {
           if (isSafeRecordKey(jobId) && typeof hash === 'string') externalApprovalHashes[jobId] = hash;
         }
       }
+      const externalApprovalHeadShas = Object.create(null) as Record<string, string>;
+      if (isPlainRecord(parsed.externalApprovalHeadShas)) {
+        for (const [jobId, sha] of Object.entries(parsed.externalApprovalHeadShas)) {
+          if (isSafeRecordKey(jobId) && typeof sha === 'string') externalApprovalHeadShas[jobId] = sha;
+        }
+      }
+      const handledPrs = Object.create(null) as Record<string, HandledPr>;
+      if (isPlainRecord(parsed.handledPrs)) {
+        for (const [key, entry] of Object.entries(parsed.handledPrs)) {
+          if (!isSafeRecordKey(key) || !isPlainRecord(entry)) continue;
+          const { count, headSha } = entry as unknown as HandledPr;
+          if (!Number.isSafeInteger(count) || count <= 0) continue;
+          handledPrs[key] = { count, ...(typeof headSha === 'string' ? { headSha } : {}) };
+        }
+      }
       return {
         version: 1,
         jobs,
         runs,
         quotaWaitMeta,
         externalApprovalHashes,
+        externalApprovalHeadShas,
+        handledPrs,
         quotaPacedBackoff,
         activeOrchRuns,
       };
@@ -269,6 +307,12 @@ export class ScheduleStore {
         quotaWaitMeta: state.quotaWaitMeta,
         ...(state.externalApprovalHashes && Object.keys(state.externalApprovalHashes).length > 0
           ? { externalApprovalHashes: state.externalApprovalHashes }
+          : {}),
+        ...(state.externalApprovalHeadShas && Object.keys(state.externalApprovalHeadShas).length > 0
+          ? { externalApprovalHeadShas: state.externalApprovalHeadShas }
+          : {}),
+        ...(state.handledPrs && Object.keys(state.handledPrs).length > 0
+          ? { handledPrs: state.handledPrs }
           : {}),
         ...(hasBackoff ? { quotaPacedBackoff: state.quotaPacedBackoff } : {}),
         ...(hasActiveOrch ? { activeOrchRuns: state.activeOrchRuns } : {}),
