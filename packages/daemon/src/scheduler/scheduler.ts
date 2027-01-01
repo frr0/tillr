@@ -43,9 +43,11 @@ import { getNextCronDate } from './cron.js';
 import { hasUnpublishedWork } from './unpublishedWork.js';
 import {
   createIssueWorkerPreflight,
+  hasPullRequestSources,
   DEFAULT_NO_ISSUE_RETRY_MS,
   isIssueWorkerEnabled,
   NO_ELIGIBLE_ISSUES_CODE,
+  type CompletedPrRun,
 } from './issueWorker.js';
 import {
   checkOrchRepoConfig,
@@ -133,6 +135,9 @@ export type QuotaPacedPreflightOkResult = {
   issueTitle?: string;
   /** Set by the scheduler to the repo the taken issues were matched against. */
   issueRepo?: string;
+  /** Set when the picked item is a pull request; the issue fields describe it. */
+  itemKind?: 'pr';
+  prHeadSha?: string;
   /** The prompt already carries the GitHub guardrail and the issue passed the author check. */
   guardrailApplied?: boolean;
 };
@@ -158,6 +163,9 @@ export type QuotaPacedPreflightHook = (ctx: {
   decision: QuotaPacedDecision;
   nowMs: number;
   inFlightIssueNumbers?: ReadonlySet<number>;
+  /** Completed pull request runs of every job, when the schedule picks pull requests. */
+  completedPrRuns?: readonly CompletedPrRun[];
+  issueRepoKey?: string | null;
 }) => Promise<QuotaPacedPreflightResult> | QuotaPacedPreflightResult;
 
 export class ScheduleNotFoundError extends Error {
@@ -267,6 +275,7 @@ interface ActiveQuotaPacedRun {
   issueNumber?: number;
   issueTitle?: string;
   issueRepo?: string;
+  itemKind?: 'pr';
   startedAtMs: number;
   computedMaxDurationMs?: number;
   previousStatus: ScheduleJobStatus;
@@ -287,6 +296,7 @@ interface ActiveQuotaPacedRun {
 interface HoldingRunRecord {
   issueNumber: number;
   issueTitle?: string;
+  itemKind?: 'issue' | 'pr';
   runId: string;
   jobId: string;
   jobName: string;
@@ -328,6 +338,7 @@ function summarizeHoldingGroups(groups: Map<number, HoldingRunRecord[]>): HeldIs
     heldIssues.push({
       issueNumber,
       ...(winner.issueTitle !== undefined ? { issueTitle: winner.issueTitle } : {}),
+      ...(winner.itemKind ? { itemKind: winner.itemKind } : {}),
       runId: winner.runId,
       jobId: winner.jobId,
       jobName: winner.jobName,
@@ -1540,7 +1551,7 @@ export class SchedulerService {
       scheduleId: job.id,
       agent: job.action.agent,
       cwd: job.action.cwd,
-      preview: `Schedule "${job.name}" needs approval: issue #${item.number} "${item.title}" by ${item.author ? `@${item.author}` : 'an unknown author'}`,
+      preview: `Schedule "${job.name}" needs approval: ${item.kind === 'pr' ? 'PR' : 'issue'} #${item.number} "${item.title}" by ${item.author ? `@${item.author}` : 'an unknown author'}`,
       kind: 'question',
     });
   }
@@ -1564,7 +1575,15 @@ export class SchedulerService {
     }
     const repoKey = isIssueWorkerEnabled(action) ? await this.resolveIssueRepoKey(action) : null;
     const inFlightIssueNumbers = await this.getTakenIssueNumbers(action, repoKey, cwdKey);
-    const result = await this.preflight!({ ...ctx, inFlightIssueNumbers });
+    const completedPrRuns =
+      isIssueWorkerEnabled(action) && hasPullRequestSources(action.issueWorker)
+        ? this.getCompletedPrRuns()
+        : undefined;
+    const result = await this.preflight!({
+      ...ctx,
+      inFlightIssueNumbers,
+      ...(completedPrRuns ? { completedPrRuns, issueRepoKey: repoKey } : {}),
+    });
     return result.ok && repoKey ? { ...result, issueRepo: repoKey } : result;
   }
 
@@ -1772,7 +1791,8 @@ export class SchedulerService {
         preflightResult.issueNumber !== undefined &&
         this.getInFlightIssueNumbers(postCwdKey, preflightResult.issueRepo).has(preflightResult.issueNumber)
       ) {
-        const reason = `Issue #${preflightResult.issueNumber} is already in flight`;
+        const noun = preflightResult.itemKind === 'pr' ? 'Pull request' : 'Issue';
+        const reason = `${noun} #${preflightResult.issueNumber} is already in flight`;
         throw new ScheduleBusyError(id, reason);
       }
       await this.assertNoSameRepoOverlap(postJob.action, postJob.id);
@@ -2518,6 +2538,14 @@ export class SchedulerService {
     return out;
   }
 
+  /** Limited by the run history, which keeps the last MAX_RUNS_PER_JOB runs of each job. */
+  private getCompletedPrRuns(): CompletedPrRun[] {
+    return Object.values(this.state.runs)
+      .flat()
+      .filter((r) => r.itemKind === 'pr' && r.status === 'completed' && r.issueNumber !== undefined)
+      .map((r) => ({ repo: r.issueRepo, number: r.issueNumber!, headSha: r.prHeadSha }));
+  }
+
   private hasRunningIssueRun(cwdKey: string, repoKey: string | null, issueNumber: number): boolean {
     if (this.getInFlightIssueNumbers(cwdKey, repoKey).has(issueNumber)) return true;
     for (const job of this.state.jobs) {
@@ -2547,6 +2575,7 @@ export class SchedulerService {
   ): Promise<Map<number, HoldingRunRecord[]>> {
     const groups = new Map<number, HoldingRunRecord[]>();
     const addRecord = (rec: HoldingRunRecord) => {
+      rec.itemKind ??= this.state.runs[rec.jobId]?.find((r) => r.id === rec.runId)?.itemKind;
       const list = groups.get(rec.issueNumber);
       if (list) list.push(rec);
       else groups.set(rec.issueNumber, [rec]);
@@ -2572,6 +2601,7 @@ export class SchedulerService {
       activeRunIds.add(active.runId);
       addRecord({
         repo: active.issueRepo,
+        itemKind: active.itemKind,
         issueNumber: active.issueNumber,
         issueTitle: active.issueTitle ?? run?.issueTitle,
         runId: active.runId,
@@ -2979,6 +3009,8 @@ export class SchedulerService {
       ...(preflightResult?.issueNumber !== undefined && preflightResult.issueRepo
         ? { issueRepo: preflightResult.issueRepo }
         : {}),
+      ...(preflightResult?.itemKind ? { itemKind: preflightResult.itemKind } : {}),
+      ...(preflightResult?.prHeadSha ? { prHeadSha: preflightResult.prHeadSha } : {}),
     };
     // Work was found, so the last list of skipped issues is stale.
     delete job.quotaStatus?.skippedIssues;
@@ -2997,6 +3029,7 @@ export class SchedulerService {
           ? { issueTitle: preflightResult.issueTitle }
           : {}),
         ...(run.issueRepo ? { issueRepo: run.issueRepo } : {}),
+        ...(run.itemKind === 'pr' ? { itemKind: run.itemKind } : {}),
         startedAtMs: nowMs,
         computedMaxDurationMs: quotaPacedDecision.computedMaxDurationMs,
         previousStatus,

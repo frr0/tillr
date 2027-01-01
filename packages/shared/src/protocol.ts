@@ -1083,6 +1083,14 @@ export interface ScheduleIssueWorkerConfig {
   skipWithOpenPr?: boolean; // default true
   promptTemplate?: string; // optional template supporting {{number}}, {{title}}, {{body}}, {{url}}, {{labels}}
   noIssueRetryMs?: number; // delay when zero eligible issues exist (default 1h)
+  issues?: boolean; // default true; false picks pull requests only
+  /** Open pull requests to pick besides issues; every flag defaults to false. */
+  pullRequests?: {
+    dependabot?: boolean;
+    own?: boolean;
+    others?: boolean;
+    autoMerge?: boolean;
+  };
 }
 
 export type OrchItemOutcome =
@@ -1223,7 +1231,9 @@ export type ScheduleIssueSkipReason =
   | 'keywords'
   | 'assignee'
   | 'milestone'
-  | 'rejected';
+  | 'rejected'
+  | 'draft'
+  | 'handled';
 
 export interface ScheduleSkippedIssue {
   number: number;
@@ -1231,6 +1241,8 @@ export interface ScheduleSkippedIssue {
   reason: ScheduleIssueSkipReason;
   /** The linked open PR, when `reason` is `open_pr`. */
   prNumber?: number;
+  /** Absent means issue. */
+  itemKind?: 'issue' | 'pr';
 }
 
 export interface ScheduleRun {
@@ -1254,6 +1266,10 @@ export interface ScheduleRun {
   issueTitle?: string;
   /** Lowercase `owner/repo` the issue belongs to; absent on old runs or when unresolved. */
   issueRepo?: string;
+  /** Absent means issue; for `pr` the issue fields above describe the pull request. */
+  itemKind?: 'issue' | 'pr';
+  /** PR head commit when the run picked it, so the same commit is not picked again. */
+  prHeadSha?: string;
   wrapUpSentAt?: string;
   timedOut?: boolean;
   /** Epoch ms when the user manually released this run's hold on its issue. */
@@ -1267,6 +1283,8 @@ export type HeldIssueReason = 'in_progress' | 'completed_worktree' | 'unpublishe
 export interface HeldIssue {
   issueNumber: number;
   issueTitle?: string;
+  /** Absent means issue. */
+  itemKind?: 'issue' | 'pr';
   runId: string;
   jobId: string;
   jobName: string;
