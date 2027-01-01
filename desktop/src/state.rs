@@ -647,6 +647,8 @@ pub struct SettingsSidebarState {
     pub overhead_input: String,
     pub saving: bool,
     pub error: Option<String>,
+    pub keep_awake_saving: bool,
+    pub keep_awake_error: Option<String>,
     pub testing_connection: bool,
     pub connection_status: Option<(bool, String)>,
     pub notif_status: Option<(bool, String)>,
@@ -727,6 +729,8 @@ impl Default for SettingsSidebarState {
             overhead_input: "6".to_string(),
             saving: false,
             error: None,
+            keep_awake_saving: false,
+            keep_awake_error: None,
             testing_connection: false,
             connection_status: None,
             notif_status: None,
@@ -2166,6 +2170,21 @@ impl TillrApp {
         self.rt.spawn(async move {
             let res = client
                 .update_energy_settings(&req)
+                .await
+                .map_err(|e| e.to_string());
+            Self::send_action(&tx, &repaint, AppAction::SystemLoaded(res));
+        });
+    }
+
+    pub fn update_keep_awake(&mut self, enabled: bool) {
+        self.right_sidebar.keep_awake_saving = true;
+        self.right_sidebar.keep_awake_error = None;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client
+                .update_keep_awake(enabled)
                 .await
                 .map_err(|e| e.to_string());
             Self::send_action(&tx, &repaint, AppAction::SystemLoaded(res));
@@ -5409,6 +5428,10 @@ impl TillrApp {
                     self.right_sidebar.show_tariff = false;
                     self.right_sidebar.error = None;
                 }
+                if self.right_sidebar.keep_awake_saving {
+                    self.right_sidebar.keep_awake_saving = false;
+                    self.right_sidebar.keep_awake_error = None;
+                }
                 if !self.right_sidebar.show_tariff {
                     self.right_sidebar.price_input = format!("{}", sys.energy.price_per_kwh);
                     self.right_sidebar.overhead_input = format!("{}", sys.power.overhead_watts);
@@ -5416,6 +5439,10 @@ impl TillrApp {
                 self.system = Some(sys);
             }
             AppAction::SystemLoaded(Err(err)) => {
+                if self.right_sidebar.keep_awake_saving {
+                    self.right_sidebar.keep_awake_saving = false;
+                    self.right_sidebar.keep_awake_error = Some(err.clone());
+                }
                 if self.right_sidebar.saving {
                     self.right_sidebar.saving = false;
                     self.right_sidebar.error = Some(err);

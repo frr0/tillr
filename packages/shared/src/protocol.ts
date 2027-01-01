@@ -880,10 +880,23 @@ export interface AuthTicketResponse {
 
 export type PowerReadingSource = 'battery-discharge' | 'apu-ppt' | 'fallback';
 
+export interface KeepAwakeStatus {
+  enabled: boolean;
+  active: boolean;
+  supported: boolean;
+  backend?: string;
+  error?: string;
+}
+
+export interface UpdateKeepAwakeRequest {
+  enabled: boolean;
+}
+
 export interface SystemMetricsResponse {
   timestamp: string;
   hostname: string;
   uptimeSeconds: number;
+  keepAwake?: KeepAwakeStatus;
   cpu: {
     usagePercent: number | null;
     cores: number;

@@ -5736,6 +5736,20 @@ impl App {
                 )));
             }
             "app:vim" => self.toggle_vim_mode(),
+            "system:keep-awake" => {
+                match self.system.as_ref().and_then(|s| s.keep_awake.as_ref()) {
+                    Some(ka) if ka.supported => {
+                        let next = !ka.enabled;
+                        self.submit_keep_awake(next);
+                    }
+                    Some(_) => {
+                        self.status_banner = "Keep awake is unsupported on this host".to_string();
+                    }
+                    None => {
+                        self.status_banner = "Keep awake status unavailable".to_string();
+                    }
+                }
+            }
             "conn:test" => self.test_connection(),
             "conn:apply" => self.apply_connection(),
             "conn:mode" | "conn:url" | "conn:token" | "conn:pair" if self.connection.busy => {}
@@ -5865,6 +5879,21 @@ impl App {
         tokio::spawn(async move {
             let result = client
                 .update_energy_settings(&req)
+                .await
+                .map(|m| SettingsMutation::Energy(Box::new(m)))
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::SettingsMutated { id, result });
+        });
+        Some(id)
+    }
+
+    fn submit_keep_awake(&mut self, enabled: bool) -> Option<u64> {
+        let id = self.begin_settings_mutation("Updating keep awake...")?;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let result = client
+                .update_keep_awake(enabled)
                 .await
                 .map(|m| SettingsMutation::Energy(Box::new(m)))
                 .map_err(|e| e.to_string());

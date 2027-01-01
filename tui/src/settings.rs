@@ -138,6 +138,26 @@ pub fn settings_popup(d: &SettingsData) -> Popup {
                 .unwrap_or_else(|| "n/a".into());
             let reset =
                 |label: &str, id: &str| PopupItem::action(label, format!("energy:reset:{id}"));
+            let keep_awake_row = match &s.keep_awake {
+                Some(ka) if !ka.supported => {
+                    let desc = match &ka.error {
+                        Some(err) => format!("Prevent sleep and hibernation · {err}"),
+                        None => "Prevent sleep and hibernation".to_string(),
+                    };
+                    info("Keep awake", "[unsupported]").with_desc(desc)
+                }
+                Some(ka) => {
+                    let desc = match &ka.error {
+                        Some(err) => format!("Prevent sleep and hibernation · {err}"),
+                        None => "Prevent sleep and hibernation".to_string(),
+                    };
+                    PopupItem::action("Keep awake", "system:keep-awake")
+                        .with_value(if ka.enabled { "[on]" } else { "[off]" })
+                        .with_desc(desc)
+                }
+                None => info("Keep awake", "[unavailable]")
+                    .with_desc("Prevent sleep and hibernation"),
+            };
             submenu(
                 "System",
                 Some(s.hostname.clone()),
@@ -146,6 +166,7 @@ pub fn settings_popup(d: &SettingsData) -> Popup {
                         "Host",
                         format!("{} · up {}", s.hostname, hms(s.uptime_seconds)),
                     ),
+                    keep_awake_row,
                     info(
                         "CPU / RAM",
                         format!("{cpu} · {:.0}%", s.memory.used_percent),
@@ -928,5 +949,95 @@ mod tests {
         assert!(m.validate().is_err());
         m.buf = "abc".into();
         assert!(m.validate().is_err());
+    }
+
+    fn system_with_keep_awake(
+        keep_awake: Option<crate::protocol::KeepAwakeStatus>,
+    ) -> SystemMetricsResponse {
+        serde_json::from_value(serde_json::json!({
+            "timestamp": "t",
+            "hostname": "host",
+            "uptimeSeconds": 100,
+            "cpu": {"usagePercent": 5.0, "cores": 4, "loadAvg": [0.1, 0.2, 0.3]},
+            "memory": {"usedBytes": 1000, "totalBytes": 4000, "usedPercent": 25.0},
+            "temperatures": {"cpuC": 40.0, "gpuC": null, "nvmeC": null},
+            "fanRpm": null,
+            "battery": {"present": false, "acOnline": true, "status": "Unknown", "capacityPercent": null, "powerWatts": null},
+            "power": {"currentWatts": 10.0, "apuWatts": 4.0, "overheadWatts": 6.0, "source": "est"},
+            "energy": {
+                "pricePerKwh": 0.25, "todayKey": "d", "todayKwh": 0.1, "todayCostEur": 0.025,
+                "todaySeconds": 60, "monthKey": "m", "monthKwh": 1.0, "monthCostEur": 0.25,
+                "monthSeconds": 600, "projectedDayCostEur": 0.1, "projectedMonthCostEur": 3.0
+            },
+            "keepAwake": keep_awake.map(|ka| serde_json::json!({
+                "enabled": ka.enabled,
+                "active": ka.active,
+                "supported": ka.supported,
+                "backend": ka.backend,
+                "error": ka.error,
+            })),
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn system_submenu_shows_keep_awake_states_and_action() {
+        let make_popup = |sys: &SystemMetricsResponse| {
+            let conn = crate::connection::ConnectionUi::new(Default::default(), Source::Local);
+            settings_popup(&SettingsData {
+                system: Some(sys),
+                online: true,
+                url: "http://x:1",
+                projects_root: Some("/p"),
+                unread: 0,
+                keys: None,
+                handoff: None,
+                remote: None,
+                conn: &conn,
+                ext: crate::extensions::ExtensionsData {
+                    all: true,
+                    shared: None,
+                    shared_unsupported: false,
+                    shared_error: None,
+                    agent: crate::protocol::AgentType::Claude,
+                    catalog: None,
+                    config: None,
+                },
+                vim_mode: false,
+            })
+        };
+        let find_ka = |p: &Popup| -> PopupItem {
+            let sys_item = p.items().iter().find(|i| i.label == "System").unwrap();
+            let ItemKind::Submenu(items) = &sys_item.kind else {
+                panic!("System submenu");
+            };
+            items.iter().find(|i| i.label == "Keep awake").unwrap().clone()
+        };
+
+        let on_sys = system_with_keep_awake(Some(crate::protocol::KeepAwakeStatus {
+            enabled: true,
+            active: true,
+            supported: true,
+            backend: Some("systemd-inhibit".into()),
+            error: Some("warn".into()),
+        }));
+        let on_item = find_ka(&make_popup(&on_sys));
+        assert_eq!(on_item.value.as_deref(), Some("[on]"));
+        assert!(matches!(on_item.kind, ItemKind::Action(ref a) if a == "system:keep-awake"));
+        assert_eq!(
+            on_item.desc.as_deref(),
+            Some("Prevent sleep and hibernation · warn")
+        );
+
+        let unsup_sys = system_with_keep_awake(Some(crate::protocol::KeepAwakeStatus {
+            enabled: false,
+            active: false,
+            supported: false,
+            backend: None,
+            error: None,
+        }));
+        let unsup_item = find_ka(&make_popup(&unsup_sys));
+        assert_eq!(unsup_item.value.as_deref(), Some("[unsupported]"));
+        assert!(matches!(unsup_item.kind, ItemKind::Action(ref a) if a == NOOP));
     }
 }

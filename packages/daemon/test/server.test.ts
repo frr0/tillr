@@ -12,7 +12,9 @@ import { ProjectPinStore } from '../src/projectPins.js';
 import { VerifyStore } from '../src/verifyStore.js';
 import { SessionBusyError, SessionManager } from '../src/sessions/sessionManager.js';
 import { CheckpointStore } from '../src/checkpoints.js';
+import { EventEmitter } from 'node:events';
 import { SystemMonitor } from '../src/systemMonitor.js';
+import { KeepAwakeController } from '../src/keepAwake.js';
 import { ModelService } from '../src/models.js';
 import { HarnessEventLog } from '../src/harnessLog.js';
 import { APK_FALLBACK_URL } from '../src/remoteAccess.js';
@@ -840,6 +842,134 @@ describe('daemon HTTP/WS server', () => {
       payload: { pricePerKwh: -1 },
     });
     expect(badPatch.statusCode).toBe(400);
+    expect(metrics.keepAwake).toBeDefined();
+    expect(metrics.keepAwake.enabled).toBe(false);
+  });
+
+  it('toggles keep awake on PATCH /api/system/keep-awake and validates payload', async () => {
+    const keepAwakeToken = 'keep-awake-token';
+    let fakeChild: import('node:events').EventEmitter | null = null;
+    const controller = new KeepAwakeController({
+      platform: 'linux',
+      startupGraceMs: 15,
+      killTimeoutMs: 50,
+      spawnFn: () => {
+        const child = Object.assign(new EventEmitter(), {
+          stderr: new EventEmitter(),
+          exitCode: null as number | null,
+          signalCode: null as NodeJS.Signals | null,
+          kill(sig?: NodeJS.Signals) {
+            this.signalCode = sig ?? 'SIGTERM';
+            queueMicrotask(() => {
+              this.emit('exit', null, this.signalCode);
+              this.emit('close', null, this.signalCode);
+            });
+            return true;
+          },
+        });
+        fakeChild = child;
+        return child as unknown as import('node:child_process').ChildProcess;
+      },
+    });
+    const kaApp = buildServer({
+      config: { host: '127.0.0.1', port: 0, authToken: keepAwakeToken, projectsRoot: os.tmpdir() },
+      sessionManager: new SessionManager({}),
+      keepAwake: controller,
+    });
+
+    try {
+      const invalidRes = await kaApp.inject({
+        method: 'PATCH',
+        url: '/api/system/keep-awake',
+        headers: { authorization: `Bearer ${keepAwakeToken}` },
+        payload: { enabled: 'yes' },
+      });
+      expect(invalidRes.statusCode).toBe(400);
+      expect(invalidRes.json()).toEqual({ error: 'enabled must be a boolean' });
+
+      const onRes = await kaApp.inject({
+        method: 'PATCH',
+        url: '/api/system/keep-awake',
+        headers: { authorization: `Bearer ${keepAwakeToken}` },
+        payload: { enabled: true },
+      });
+      expect(onRes.statusCode).toBe(200);
+      expect(onRes.json().keepAwake).toEqual({
+        enabled: true,
+        active: true,
+        supported: true,
+        backend: 'systemd-inhibit',
+      });
+      expect(fakeChild).not.toBeNull();
+
+      const getRes = await kaApp.inject({
+        method: 'GET',
+        url: '/api/system',
+        headers: { authorization: `Bearer ${keepAwakeToken}` },
+      });
+      expect(getRes.statusCode).toBe(200);
+      expect(getRes.json().keepAwake.active).toBe(true);
+
+      const offRes = await kaApp.inject({
+        method: 'PATCH',
+        url: '/api/system/keep-awake',
+        headers: { authorization: `Bearer ${keepAwakeToken}` },
+        payload: { enabled: false },
+      });
+      expect(offRes.statusCode).toBe(200);
+      expect(offRes.json().keepAwake).toEqual({
+        enabled: false,
+        active: false,
+        supported: true,
+        backend: 'systemd-inhibit',
+      });
+    } finally {
+      await kaApp.close();
+    }
+  });
+
+  it('returns error state on PATCH /api/system/keep-awake when controller fails', async () => {
+    const keepAwakeToken = 'keep-awake-fail-token';
+    const controller = new KeepAwakeController({
+      platform: 'linux',
+      startupGraceMs: 50,
+      spawnFn: () => {
+        const child = Object.assign(new EventEmitter(), {
+          stderr: new EventEmitter(),
+          exitCode: null,
+          signalCode: null,
+          kill: () => true,
+        });
+        queueMicrotask(() => {
+          child.emit('error', new Error('spawn systemd-inhibit ENOENT'));
+        });
+        return child as unknown as import('node:child_process').ChildProcess;
+      },
+    });
+    const kaApp = buildServer({
+      config: { host: '127.0.0.1', port: 0, authToken: keepAwakeToken, projectsRoot: os.tmpdir() },
+      sessionManager: new SessionManager({}),
+      keepAwake: controller,
+    });
+
+    try {
+      const res = await kaApp.inject({
+        method: 'PATCH',
+        url: '/api/system/keep-awake',
+        headers: { authorization: `Bearer ${keepAwakeToken}` },
+        payload: { enabled: true },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.json().keepAwake).toEqual({
+        enabled: false,
+        active: false,
+        supported: true,
+        backend: 'systemd-inhibit',
+        error: 'spawn systemd-inhibit ENOENT',
+      });
+    } finally {
+      await kaApp.close();
+    }
   });
 
   it('returns 409 to concurrent message and rewind requests during an active rewind', async () => {

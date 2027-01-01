@@ -61,6 +61,7 @@ import type {
   ToggleSharedExtensionRequest,
   SharedExtensionsResponse,
   UpdateEnergySettingsRequest,
+  UpdateKeepAwakeRequest,
   UpdateNativeConfigRequest,
   UpdateScheduleRequest,
   UpdateSessionRequest,
@@ -127,6 +128,7 @@ import {
 import { createDefaultQuotaFetchers, QuotaService } from './quota.js';
 import { CliLoginService } from './cliLogin.js';
 import { SystemMonitor } from './systemMonitor.js';
+import { KeepAwakeController } from './keepAwake.js';
 import type { HarnessEventLog } from './harnessLog.js';
 import { defaultWorktreesRoot, UnbornGitRepositoryError } from './checkpoints.js';
 import type { TillrMcpHost } from './tillrMcp/host.js';
@@ -150,6 +152,7 @@ export interface ServerDeps {
   sessionManager: SessionManager;
   notificationStore?: NotificationStore;
   systemMonitor?: SystemMonitor;
+  keepAwake?: KeepAwakeController;
   modelService?: ModelService;
   projectPinStore?: ProjectPinStore;
   worktreeProjects?: WorktreeProjectStore;
@@ -252,6 +255,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     return getProviderKeysResponse(config, process.env, statuses);
   };
   const systemMonitor = deps.systemMonitor ?? new SystemMonitor();
+  const keepAwake = deps.keepAwake ?? new KeepAwakeController();
   const modelService =
     deps.modelService ??
     new ModelService(createDefaultModelFetchers((agent) => buildProviderEnv(agent, config)));
@@ -577,7 +581,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   });
 
   app.get('/api/system', async () => {
-    return systemMonitor.getMetrics();
+    const metrics = await systemMonitor.getMetrics();
+    return { ...metrics, keepAwake: keepAwake.getStatus() };
   });
 
   app.patch('/api/system/energy', async (request, reply) => {
@@ -611,7 +616,18 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     ) {
       return reply.code(400).send({ error: 'Invalid reset scope' });
     }
-    return systemMonitor.updateSettings(body);
+    const metrics = await systemMonitor.updateSettings(body);
+    return { ...metrics, keepAwake: keepAwake.getStatus() };
+  });
+
+  app.patch('/api/system/keep-awake', async (request, reply) => {
+    const body = request.body as Partial<UpdateKeepAwakeRequest> | undefined;
+    if (!body || typeof body !== 'object' || typeof body.enabled !== 'boolean') {
+      return reply.code(400).send({ error: 'enabled must be a boolean' });
+    }
+    const status = await keepAwake.setEnabled(body.enabled);
+    const metrics = await systemMonitor.getMetrics();
+    return { ...metrics, keepAwake: status };
   });
 
   app.get('/api/models', async (request, reply) => {
@@ -2471,6 +2487,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     sessionManager.shutdownAll();
     terminalManager.shutdownAll();
     await systemMonitor.stop();
+    await keepAwake.dispose();
   });
 
   return app;

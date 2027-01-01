@@ -11301,6 +11301,73 @@ fn draw_remote_address_row(
     save
 }
 
+fn draw_keep_awake_row(app: &mut TillrApp, ui: &mut Ui) {
+    let status = app.system.as_ref().and_then(|s| s.keep_awake.as_ref());
+    let enabled = status.is_some_and(|s| s.enabled);
+    let active = status.is_some_and(|s| s.active);
+    let supported = status.is_some_and(|s| s.supported);
+    let saving = app.right_sidebar.keep_awake_saving;
+    let error = app
+        .right_sidebar
+        .keep_awake_error
+        .as_deref()
+        .or_else(|| status.and_then(|s| s.error.as_deref()));
+    let can_toggle = supported && !saving && status.is_some();
+
+    let mut toggle_to: Option<bool> = None;
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(
+                    RichText::new("Keep awake")
+                        .size(12.0)
+                        .color(theme::TEXT_PRIMARY),
+                );
+                if active {
+                    theme::status_dot(ui, theme::EMERALD);
+                    ui.label(RichText::new("Active").size(10.5).color(theme::TEXT_MUTED));
+                }
+            });
+            ui.label(
+                RichText::new("Prevent sleep and hibernation while on")
+                    .size(10.5)
+                    .color(theme::TEXT_DIM),
+            );
+            if let Some(err) = error {
+                ui.label(RichText::new(err).size(10.5).color(theme::RED));
+            } else if status.is_some() && !supported {
+                ui.label(
+                    RichText::new("Unsupported on this host")
+                        .size(10.5)
+                        .color(theme::TEXT_DIM),
+                );
+            }
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let tip = if !supported {
+                "Unsupported on this host"
+            } else if saving {
+                "Updating keep awake..."
+            } else if enabled {
+                "Allow sleep and hibernation"
+            } else {
+                "Prevent sleep and hibernation"
+            };
+            ui.add_enabled_ui(can_toggle, |ui| {
+                if draw_toggle_switch(ui, enabled, tip).clicked() {
+                    toggle_to = Some(!enabled);
+                }
+            });
+        });
+    });
+
+    if let Some(next) = toggle_to {
+        app.update_keep_awake(next);
+    }
+}
+
 fn draw_vim_mode_row(app: &mut TillrApp, ui: &mut Ui) {
     let on = app.connection.settings.vim_mode;
     ui.horizontal(|ui| {
@@ -14991,6 +15058,12 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                                 }
                             });
                         });
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+
+                        draw_keep_awake_row(app, ui);
+
                         ui.add_space(6.0);
                         ui.separator();
                         ui.add_space(6.0);
