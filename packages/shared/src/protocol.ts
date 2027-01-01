@@ -1211,6 +1211,26 @@ export interface ScheduleQuotaStatus {
   reason?: string;
   note?: string;
   decision?: QuotaPacedDecision;
+  /** Open issues the last issue-worker check passed over (capped, set only when none was eligible). */
+  skippedIssues?: ScheduleSkippedIssue[];
+}
+
+export type ScheduleIssueSkipReason =
+  | 'excluded'
+  | 'in_flight'
+  | 'open_pr'
+  | 'labels'
+  | 'keywords'
+  | 'assignee'
+  | 'milestone'
+  | 'rejected';
+
+export interface ScheduleSkippedIssue {
+  number: number;
+  title: string;
+  reason: ScheduleIssueSkipReason;
+  /** The linked open PR, when `reason` is `open_pr`. */
+  prNumber?: number;
 }
 
 export interface ScheduleRun {
@@ -1232,6 +1252,8 @@ export interface ScheduleRun {
   decision?: QuotaPacedDecision;
   issueNumber?: number;
   issueTitle?: string;
+  /** Lowercase `owner/repo` the issue belongs to; absent on old runs or when unresolved. */
+  issueRepo?: string;
   wrapUpSentAt?: string;
   timedOut?: boolean;
   /** Epoch ms when the user manually released this run's hold on its issue. */

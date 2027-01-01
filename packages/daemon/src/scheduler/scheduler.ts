@@ -22,6 +22,7 @@ import type {
   ScheduleJob,
   ScheduleJobStatus,
   ScheduleQuotaStatus,
+  ScheduleSkippedIssue,
   ScheduleRun,
   ScheduleRunStatus,
   ScheduleStreamEvent,
@@ -50,6 +51,7 @@ import {
   checkOrchRepoConfig,
   cleanupOrchStateDir,
   getGitHubRepoForCwd,
+  listGitHubReposForCwd,
   launchPreparedOrchRun,
   listOrchRunDirs,
   pollOrchRunStatus,
@@ -129,6 +131,8 @@ export type QuotaPacedPreflightOkResult = {
   worktree?: boolean;
   issueNumber?: number;
   issueTitle?: string;
+  /** Set by the scheduler to the repo the taken issues were matched against. */
+  issueRepo?: string;
   /** The prompt already carries the GitHub guardrail and the issue passed the author check. */
   guardrailApplied?: boolean;
 };
@@ -142,6 +146,7 @@ export type QuotaPacedPreflightResult =
       code?: string;
       /** Extra human-readable context (e.g. why issues were skipped). */
       detail?: string;
+      skippedIssues?: ScheduleSkippedIssue[];
       nextWakeupMs?: number;
       /** Third-party item the user has to approve before the run can start. */
       pendingApproval?: ExternalGithubItem & { contentHash: string };
@@ -261,6 +266,7 @@ interface ActiveQuotaPacedRun {
   cwd?: string;
   issueNumber?: number;
   issueTitle?: string;
+  issueRepo?: string;
   startedAtMs: number;
   computedMaxDurationMs?: number;
   previousStatus: ScheduleJobStatus;
@@ -293,6 +299,7 @@ interface HoldingRunRecord {
   releasable: boolean;
   worktreePath?: string;
   runRef?: ScheduleRun;
+  repo?: string;
 }
 
 function parseTimestampMs(iso: string | undefined): number | undefined {
@@ -654,6 +661,20 @@ function buildQuotaStatusFromDecision(
     note: decision.reason,
     decision: structuredClone(decision),
   };
+}
+
+const REPO_MISMATCH_CODE = 'repo_folder_mismatch';
+
+/** An unknown repo on either side matches, so that nothing held by the folder is lost. */
+function isOtherRepo(runRepo: string | null | undefined, repoKey: string | null | undefined): boolean {
+  return Boolean(runRepo && repoKey && runRepo !== repoKey);
+}
+
+function withSkippedIssues(
+  status: ScheduleQuotaStatus,
+  result: Extract<QuotaPacedPreflightResult, { ok: false }>,
+): ScheduleQuotaStatus {
+  return result.skippedIssues ? { ...status, skippedIssues: result.skippedIssues } : status;
 }
 
 function normalizeCwdKey(cwd: string): string {
@@ -1055,7 +1076,8 @@ export class SchedulerService {
       return { heldIssues: [] };
     }
     const cwdKey = normalizeCwdKey(job.action.cwd);
-    const groups = await this.collectHoldingRuns(cwdKey, true);
+    const repoKey = await this.resolveIssueRepoKey(job.action);
+    const groups = await this.collectHoldingRuns(cwdKey, repoKey, true);
     return { heldIssues: summarizeHoldingGroups(groups) };
   }
 
@@ -1075,7 +1097,9 @@ export class SchedulerService {
       return { released: false, issueNumber, heldIssues: [] };
     }
     const cwdKey = normalizeCwdKey(job.action.cwd);
-    const groups = await this.collectHoldingRuns(cwdKey, true);
+    const configuredRepo = job.action.issueWorker.repo;
+    const repoKey = await this.resolveIssueRepoKey(job.action);
+    const groups = await this.collectHoldingRuns(cwdKey, repoKey, true);
     const liveJob = this.findJob(jobId);
     if (!liveJob) {
       throw new ScheduleNotFoundError(jobId);
@@ -1084,7 +1108,8 @@ export class SchedulerService {
       liveJob.action.kind !== 'new_session' ||
       !liveJob.action.cwd ||
       !isIssueWorkerEnabled(liveJob.action) ||
-      normalizeCwdKey(liveJob.action.cwd) !== cwdKey
+      normalizeCwdKey(liveJob.action.cwd) !== cwdKey ||
+      liveJob.action.issueWorker.repo !== configuredRepo
     ) {
       return { released: false, issueNumber, heldIssues: [] };
     }
@@ -1095,7 +1120,7 @@ export class SchedulerService {
     }
     if (
       matching.some((r) => r.reason === 'in_progress') ||
-      this.hasRunningIssueRun(cwdKey, issueNumber)
+      this.hasRunningIssueRun(cwdKey, repoKey, issueNumber)
     ) {
       throw new ScheduleBusyError(
         jobId,
@@ -1103,7 +1128,12 @@ export class SchedulerService {
         { code: 'in_progress' },
       );
     }
-    const hasUnpublished = matching.some((r) => r.hasUnpublishedWork);
+    // Without a repo of its own, a job must not release other jobs' runs of two different repos.
+    const mixed = !repoKey && new Set(matching.flatMap((r) => r.repo ?? [])).size > 1;
+    const kept = mixed ? matching.filter((r) => r.repo && r.jobId !== jobId) : [];
+
+    const toRelease = matching.filter((r) => !kept.includes(r));
+    const hasUnpublished = toRelease.some((r) => r.hasUnpublishedWork);
     if (hasUnpublished && !opts?.confirmUnpublished) {
       throw new ScheduleBusyError(
         jobId,
@@ -1114,7 +1144,7 @@ export class SchedulerService {
 
     const releasedAt = this.now();
     const modifiedRuns: ScheduleRun[] = [];
-    for (const rec of matching) {
+    for (const rec of toRelease) {
       const run = rec.runRef;
       if (!run || run.status === 'running' || run.releasedAt != null) continue;
       if (!this.findJob(rec.jobId) || !this.state.runs[rec.jobId]?.includes(run)) continue;
@@ -1130,7 +1160,8 @@ export class SchedulerService {
       this.broadcast({ type: 'job_updated', job: cloneJob(liveJob) });
     }
 
-    groups.delete(issueNumber);
+    if (kept.length > 0) groups.set(issueNumber, kept);
+    else groups.delete(issueNumber);
     return {
       released: modifiedRuns.length > 0,
       issueNumber,
@@ -1160,6 +1191,7 @@ export class SchedulerService {
       }
 
       const action = await this.normalizeActionCwd(req.action);
+      await this.assertRepoMatchesFolder(action);
       await this.assertNoSameRepoOverlap(action);
       const nowIso = new Date(nowMs).toISOString();
       const isQuota = isQuotaTrigger(req.trigger);
@@ -1242,6 +1274,11 @@ export class SchedulerService {
         throw new ScheduleValidationError(postCompat.error);
       }
 
+      // Renaming or changing the missed policy must stay possible on an already mismatched job.
+      if (req.action !== undefined || req.trigger !== undefined) {
+        await this.assertRepoMatchesFolder(normalizedAction ?? job.action);
+      }
+
       const willBeActive =
         OVERLAP_ACTIVE_STATUSES.has(job.status) ||
         (req.trigger !== undefined && job.status !== 'paused' && job.status !== 'cancelled');
@@ -1264,6 +1301,7 @@ export class SchedulerService {
           this.invalidateOrchWorkerConfigCache(normalizedAction.cwd);
         }
         liveJob.action = normalizedAction;
+        delete liveJob.quotaStatus?.skippedIssues;
         this.clearPendingExternalApproval(liveJob);
         this.quotaPacedCooldownUntilMs.delete(liveJob.id);
         this.quotaPacedShortRunStreak.delete(liveJob.id);
@@ -1507,6 +1545,29 @@ export class SchedulerService {
     });
   }
 
+  /** The preflight hook, guarded by the folder check and matched against the issue repository. */
+  private async runPreflight(
+    ctx: Omit<Parameters<QuotaPacedPreflightHook>[0], 'inFlightIssueNumbers'>,
+    cwdKey?: string,
+  ): Promise<QuotaPacedPreflightResult> {
+    const { action } = ctx.job;
+    const mismatch = await this.findRepoMismatch(action);
+    if (mismatch) {
+      return {
+        ok: false,
+        reason: mismatch,
+        code: REPO_MISMATCH_CODE,
+        nextWakeupMs:
+          (isIssueWorkerEnabled(action) ? action.issueWorker.noIssueRetryMs : undefined) ??
+          DEFAULT_NO_ISSUE_RETRY_MS,
+      };
+    }
+    const repoKey = isIssueWorkerEnabled(action) ? await this.resolveIssueRepoKey(action) : null;
+    const inFlightIssueNumbers = await this.getTakenIssueNumbers(action, repoKey, cwdKey);
+    const result = await this.preflight!({ ...ctx, inFlightIssueNumbers });
+    return result.ok && repoKey ? { ...result, issueRepo: repoKey } : result;
+  }
+
   /** An issue prompt that skipped the author check must not start on a gated schedule. */
   private isUncheckedIssueRun(action: ScheduleAction, result: QuotaPacedPreflightOkResult): boolean {
     return (
@@ -1647,14 +1708,15 @@ export class SchedulerService {
     const nowIso = new Date(nowMs).toISOString();
     let preflightResult: QuotaPacedPreflightResult;
     try {
-      const inFlightIssueNumbers = await this.getTakenIssueNumbers(initial.jobSnapshot.action, initial.cwdKey);
-      preflightResult = await this.preflight!({
-        job: initial.jobSnapshot,
-        trigger: initial.triggerSnapshot,
-        decision: structuredClone(initial.decision),
-        nowMs,
-        inFlightIssueNumbers,
-      });
+      preflightResult = await this.runPreflight(
+        {
+          job: initial.jobSnapshot,
+          trigger: initial.triggerSnapshot,
+          decision: structuredClone(initial.decision),
+          nowMs,
+        },
+        initial.cwdKey,
+      );
     } catch (err) {
       const reason = `Preflight check failed: ${(err as Error).message || 'Unknown error'}`;
       const liveJob = this.findJob(id);
@@ -1693,7 +1755,10 @@ export class SchedulerService {
           reason: preflightResult.reason,
           nextWakeupReason: 'poll_fallback',
         };
-        postJob.quotaStatus = buildQuotaStatusFromDecision(deferredDecision, nowIso);
+        postJob.quotaStatus = withSkippedIssues(
+          buildQuotaStatusFromDecision(deferredDecision, nowIso),
+          preflightResult,
+        );
         postJob.updatedAt = nowIso;
         this.persist();
         this.broadcast({ type: 'job_updated', job: cloneJob(postJob) });
@@ -1705,7 +1770,7 @@ export class SchedulerService {
       const postCwdKey = normalizeCwdKey(postJob.action.cwd);
       if (
         preflightResult.issueNumber !== undefined &&
-        this.getInFlightIssueNumbers(postCwdKey).has(preflightResult.issueNumber)
+        this.getInFlightIssueNumbers(postCwdKey, preflightResult.issueRepo).has(preflightResult.issueNumber)
       ) {
         const reason = `Issue #${preflightResult.issueNumber} is already in flight`;
         throw new ScheduleBusyError(id, reason);
@@ -2077,14 +2142,15 @@ export class SchedulerService {
               if (cwdKey) this.preflightInFlightCwds.add(cwdKey);
               let preflightResult: QuotaPacedPreflightResult;
               try {
-                const inFlightIssueNumbers = await this.getTakenIssueNumbers(liveJob.action, cwdKey);
-                preflightResult = await this.preflight({
-                  job: cloneJob(liveJob),
-                  trigger: structuredClone(trigger),
-                  decision: structuredClone(decision),
-                  nowMs,
-                  inFlightIssueNumbers,
-                });
+                preflightResult = await this.runPreflight(
+                  {
+                    job: cloneJob(liveJob),
+                    trigger: structuredClone(trigger),
+                    decision: structuredClone(decision),
+                    nowMs,
+                  },
+                  cwdKey,
+                );
               } catch (err) {
                 const reason = `Preflight check failed: ${(err as Error).message || 'Unknown error'}`;
                 const retryJob = this.findJob(liveJob.id);
@@ -2140,7 +2206,10 @@ export class SchedulerService {
                   nextWakeupAt: wakeupIso,
                   nextWakeupReason: 'poll_fallback',
                 };
-                postJob.quotaStatus = buildQuotaStatusFromDecision(deferredDecision, nowIso);
+                postJob.quotaStatus = withSkippedIssues(
+                  buildQuotaStatusFromDecision(deferredDecision, nowIso),
+                  preflightResult,
+                );
                 postJob.nextRunAt = wakeupIso;
                 postJob.updatedAt = nowIso;
                 stateChanged = true;
@@ -2159,7 +2228,9 @@ export class SchedulerService {
                 (postCwdKey !== undefined && this.preflightInFlightCwds.has(postCwdKey));
               const postIssueInFlight =
                 preflightResult.issueNumber !== undefined &&
-                this.getInFlightIssueNumbers(postCwdKey).has(preflightResult.issueNumber);
+                this.getInFlightIssueNumbers(postCwdKey, preflightResult.issueRepo).has(
+                  preflightResult.issueNumber,
+                );
               const postBucketLimit = isAgyBucket(decision.selectedBucket)
                 ? 1
                 : (postJob.trigger.buckets.find((b) => b.bucket === decision.selectedBucket)
@@ -2436,24 +2507,25 @@ export class SchedulerService {
     );
   }
 
-  private getInFlightIssueNumbers(cwdKey?: string): Set<number> {
+  private getInFlightIssueNumbers(cwdKey?: string, repoKey?: string | null): Set<number> {
     const out = new Set<number>();
     if (!cwdKey) return out;
     for (const run of this.activeQuotaPacedRuns.values()) {
-      if (run.cwd === cwdKey && run.issueNumber !== undefined) {
+      if (run.cwd === cwdKey && run.issueNumber !== undefined && !isOtherRepo(run.issueRepo, repoKey)) {
         out.add(run.issueNumber);
       }
     }
     return out;
   }
 
-  private hasRunningIssueRun(cwdKey: string, issueNumber: number): boolean {
-    if (this.getInFlightIssueNumbers(cwdKey).has(issueNumber)) return true;
+  private hasRunningIssueRun(cwdKey: string, repoKey: string | null, issueNumber: number): boolean {
+    if (this.getInFlightIssueNumbers(cwdKey, repoKey).has(issueNumber)) return true;
     for (const job of this.state.jobs) {
       if (job.action.kind !== 'new_session' || !job.action.cwd) continue;
       if (normalizeCwdKey(job.action.cwd) !== cwdKey) continue;
       for (const run of this.state.runs[job.id] ?? []) {
-        if (run.status === 'running' && run.issueNumber === issueNumber) {
+        const runRepo = run.issueRepo ?? job.action.issueWorker?.repo?.toLowerCase();
+        if (run.status === 'running' && run.issueNumber === issueNumber && !isOtherRepo(runRepo, repoKey)) {
           return true;
         }
       }
@@ -2470,6 +2542,7 @@ export class SchedulerService {
    */
   private async collectHoldingRuns(
     cwdKey: string,
+    repoKey: string | null,
     checkCompletedUnpublished: boolean,
   ): Promise<Map<number, HoldingRunRecord[]>> {
     const groups = new Map<number, HoldingRunRecord[]>();
@@ -2479,13 +2552,26 @@ export class SchedulerService {
       else groups.set(rec.issueNumber, [rec]);
     };
 
+    // Old runs have no recorded repo: use their job's. Resolved up front so the scan stays atomic.
+    const jobRepos = new Map<string, string | null>();
+    await Promise.all(
+      this.state.jobs.map(async (job) => {
+        if (job.action.kind !== 'new_session' || !job.action.cwd) return;
+        if (normalizeCwdKey(job.action.cwd) !== cwdKey) return;
+        if (!this.state.runs[job.id]?.some((r) => r.issueNumber !== undefined && !r.issueRepo)) return;
+        jobRepos.set(job.id, await this.resolveIssueRepoKey(job.action));
+      }),
+    );
+
     const activeRunIds = new Set<string>();
     for (const active of this.activeQuotaPacedRuns.values()) {
       if (active.cwd !== cwdKey || active.issueNumber === undefined) continue;
+      if (isOtherRepo(active.issueRepo, repoKey)) continue;
       const job = this.findJob(active.jobId);
       const run = this.state.runs[active.jobId]?.find((r) => r.id === active.runId);
       activeRunIds.add(active.runId);
       addRecord({
+        repo: active.issueRepo,
         issueNumber: active.issueNumber,
         issueTitle: active.issueTitle ?? run?.issueTitle,
         runId: active.runId,
@@ -2518,10 +2604,13 @@ export class SchedulerService {
       for (const run of this.state.runs[job.id] ?? []) {
         const { issueNumber, worktreePath } = run;
         if (issueNumber === undefined || activeRunIds.has(run.id)) continue;
+        const repo = run.issueRepo ?? jobRepos.get(job.id) ?? undefined;
+        if (isOtherRepo(repo, repoKey)) continue;
         const startedAt = parseTimestampMs(run.triggeredAt) ?? 0;
         if (run.status === 'running') {
           activeRunIds.add(run.id);
           addRecord({
+            repo,
             issueNumber,
             issueTitle: run.issueTitle,
             runId: run.id,
@@ -2548,6 +2637,7 @@ export class SchedulerService {
             Boolean(this.sessionManager?.getSessionCwd?.(run.sessionId))
           ) {
             addRecord({
+              repo,
               issueNumber,
               issueTitle: run.issueTitle,
               runId: run.id,
@@ -2569,6 +2659,7 @@ export class SchedulerService {
               pendingTasks.push(
                 checkUnpublished(worktreePath).then((dirty) => {
                   addRecord({
+                    repo,
                     issueNumber,
                     issueTitle: run.issueTitle,
                     runId: run.id,
@@ -2588,6 +2679,7 @@ export class SchedulerService {
               );
             } else {
               addRecord({
+                repo,
                 issueNumber,
                 issueTitle: run.issueTitle,
                 runId: run.id,
@@ -2609,6 +2701,7 @@ export class SchedulerService {
               checkUnpublished(worktreePath).then((dirty) => {
                 if (dirty) {
                   addRecord({
+                    repo,
                     issueNumber,
                     issueTitle: run.issueTitle,
                     runId: run.id,
@@ -2639,12 +2732,16 @@ export class SchedulerService {
   /**
    * Issues a new run must not pick: those of active runs, plus those an earlier run still holds.
    */
-  private async getTakenIssueNumbers(action: ScheduleAction, cwdKey?: string): Promise<Set<number>> {
+  private async getTakenIssueNumbers(
+    action: ScheduleAction,
+    repoKey: string | null,
+    cwdKey?: string,
+  ): Promise<Set<number>> {
     if (!cwdKey) return new Set();
     if (!isIssueWorkerEnabled(action)) {
       return this.getInFlightIssueNumbers(cwdKey);
     }
-    const groups = await this.collectHoldingRuns(cwdKey, false);
+    const groups = await this.collectHoldingRuns(cwdKey, repoKey, false);
     return new Set(groups.keys());
   }
 
@@ -2879,7 +2976,12 @@ export class SchedulerService {
       ...(preflightResult?.issueTitle !== undefined
         ? { issueTitle: preflightResult.issueTitle }
         : {}),
+      ...(preflightResult?.issueNumber !== undefined && preflightResult.issueRepo
+        ? { issueRepo: preflightResult.issueRepo }
+        : {}),
     };
+    // Work was found, so the last list of skipped issues is stale.
+    delete job.quotaStatus?.skippedIssues;
 
     let activeQuotaPaced: ActiveQuotaPacedRun | undefined;
     if (isQuotaPacedNewSession && quotaPacedDecision?.selectedBucket && job.action.kind === 'new_session') {
@@ -2894,6 +2996,7 @@ export class SchedulerService {
         ...(preflightResult?.issueTitle !== undefined
           ? { issueTitle: preflightResult.issueTitle }
           : {}),
+        ...(run.issueRepo ? { issueRepo: run.issueRepo } : {}),
         startedAtMs: nowMs,
         computedMaxDurationMs: quotaPacedDecision.computedMaxDurationMs,
         previousStatus,
@@ -4059,6 +4162,41 @@ export class SchedulerService {
       return null;
     }
     return this.resolveRepoKeyForCwd(action.cwd);
+  }
+
+  private async listRemoteRepoKeys(cwd: string): Promise<string[]> {
+    try {
+      const refs = await listGitHubReposForCwd(cwd, this.orchGitRunner);
+      return refs.map((r) => `${r.owner}/${r.repo}`);
+    } catch {
+      return [];
+    }
+  }
+
+  /** Repo whose issues a job works on, or null when it cannot be told for sure. */
+  private async resolveIssueRepoKey(action: ScheduleAction): Promise<string | null> {
+    if (action.kind !== 'new_session') return null;
+    if (action.issueWorker?.repo) return action.issueWorker.repo.toLowerCase();
+    if (this.customResolveRepo) {
+      return this.resolveRepoKeyForCwd(action.cwd).catch(() => null);
+    }
+    // With several GitHub remotes `gh` may pick any of them, so `origin` alone proves nothing.
+    const repos = await this.listRemoteRepoKeys(action.cwd);
+    return repos.length === 1 ? repos[0].toLowerCase() : null;
+  }
+
+  private async findRepoMismatch(action: ScheduleAction): Promise<string | null> {
+    if (!isIssueWorkerEnabled(action)) return null;
+    const { repo } = action.issueWorker;
+    if (!repo) return null;
+    const found = await this.listRemoteRepoKeys(action.cwd);
+    if (found.length === 0 || found.some((r) => r.toLowerCase() === repo.toLowerCase())) return null;
+    return `Folder "${action.cwd}" has GitHub remotes for ${found.join(', ')}, but the issue worker is configured for ${repo}`;
+  }
+
+  private async assertRepoMatchesFolder(action: ScheduleAction): Promise<void> {
+    const err = await this.findRepoMismatch(action);
+    if (err) throw new ScheduleValidationError(err);
   }
 
   private async findSameRepoOverlapError(

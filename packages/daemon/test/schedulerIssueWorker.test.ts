@@ -376,6 +376,7 @@ describe('createIssueWorkerPreflight', () => {
       reason: 'No eligible open issues (checked 1, skipped 1)',
       code: 'no_eligible_issues',
       detail: '1 with an open PR',
+      skippedIssues: [{ number: 5, title: 'Issue 5', reason: 'open_pr', prNumber: 90 }],
       nextWakeupMs: DEFAULT_NO_ISSUE_RETRY_MS,
     });
 
