@@ -431,11 +431,10 @@ pub(super) fn draw_decision_banner(ui: &mut Ui, job: &ScheduleJob) {
 
         for item in qs.map_or(&[][..], |q| &q.skipped_issues) {
             ui.add_space(4.0);
-            let title = format!(
-                "{} · {}",
-                item_ref(item.item_kind.as_deref(), item.number),
-                item.title.trim()
-            );
+            let mut title = item_ref(item.item_kind.as_deref(), item.number);
+            if !item.title.trim().is_empty() {
+                title = format!("{title} · {}", item.title.trim());
+            }
             ui.add(
                 egui::Label::new(RichText::new(title).size(11.5).color(theme::TEXT_PRIMARY))
                     .truncate(),

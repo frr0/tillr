@@ -1909,7 +1909,8 @@ impl ScheduleForm {
                 self.issue_worker_pr_dependabot,
                 self.issue_worker_pr_own,
                 self.issue_worker_pr_others,
-                self.issue_worker_pr_auto_merge,
+                self.issue_worker_pr_auto_merge
+                    && (self.issue_worker_pr_dependabot || self.issue_worker_pr_own),
             ],
             was_present_disabled: self.issue_worker_was_present_disabled,
         })
@@ -4741,13 +4742,11 @@ mod tests {
                 "skipWithOpenPr": true,
                 "pullRequests": { "dependabot": true, "autoMerge": false }
             });
-            let mut form = ScheduleForm::from_job(&issue_worker_job(worker.clone()));
+            let form = ScheduleForm::from_job(&issue_worker_job(worker.clone()));
             assert_eq!(
                 form.build_update_request().unwrap(),
                 UpdateScheduleRequest::default()
             );
-            // A disabled worker still needs a prompt-independent round trip.
-            form.issue_worker_enabled = enabled;
             assert_eq!(patched_issue_worker(form), worker);
         }
     }
@@ -4796,8 +4795,13 @@ mod tests {
         none.issue_worker_issues = false;
         assert!(none.build_update_request().is_err());
         // A disabled worker must not send a combination the daemon rejects.
-        none.issue_worker_enabled = false;
-        assert!(patched_issue_worker(none).get("issues").is_none());
+        let mut none = ScheduleForm::from_job(&issue_worker_job(serde_json::json!({
+            "enabled": false, "order": "oldest", "skipWithOpenPr": true
+        })));
+        none.issue_worker_issues = false;
+        let patched = patched_issue_worker(none);
+        assert!(patched.is_object());
+        assert!(patched.get("issues").is_none());
     }
 
     #[test]
