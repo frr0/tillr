@@ -155,8 +155,9 @@ pub fn settings_popup(d: &SettingsData) -> Popup {
                         .with_value(if ka.enabled { "[on]" } else { "[off]" })
                         .with_desc(desc)
                 }
-                None => info("Keep awake", "[unavailable]")
-                    .with_desc("Prevent sleep and hibernation"),
+                None => {
+                    info("Keep awake", "[unavailable]").with_desc("Prevent sleep and hibernation")
+                }
             };
             submenu(
                 "System",
@@ -1011,7 +1012,11 @@ mod tests {
             let ItemKind::Submenu(items) = &sys_item.kind else {
                 panic!("System submenu");
             };
-            items.iter().find(|i| i.label == "Keep awake").unwrap().clone()
+            items
+                .iter()
+                .find(|i| i.label == "Keep awake")
+                .unwrap()
+                .clone()
         };
 
         let on_sys = system_with_keep_awake(Some(crate::protocol::KeepAwakeStatus {

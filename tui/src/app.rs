@@ -5736,20 +5736,18 @@ impl App {
                 )));
             }
             "app:vim" => self.toggle_vim_mode(),
-            "system:keep-awake" => {
-                match self.system.as_ref().and_then(|s| s.keep_awake.as_ref()) {
-                    Some(ka) if ka.supported => {
-                        let next = !ka.enabled;
-                        self.submit_keep_awake(next);
-                    }
-                    Some(_) => {
-                        self.status_banner = "Keep awake is unsupported on this host".to_string();
-                    }
-                    None => {
-                        self.status_banner = "Keep awake status unavailable".to_string();
-                    }
+            "system:keep-awake" => match self.system.as_ref().and_then(|s| s.keep_awake.as_ref()) {
+                Some(ka) if ka.supported => {
+                    let next = !ka.enabled;
+                    self.submit_keep_awake(next);
                 }
-            }
+                Some(_) => {
+                    self.status_banner = "Keep awake is unsupported on this host".to_string();
+                }
+                None => {
+                    self.status_banner = "Keep awake status unavailable".to_string();
+                }
+            },
             "conn:test" => self.test_connection(),
             "conn:apply" => self.apply_connection(),
             "conn:mode" | "conn:url" | "conn:token" | "conn:pair" if self.connection.busy => {}
