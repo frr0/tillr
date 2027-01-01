@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { Check, ChevronDown, ChevronRight, Folder } from 'lucide-react';
+import { ChevronDown, ChevronRight, Folder } from 'lucide-react';
 import type { ProjectInfo } from '@tillr/shared';
 import { FIELD, FIELD_BOX, tabClass } from '../shapes';
 import { ToggleSwitch } from '../ToggleSwitch';
@@ -31,6 +31,7 @@ export function FieldError({ id, error }: { id: string; error?: string }) {
     <p
       id={errorId(id)}
       role="alert"
+      data-field-error
       ref={ref}
       className="text-xs text-danger"
     >
@@ -66,12 +67,46 @@ export function Field({
   );
 }
 
-export function Group({ title, children }: { title: string; children: ReactNode }) {
+/** Numbered part of the form. */
+export function Section({ title, children }: { title: string; children: ReactNode }) {
+  const id = useId();
   return (
-    <section className="space-y-3 border-t border-default pt-4">
-      <h3 className={EYEBROW_CLASS}>{title}</h3>
+    <section aria-labelledby={id} className="space-y-3 border-t border-default pt-4">
+      <h3 id={id} className={EYEBROW_CLASS}>
+        {title}
+      </h3>
       {children}
     </section>
+  );
+}
+
+/** Wrapping chips, one of which is selected. */
+export function ChipGroup<T extends string>({
+  label,
+  value,
+  options,
+  onSelect,
+}: {
+  label: string;
+  value: T;
+  options: ReadonlyArray<{ value: T; label: string; disabled?: boolean }>;
+  onSelect: (value: T) => void;
+}) {
+  return (
+    <div role="group" aria-label={label} className="flex flex-wrap gap-1.5">
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          aria-pressed={value === o.value}
+          disabled={o.disabled}
+          onClick={() => onSelect(o.value)}
+          className={tabClass(value === o.value)}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
   );
 }
 
@@ -97,37 +132,6 @@ export function ToggleRow({
       </span>
       <ToggleSwitch checked={checked} label={label} onClick={onClick} />
     </label>
-  );
-}
-
-/** Like ChoiceList, with 44 px rows and per-option disabling. */
-export function OptionList<T extends string>({
-  label,
-  value,
-  options,
-  onSelect,
-}: {
-  label: string;
-  value: T;
-  options: ReadonlyArray<{ value: T; label: string; disabled?: boolean }>;
-  onSelect: (value: T) => void;
-}) {
-  return (
-    <div role="group" aria-label={label} className="divide-y divide-default">
-      {options.map((o) => (
-        <button
-          key={o.value}
-          type="button"
-          aria-pressed={value === o.value}
-          disabled={o.disabled}
-          onClick={() => onSelect(o.value)}
-          className="flex min-h-11 w-full items-center justify-between gap-3 text-left text-sm text-body disabled:opacity-40"
-        >
-          <span className="min-w-0 truncate">{o.label}</span>
-          {value === o.value && <Check className="w-4 h-4 text-primary shrink-0" />}
-        </button>
-      ))}
-    </div>
   );
 }
 
@@ -211,10 +215,10 @@ export function ProjectFolderField({
               type="button"
               aria-pressed={value === p.path}
               onClick={() => onChange(p.path)}
-              className={`${tabClass(value === p.path)} inline-flex items-center gap-1.5`}
+              className={`${tabClass(value === p.path)} inline-flex max-w-full shrink! items-center gap-1.5`}
             >
-              <Folder className="w-3.5 h-3.5 text-muted" />
-              <span>{p.name}</span>
+              <Folder className="w-3.5 h-3.5 shrink-0 text-muted" />
+              <span className="min-w-0 truncate">{p.name}</span>
             </button>
           ))}
         </div>

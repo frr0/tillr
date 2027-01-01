@@ -113,10 +113,7 @@ describe('schedule detail page', () => {
     const { update } = setup();
     open();
     tab('Settings');
-    press(/^Trigger/);
     update({ jobs: [makeJob({ name: 'Changed elsewhere' })] });
-    // Still on the same sub-page.
-    press('Back to schedule');
     expect(nameField()).toHaveValue('Changed elsewhere');
   });
 
@@ -149,15 +146,11 @@ describe('schedule detail page', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
-  it('goes back through confirm, form sub-page, detail and list', () => {
+  it('goes back through confirm, detail and list', () => {
     setup();
     open();
     tab('Settings');
     rename('Renamed');
-    press(/^Trigger/);
-    back();
-    expect(nameField()).toHaveValue('Renamed');
-    expect(confirm()).not.toBeInTheDocument();
     back();
     expect(confirm()).toBeInTheDocument();
     back();

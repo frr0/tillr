@@ -908,6 +908,7 @@ export function App() {
           onOpenDrawer={openDrawer}
           onRefresh={schedules.refresh}
           onListModels={(agent) => client.listModels(agent)}
+          onListGithubRepos={(cwd) => client.listScheduleGithubRepos(cwd)}
           onCreate={schedules.createSchedule}
           onUpdate={schedules.updateSchedule}
           onDelete={schedules.deleteSchedule}
@@ -1061,6 +1062,7 @@ export function App() {
         activeSessionId={activeChat?.sessionId ?? null}
         activeSessionTitle={activeChat?.title}
         onListModels={(agent) => client.listModels(agent)}
+        onListGithubRepos={(cwd) => client.listScheduleGithubRepos(cwd)}
         onClose={() => {
           setShowQuickScheduleForm(false);
           setQuickScheduleInitial(null);

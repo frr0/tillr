@@ -1,77 +1,63 @@
-import type { AgentType, EffortLevel, ProjectInfo } from '@tillr/shared';
+import type { AgentType, EffortLevel } from '@tillr/shared';
 import { DEFAULT_MODEL_TITLE, defaultModelDescription } from '@tillr/shared';
 import { AGENT_ORDER, agentMeta } from '../../agents';
-import { BOX_RADIUS, CONTROL, tabClass } from '../shapes';
+import { tabClass } from '../shapes';
 import {
+  ChipGroup,
   Collapsible,
   Field,
-  Group,
+  FieldError,
   HINT_CLASS,
   INPUT_CLASS,
-  TEXTAREA_CLASS,
   invalidProps,
   LABEL_CLASS,
-  OptionList,
-  ProjectFolderField,
+  Section,
+  TEXTAREA_CLASS,
   ToggleRow,
 } from './fields';
 import { MAX_ORCH_ISSUES, MIN_ORCH_ISSUES } from './formModel';
 import type { ScheduleForm } from './useScheduleForm';
 
-export interface ActionPageProps {
+export interface WorkSectionProps {
   form: ScheduleForm;
-  projects: ProjectInfo[];
   activeSessionId?: string | null;
   activeSessionTitle?: string;
 }
 
-export function ActionPage(props: ActionPageProps) {
+export function WorkSection(props: WorkSectionProps) {
   const { form } = props;
-  const { actionTab } = form.action;
-  const paced = form.isQuotaPaced;
   return (
-    <>
-      <div className="space-y-1">
-        <OptionList
-          label="Action type"
-          value={actionTab}
-          options={[
-            { value: 'new_session', label: 'New session' },
-            { value: 'follow_up', label: 'Follow-up', disabled: paced },
-            { value: 'shell', label: 'Shell', disabled: paced },
-            { value: 'orch', label: 'Orch' },
-          ]}
-          onSelect={(tab) => form.patchAction({ actionTab: tab })}
-        />
-        {paced && <p className={HINT_CLASS}>Quota paced only supports New session and Orch.</p>}
-      </div>
-
-      {form.isOrch && <OrchFields {...props} />}
-      {form.isSession && <SessionFields {...props} />}
-      {!paced && actionTab === 'follow_up' && <FollowUpFields {...props} />}
-      {!paced && actionTab === 'shell' && <ShellFields {...props} />}
-    </>
+    <Section title="2 Work">
+      <ChipGroup
+        label="Work"
+        value={form.work}
+        options={[
+          { value: 'issues', label: 'Issues and PRs' },
+          { value: 'prompt', label: 'Prompt' },
+          { value: 'follow_up', label: 'Follow-up' },
+          { value: 'shell', label: 'Shell' },
+          { value: 'orch', label: 'Orch' },
+        ]}
+        onSelect={form.setWork}
+      />
+      {form.work === 'issues' && <IssueFields form={form} />}
+      {form.work === 'prompt' && <PromptFields form={form} />}
+      {form.work === 'follow_up' && <FollowUpFields {...props} />}
+      {form.work === 'shell' && <ShellFields form={form} />}
+      {form.work === 'orch' && <OrchFields form={form} />}
+    </Section>
   );
 }
 
-function OrchFields({ form, projects }: ActionPageProps) {
-  const { maxIssues, cwd } = form.action;
+function OrchFields({ form }: { form: ScheduleForm }) {
+  const { maxIssues } = form.action;
   const step = (delta: number) =>
     form.setAction((prev) => ({
       ...prev,
       maxIssues: Math.min(MAX_ORCH_ISSUES, Math.max(MIN_ORCH_ISSUES, prev.maxIssues + delta)),
     }));
   return (
-    <Group title="Orch">
-      <ProjectFolderField
-        id="schedule-orch-cwd"
-        label="Repository *"
-        required
-        value={cwd}
-        projects={projects}
-        error={form.errorFor('cwd')}
-        onChange={(value) => form.patchAction({ cwd: value })}
-      />
+    <>
       <div className="space-y-1.5">
         <p className={LABEL_CLASS}>Max issues / run</p>
         <div role="group" aria-label="Max issues / run" className="flex items-center gap-2">
@@ -98,29 +84,45 @@ function OrchFields({ form, projects }: ActionPageProps) {
           </button>
         </div>
         <p className={HINT_CLASS}>
-          {`Runs \`orch run --max ${maxIssues}\` using .agents/orchestrator.toml from origin's default branch.`}
+          Runs <code className="font-mono">orch run --max {maxIssues}</code> using{' '}
+          <code className="font-mono">.agents/orchestrator.toml</code> from origin&apos;s default branch.
         </p>
+        <FieldError id="schedule-max-issues" error={form.errorFor('maxIssues')} />
       </div>
-    </Group>
+    </>
   );
 }
 
-function SessionFields({ form, projects }: ActionPageProps) {
-  const { action: a, patchAction, modelOptions, availableEfforts } = form;
-  const worker = form.isQuotaPaced && a.issueWorkerEnabled;
+function PromptField({ form, worker }: { form: ScheduleForm; worker?: boolean }) {
+  const { action: a, patchAction } = form;
   const promptError = form.errorFor('prompt');
   return (
-    <>
-      <Group title="Session">
-        <ProjectFolderField
-          id="schedule-cwd"
-          label="Project folder"
-          value={a.cwd}
-          projects={projects}
-          error={form.errorFor('cwd')}
-          onChange={(value) => patchAction({ cwd: value })}
-        />
+        <Field
+          id="schedule-prompt"
+          label={worker ? 'Extra instructions (optional)' : 'Prompt'}
+          error={promptError}
+        >
+          <textarea
+            id="schedule-prompt"
+            rows={4}
+            value={a.prompt}
+            onChange={(e) => patchAction({ prompt: e.target.value })}
+            placeholder={
+              worker
+                ? 'Optional extra guidance appended to the picked issue prompt...'
+                : 'Check open pull requests and summarize failing checks...'
+            }
+            className={`${TEXTAREA_CLASS} py-2 resize-y`}
+            {...invalidProps('schedule-prompt', promptError)}
+          />
+        </Field>
+  );
+}
 
+function PromptFields({ form }: { form: ScheduleForm }) {
+  const { action: a, patchAction, modelOptions, availableEfforts } = form;
+  return (
+    <>
         {form.isQuotaPaced ? (
           <p className="text-[11px] text-muted italic">Agent is chosen dynamically by the quota planner</p>
         ) : (
@@ -197,35 +199,13 @@ function SessionFields({ form, projects }: ActionPageProps) {
           </>
         )}
 
-        <Field
-          id="schedule-prompt"
-          label={worker ? 'Extra instructions (optional)' : 'Prompt'}
-          error={promptError}
-        >
-          <textarea
-            id="schedule-prompt"
-            rows={4}
-            value={a.prompt}
-            onChange={(e) => patchAction({ prompt: e.target.value })}
-            placeholder={
-              worker
-                ? 'Optional extra guidance appended to the picked issue prompt...'
-                : 'Check open pull requests and summarize failing checks...'
-            }
-            className={`${TEXTAREA_CLASS} py-2 resize-y`}
-            {...invalidProps('schedule-prompt', promptError)}
-          />
-        </Field>
-      </Group>
-
-      {form.isQuotaPaced && <IssueWorkerFields form={form} />}
+      <PromptField form={form} />
     </>
   );
 }
 
-function IssueWorkerFields({ form }: { form: ScheduleForm }) {
+function IssueFields({ form }: { form: ScheduleForm }) {
   const { action: a, patchAction } = form;
-  const repoError = form.errorFor('iwRepo');
   const filters = [
     { id: 'iw-include-labels', label: 'Include labels', key: 'iwIncludeLabels', placeholder: 'bug, ready' },
     { id: 'iw-exclude-labels', label: 'Exclude labels', key: 'iwExcludeLabels', placeholder: 'wontfix, blocked' },
@@ -234,70 +214,82 @@ function IssueWorkerFields({ form }: { form: ScheduleForm }) {
   ] as const;
   const active = filters.filter((f) => a[f.key].trim()).length;
 
+  const sources = [
+    { label: 'Issues', key: 'iwIssues' },
+    { label: 'Dependabot PRs', key: 'iwPrDependabot' },
+    { label: 'My PRs', key: 'iwPrOwn' },
+    { label: "Others' PRs", key: 'iwPrOthers' },
+  ] as const;
   return (
-    <Group title="Issue worker">
+    <>
+      <div role="group" aria-label="Sources">
+        {sources.map((source) => (
+          <ToggleRow
+            key={source.key}
+            label={source.label}
+            checked={a[source.key]}
+            onClick={() => patchAction({ [source.key]: !a[source.key] })}
+          />
+        ))}
+        <FieldError id="iw-sources" error={form.errorFor('sources')} />
+      </div>
+      {(a.iwPrDependabot || a.iwPrOwn) && (
+        <ToggleRow
+          label="Merge when checks pass"
+          description="Never applies to others' pull requests."
+          checked={a.iwPrAutoMerge}
+          onClick={() => patchAction({ iwPrAutoMerge: !a.iwPrAutoMerge })}
+        />
+      )}
+
+      <PromptField form={form} worker />
+
+      <Field id="iw-order" label="Order">
+        <select
+          id="iw-order"
+          value={a.iwOrder}
+          onChange={(e) => patchAction({ iwOrder: e.target.value as 'oldest' | 'newest' })}
+          className={INPUT_CLASS}
+        >
+          <option value="oldest">Oldest</option>
+          <option value="newest">Newest</option>
+        </select>
+      </Field>
       <ToggleRow
-        label="Enable GitHub Issue Worker"
-        description="Automatically pick the next eligible GitHub issue for each run."
-        checked={a.issueWorkerEnabled}
-        onClick={() => patchAction({ issueWorkerEnabled: !a.issueWorkerEnabled })}
+        label="Skip issues with open PR"
+        checked={a.iwSkipWithOpenPr}
+        onClick={() => patchAction({ iwSkipWithOpenPr: !a.iwSkipWithOpenPr })}
       />
-      {a.issueWorkerEnabled && (
-        <>
-          <Field id="iw-repo" label="Repo (optional, owner/name)" error={repoError}>
+      <Collapsible
+        title="Filters"
+        summary={active > 0 ? `${active} set` : 'none'}
+        revealOn={form.errorFor('filters') && form.error}
+      >
+        {filters.map((f) => (
+          <Field key={f.id} id={f.id} label={f.label}>
             <input
-              id="iw-repo"
+              id={f.id}
               type="text"
-              value={a.iwRepo}
-              onChange={(e) => patchAction({ iwRepo: e.target.value })}
-              placeholder="owner/name"
+              value={a[f.key]}
+              onChange={(e) => patchAction({ [f.key]: e.target.value })}
+              placeholder={f.placeholder}
               className={INPUT_CLASS}
-              {...invalidProps('iw-repo', repoError)}
             />
           </Field>
-          <Field id="iw-order" label="Order">
-            <select
-              id="iw-order"
-              value={a.iwOrder}
-              onChange={(e) => patchAction({ iwOrder: e.target.value as 'oldest' | 'newest' })}
-              className={INPUT_CLASS}
-            >
-              <option value="oldest">Oldest</option>
-              <option value="newest">Newest</option>
-            </select>
-          </Field>
-          <ToggleRow
-            label="Skip issues with open PR"
-            checked={a.iwSkipWithOpenPr}
-            onClick={() => patchAction({ iwSkipWithOpenPr: !a.iwSkipWithOpenPr })}
-          />
-          <Collapsible title="Filters" summary={active > 0 ? `${active} set` : 'none'}>
-            {filters.map((f) => (
-              <Field key={f.id} id={f.id} label={f.label}>
-                <input
-                  id={f.id}
-                  type="text"
-                  value={a[f.key]}
-                  onChange={(e) => patchAction({ [f.key]: e.target.value })}
-                  placeholder={f.placeholder}
-                  className={INPUT_CLASS}
-                />
-              </Field>
-            ))}
-          </Collapsible>
-        </>
-      )}
-    </Group>
+        ))}
+        <FieldError id="iw-filters" error={form.errorFor('filters')} />
+      </Collapsible>
+    </>
   );
 }
 
-function FollowUpFields({ form, activeSessionId, activeSessionTitle }: ActionPageProps) {
+function FollowUpFields({ form, activeSessionId, activeSessionTitle }: WorkSectionProps) {
   const { action: a, patchAction } = form;
   const sessionError = form.errorFor('sessionId');
   const promptError = form.errorFor('prompt');
   const usingActive = a.followUpSessionId === activeSessionId;
   return (
-    <Group title="Follow-up">
+    <>
       <Field id="schedule-session-id" label="Target session ID" error={sessionError}>
         <input
           id="schedule-session-id"
@@ -337,24 +329,16 @@ function FollowUpFields({ form, activeSessionId, activeSessionTitle }: ActionPag
           {...invalidProps('schedule-followup-prompt', promptError)}
         />
       </Field>
-    </Group>
+    </>
   );
 }
 
-function ShellFields({ form, projects }: ActionPageProps) {
+function ShellFields({ form }: { form: ScheduleForm }) {
   const { action: a, patchAction } = form;
   const commandError = form.errorFor('command');
   const timeoutError = form.errorFor('timeout');
   return (
-    <Group title="Shell">
-      <ProjectFolderField
-        id="schedule-shell-cwd"
-        label="Working directory"
-        value={a.cwd}
-        projects={projects}
-        error={form.errorFor('cwd')}
-        onChange={(value) => patchAction({ cwd: value })}
-      />
+    <>
       <Field id="schedule-shell-cmd" label="Command" error={commandError}>
         <input
           id="schedule-shell-cmd"
@@ -378,6 +362,6 @@ function ShellFields({ form, projects }: ActionPageProps) {
           {...invalidProps('schedule-shell-timeout', timeoutError)}
         />
       </Field>
-    </Group>
+    </>
   );
 }

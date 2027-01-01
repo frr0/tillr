@@ -18,8 +18,7 @@ const job: ScheduleJob = {
 };
 
 const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Create schedule' }));
-const openPage = (name: RegExp) => fireEvent.click(screen.getByRole('button', { name }));
-const back = () => fireEvent.click(screen.getByRole('button', { name: 'Back to schedule' }));
+const press = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
 const escape = () => fireEvent.keyDown(window, { key: 'Escape' });
 const type = (label: string, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
@@ -40,73 +39,127 @@ function expectInvalid(label: string, message: string) {
   expect(screen.getByRole('alert')).toHaveTextContent(message);
 }
 
-describe('schedule form pages', () => {
-  it('marks the name on the root page', () => {
+describe('schedule form', () => {
+  it('shows the numbered sections in order, with Advanced collapsed', () => {
     renderForm();
-    openPage(/^Options/);
-    submit();
-    expectInvalid('Name', 'Schedule name is required.');
+    const titles = screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent);
+    expect(titles).toEqual(['1 Project', '2 Work', '3 When', '4 Safety', '5 Advanceddefaults']);
+    expect(screen.queryByLabelText('Missed-run policy')).not.toBeInTheDocument();
   });
 
-  it('creates a plain prompt job on quota reset without opening Options', () => {
+  it('marks the name and scrolls to it, again on a repeated submit', () => {
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    renderForm();
+    submit();
+    expectInvalid('Name', 'Schedule name is required.');
+    expect(scroll).toHaveBeenCalled();
+    scroll.mockClear();
+    submit();
+    expect(scroll).toHaveBeenCalled();
+    delete (Element.prototype as Partial<Element>).scrollIntoView;
+  });
+
+  it('creates a plain prompt job on quota reset without opening Advanced', () => {
     const { onCreate } = renderForm();
     type('Name', 'Plain');
-    openPage(/^Action/);
     type('Prompt', 'Go');
     submit();
     expect(onCreate).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps values across pages and summarises them on the cards', () => {
+  it('summarises non-default values on the collapsed Advanced section', () => {
     renderForm();
-    openPage(/^Trigger/);
-    openPage(/^Quota paced$/);
-    openPage(/^Preset: Day\/Night$/);
-    back();
-    expect(screen.getByRole('button', { name: /^Trigger/ })).toHaveTextContent(
-      'Quota paced · 2 buckets · Day/Night',
-    );
-    expect(screen.getByRole('button', { name: /^Action/ })).toHaveTextContent('New session · shellgui');
-    expect(screen.getByRole('button', { name: /^Options/ })).toHaveTextContent(
-      'Auto · worktree · skip missed',
+    press(/^Quota paced$/);
+    press(/^5 Advanced/);
+    type('Max duration (min)', '90');
+    type('Missed-run policy', 'run_now');
+    fireEvent.click(screen.getByRole('switch', { name: 'Safe mode' }));
+    press(/^5 Advanced/);
+    expect(screen.getByRole('button', { name: /^5 Advanced/ })).toHaveTextContent(
+      'run on startup · worktree · safe mode · max 90m',
     );
   });
 
-  it('leaves no trailing space on the trigger card for a blank cron expression', () => {
+  it('keeps what was typed for each kind of work', () => {
     renderForm();
-    openPage(/^Trigger/);
-    openPage(/^Recurring$/);
-    fireEvent.change(screen.getByLabelText('Mode'), { target: { value: 'cron' } });
-    type('Cron expression (5 fields)', '  ');
-    back();
-    expect(screen.getByRole('button', { name: /^Trigger/ }).textContent).toMatch(/Recurring · Cron$/);
+    type('Prompt', 'Go');
+    press('Shell');
+    type('Command', 'npm test');
+    press('Follow-up');
+    type('Target session ID', 's-1');
+    press('Orch');
+    press('Increase max issues');
+    press('Prompt');
+    expect(screen.getByLabelText('Prompt')).toHaveValue('Go');
+    press('Shell');
+    expect(screen.getByLabelText('Command')).toHaveValue('npm test');
+    press('Follow-up');
+    expect(screen.getByLabelText('Target session ID')).toHaveValue('s-1');
+    press('Orch');
+    expect(screen.getByLabelText('Max issues value')).toHaveTextContent('2');
   });
 
-  it('jumps to the page holding an invalid field and shows the message there', () => {
+  it('selects quota pacing for issues and returns to the previous trigger when it cannot run', () => {
+    renderForm();
+    press('One-shot');
+    press('Issues and PRs');
+    expect(screen.getByRole('button', { name: 'Quota paced' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByRole('button', { name: 'One-shot' })).not.toBeInTheDocument();
+    press('Shell');
+    expect(screen.getByRole('button', { name: 'One-shot' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'Quota paced' })).toBeDisabled();
+  });
+
+  it('offers merging only for Dependabot or own PRs and requires a source', () => {
     const { onCreate } = renderForm();
     type('Name', 'x');
+    press('Issues and PRs');
+    const toggle = (name: string) => fireEvent.click(screen.getByRole('switch', { name }));
+    const merge = () => screen.queryByRole('switch', { name: 'Merge when checks pass' });
+    expect(merge()).not.toBeInTheDocument();
+    toggle("Others' PRs");
+    expect(merge()).not.toBeInTheDocument();
+    toggle('Dependabot PRs');
+    expect(merge()).toBeInTheDocument();
+    toggle('Merge when checks pass');
+    toggle('Issues');
+    toggle("Others' PRs");
+    toggle('Dependabot PRs');
     submit();
-    expectInvalid('Prompt', 'Enter a prompt for the scheduled session.');
-    expect(screen.getByRole('button', { name: 'Back to schedule' })).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('Pick at least one source');
     expect(onCreate).not.toHaveBeenCalled();
+
+    toggle('My PRs');
+    submit();
+    expect(onCreate.mock.calls[0]).toMatchObject([
+      {
+        action: {
+          issueWorker: {
+            enabled: true,
+            issues: false,
+            pullRequests: { own: true, autoMerge: true },
+          },
+        },
+      },
+    ]);
   });
 
-  it('expands the collapsed Limits section and time window holding the error', () => {
+  it('opens Advanced and marks the field holding an error, also a collapsed window', () => {
     renderForm();
     type('Name', 'x');
-    openPage(/^Trigger/);
-    openPage(/^Quota paced$/);
-    expect(screen.queryByLabelText('Max concurrent')).not.toBeInTheDocument();
-    openPage(/^Limits/);
+    type('Prompt', 'Go');
+    press(/^Quota paced$/);
+    press(/^5 Advanced/);
     type('Max concurrent', '99');
-    back();
+    press(/^5 Advanced/);
     submit();
     expectInvalid('Max concurrent', 'Max concurrent must be an integer between 1 and 10.');
 
     type('Max concurrent', '1');
-    openPage(/^Add window$/);
+    press(/^Add window$/);
     type('Window 1 min 5h %', '500');
-    openPage(/^Window ?09:00/);
+    press(/^Window ?09:00/);
     expect(screen.queryByLabelText('Window 1 min 5h %')).not.toBeInTheDocument();
     submit();
     expectInvalid('Window 1 min 5h %', 'Window: min 5h quota must be between 0 and 100%.');
@@ -114,22 +167,32 @@ describe('schedule form pages', () => {
 
   it('hides session options for actions they do not apply to', () => {
     renderForm();
-    openPage(/^Action/);
-    openPage(/^Shell$/);
+    press('Shell');
     expect(screen.getByRole('button', { name: 'shellgui' })).toBeInTheDocument();
-    back();
-    openPage(/^Options/);
+    press(/^5 Advanced/);
     expect(screen.getByLabelText('Missed-run policy')).toBeInTheDocument();
     expect(screen.queryByLabelText('Permission mode')).not.toBeInTheDocument();
-    expect(screen.queryByRole('switch')).not.toBeInTheDocument();
+    expect(screen.queryByRole('switch', { name: /worktree|Safe mode|Browser tools|others'/ })).not.toBeInTheDocument();
   });
 
-  it('goes back one level on Escape', () => {
+  it('offers billing to native agents only', () => {
+    const { onCreate } = renderForm();
+    type('Name', 'x');
+    type('Prompt', 'Go');
+    press(/^5 Advanced/);
+    expect(screen.queryByLabelText('Billing')).not.toBeInTheDocument();
+    type('Agent', 'native');
+    type('Billing', 'api-key');
+    fireEvent.click(screen.getByRole('switch', { name: 'Browser tools' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Disable skills' }));
+    submit();
+    expect(onCreate.mock.calls[0]).toMatchObject([
+      { action: { billingMode: 'api-key', browserTools: true, disableSkills: true } },
+    ]);
+  });
+
+  it('closes on Escape', () => {
     const { onClose } = renderForm();
-    openPage(/^Trigger/);
-    escape();
-    expect(screen.getByLabelText('Name')).toBeInTheDocument();
-    expect(onClose).not.toHaveBeenCalled();
     escape();
     expect(onClose).toHaveBeenCalledTimes(1);
   });

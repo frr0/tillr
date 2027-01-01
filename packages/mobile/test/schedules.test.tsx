@@ -80,13 +80,8 @@ const makeRun = (over: Partial<ScheduleRun> = {}): ScheduleRun => ({
   ...over,
 });
 
-// The form is split into a root page and one page per section.
-const openPage = (page: 'Trigger' | 'Action' | 'Options') => {
-  const back = screen.queryByRole('button', { name: 'Back to schedule' });
-  if (back) fireEvent.click(back);
-  fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${page}(?!s)`) }));
-};
-const openRoot = () => fireEvent.click(screen.getByRole('button', { name: 'Back to schedule' }));
+// Advanced is the only collapsed part of the form.
+const openAdvanced = () => fireEvent.click(screen.getByRole('button', { name: /^5 Advanced/ }));
 const pick = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 const openSection = (name: RegExp) => fireEvent.click(screen.getByRole('button', { name }));
 const openTab = (name: 'Status' | 'Settings' | 'History', root: HTMLElement = document.body) => {
@@ -254,17 +249,13 @@ describe('ScheduleFormSheet', () => {
       />,
     );
 
-    openPage('Options');
     expect(screen.getByLabelText('Permission mode')).toHaveValue('auto');
     expect(screen.getByRole('status')).toHaveTextContent(/may block waiting for approval/i);
 
-    openRoot();
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Nightly audit' } });
-    openPage('Trigger');
     fireEvent.change(screen.getByLabelText('Quota bucket'), { target: { value: 'claude' } });
-    openPage('Action');
     fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: 'Run audit' } });
-    openPage('Options');
+    openAdvanced();
     fireEvent.change(screen.getByLabelText('Missed-run policy'), { target: { value: 'run_now' } });
 
     // Switching to bypassPermissions hides the unattended approval warning
@@ -313,7 +304,6 @@ describe('ScheduleFormSheet', () => {
     );
 
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Cron shell' } });
-    openPage('Trigger');
     pick('Recurring');
     fireEvent.change(screen.getByLabelText('Mode'), { target: { value: 'cron' } });
     fireEvent.click(screen.getByRole('button', { name: 'Weekdays 09:00' }));
@@ -321,7 +311,6 @@ describe('ScheduleFormSheet', () => {
       target: { value: 'Europe/Rome' },
     });
 
-    openPage('Action');
     pick('Shell');
     fireEvent.change(screen.getByLabelText('Command'), { target: { value: 'npm test' } });
     fireEvent.change(screen.getByLabelText('Timeout (seconds)'), { target: { value: '120' } });
@@ -338,11 +327,8 @@ describe('ScheduleFormSheet', () => {
     );
 
     // Interval + follow_up (uses real active live session ID, never conversation ID)
-    // A save error without a field returns to the root page.
-    openPage('Trigger');
     fireEvent.change(screen.getByLabelText('Mode'), { target: { value: 'interval' } });
     fireEvent.click(screen.getByRole('button', { name: '15m' }));
-    openPage('Action');
     pick('Follow-up');
     expect(screen.queryByRole('button', { name: /Fix scheduler bug/ })).not.toBeInTheDocument();
     expect(screen.getByText(/active live session ID/i)).toBeInTheDocument();
@@ -360,7 +346,6 @@ describe('ScheduleFormSheet', () => {
     });
 
     // One-shot preset chip
-    openPage('Trigger');
     pick('One-shot');
     fireEvent.click(screen.getByRole('button', { name: '+2h' }));
     fireEvent.click(screen.getByRole('button', { name: 'Create schedule' }));
@@ -442,10 +427,8 @@ describe('ScheduleFormSheet', () => {
       />,
     );
 
-    openPage('Trigger');
     expect(screen.getByLabelText('Minimum 5h quota remaining (%)')).toHaveValue(null);
     fireEvent.change(screen.getByLabelText('Quota bucket'), { target: { value: 'claude' } });
-    openPage('Action');
     fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: 'Updated prompt' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
 
@@ -829,8 +812,7 @@ describe('quota_paced helpers, UI, and tests', () => {
     );
 
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Auto issue worker' } });
-    openPage('Trigger');
-    pick('Quota paced');
+    pick('Issues and PRs');
 
     // Populate Day/Night windows preset
     fireEvent.click(screen.getByRole('button', { name: 'Preset: Day/Night' }));
@@ -844,23 +826,18 @@ describe('quota_paced helpers, UI, and tests', () => {
     fireEvent.change(screen.getByLabelText('claude effort'), { target: { value: 'high' } });
     fireEvent.change(screen.getByLabelText('Timezone (IANA)'), { target: { value: 'Europe/Rome' } });
 
-    // Action tabs Follow-up / Shell are disabled and the single Agent selector is hidden
-    openPage('Action');
-    expect(screen.getByRole('button', { name: 'Follow-up' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Shell' })).toBeDisabled();
+    // Issues only run quota paced, and the single Agent selector is hidden
+    expect(screen.queryByRole('button', { name: 'One-shot' })).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Agent')).not.toBeInTheDocument();
-    expect(screen.getByText(/Agent is chosen dynamically by the quota planner/i)).toBeInTheDocument();
-    openPage('Options');
+    openAdvanced();
     expect(screen.getByRole('switch', { name: 'Use isolated git worktree' })).toHaveAttribute(
       'aria-checked',
       'true',
     );
-    openPage('Action');
 
-    // Enable GitHub Issue Worker -> prompt becomes optional
-    fireEvent.click(screen.getByRole('switch', { name: 'Enable GitHub Issue Worker' }));
+    // The prompt is optional for the issue worker
     expect(screen.getByLabelText('Extra instructions (optional)')).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('Repo (optional, owner/name)'), {
+    fireEvent.change(screen.getByLabelText('Repository (optional, owner/name)'), {
       target: { value: 'acme/app' },
     });
     fireEvent.change(screen.getByLabelText('Order'), { target: { value: 'newest' } });
@@ -964,9 +941,8 @@ describe('quota_paced helpers, UI, and tests', () => {
       />,
     );
 
-    openPage('Trigger');
     openSection(/^Night/);
-    openSection(/^Limits/);
+    openAdvanced();
     expect(screen.getByLabelText('Enable agy:claude bucket')).toBeChecked();
     expect(screen.getByLabelText('Enable claude bucket')).not.toBeChecked();
     expect(screen.getByLabelText('agy:claude priority')).toHaveValue(3);
@@ -978,9 +954,8 @@ describe('quota_paced helpers, UI, and tests', () => {
     expect(screen.getByLabelText('Grace period (min)')).toHaveValue(5);
     expect(screen.getByLabelText('Max concurrent')).toHaveValue(2);
     fireEvent.change(screen.getByLabelText('Max duration (min)'), { target: { value: '90' } });
-    openPage('Action');
     openSection(/^Filters/);
-    expect(screen.getByLabelText('Repo (optional, owner/name)')).toHaveValue('acme/repo');
+    expect(screen.getByLabelText('Repository (optional, owner/name)')).toHaveValue('acme/repo');
     expect(screen.getByRole('switch', { name: 'Skip issues with open PR' })).toHaveAttribute(
       'aria-checked',
       'false',
@@ -1234,7 +1209,8 @@ describe('quota_paced helpers, UI, and tests', () => {
       />,
     );
 
-    openPage('Trigger');
+    // Issues only run quota paced: another kind of work comes first.
+    pick('Prompt');
     pick('Recurring');
     fireEvent.change(screen.getByLabelText('Mode'), { target: { value: 'cron' } });
     fireEvent.change(screen.getByLabelText('Cron expression (5 fields)'), {
@@ -1310,8 +1286,7 @@ describe('quota_paced helpers, UI, and tests', () => {
       />,
     );
 
-    openPage('Trigger');
-    openSection(/^Limits/);
+    openAdvanced();
     fireEvent.change(screen.getByLabelText('Max duration (min)'), { target: { value: '60' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
 
@@ -1352,11 +1327,8 @@ describe('quota_paced helpers, UI, and tests', () => {
     );
 
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Bad Repo' } });
-    openPage('Trigger');
-    pick('Quota paced');
-    openPage('Action');
-    fireEvent.click(screen.getByRole('switch', { name: 'Enable GitHub Issue Worker' }));
-    fireEvent.change(screen.getByLabelText('Repo (optional, owner/name)'), {
+    pick('Issues and PRs');
+    fireEvent.change(screen.getByLabelText('Repository (optional, owner/name)'), {
       target: { value: '-owner/repo' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Create schedule' }));
@@ -1391,9 +1363,8 @@ describe('quota_paced helpers, UI, and tests', () => {
         onUpdate={vi.fn()}
       />,
     );
-    openPage('Trigger');
     pick('Quota paced');
-    openPage('Options');
+    openAdvanced();
     expect(screen.getByRole('switch', { name: 'Use isolated git worktree' })).toHaveAttribute(
       'aria-checked',
       'false',
@@ -1439,7 +1410,6 @@ describe('orch schedules', () => {
   it('creates an orch job with the stepper value and no session fields', async () => {
     const { onCreate } = renderForm();
     nameIt();
-    openPage('Action');
     pick('Orch');
     expect(screen.queryByLabelText('Prompt')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Decrease max issues' })).toBeDisabled();
@@ -1457,25 +1427,18 @@ describe('orch schedules', () => {
   it('sends empty buckets for quota_paced orch and requires them again for new sessions', async () => {
     const { onCreate } = renderForm();
     nameIt();
-    openPage('Action');
     pick('Orch');
-    openPage('Trigger');
     pick('Quota paced');
     expect(screen.queryByLabelText('Enable claude bucket')).not.toBeInTheDocument();
-    openPage('Action');
     expect(screen.getByRole('button', { name: 'Orch' })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByRole('button', { name: 'Shell' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Follow-up' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Create schedule' }));
     await waitFor(() => expect(onCreate).toHaveBeenCalled());
     expect(onCreate.mock.calls[0][0].trigger).toMatchObject({ kind: 'quota_paced', buckets: [] });
 
-    pick('New session');
-    openPage('Trigger');
+    pick('Prompt');
     for (const box of screen.getAllByRole('switch', { name: /^Enable .* bucket$/ })) {
       if (box.getAttribute('aria-checked') === 'true') fireEvent.click(box);
     }
-    openPage('Action');
     fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: 'Go' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create schedule' }));
     expect(screen.getByRole('alert')).toHaveTextContent('Enable at least one quota bucket.');
@@ -1483,11 +1446,9 @@ describe('orch schedules', () => {
 
   it('prefills an orch job and preserves trigger settings on edit', async () => {
     const { onUpdate } = renderForm({ editingJob: orchJob() });
-    openPage('Action');
     expect(screen.getByLabelText('Repository *')).toHaveValue('/home/u/shellgui');
     expect(screen.getByLabelText('Max issues value')).toHaveTextContent('4');
-    openPage('Trigger');
-    openSection(/^Limits/);
+    openAdvanced();
     fireEvent.change(screen.getByLabelText('Max duration (min)'), { target: { value: '60' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(onUpdate).toHaveBeenCalled());
@@ -1503,8 +1464,7 @@ describe('orch schedules', () => {
 
   it('rewrites the trigger buckets when a paced orch job becomes a new session', async () => {
     const { onUpdate } = renderForm({ editingJob: orchJob() });
-    openPage('Action');
-    pick('New session');
+    pick('Prompt');
     fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: 'Go' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(onUpdate).toHaveBeenCalled());
@@ -1521,7 +1481,6 @@ describe('orch schedules', () => {
       }),
     });
     nameIt();
-    openPage('Action');
     pick('Orch');
     fireEvent.click(screen.getByRole('button', { name: 'Create schedule' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(message);

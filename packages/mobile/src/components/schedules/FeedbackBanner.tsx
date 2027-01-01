@@ -22,7 +22,7 @@ export function FeedbackBanner({
         type="button"
         aria-label="Dismiss notice"
         onClick={onDismiss}
-        className="shrink-0 opacity-70 hover:opacity-100"
+        className="-my-2.5 -mr-2.5 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full opacity-70 hover:opacity-100"
       >
         <X className="w-4 h-4" />
       </button>

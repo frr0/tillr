@@ -1,0 +1,55 @@
+import type { ClaudePermissionMode } from '@tillr/shared';
+import { AlertTriangle } from 'lucide-react';
+import { Field, HINT_CLASS, INPUT_CLASS, Section, ToggleRow } from './fields';
+import type { ScheduleForm } from './useScheduleForm';
+
+export function SafetySection({ form }: { form: ScheduleForm }) {
+  const { action: a, patchAction, work } = form;
+  const session = work === 'issues' || work === 'prompt';
+  return (
+    <Section title="4 Safety">
+      {(session || work === 'follow_up') && (
+        <ToggleRow
+          label="Ask before touching others' GitHub issues and PRs"
+          description="Needs your approval first. Claude and native agents are also blocked at run time; other agents only get instructions."
+          checked={a.requireApprovalForExternalGithub}
+          onClick={() =>
+            patchAction({ requireApprovalForExternalGithub: !a.requireApprovalForExternalGithub })
+          }
+        />
+      )}
+      {work === 'orch' && (
+        <p className="text-[11px] text-muted">
+          Not supported by orch schedules: it can work on issues opened by anyone.
+        </p>
+      )}
+      {work === 'shell' && <p className={HINT_CLASS}>Shell commands run exactly as written.</p>}
+      {session && (
+        <Field id="schedule-permission-mode" label="Permission mode">
+          <select
+            id="schedule-permission-mode"
+            value={a.permissionMode}
+            onChange={(e) => patchAction({ permissionMode: e.target.value as ClaudePermissionMode })}
+            className={INPUT_CLASS}
+          >
+            <option value="auto">Auto (default)</option>
+            <option value="bypassPermissions">Bypass permissions</option>
+            <option value="plan">Plan (read-only)</option>
+          </select>
+          {a.permissionMode === 'auto' && (
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded-box bg-surface border border-default px-3 py-2 text-[11px] leading-snug text-body"
+            >
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-warning" />
+              <span>
+                Unattended scheduled runs in auto mode may block waiting for approval when an action
+                needs confirmation. Use bypass only for trusted prompts, or plan for read-only runs.
+              </span>
+            </div>
+          )}
+        </Field>
+      )}
+    </Section>
+  );
+}
