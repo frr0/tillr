@@ -953,6 +953,23 @@ impl DaemonClient {
         Self::parse_response(resp).await
     }
 
+    /// GitHub repos behind the remotes of a folder; `None` when the daemon is too old to tell.
+    pub async fn schedule_github_repos(&self, cwd: &str) -> Result<Option<Vec<String>>> {
+        #[derive(serde::Deserialize)]
+        struct Response {
+            repos: Vec<String>,
+        }
+        let mut url = self.api_url(&["api", "schedules", "github-repos"])?;
+        url.query_pairs_mut().append_pair("cwd", cwd);
+        let resp = self.http.get(url).send().await?;
+        // Older daemons take the path for a schedule id and answer 404.
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let parsed: Response = Self::parse_response(resp).await?;
+        Ok(Some(parsed.repos))
+    }
+
     pub async fn create_schedule(&self, req: &CreateScheduleRequest) -> Result<ScheduleJob> {
         let resp = self
             .http
