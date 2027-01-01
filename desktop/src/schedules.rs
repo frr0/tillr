@@ -1,9 +1,10 @@
 //! Scheduler protocol types, formatting helpers, state, and daemon actions.
 
+use crate::protocol::ConversationSummary;
 use crate::protocol::{
     AgentQuota, AgentType, ClaudePermissionMode, EffortLevel, NativeBillingMode, QuotaResponse,
 };
-use crate::state::{AppAction, Modal, TillrApp};
+use crate::state::{AppAction, TillrApp};
 use chrono::{DateTime, Duration, Local, NaiveDateTime, TimeZone, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -567,6 +568,22 @@ pub struct ScheduleJob {
     pub run_count: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_external_approval: Option<Box<PendingExternalApproval>>,
+}
+
+impl ScheduleJob {
+    /// Status shown on the page: a pending approval explains the wait better than quota does.
+    pub fn status_label(&self) -> &'static str {
+        if self.pending_external_approval.is_some()
+            && matches!(
+                self.status,
+                ScheduleJobStatus::Scheduled | ScheduleJobStatus::WaitingQuota
+            )
+        {
+            "Needs approval"
+        } else {
+            self.status.label()
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1191,8 +1208,38 @@ pub enum SchedulesTab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetailTab {
-    Config,
-    Runs,
+    Status,
+    Settings,
+    History,
+}
+
+/// Navigation away from a form with unsaved edits, held until the user confirms it.
+#[derive(Debug, Clone)]
+pub enum ScheduleLeave {
+    /// Back to the chat.
+    Close,
+    /// Back to the job list.
+    List,
+    New,
+    Job(String, DetailTab),
+    Home,
+    Settings,
+    Terminal,
+    Conversation(Box<ConversationSummary>),
+    NewSession {
+        agent: AgentType,
+        cwd: String,
+        permission_mode: Option<ClaudePermissionMode>,
+    },
+    Session {
+        session_id: String,
+        agent: AgentType,
+        cwd: String,
+        title: String,
+        model: Option<String>,
+        effort: Option<EffortLevel>,
+        billing_mode: Option<NativeBillingMode>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1274,8 +1321,6 @@ pub enum FormPage {
 #[derive(Debug, Clone, Default)]
 pub struct ScheduleNav {
     pub page: FormPage,
-    /// In the detail view, shows the edit form instead of the job summary.
-    pub editing: bool,
     pub limits_open: bool,
     pub filters_open: bool,
     pub why_open: bool,
@@ -1479,7 +1524,7 @@ struct ActionSnapshot {
     max_issues: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct FormSnapshot {
     name: String,
     missed_policy: ScheduleMissedPolicy,
@@ -1487,7 +1532,7 @@ struct FormSnapshot {
     action: ActionSnapshot,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ScheduleForm {
     pub name: String,
     pub trigger_kind: TriggerKind,
@@ -2657,6 +2702,16 @@ pub struct SchedulesState {
     /// `(job id, message)` of the last failed approval decision.
     pub approval_error: Option<(String, String)>,
     pub sidebar_open: bool,
+    /// The Schedules page replaces the chat area.
+    pub page_open: bool,
+    pub pending_leave: Option<ScheduleLeave>,
+    /// `form` as loaded, to detect unsaved edits.
+    pub form_baseline: ScheduleForm,
+    /// Geometry of the page in the last frame.
+    pub page_rect: egui::Rect,
+    pub narrow: bool,
+    /// A text field outside the page held the keyboard at the end of the last frame.
+    pub outside_field: Option<egui::Id>,
     pub view: ScheduleModalView,
     pub tab: SchedulesTab,
     pub detail_tab: DetailTab,
@@ -2675,6 +2730,7 @@ pub struct SchedulesState {
 
 impl Default for SchedulesState {
     fn default() -> Self {
+        let form = ScheduleForm::new_default(String::new(), AgentType::Agy);
         Self {
             jobs: Vec::new(),
             runs_by_job: HashMap::new(),
@@ -2690,10 +2746,16 @@ impl Default for SchedulesState {
             approval_busy: None,
             approval_error: None,
             sidebar_open: true,
+            page_open: false,
+            pending_leave: None,
+            form_baseline: form.clone(),
+            page_rect: egui::Rect::NOTHING,
+            narrow: false,
+            outside_field: None,
             view: ScheduleModalView::Manager,
             tab: SchedulesTab::Active,
-            detail_tab: DetailTab::Config,
-            form: ScheduleForm::new_default(String::new(), AgentType::Agy),
+            detail_tab: DetailTab::Status,
+            form,
             nav: ScheduleNav::default(),
             form_warning: None,
             form_error: None,
@@ -2718,7 +2780,21 @@ impl SchedulesState {
         self.releasing_issue = None;
     }
 
+    /// Replaces the form with a freshly loaded one, which has no unsaved edits.
+    pub fn load_form(&mut self, form: ScheduleForm) {
+        self.form = form;
+        self.mark_form_clean();
+    }
+
+    pub fn mark_form_clean(&mut self) {
+        self.form_baseline = self.form.clone();
+    }
+
     pub fn reset_for_connection(&mut self) {
+        self.page_open = false;
+        self.pending_leave = None;
+        self.view = ScheduleModalView::Manager;
+        self.nav = ScheduleNav::default();
         self.jobs.clear();
         self.runs_by_job.clear();
         self.runs_loading.clear();
@@ -2941,7 +3017,7 @@ impl TillrApp {
     }
 
     fn open_issue_worker_detail_id(&self) -> Option<String> {
-        if !matches!(self.modal, Some(Modal::Schedules)) {
+        if !self.schedules.page_open {
             return None;
         }
         let ScheduleModalView::Detail { job_id } = &self.schedules.view else {
@@ -2951,21 +3027,163 @@ impl TillrApp {
         is_issue_worker_enabled(&job.action).then(|| job_id.clone())
     }
 
-    pub fn open_schedules_manager(&mut self) {
+    /// Whether the open page holds a form with edits that would be lost.
+    pub fn schedule_form_dirty(&self) -> bool {
+        let s = &self.schedules;
+        s.page_open && s.view != ScheduleModalView::Manager && s.form != s.form_baseline
+    }
+
+    /// Asks for confirmation instead of navigating when there are unsaved edits; true if held.
+    pub fn hold_unsaved_schedule(&mut self, leave: ScheduleLeave) -> bool {
+        if !self.schedule_form_dirty() {
+            return false;
+        }
+        self.schedules.pending_leave = Some(leave);
+        // A modal on top would hide the confirmation.
+        self.modal = None;
+        true
+    }
+
+    /// Closes the page on the way to a chat; true if unsaved edits hold the navigation.
+    pub fn leave_schedules_page(&mut self, leave: ScheduleLeave) -> bool {
+        if !self.schedules.page_open {
+            return false;
+        }
+        if self.hold_unsaved_schedule(leave.clone()) {
+            return true;
+        }
+        // These uncover the active chat; the others go on to a different one.
+        let shows_active_chat = matches!(
+            leave,
+            ScheduleLeave::Close | ScheduleLeave::Settings | ScheduleLeave::Terminal
+        );
+        self.close_schedules_page();
+        if shows_active_chat && self.window_focused {
+            self.mark_active_session_notifications_read();
+        }
+        false
+    }
+
+    /// For chats that open on their own: closes the page unless it has unsaved edits.
+    pub fn close_clean_schedules_page(&mut self) {
+        if self.schedules.page_open && !self.schedule_form_dirty() {
+            self.close_schedules_page();
+        }
+    }
+
+    pub fn close_schedules_page(&mut self) {
+        self.schedules.page_open = false;
+        self.schedules.pending_leave = None;
+        self.schedules.confirm_delete_id = None;
+        self.schedules.form_warning = None;
+        self.schedules.form_error = None;
+        self.schedules.clear_held_issues();
+        self.schedules.invalidate_submit();
+        self.schedules.view = ScheduleModalView::Manager;
+        self.schedules.detail_tab = DetailTab::Status;
+    }
+
+    fn show_schedules_page(&mut self) {
+        if !self.schedules.page_open {
+            // The composer is hidden: stop a recording that would go unnoticed.
+            self.dictation_tick(true);
+            self.schedules.page_open = true;
+        }
+        self.modal = None;
+    }
+
+    /// Drops the unsaved edits and resumes the navigation that was waiting for them.
+    pub fn discard_schedule_changes(&mut self) {
+        let Some(leave) = self.schedules.pending_leave.take() else {
+            return;
+        };
+        self.schedules.mark_form_clean();
+        match leave {
+            ScheduleLeave::Close => {
+                self.leave_schedules_page(ScheduleLeave::Close);
+            }
+            ScheduleLeave::List => self.show_schedule_list(),
+            ScheduleLeave::New => self.open_new_schedule_modal(),
+            ScheduleLeave::Job(id, tab) => self.open_schedule_detail(&id, tab),
+            ScheduleLeave::Home => self.go_home(),
+            ScheduleLeave::Settings => self.open_right_sidebar(),
+            ScheduleLeave::Terminal => self.toggle_terminal(),
+            ScheduleLeave::Conversation(conv) => self.open_conversation(&conv),
+            ScheduleLeave::NewSession {
+                agent,
+                cwd,
+                permission_mode,
+            } => self.create_new_session(agent, cwd, permission_mode),
+            ScheduleLeave::Session {
+                session_id,
+                agent,
+                cwd,
+                title,
+                model,
+                effort,
+                billing_mode,
+            } => self.switch_to_session_by_id(
+                session_id,
+                agent,
+                cwd,
+                title,
+                model,
+                effort,
+                billing_mode,
+            ),
+        }
+    }
+
+    /// Deselects the job, leaving the page open on the list.
+    pub fn show_schedule_list(&mut self) {
+        if self.hold_unsaved_schedule(ScheduleLeave::List) {
+            return;
+        }
         self.schedules.invalidate_submit();
         self.schedules.clear_held_issues();
         self.schedules.nav = ScheduleNav::default();
-        self.schedules.view = ScheduleModalView::Manager;
+        self.schedules.confirm_delete_id = None;
         self.schedules.form_warning = None;
         self.schedules.form_error = None;
+        self.schedules.view = ScheduleModalView::Manager;
+    }
+
+    /// Switches the tab of the selected job. Unsaved edits survive; a clean form is reloaded.
+    pub fn set_detail_tab(&mut self, tab: DetailTab) {
+        if tab == DetailTab::Settings
+            && !self.schedule_form_dirty()
+            && let ScheduleModalView::Detail { job_id } = &self.schedules.view
+            && let Some(job) = self.schedules.job_by_id(job_id)
+        {
+            let form = ScheduleForm::from_job(job);
+            self.schedules.load_form(form);
+            self.schedules.nav = ScheduleNav::default();
+            self.schedules.form_error = None;
+        }
+        self.schedules.confirm_release_issue = None;
+        self.schedules.detail_tab = tab;
+    }
+
+    pub fn open_schedules_manager(&mut self) {
+        if self.schedules.page_open {
+            // One column shows either the list or a job.
+            if self.schedules.narrow {
+                self.show_schedule_list();
+            }
+            self.fetch_schedules();
+            return;
+        }
+        self.show_schedules_page();
         self.schedules.error = None;
         self.schedules.notice = None;
-        self.schedules.confirm_delete_id = None;
-        self.modal = Some(Modal::Schedules);
+        self.show_schedule_list();
         self.fetch_schedules();
     }
 
     pub fn open_new_schedule_modal(&mut self) {
+        if self.hold_unsaved_schedule(ScheduleLeave::New) {
+            return;
+        }
         let cwd = self.active_cwd();
         let agent = self
             .active_session
@@ -2974,14 +3192,15 @@ impl TillrApp {
         self.schedules.invalidate_submit();
         self.schedules.clear_held_issues();
         self.schedules.nav = ScheduleNav::default();
-        self.schedules.form = ScheduleForm::new_default(cwd, agent);
+        self.schedules
+            .load_form(ScheduleForm::new_default(cwd, agent));
         self.schedules.form_warning = None;
         self.schedules.form_error = None;
         self.schedules.error = None;
         self.schedules.notice = None;
         self.schedules.confirm_delete_id = None;
         self.schedules.view = ScheduleModalView::Create;
-        self.modal = Some(Modal::Schedules);
+        self.show_schedules_page();
     }
 
     pub fn open_new_schedule_from_composer(&mut self, quota_reset_bucket: Option<String>) {
@@ -3033,7 +3252,7 @@ impl TillrApp {
         self.schedules.invalidate_submit();
         self.schedules.clear_held_issues();
         self.schedules.nav = ScheduleNav::default();
-        self.schedules.form = form;
+        self.schedules.load_form(form);
         self.schedules.form_warning =
             (!self.pending_images.is_empty()).then(|| PENDING_IMAGES_SCHEDULE_WARNING.to_string());
         self.schedules.form_error = None;
@@ -3041,17 +3260,30 @@ impl TillrApp {
         self.schedules.notice = None;
         self.schedules.confirm_delete_id = None;
         self.schedules.view = ScheduleModalView::Create;
-        self.modal = Some(Modal::Schedules);
+        self.show_schedules_page();
     }
 
     pub fn open_schedule_detail(&mut self, job_id: &str, tab: DetailTab) {
         let Some(job) = self.schedules.job_by_id(job_id).cloned() else {
             return;
         };
+        if self.schedule_form_dirty() {
+            let current = matches!(
+                &self.schedules.view,
+                ScheduleModalView::Detail { job_id: id } if id == job_id
+            );
+            // Reselecting the edited job only changes tab.
+            if current {
+                self.set_detail_tab(tab);
+            } else {
+                self.hold_unsaved_schedule(ScheduleLeave::Job(job_id.to_string(), tab));
+            }
+            return;
+        }
         self.schedules.invalidate_submit();
         self.schedules.clear_held_issues();
         self.schedules.nav = ScheduleNav::default();
-        self.schedules.form = ScheduleForm::from_job(&job);
+        self.schedules.load_form(ScheduleForm::from_job(&job));
         self.schedules.form_warning = None;
         self.schedules.form_error = None;
         self.schedules.error = None;
@@ -3062,7 +3294,7 @@ impl TillrApp {
         self.schedules.view = ScheduleModalView::Detail {
             job_id: job.id.clone(),
         };
-        self.modal = Some(Modal::Schedules);
+        self.show_schedules_page();
         if is_issue_worker_enabled(&job.action) {
             self.fetch_schedule_held_issues(job.id.clone());
         }
@@ -3224,13 +3456,14 @@ impl TillrApp {
     }
 
     pub fn open_schedule_run_session(&mut self, session_id: String, job: Option<&ScheduleJob>) {
-        self.schedules.clear_held_issues();
         if self
             .active_session
             .as_ref()
             .is_some_and(|s| s.session_id == session_id)
         {
-            self.modal = None;
+            if !self.leave_schedules_page(ScheduleLeave::Close) {
+                self.modal = None;
+            }
             return;
         }
         let notif_match = self
@@ -3282,7 +3515,9 @@ impl TillrApp {
             effort,
             billing_mode,
         );
-        self.status_text = format!("Opened scheduled session: {title}");
+        if self.schedules.pending_leave.is_none() {
+            self.status_text = format!("Opened scheduled session: {title}");
+        }
     }
 
     pub fn active_composer_depleted_quota(&self) -> Option<DepletedQuotaInfo> {
@@ -3510,7 +3745,8 @@ impl TillrApp {
                         let updated_job = job.clone();
                         self.schedules.upsert_job(job);
                         if is_current && still_viewing {
-                            self.schedules.form = ScheduleForm::from_job(&updated_job);
+                            self.schedules
+                                .load_form(ScheduleForm::from_job(&updated_job));
                             self.schedules.notice = Some(format!("Saved \"{name}\""));
                             self.schedules.form_error = None;
                         }
@@ -3552,7 +3788,7 @@ impl TillrApp {
                 self.schedules.form_error = None;
                 match result {
                     Ok(job) => {
-                        let status = job.status.label();
+                        let status = job.status_label();
                         self.schedules.upsert_job(job);
                         self.schedules.notice = Some(format!("Schedule is now {status}."));
                     }
@@ -3575,7 +3811,7 @@ impl TillrApp {
                         self.schedules.notice = Some("Run triggered.".to_string());
                         if matches!(&self.schedules.view, ScheduleModalView::Detail { job_id } if job_id == &id)
                         {
-                            self.schedules.detail_tab = DetailTab::Runs;
+                            self.schedules.detail_tab = DetailTab::History;
                         }
                         self.fetch_schedules();
                     }
@@ -4184,10 +4420,10 @@ mod tests {
         assert_eq!(app.schedules.jobs.len(), 2);
 
         // Open A, simulate an in-flight update, then navigate to B before A's response arrives.
-        app.open_schedule_detail("a", DetailTab::Config);
+        app.open_schedule_detail("a", DetailTab::Status);
         app.schedules.submit_req_id = 10;
         let stale_req = app.schedules.submit_req_id;
-        app.open_schedule_detail("b", DetailTab::Config);
+        app.open_schedule_detail("b", DetailTab::Status);
         assert_ne!(app.schedules.submit_req_id, stale_req);
 
         let mut updated_a = job_a.clone();
@@ -4298,7 +4534,7 @@ mod tests {
         assert_eq!(app.schedules.view, ScheduleModalView::Manager);
 
         // JobDeleted removes job and closes Detail if open.
-        app.open_schedule_detail("a", DetailTab::Config);
+        app.open_schedule_detail("a", DetailTab::Status);
         app.handle_schedule_action(ScheduleAppAction::StreamEvent(
             ScheduleStreamEvent::JobDeleted { id: "a".into() },
         ));
@@ -4307,12 +4543,11 @@ mod tests {
 
         // ListLoaded dropping open Detail job also returns view to Manager.
         app.schedules.upsert_job(job_b.clone());
-        app.open_schedule_detail("b", DetailTab::Config);
-        app.schedules.nav.editing = true;
+        app.open_schedule_detail("b", DetailTab::Status);
+        app.set_detail_tab(DetailTab::Settings);
         app.schedules.nav.page = FormPage::Trigger;
         app.handle_schedule_action(ScheduleAppAction::ListLoaded(Ok(vec![])));
         assert_eq!(app.schedules.view, ScheduleModalView::Manager);
-        assert!(!app.schedules.nav.editing);
         assert_eq!(app.schedules.nav.page, FormPage::Root);
     }
 
@@ -4333,7 +4568,7 @@ mod tests {
         ));
 
         app.open_new_schedule_from_composer(Some("claude".into()));
-        assert!(matches!(app.modal, Some(Modal::Schedules)));
+        assert!(app.schedules.page_open);
         assert_eq!(app.schedules.view, ScheduleModalView::Create);
         assert_eq!(app.schedules.form.action_kind, ActionKind::NewSession);
         assert_eq!(app.schedules.form.prompt, "Summarize PR");
@@ -5270,7 +5505,7 @@ mod tests {
         let mut app = make_test_app();
         app.schedules.upsert_job(sample_issue_worker_job("a"));
         app.schedules.upsert_job(sample_issue_worker_job("b"));
-        app.open_schedule_detail("a", DetailTab::Config);
+        app.open_schedule_detail("a", DetailTab::Status);
         let gen1 = app.schedules.held_generation;
 
         // Stale generation is ignored.
@@ -5379,18 +5614,18 @@ mod tests {
         // Switching job clears held issues and confirmation state.
         app.schedules.held_issues = vec![sample_held_issue(12, true)];
         app.schedules.confirm_release_issue = Some(12);
-        app.open_schedule_detail("b", DetailTab::Config);
+        app.open_schedule_detail("b", DetailTab::Status);
         assert!(app.schedules.held_issues.is_empty());
         assert!(app.schedules.confirm_release_issue.is_none());
         assert_eq!(app.schedules.held_job_id.as_deref(), Some("b"));
 
-        // open_issue_worker_detail_id returns None when modal is closed.
+        // open_issue_worker_detail_id returns None when the page is closed.
         assert_eq!(app.open_issue_worker_detail_id().as_deref(), Some("b"));
-        app.modal = None;
+        app.close_schedules_page();
         assert_eq!(app.open_issue_worker_detail_id(), None);
 
-        // open_schedule_run_session clears held issues when closing modal to jump to a chat.
-        app.open_schedule_detail("b", DetailTab::Config);
+        // open_schedule_run_session clears held issues when closing the page to jump to a chat.
+        app.open_schedule_detail("b", DetailTab::Status);
         app.schedules.held_issues = vec![sample_held_issue(13, false)];
         app.schedules.confirm_release_issue = Some(13);
         app.open_schedule_run_session("sess-13".into(), None);

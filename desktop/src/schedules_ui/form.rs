@@ -4,10 +4,11 @@ use super::widgets::{
     combo, group, header_icon_button, muted_hint, notice_banner, primary_button, row, scroll_body,
     secondary_button, text_area, text_row, toggle_row,
 };
-use super::{FOOTER_HEIGHT, leave_form, paint_clock, trigger};
+use super::{FOOTER_HEIGHT, cancel_form, paint_clock, trigger};
 use crate::protocol::{
     AGENT_ORDER, AgentType, ClaudePermissionMode, EffortLevel, NativeBillingMode,
 };
+use crate::schedules::ScheduleLeave;
 use crate::schedules::{
     ActionKind, FormPage, MAX_ORCH_MAX_ISSUES, MAX_SHELL_TIMEOUT_MS, MIN_SHELL_TIMEOUT_MS,
     ScheduleForm, ScheduleMissedPolicy, ScheduleNav, TriggerKind,
@@ -240,12 +241,7 @@ pub(super) fn route_new_error(app: &mut TillrApp) {
     app.schedules.nav.routed_error = error;
 }
 
-pub(super) fn draw_form_view(
-    app: &mut TillrApp,
-    ui: &mut Ui,
-    job_id: Option<String>,
-    close: &mut bool,
-) {
+pub(super) fn draw_form_view(app: &mut TillrApp, ui: &mut Ui, job_id: Option<String>) {
     let is_edit = job_id.is_some();
     let busy = app.schedules.busy;
     let page = app.schedules.nav.page;
@@ -260,23 +256,28 @@ pub(super) fn draw_form_view(
         f.action_kind = ActionKind::NewSession;
     }
 
-    ui.horizontal(|ui| {
-        let title = match page {
-            FormPage::Root if is_edit => "← Edit schedule",
-            FormPage::Root => "← New schedule",
-            FormPage::Trigger => "← Trigger",
-            FormPage::Action => "← Action",
-            FormPage::Options => "← Options",
-        };
-        back = settings_back_button(ui, "schedule_form_back", title, 16.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if header_icon_button(ui, "Close (Esc)", icons::paint_close).clicked() {
-                *close = true;
+    // Embedded in the Settings tab, only the sub-pages need a header.
+    let mut close = false;
+    if !is_edit || page != FormPage::Root {
+        ui.horizontal(|ui| {
+            let title = match page {
+                FormPage::Root => "← New schedule",
+                FormPage::Trigger => "← Trigger",
+                FormPage::Action => "← Action",
+                FormPage::Options => "← Options",
+            };
+            back = settings_back_button(ui, "schedule_form_back", title, 16.0);
+            if !is_edit {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if header_icon_button(ui, "Close (Esc)", icons::paint_close).clicked() {
+                        close = true;
+                    }
+                });
             }
         });
-    });
-    ui.add_space(4.0);
-    ext_separator(ui);
+        ui.add_space(4.0);
+        ext_separator(ui);
+    }
 
     let error = app
         .schedules
@@ -368,8 +369,12 @@ pub(super) fn draw_form_view(
         ui.ctx().request_repaint();
     } else if back && page != FormPage::Root {
         app.schedules.nav.page = FormPage::Root;
-    } else if back || cancel {
-        leave_form(app);
+    } else if cancel {
+        cancel_form(app);
+    } else if back {
+        app.show_schedule_list();
+    } else if close {
+        app.leave_schedules_page(ScheduleLeave::Close);
     }
 }
 

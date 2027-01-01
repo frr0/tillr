@@ -157,18 +157,41 @@ pub(super) fn secondary_button(
 
 /// View-level navigation tab with a bottom accent underline anchored on the header divider.
 pub(super) fn underline_tab_button(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
-    let font = egui::FontId::new(
+    underline_tab(ui, label, selected, TAB_PADDING)
+}
+
+const TAB_PADDING: f32 = 16.0;
+const FILTER_PADDING: f32 = 8.0;
+
+/// Tighter [`underline_tab_button`] for the narrow list column.
+pub(super) fn filter_tab_button(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
+    underline_tab(ui, label, selected, FILTER_PADDING)
+}
+
+pub(super) fn filter_tab_width(ui: &Ui, label: &str, selected: bool) -> f32 {
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_string(), tab_font(selected), theme::TEXT_PRIMARY);
+    galley.size().x + FILTER_PADDING
+}
+
+fn tab_font(selected: bool) -> egui::FontId {
+    egui::FontId::new(
         12.0,
         if selected {
             theme::bold_family()
         } else {
             egui::FontFamily::Proportional
         },
-    );
+    )
+}
+
+fn underline_tab(ui: &mut Ui, label: &str, selected: bool, padding: f32) -> egui::Response {
+    let font = tab_font(selected);
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_string(), font.clone(), theme::TEXT_PRIMARY);
-    let size = vec2(galley.size().x + 16.0, 28.0);
+    let size = vec2(galley.size().x + padding, 28.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let text_color = if selected || resp.hovered() {
         theme::TEXT_PRIMARY

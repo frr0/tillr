@@ -1,4 +1,5 @@
 use crate::client::{DaemonClient, StreamSignal};
+use crate::schedules::ScheduleLeave;
 /// Allowed range of the auto-handoff context threshold (percent).
 pub const HANDOFF_MIN_PCT: u32 = 10;
 pub const HANDOFF_MAX_PCT: u32 = 95;
@@ -783,8 +784,6 @@ pub enum Modal {
     Help,
     /// Confirmation of a catalog install; its data lives in `ext_settings.browse`.
     BrowseInstall,
-    /// Scheduler manager, create/edit form, and run history; its data lives in `schedules`.
-    Schedules,
 }
 
 #[derive(Debug)]
@@ -1775,7 +1774,11 @@ impl TillrApp {
         }
     }
 
-    fn is_viewing_notification(&self, item: &NotificationItem) -> bool {
+    pub(crate) fn is_viewing_notification(&self, item: &NotificationItem) -> bool {
+        // The Schedules page covers the chat, so nothing in it has been seen.
+        if self.schedules.page_open {
+            return false;
+        }
         let Some(ref s) = self.active_session else {
             return false;
         };
@@ -1788,7 +1791,10 @@ impl TillrApp {
         false
     }
 
-    fn mark_active_session_notifications_read(&mut self) {
+    pub(crate) fn mark_active_session_notifications_read(&mut self) {
+        if self.schedules.page_open {
+            return;
+        }
         let Some(ref s) = self.active_session else {
             return;
         };
@@ -1836,6 +1842,10 @@ impl TillrApp {
     }
 
     pub fn open_right_sidebar(&mut self) {
+        // The settings sidebar belongs to a chat, so the Schedules page makes way for it.
+        if self.leave_schedules_page(ScheduleLeave::Settings) {
+            return;
+        }
         if !self.right_sidebar.show_tariff
             && let Some(ref s) = self.system
         {
@@ -1849,6 +1859,9 @@ impl TillrApp {
 
     /// Opens the right sidebar on Settings › Extensions for `agent`.
     pub fn open_extensions_settings(&mut self, agent: AgentType) {
+        if self.leave_schedules_page(ScheduleLeave::Settings) {
+            return;
+        }
         self.open_right_sidebar();
         self.ext_settings.agent = agent;
         self.open_settings_section(SettingsSection::Extensions);
@@ -2085,7 +2098,8 @@ impl TillrApp {
     }
 
     pub fn toggle_right_sidebar(&mut self) {
-        if self.show_right_sidebar {
+        // While the page hides the sidebar, toggling it means showing it.
+        if self.show_right_sidebar && !self.schedules.page_open {
             self.close_right_sidebar();
         } else {
             self.open_right_sidebar();
@@ -2105,7 +2119,11 @@ impl TillrApp {
     }
 
     pub fn toggle_terminal(&mut self) {
-        self.show_terminal = !self.show_terminal;
+        let hidden_by_page = self.schedules.page_open;
+        if self.leave_schedules_page(ScheduleLeave::Terminal) {
+            return;
+        }
+        self.show_terminal = hidden_by_page || !self.show_terminal;
         if self.show_terminal {
             let (key, cwd) = self.terminal_target();
             self.terminal.ensure(&key, &cwd);
@@ -2175,6 +2193,9 @@ impl TillrApp {
     }
 
     pub fn open_conversation(&mut self, conv: &ConversationSummary) {
+        if self.leave_schedules_page(ScheduleLeave::Conversation(Box::new(conv.clone()))) {
+            return;
+        }
         self.open_conversation_impl(conv, false);
     }
 
@@ -2687,6 +2708,13 @@ impl TillrApp {
         cwd: String,
         permission_mode: Option<ClaudePermissionMode>,
     ) {
+        if self.leave_schedules_page(ScheduleLeave::NewSession {
+            agent,
+            cwd: cwd.clone(),
+            permission_mode,
+        }) {
+            return;
+        }
         self.open_new_session(agent, cwd, permission_mode, None);
     }
 
@@ -2698,6 +2726,7 @@ impl TillrApp {
         permission_mode: Option<ClaudePermissionMode>,
         handoff_from_session_id: Option<String>,
     ) {
+        self.close_clean_schedules_page();
         self.stash_active_queue();
         self.reset_handoff_state();
         self.rewind.reset();
@@ -2802,6 +2831,7 @@ impl TillrApp {
         for h in self.poller_handles.drain(..) {
             h.abort();
         }
+        self.close_schedules_page();
         self.go_home();
         // Fresh channels act as the connection generation: tasks of the old client still
         // hold the old senders, whose receivers are dropped here, so their late responses
@@ -2891,6 +2921,9 @@ impl TillrApp {
     }
 
     pub fn go_home(&mut self) {
+        if self.leave_schedules_page(ScheduleLeave::Home) {
+            return;
+        }
         self.return_to_prompt();
         self.stash_active_queue();
         self.rewind.reset();
@@ -4788,6 +4821,7 @@ impl TillrApp {
         self.handoff_suggestion = None;
         self.handoff_error = None;
         self.handoff_continued = None;
+        self.close_clean_schedules_page();
         self.stash_active_queue();
         self.rewind.reset();
         self.open_req_id = self.open_req_id.wrapping_add(1);
@@ -5260,6 +5294,17 @@ impl TillrApp {
         effort: Option<EffortLevel>,
         billing_mode: Option<NativeBillingMode>,
     ) {
+        if self.leave_schedules_page(ScheduleLeave::Session {
+            session_id: session_id.clone(),
+            agent,
+            cwd: cwd.clone(),
+            title: title.clone(),
+            model: model.clone(),
+            effort,
+            billing_mode,
+        }) {
+            return;
+        }
         self.stash_active_queue();
         self.rewind.reset();
         self.open_req_id = self.open_req_id.wrapping_add(1);
@@ -5777,7 +5822,8 @@ impl TillrApp {
                             background_tasks: 0,
                             automated: false,
                         };
-                        self.open_conversation(&summary);
+                        // Automatic reconnection: the Schedules page stays as it is.
+                        self.open_conversation_impl(&summary, false);
                         if let Some(m) = retry_msg {
                             let raw_imgs = m
                                 .images
@@ -6298,7 +6344,7 @@ impl TillrApp {
                                 background_tasks: 0,
                                 automated: false,
                             };
-                            self.open_conversation(&summary);
+                            self.open_conversation_impl(&summary, false);
                             if let Some(draft) = restore_draft {
                                 self.pending_initial_message = Some(draft);
                             }

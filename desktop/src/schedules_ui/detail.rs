@@ -4,16 +4,18 @@ use super::list::{JobAction, actions_menu, run_action};
 use super::widgets::{
     card_frame, dismissible_banner, header_icon_button, info_pill, neutral_box, notice_banner,
     pointer_on_hover, primary_button, scroll_body, secondary_button, status_badge,
+    underline_tab_button,
 };
 use super::{job_status_color, run_status_color};
 use crate::client::{HeldIssue, HeldIssueReason};
 use crate::schedules::{
-    OrchRunItem, OrchTone, QuotaPacedBucketDecision, ScheduleAction, ScheduleJob,
-    ScheduleJobStatus, ScheduleModalView, ScheduleRun, ScheduleRunStatus, ScheduleSkippedIssue,
-    format_action_summary, format_candidate_weekly, format_clock_time, format_duration_ms,
-    format_pct_compact, format_relative_epoch_ms, format_relative_time_from_now, format_timestamp,
-    format_trigger_summary, format_wakeup_reason, humanize_last_error, is_issue_worker_enabled,
-    item_ref, orch_outcome_style, short_item_ref, web_url,
+    DetailTab, OrchRunItem, OrchTone, QuotaPacedBucketDecision, ScheduleAction, ScheduleJob,
+    ScheduleJobStatus, ScheduleLeave, ScheduleModalView, ScheduleRun, ScheduleRunStatus,
+    ScheduleSkippedIssue, format_action_summary, format_candidate_weekly, format_clock_time,
+    format_duration_ms, format_pct_compact, format_relative_epoch_ms,
+    format_relative_time_from_now, format_timestamp, format_trigger_summary, format_wakeup_reason,
+    humanize_last_error, is_issue_worker_enabled, item_ref, orch_outcome_style, short_item_ref,
+    web_url,
 };
 use crate::state::TillrApp;
 use crate::ui::{draw_collapsible_header, ext_separator, settings_back_button};
@@ -34,86 +36,155 @@ fn fixed_col(ui: &mut Ui, width: f32, height: f32, add: impl FnOnce(&mut Ui)) {
     );
 }
 
-pub(super) fn draw_detail_view(app: &mut TillrApp, ui: &mut Ui, job_id: &str, close: &mut bool) {
+/// Right side of the page for a saved job: header, tabs and the selected tab.
+pub(super) fn draw_detail_view(app: &mut TillrApp, ui: &mut Ui, job_id: &str, narrow: bool) {
     let Some(job) = app.schedules.job_by_id(job_id).cloned() else {
         app.schedules.view = ScheduleModalView::Manager;
         return;
     };
     let busy = app.schedules.busy;
+    let tab = app.schedules.detail_tab;
     let mut back = false;
+    let mut close = false;
     let mut picked = None;
+    let mut next_tab = None;
 
+    if narrow {
+        back = settings_back_button(ui, "schedule_detail_back", "← Back", 14.0);
+        ui.add_space(4.0);
+    }
     ui.horizontal(|ui| {
-        back = settings_back_button(ui, "schedule_detail_back", "← Schedules", 16.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if header_icon_button(ui, "Close (Esc)", icons::paint_close).clicked() {
-                *close = true;
+            close = header_icon_button(ui, "Close (Esc)", icons::paint_close).clicked();
+            picked = actions_menu(app, ui, &job);
+            if job.status == ScheduleJobStatus::Paused {
+                if secondary_button(ui, "Resume", theme::TEXT_BODY, !busy).clicked() {
+                    picked = Some(JobAction::Resume);
+                }
+            } else if job.status.is_active()
+                && secondary_button(ui, "Pause", theme::TEXT_BODY, !busy).clicked()
+            {
+                picked = Some(JobAction::Pause);
             }
-            picked = actions_menu(app, ui, &job, false);
+            // The form has its own primary button.
+            let run = if tab == DetailTab::Settings {
+                secondary_button(ui, "Run now", theme::TEXT_BODY, !busy)
+            } else {
+                primary_button(ui, "Run now", !busy)
+            };
+            if run.clicked() {
+                picked = Some(JobAction::Run);
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&job.name)
+                            .size(18.0)
+                            .strong()
+                            .color(theme::TEXT_PRIMARY),
+                    )
+                    .truncate(),
+                );
+            });
         });
     });
     ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for (value, label) in [
+            (DetailTab::Status, "Status"),
+            (DetailTab::Settings, "Settings"),
+            (DetailTab::History, "History"),
+        ] {
+            if underline_tab_button(ui, label, tab == value).clicked() {
+                next_tab = Some(value);
+            }
+        }
+    });
     ext_separator(ui);
 
-    scroll_body(
-        ui,
-        ScrollArea::vertical().id_salt(("schedule_detail_scroll", &job.id)),
-        |ui| {
-            ui.add_space(8.0);
-            draw_summary_card(app, ui, &job, busy, &mut picked);
-
-            if job.pending_external_approval.is_some()
-                || app
-                    .schedules
-                    .approval_error
-                    .as_ref()
-                    .is_some_and(|(id, _)| id == &job.id)
-            {
+    if tab == DetailTab::Settings {
+        // The form shows its own errors and notices.
+        draw_skip_notice(app, ui);
+        super::form::draw_form_view(app, ui, Some(job.id.clone()));
+    } else {
+        scroll_body(
+            ui,
+            ScrollArea::vertical().id_salt(("schedule_detail_scroll", tab as u8, &job.id)),
+            |ui| {
+                draw_feedback(app, ui);
                 ui.add_space(8.0);
-                draw_external_approval(app, ui, &job);
-            }
-
-            if let Some(err) = &job.last_error {
-                ui.add_space(8.0);
-                draw_last_error(app, ui, &job, err);
-            }
-
-            if has_decision_data(&job) {
-                ui.add_space(12.0);
-                if job.status == ScheduleJobStatus::WaitingQuota {
-                    // The primary wait reason is the point of this view: never hide it.
-                    section_label(ui, "Why waiting");
-                    ui.add_space(4.0);
-                    draw_decision_banner(ui, &job);
+                if tab == DetailTab::History {
+                    draw_runs(app, ui, &job);
                 } else {
-                    if draw_collapsible_header(ui, "Why waiting", app.schedules.nav.why_open) {
-                        app.schedules.nav.why_open = !app.schedules.nav.why_open;
-                    }
-                    if app.schedules.nav.why_open {
-                        ui.add_space(4.0);
-                        draw_decision_banner(ui, &job);
-                    }
+                    draw_status(app, ui, &job);
                 }
-            }
+            },
+        );
+    }
 
-            if is_issue_worker_enabled(&job.action)
-                && app.schedules.held_job_id.as_deref() == Some(job.id.as_str())
-                && (!app.schedules.held_issues.is_empty() || app.schedules.held_error.is_some())
-            {
-                ui.add_space(12.0);
-                draw_held_issues(app, ui, &job);
-            }
-
-            ui.add_space(12.0);
-            draw_runs(app, ui, &job);
-        },
-    );
-
-    if back {
-        super::leave_form(app);
+    if close {
+        app.leave_schedules_page(ScheduleLeave::Close);
+    } else if back {
+        app.show_schedule_list();
+    } else if let Some(tab) = next_tab {
+        app.set_detail_tab(tab);
     } else if let Some(action) = picked {
         run_action(app, job.id, action);
     }
+}
+
+fn draw_status(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
+    draw_summary_card(ui, job);
+
+    if job.pending_external_approval.is_some()
+        || app
+            .schedules
+            .approval_error
+            .as_ref()
+            .is_some_and(|(id, _)| id == &job.id)
+    {
+        ui.add_space(8.0);
+        draw_external_approval(app, ui, job);
+    }
+
+    if let Some(err) = &job.last_error {
+        ui.add_space(8.0);
+        draw_last_error(app, ui, job, err);
+    }
+
+    if has_decision_data(job) {
+        ui.add_space(12.0);
+        if job.status == ScheduleJobStatus::WaitingQuota {
+            // The primary wait reason is the point of this view: never hide it.
+            section_label(ui, "Why waiting");
+            ui.add_space(4.0);
+            draw_decision_banner(ui, job);
+        } else {
+            if draw_collapsible_header(ui, "Why waiting", app.schedules.nav.why_open) {
+                app.schedules.nav.why_open = !app.schedules.nav.why_open;
+            }
+            if app.schedules.nav.why_open {
+                ui.add_space(4.0);
+                draw_decision_banner(ui, job);
+            }
+        }
+    }
+
+    if is_issue_worker_enabled(&job.action)
+        && app.schedules.held_job_id.as_deref() == Some(job.id.as_str())
+        && (!app.schedules.held_issues.is_empty() || app.schedules.held_error.is_some())
+    {
+        ui.add_space(12.0);
+        draw_held_issues(app, ui, job);
+    }
+}
+
+/// Right-aligned buttons in one line: a bare right-to-left layout would take all the height.
+fn button_row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), add);
+    });
 }
 
 fn section_label(ui: &mut Ui, text: &str) {
@@ -140,33 +211,11 @@ fn when_text(at: Option<&str>, now: chrono::DateTime<Utc>) -> String {
     }
 }
 
-/// Name, status, trigger/target chips, next/last run, the primary action and the
-/// feedback it produced, kept together so the result appears next to the button.
-fn draw_summary_card(
-    app: &mut TillrApp,
-    ui: &mut Ui,
-    job: &ScheduleJob,
-    busy: bool,
-    picked: &mut Option<JobAction>,
-) {
+/// Status, trigger/target chips and next/last run.
+fn draw_summary_card(ui: &mut Ui, job: &ScheduleJob) {
     card_frame(Margin::symmetric(14, 12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                status_badge(ui, job.status.label(), job_status_color(job.status));
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(&job.name)
-                                .size(16.0)
-                                .strong()
-                                .color(theme::TEXT_PRIMARY),
-                        )
-                        .wrap(),
-                    );
-                });
-            });
-        });
+        status_badge(ui, job.status_label(), job_status_color(job.status));
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -199,11 +248,6 @@ fn draw_summary_card(
                 );
             }
         });
-        ui.add_space(10.0);
-        if primary_button(ui, "Run now", !busy).clicked() {
-            *picked = Some(JobAction::Run);
-        }
-        draw_feedback(app, ui);
     });
 }
 
@@ -221,16 +265,20 @@ pub(super) fn draw_feedback(app: &mut TillrApp, ui: &mut Ui) {
             app.schedules.error = None;
         }
     }
-    if let Some(note) = app.schedules.skip_notice.clone() {
-        ui.add_space(8.0);
-        if dismissible_banner(ui, &note, theme::AMBER) {
-            app.schedules.skip_notice = None;
-        }
-    }
+    draw_skip_notice(app, ui);
     if let Some(note) = app.schedules.notice.clone() {
         ui.add_space(8.0);
         if dismissible_banner(ui, &note, theme::EMERALD) {
             app.schedules.notice = None;
+        }
+    }
+}
+
+fn draw_skip_notice(app: &mut TillrApp, ui: &mut Ui) {
+    if let Some(note) = app.schedules.skip_notice.clone() {
+        ui.add_space(8.0);
+        if dismissible_banner(ui, &note, theme::AMBER) {
+            app.schedules.skip_notice = None;
         }
     }
 }
@@ -330,7 +378,7 @@ pub(super) fn draw_decision_banner(ui: &mut Ui, job: &ScheduleJob) {
         ui.spacing_mut().interact_size.y = 18.0;
         ui.spacing_mut().item_spacing.y = 3.0;
         // Top row: headline leading the banner (no duplicate status pill from the header).
-        let (headline, counts) = split_check_counts(reason.unwrap_or(job.status.label()));
+        let (headline, counts) = split_check_counts(reason.unwrap_or(job.status_label()));
         ui.horizontal(|ui| {
             theme::status_dot(ui, accent);
             ui.add(
@@ -711,7 +759,7 @@ fn draw_external_approval(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
                 }
             }
             ui.add_space(6.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            button_row(ui, |ui| {
                 if secondary_button(ui, "Approve", theme::TEXT_BODY, enabled).clicked() {
                     decide = Some((item.key.clone(), true));
                 }
@@ -905,7 +953,7 @@ fn draw_held_issues(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
                             );
                         });
                         ui.add_space(6.0);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        button_row(ui, |ui| {
                             if secondary_button(
                                 ui,
                                 "Release anyway",
@@ -951,7 +999,13 @@ fn draw_runs(app: &mut TillrApp, ui: &mut Ui, job: &ScheduleJob) {
     let runs_loading = app.schedules.runs_loading.contains(&job.id);
     let runs_error = app.schedules.runs_error.get(&job.id).cloned();
     let loaded = app.schedules.runs_by_job.get(&job.id).map_or(0, Vec::len);
-    let count = (job.run_count as usize).max(loaded);
+    let total = job.run_count as usize;
+    // The daemon keeps only the most recent runs.
+    let count = if !runs_loading && loaded > 0 && total > loaded {
+        format!("last {loaded} of {total}")
+    } else {
+        total.max(loaded).to_string()
+    };
 
     ui.horizontal(|ui| {
         section_label(ui, &format!("Run history ({count})"));
