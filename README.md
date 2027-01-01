@@ -51,6 +51,13 @@ Providers decide what a plan covers, especially for automated use, and their rul
 | Quota reset | When a subscription has enough 5-hour and weekly quota again |
 | Quota paced | Whenever the planner finds quota to spare |
 
+<p align="center">
+  <img src="docs/images/schedules.gif" alt="Desktop client: checking why a schedule is waiting, creating a recurring one, then running another and reading its output" width="860">
+</p>
+<p align="center"><em>Check why a schedule is waiting, create a recurring one, then run another on demand and read its output.</em></p>
+
+Every schedule has one page with its status, settings and run history, on desktop and Android. In `lazytillr`, open them with `/schedules`.
+
 With **quota paced** schedules you set the rules and tillr picks the moment:
 
 - **Reserve by time of day.** For example, keep 60% of the 5-hour quota during work hours and 40% at night.
@@ -59,17 +66,21 @@ With **quota paced** schedules you set the rules and tillr picks the moment:
 - **Priority per subscription.** Give each quota bucket (Claude, Gemini or Claude through Antigravity) a priority, model and effort. tillr weighs them against the quota left and picks the best one.
 - **Limits.** Set the minimum and maximum duration and the number of concurrent runs.
 
-### Let it work through your issues
+### Let it work through your issues and pull requests
 
-Turn on the **GitHub issue worker** and each run picks the next eligible issue in a repository, optionally in its own git worktree:
+Turn on the **GitHub issue worker** and each run picks the next eligible item in a repository, optionally in its own git worktree:
 
 - Filter by label, keyword or issue number, oldest or newest first. To handle urgent work first, point a schedule at a label such as `P1`.
 - Issues that already have an open pull request are skipped by default.
+- Pull requests are opt-in: choose Dependabot's, your own or other people's. The agent can be told to squash-merge Dependabot's and yours once the checks pass, never other people's.
+- **Ask before touching others' GitHub issues and PRs** waits for your approval before working on something opened by someone else. Claude and the native agent are also blocked at run time; other agents only get instructions.
 - Held issues (in progress, active chat, worktree still on disk, or unpublished work) are shown in Desktop and Mobile schedule details and can be released there, with confirmation when unpushed or uncommitted work exists.
 - If nothing is eligible, no agent is started and no quota is spent.
 
 ## More features
 
+- **Handoff.** When a chat's context grows large, continue in a fresh chat that starts from a short note. Use `/handoff`, or let tillr offer it or do it by itself.
+- **Keep awake.** One switch stops the computer from sleeping while agents and schedules work.
 - **Skills and MCP servers without config files.** Browse public catalogs in the app, preview exactly what will be added, then install with one click. They are shared with every engine that supports them. [Details](docs/skills-and-mcp.md)
 - **Private voice dictation.** Speak your prompts: [whisper.cpp](https://github.com/ggml-org/whisper.cpp) transcribes them on your own machine (Linux). [Details](docs/voice-dictation.md)
 - **Remote access on your terms.** The apps start a local-only daemon. When you want more, connect over Tailscale, your own reverse proxy, a private network or a Cloudflare tunnel. [Details](docs/remote-access.md)
@@ -86,9 +97,16 @@ Turn on the **GitHub issue worker** and each run picks the next eligible issue i
 <p align="center"><em>The Android app: a conversation and the chat list.</em></p>
 
 <p align="center">
-  <img src="docs/images/terminal.png" alt="lazytillr terminal client showing the same conversation" width="760">
+  <img src="docs/images/mobile-settings.gif" alt="Mobile app settings: remaining Claude quota, automatic handoff, dictation model and the keep-awake switch" width="300">
 </p>
-<p align="center"><em><code>lazytillr</code>, the terminal client, with the same conversation.</em></p>
+<p align="center"><em>Settings in the mobile app: remaining quota, handoff, dictation and keep awake.</em></p>
+
+<p align="center">
+  <img src="docs/images/terminal.gif" alt="lazytillr terminal client: sending a prompt, approving a command, expanding the diff and switching chat" width="760">
+</p>
+<p align="center"><em><code>lazytillr</code>, the terminal client: send a prompt, approve a command, expand the details and switch chat.</em></p>
+
+<p align="center"><sub>The animated clips use a demo project with scripted agent replies.</sub></p>
 
 | Client | Command or location |
 | --- | --- |
@@ -223,7 +241,7 @@ npm run build:tui       # terminal client
 npm run build:apk       # Android debug APK
 ```
 
-To install CI-built binaries and the debug APK from `main` without compiling locally, use `npm run install:desktop:prebuilt`, `npm run install:tui:prebuilt` and `npm run install:apk:prebuilt`. See [Development](docs/development.md).
+To install CI-built binaries and the debug APK from `main` without compiling locally, use `npm run install:desktop:prebuilt`, `npm run install:tui:prebuilt` and `npm run install:apk:prebuilt`. `npm run check:remote` runs the CI checks on GitHub Actions for the current branch and falls back to local ones. See [Development](docs/development.md).
 
 ## License
 
