@@ -1853,6 +1853,18 @@ fn repository_follows_the_folder() {
         assert!(h.shows(note), "{cwd}");
         assert!(h.shows("Repository (optional, owner/name)"), "{cwd}");
     }
+
+    assert!(h.shows("Retry"));
+    let failed = h.app.schedules.repos.generation;
+    h.click("Retry");
+    assert_ne!(h.app.schedules.repos.generation, failed);
+    for _ in 0..60 {
+        h.run(Vec::new());
+    }
+    assert_eq!(h.app.schedules.repos.status, RepoStatus::Loading);
+    h.repos_reply(Ok(Some(vec!["back/online".into()])));
+    assert!(h.shows("back/online"));
+    assert!(!h.shows("Retry"));
 }
 
 #[test]
@@ -2020,4 +2032,106 @@ fn full_issue_worker_job_round_trips_through_the_page() {
         assert_eq!(action["issueWorker"]["somethingNew"]["a"], 1);
         assert_eq!(action["issueWorker"]["pullRequests"]["future"], 1);
     }
+}
+
+#[test]
+fn hidden_filter_of_a_disabled_worker_cannot_block_saving() {
+    let mut job = waiting_job();
+    let ScheduleAction::NewSession { issue_worker, .. } = &mut job.action else {
+        unreachable!()
+    };
+    let worker = issue_worker.as_mut().unwrap();
+    worker.enabled = Some(false);
+    worker.exclude_numbers = Some(vec![3]);
+    let mut h = Harness::new();
+    h.screen = vec2(900.0, 2000.0);
+    h.add_job(job);
+    {
+        let _guard = h._rt.enter();
+        h.app.open_schedule_detail("j1", DetailTab::Settings);
+    }
+    h.click("Issues and PRs");
+    h.app.schedules.form.issue_worker_exclude_numbers = "abc".into();
+    assert!(h.app.schedules.form.build_update_request().is_err());
+    h.click("Prompt");
+    let update = h.app.schedules.form.build_update_request().unwrap();
+    if let Some(action) = update.action {
+        let action = serde_json::to_value(action).unwrap();
+        assert_eq!(action["issueWorker"]["enabled"], false);
+        assert_eq!(
+            action["issueWorker"]["excludeNumbers"],
+            serde_json::json!([3])
+        );
+    }
+
+    // Whatever the reason, an error without a visible field ends up next to the buttons.
+    h.app.schedules.form_error = Some("Invalid excluded issue number: abc".into());
+    assert!(h.sees("Invalid excluded issue number"));
+    assert!(!h.app.schedules.nav.scroll_to_error);
+    h.app.schedules.form_error = Some("HTTP 500".into());
+    assert!(h.sees("HTTP 500"));
+    assert!(!h.app.schedules.nav.scroll_to_error);
+}
+
+#[test]
+fn quota_pacing_from_a_prompt_never_turns_the_issue_worker_on() {
+    for was_disabled in [false, true] {
+        let mut h = Harness::new();
+        h.screen = vec2(900.0, 2000.0);
+        if was_disabled {
+            let mut job = waiting_job();
+            let ScheduleAction::NewSession { issue_worker, .. } = &mut job.action else {
+                unreachable!()
+            };
+            issue_worker.as_mut().unwrap().enabled = Some(false);
+            h.add_job(job);
+            let _guard = h._rt.enter();
+            h.app.open_schedule_detail("j1", DetailTab::Settings);
+        } else {
+            h.new_form();
+            h.app.schedules.form.prompt = "go".into();
+        }
+        // A worker flag can outlive the pacing it belongs to.
+        h.app.schedules.form.trigger_kind = TriggerKind::At;
+        h.app.schedules.form.issue_worker_enabled = true;
+        assert_eq!(h.app.schedules.form.work(), WorkChoice::Prompt);
+        h.click("One-shot");
+        h.click("When quota is available");
+        assert_eq!(h.app.schedules.form.work(), WorkChoice::Prompt);
+        if was_disabled {
+            assert_eq!(
+                h.app.schedules.form.build_update_request().unwrap().action,
+                None
+            );
+        }
+    }
+}
+
+#[test]
+fn opening_the_page_skips_an_empty_active_filter() {
+    let mut h = Harness::new();
+    h.screen = vec2(900.0, 900.0);
+    let mut job = shell_job();
+    job.status = ScheduleJobStatus::Paused;
+    h.add_job(job);
+    {
+        let _guard = h._rt.enter();
+        h.app.open_schedules_manager();
+    }
+    h.settle();
+    assert_eq!(h.app.schedules.tab, SchedulesTab::All);
+    assert!(matches!(
+        h.app.schedules.view,
+        ScheduleModalView::Detail { .. }
+    ));
+
+    // Choosing the empty filter while the page is open is left alone.
+    h.click("Active");
+    assert_eq!(h.app.schedules.tab, SchedulesTab::Active);
+    {
+        let _guard = h._rt.enter();
+        h.app.open_schedules_manager();
+    }
+    h.settle();
+    assert_eq!(h.app.schedules.tab, SchedulesTab::Active);
 }

@@ -1419,6 +1419,8 @@ pub struct ScheduleNav {
     pub routed_error: Option<String>,
     /// The field of the routed error still has to be scrolled into view.
     pub scroll_to_error: bool,
+    /// Error whose field the last frame did not draw, shown in the footer instead.
+    pub unshown_error: Option<String>,
     /// Last trigger that was not quota paced, restored by actions pacing cannot run.
     pub unpaced_trigger: Option<TriggerKind>,
 }
@@ -2569,7 +2571,16 @@ impl ScheduleForm {
             include_labels: parse_csv_strings(&self.issue_worker_include_labels),
             exclude_labels: parse_csv_strings(&self.issue_worker_exclude_labels),
             exclude_keywords: parse_csv_strings(&self.issue_worker_exclude_keywords),
-            exclude_numbers: parse_csv_numbers(&self.issue_worker_exclude_numbers)?,
+            // A disabled worker hides this field, so it keeps the saved value instead of failing.
+            exclude_numbers: parse_csv_numbers(&self.issue_worker_exclude_numbers).or_else(
+                |e| {
+                    if self.issue_worker_enabled {
+                        Err(e)
+                    } else {
+                        Ok(base.exclude_numbers.clone())
+                    }
+                },
+            )?,
             assignee: self.issue_worker_assignee.clone(),
             milestone: self.issue_worker_milestone.clone(),
             order: Some(order.to_string()),
@@ -2918,6 +2929,16 @@ impl Default for SchedulesState {
 }
 
 impl SchedulesState {
+    /// An empty Active list would hide that there are schedules at all.
+    fn skip_empty_filter(&mut self) {
+        if self.tab == SchedulesTab::Active
+            && !self.jobs.is_empty()
+            && self.jobs_for_tab(SchedulesTab::Active).is_empty()
+        {
+            self.tab = SchedulesTab::All;
+        }
+    }
+
     pub fn clear_held_issues(&mut self) {
         self.held_generation = self.held_generation.wrapping_add(1);
         self.held_issues.clear();
@@ -3238,6 +3259,7 @@ impl TillrApp {
             // The composer is hidden: stop a recording that would go unnoticed.
             self.dictation_tick(true);
             self.schedules.page_open = true;
+            self.schedules.skip_empty_filter();
         }
         self.modal = None;
     }

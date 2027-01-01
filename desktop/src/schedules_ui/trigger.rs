@@ -58,9 +58,8 @@ pub(super) fn draw_when(
                 for &kind in choices {
                     let label = when_label(kind);
                     if ui.selectable_label(current == label, label).clicked() && current != label {
-                        if kind == TriggerKind::QuotaPaced
-                            && !ActionKind::PACED.contains(&f.action_kind)
-                        {
+                        // Only the Work choice may turn the issue worker on.
+                        if kind == TriggerKind::QuotaPaced {
                             f.issue_worker_enabled = false;
                         }
                         f.set_trigger_kind(kind);

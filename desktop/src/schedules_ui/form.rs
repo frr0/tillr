@@ -126,7 +126,7 @@ pub(super) fn route_new_error(app: &mut TillrApp) {
             }
             _ => {}
         }
-        nav.scroll_to_error = true;
+        nav.scroll_to_error = route_error(error) != Field::General;
     }
     app.schedules.nav.routed_error = error;
 }
@@ -137,6 +137,7 @@ pub(super) struct FieldError {
     at: Option<Field>,
     pub(super) message: String,
     scroll: bool,
+    shown: bool,
 }
 
 impl FieldError {
@@ -144,6 +145,7 @@ impl FieldError {
         if self.at != Some(at) {
             return;
         }
+        self.shown = true;
         ui.add_space(4.0);
         let resp = ui
             .scope(|ui| notice_banner(ui, &self.message, theme::RED))
@@ -255,6 +257,7 @@ pub(super) fn draw_form_view(app: &mut TillrApp, ui: &mut Ui, job_id: Option<Str
     let mut submit = false;
     let mut close = false;
     let mut browse = false;
+    let mut retry = false;
 
     // Quota pacing only supports some actions.
     let f = &mut app.schedules.form;
@@ -298,6 +301,7 @@ pub(super) fn draw_form_view(app: &mut TillrApp, ui: &mut Ui, job_id: Option<Str
             at: Some(route_error(&message)),
             message,
             scroll: app.schedules.nav.scroll_to_error,
+            shown: false,
         };
     }
 
@@ -305,7 +309,8 @@ pub(super) fn draw_form_view(app: &mut TillrApp, ui: &mut Ui, job_id: Option<Str
         .frame(egui::Frame::NONE)
         .show_inside(ui, |ui| {
             ui.add_space(8.0);
-            let general = if error.at == Some(Field::General) {
+            let unshown = app.schedules.nav.unshown_error.as_ref() == Some(&error.message);
+            let general = if error.at == Some(Field::General) || unshown {
                 Some(error.message.clone())
             } else {
                 app.schedules.error.clone()
@@ -381,6 +386,7 @@ pub(super) fn draw_form_view(app: &mut TillrApp, ui: &mut Ui, job_id: Option<Str
                         &app.projects,
                         &mut error,
                         &mut browse,
+                        &mut retry,
                     );
                     draw_work(ui, f, nav, active_sid.as_ref(), &mut error);
                     trigger::draw_when(ui, f, nav, &mut error);
@@ -389,7 +395,17 @@ pub(super) fn draw_form_view(app: &mut TillrApp, ui: &mut Ui, job_id: Option<Str
                 },
             );
         });
-    app.schedules.nav.scroll_to_error = error.scroll;
+    app.schedules.nav.scroll_to_error = false;
+    let unshown =
+        (!error.shown && error.at.is_some_and(|at| at != Field::General)).then_some(error.message);
+    if app.schedules.nav.unshown_error != unshown {
+        app.schedules.nav.unshown_error = unshown;
+        ui.ctx().request_repaint();
+    }
+    if retry {
+        app.schedules.repos.reset();
+        ui.ctx().request_repaint();
+    }
 
     if browse {
         app.pick_schedule_repo();
@@ -419,6 +435,7 @@ fn draw_project(
     projects: &[ProjectInfo],
     error: &mut FieldError,
     browse: &mut bool,
+    retry: &mut bool,
 ) {
     group(ui, "1 Project", false);
     if f.work() == WorkChoice::FollowUp {
@@ -464,7 +481,7 @@ fn draw_project(
     error.show(ui, Field::Folder);
     if f.work() == WorkChoice::Issues {
         ui.add_space(4.0);
-        draw_repo(ui, f, lookup);
+        draw_repo(ui, f, lookup, retry);
     }
 }
 
@@ -484,7 +501,7 @@ fn repo_field(ui: &mut Ui, f: &mut ScheduleForm) {
 }
 
 /// The repository the issue worker reads, derived from the folder when the daemon can tell.
-fn draw_repo(ui: &mut Ui, f: &mut ScheduleForm, lookup: &RepoLookup) {
+fn draw_repo(ui: &mut Ui, f: &mut ScheduleForm, lookup: &RepoLookup, retry: &mut bool) {
     let saved = f.issue_worker_repo.trim().to_string();
     let repos = match &lookup.status {
         RepoStatus::Known(repos) if !repos.is_empty() => repos,
@@ -494,7 +511,18 @@ fn draw_repo(ui: &mut Ui, f: &mut ScheduleForm, lookup: &RepoLookup) {
         }
         RepoStatus::Failed => {
             hint(ui, "Could not look up the repository of this folder.");
-            return repo_field(ui, f);
+            form_label(ui, "Repository (optional, owner/name)");
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    *retry = secondary_button(ui, "Retry", theme::TEXT_BODY, true).clicked();
+                    ui.add(theme::Field(
+                        field(TextEdit::singleline(&mut f.issue_worker_repo))
+                            .hint_text(muted_hint("owner/name"))
+                            .desired_width(f32::INFINITY),
+                    ));
+                });
+            });
+            return;
         }
         RepoStatus::Idle | RepoStatus::Unsupported => return repo_field(ui, f),
         RepoStatus::Debouncing(_) | RepoStatus::Loading => {

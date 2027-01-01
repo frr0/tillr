@@ -30,6 +30,10 @@ impl Window {
             let _guard = rt.enter();
             TillrApp::new(rt.handle().clone(), client, "/tmp/repo".into(), None, None)
         };
+        let mut app = app;
+        // Failed requests to the fake daemon would add banners at random moments and move
+        // the row about to be clicked: their replies are never delivered.
+        app.action_rx = tokio::sync::mpsc::unbounded_channel().1;
         let ctx = egui::Context::default();
         theme::apply_theme(&ctx);
         let mut window = Self {
@@ -82,6 +86,9 @@ impl Window {
             .map(|(_, rect)| rect.center())
             .unwrap_or_else(|| panic!("text not on screen: {text}"));
         self.frame(vec![Event::PointerMoved(pos)]);
+        // A row's tooltip can cover the pointer during its first, sizing frame.
+        self.frame(Vec::new());
+        self.frame(Vec::new());
         for pressed in [true, false] {
             self.frame(vec![Event::PointerButton {
                 pos,
