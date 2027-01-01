@@ -1,12 +1,13 @@
 //! Ratatui modal renderer for `/schedules` (`List`, `Create`/`Edit`, `History`, `DeleteConfirm`).
 
 use crate::schedules::{
-    AT_PRESETS, FormField, LIVE_SESSION_ONLY_HINT, ScheduleAction, ScheduleForm, ScheduleJob,
-    ScheduleJobStatus, ScheduleModalView, ScheduleRun, ScheduleRunStatus, ScheduleSkippedIssue,
-    ScheduleTrigger, SchedulesModalState, SchedulesState, SchedulesTab, TriggerKind,
-    describe_run_usage, format_action_summary, format_next_check, format_run_range,
-    format_schedule_subtitle, format_trigger_summary, is_agy_bucket, permission_mode_warning,
-    quota_parts, split_decision_reason, visible_form_fields,
+    AT_PRESETS, FormField, HeldIssue, LIVE_SESSION_ONLY_HINT, RepoStatus, ScheduleAction,
+    ScheduleForm, ScheduleJob, ScheduleJobStatus, ScheduleModalView, ScheduleRun,
+    ScheduleRunStatus, ScheduleSkippedIssue, ScheduleTrigger, SchedulesModalState, SchedulesState,
+    SchedulesTab, TriggerKind, WorkChoice, describe_run_usage, format_action_summary,
+    format_next_check, format_run_range, format_schedule_subtitle, format_trigger_summary,
+    is_agy_bucket, permission_mode_warning, quota_parts, split_decision_reason,
+    visible_form_fields,
 };
 use crate::theme;
 use chrono::Utc;
@@ -417,6 +418,117 @@ fn paced_row(form: &ScheduleForm, field: FormField, cursor: &str) -> (&'static s
     }
 }
 
+/// Label and value of an issue worker field.
+fn worker_row(form: &ScheduleForm, field: FormField, cursor: &str) -> (&'static str, String) {
+    let iw = &form.issue_worker;
+    let text = |v: &str, empty: &str| {
+        if v.is_empty() && cursor.is_empty() {
+            empty.to_string()
+        } else {
+            format!("{v}{cursor}")
+        }
+    };
+    let toggle = |on: bool, name: &str| format!("{} {name}", check_box(on));
+    match field {
+        FormField::IwRepoText => ("Repository", text(&iw.repo, "(optional, owner/name)")),
+        FormField::IwRepoChoice => (
+            "Repository",
+            format!(
+                "‹ {} ›",
+                match iw.repo.trim() {
+                    "" => "Chosen by gh".to_string(),
+                    repo => plain_text(repo),
+                }
+            ),
+        ),
+        FormField::IwRepoUse(i) => {
+            let repo = match form.repo_status() {
+                RepoStatus::Known(repos) => repos.get(i).map(|r| plain_text(r)),
+                _ => None,
+            };
+            ("", format!("[ Use {} ]", repo.unwrap_or_default()))
+        }
+        FormField::IwRepoRetry => ("", "[ Retry ]".to_string()),
+        FormField::IwIssues => ("Sources", toggle(iw.issues, "Issues")),
+        FormField::IwDependabot => ("Pull requests:", toggle(iw.dependabot, "Dependabot")),
+        FormField::IwOwn => ("", toggle(iw.own, "Mine")),
+        FormField::IwOthers => ("", toggle(iw.others, "Others'")),
+        FormField::IwAutoMerge => ("", toggle(iw.auto_merge, "Merge when checks pass")),
+        FormField::IwSkipOpenPr => ("", toggle(iw.skip_with_open_pr, "Skip issues with open PR")),
+        FormField::IwOrder => (
+            "Order",
+            format!(
+                "‹ {} ›",
+                if iw.order == "newest" {
+                    "Newest"
+                } else {
+                    "Oldest"
+                }
+            ),
+        ),
+        FormField::IwIncludeLabels => (
+            "Include labels",
+            text(&iw.include_labels, "(e.g. bug, ready)"),
+        ),
+        FormField::IwExcludeLabels => (
+            "Exclude labels",
+            text(&iw.exclude_labels, "(e.g. blocked, wip)"),
+        ),
+        FormField::IwExcludeKeywords => (
+            "Exclude keywords",
+            text(&iw.exclude_keywords, "(e.g. epic, tracking)"),
+        ),
+        FormField::IwExcludeNumbers => (
+            "Exclude issue #",
+            text(&iw.exclude_numbers, "(e.g. 12, 45)"),
+        ),
+        _ => ("", String::new()),
+    }
+}
+
+/// What the repository lookup found, shown under the folder.
+fn repo_lines(form: &ScheduleForm) -> Vec<Line<'static>> {
+    let dim = Style::default().fg(theme::TEXT_DIM);
+    let line = |text: String, style: Style| Line::from(Span::styled(format!("    {text}"), style));
+    let saved = plain_text(form.issue_worker.repo.trim());
+    let shown = |text: String| {
+        line(
+            format!("Repository      {text}"),
+            Style::default().fg(theme::TEXT_BODY),
+        )
+    };
+    let mut lines = Vec::new();
+    match form.repo_status() {
+        RepoStatus::Loading => {
+            if !saved.is_empty() {
+                lines.push(shown(saved));
+            }
+            lines.push(line("Checking the repository of this folder…".into(), dim));
+        }
+        RepoStatus::Known(repos) if repos.is_empty() => {
+            lines.push(line("No GitHub remote found in this folder.".into(), dim));
+        }
+        RepoStatus::Known(repos) => {
+            if let [only] = repos.as_slice() {
+                lines.push(shown(if saved.is_empty() {
+                    format!("{} · from the folder", plain_text(only))
+                } else {
+                    saved
+                }));
+            }
+            if let Some(message) = form.repo_mismatch() {
+                lines.push(line(plain_text(&message), Style::default().fg(theme::RED)));
+            }
+        }
+        RepoStatus::Failed => lines.push(line(
+            "Could not look up the repository of this folder.".into(),
+            dim,
+        )),
+        RepoStatus::Idle | RepoStatus::Unsupported => {}
+    }
+    lines
+}
+
 fn section_line(title: &'static str) -> Line<'static> {
     Line::from(Span::styled(
         format!("  {title}"),
@@ -461,12 +573,12 @@ fn draw_form(
         }
         if *field == FormField::PacedTimezone {
             lines.push(section_line("Time windows"));
-            if modal.form.paced.windows.is_empty() {
-                lines.push(Line::from(Span::styled(
-                    "    No windows configured (uses default 15% 5h floor).",
-                    Style::default().fg(theme::TEXT_DIM),
-                )));
-            }
+        }
+        if *field == FormField::PacedAddWindow && modal.form.paced.windows.is_empty() {
+            lines.push(Line::from(Span::styled(
+                "    No windows configured (uses default 15% 5h floor).",
+                Style::default().fg(theme::TEXT_DIM),
+            )));
         }
         if *field == FormField::PacedMinDuration {
             lines.push(section_line("Limits"));
@@ -576,7 +688,22 @@ fn draw_form(
                     check_box(modal.form.worktree)
                 ),
             ),
-            FormField::ActionKind => ("Action", format!("‹ {} ›", modal.form.action_kind.label())),
+            FormField::ActionKind => ("Work", format!("‹ {} ›", modal.form.work().label())),
+            FormField::IwRepoText
+            | FormField::IwRepoChoice
+            | FormField::IwRepoUse(_)
+            | FormField::IwRepoRetry
+            | FormField::IwIssues
+            | FormField::IwDependabot
+            | FormField::IwOwn
+            | FormField::IwOthers
+            | FormField::IwAutoMerge
+            | FormField::IwSkipOpenPr
+            | FormField::IwOrder
+            | FormField::IwIncludeLabels
+            | FormField::IwExcludeLabels
+            | FormField::IwExcludeKeywords
+            | FormField::IwExcludeNumbers => worker_row(&modal.form, *field, cursor),
             FormField::Agent => ("Agent", format!("‹ {} ›", modal.form.agent.label())),
             FormField::Cwd => ("Cwd", format!("{}{cursor}", modal.form.cwd)),
             FormField::Model => (
@@ -624,7 +751,11 @@ fn draw_form(
                 ),
             ),
             FormField::Prompt => (
-                "Prompt",
+                if modal.form.work() == WorkChoice::Issues {
+                    "Extra instructions (optional)"
+                } else {
+                    "Prompt"
+                },
                 format!("{}{cursor}", modal.form.prompt.replace('\n', " ↵ ")),
             ),
             FormField::ShellCommand => (
@@ -708,6 +839,15 @@ fn draw_form(
                 Span::styled(warn.to_string(), Style::default().fg(theme::TEXT_MUTED)),
             ]));
         }
+        if *field == FormField::Cwd && modal.form.work() == WorkChoice::Issues {
+            lines.extend(repo_lines(&modal.form));
+        }
+        if *field == FormField::IwAutoMerge {
+            lines.push(Line::from(Span::styled(
+                "    Never applies to others' pull requests.",
+                Style::default().fg(theme::TEXT_DIM),
+            )));
+        }
         if *field == FormField::ExternalApproval {
             lines.push(Line::from(Span::styled(
                 format!("    {EXTERNAL_APPROVAL_HINT}"),
@@ -736,6 +876,7 @@ fn draw_form(
     }
     let scroll = (sel_row_start + sel_row_len)
         .saturating_sub(h)
+        .min(sel_row_start)
         .min(u16::MAX as usize) as u16;
     frame.render_widget(
         Paragraph::new(lines)
@@ -918,6 +1059,9 @@ fn draw_history(
     frame.render_widget(detail_block, chunks[2]);
 
     let mut lines = overflow;
+    lines.extend(held_lines(
+        state.held_by_job.get(job_id).map_or(&[], Vec::as_slice),
+    ));
     if let Some(run) = runs.get(selected_run.min(runs.len().saturating_sub(1))) {
         lines.extend(run_details(run, job));
         if let Some(out) = &run.output
@@ -1065,6 +1209,55 @@ fn skip_reason_text(item: &ScheduleSkippedIssue) -> String {
         _ => "Skipped by the daemon",
     }
     .to_string()
+}
+
+/// Items past runs still keep; read only here.
+fn held_lines(held: &[HeldIssue]) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    if held.is_empty() {
+        return lines;
+    }
+    lines.push(Line::from(Span::styled(
+        "Held issues",
+        Style::default().fg(theme::TEXT_MUTED),
+    )));
+    for item in held {
+        let noun = if item.item_kind.as_deref() == Some("pr") {
+            "PR"
+        } else {
+            "Issue"
+        };
+        let mut title = format!("{noun} #{}", item.issue_number);
+        let name = plain_text(item.issue_title.as_deref().unwrap_or_default().trim());
+        if !name.is_empty() {
+            title = format!("{title} · {name}");
+        }
+        lines.push(Line::from(Span::styled(
+            title,
+            Style::default().fg(theme::TEXT_PRIMARY),
+        )));
+        lines.push(Line::from(Span::styled(
+            format!("  {}", held_reason_text(item)),
+            Style::default().fg(theme::TEXT_MUTED),
+        )));
+    }
+    lines
+}
+
+fn held_reason_text(item: &HeldIssue) -> &'static str {
+    match item.reason.as_str() {
+        "in_progress" => "Run in progress",
+        "completed_worktree" if item.has_unpublished_work => {
+            "Completed run — worktree has uncommitted or unpushed changes"
+        }
+        "completed_worktree" => "Worktree still on disk",
+        "unpublished_work" if item.run_status == "cancelled" => {
+            "Cancelled run — worktree has uncommitted or unpushed changes"
+        }
+        "unpublished_work" => "Failed run — worktree has uncommitted or unpushed changes",
+        "live_chat" => "Completed run — chat is still active",
+        _ => "Held by the daemon",
+    }
 }
 
 /// Selected run: status, issue, agent and quotas once, then whatever went wrong.
@@ -1409,5 +1602,76 @@ mod tests {
         for (w, h) in [(1u16, 1u16), (12, 5), (30, 10)] {
             screen(w, h, &modal, &state);
         }
+    }
+
+    #[test]
+    fn issue_worker_form_renders_in_small_terminals() {
+        let (state, defaults) = sample_state();
+        let mut modal = SchedulesModalState::new_create(&defaults);
+        modal.form.set_work(WorkChoice::Issues);
+        modal.form.issue_worker.own = true;
+        modal.form.issue_worker.repo = "x/y".into();
+        modal.form.repos.cwd = modal.form.cwd.clone();
+        for status in [
+            RepoStatus::Loading,
+            RepoStatus::Failed,
+            RepoStatus::Unsupported,
+            RepoStatus::Known(Vec::new()),
+            RepoStatus::Known(vec!["a/b".into()]),
+            RepoStatus::Known(vec!["a/b".into(), "c/d".into()]),
+        ] {
+            modal.form.repos.status = status.clone();
+            let fields = crate::schedules::visible_form_fields(&modal.form);
+            for (w, h) in [(80u16, 24u16), (40, 16)] {
+                for (idx, field) in fields.iter().enumerate() {
+                    modal.form_field_idx = idx;
+                    assert!(
+                        screen(w, h, &modal, &state).contains('▸'),
+                        "{field:?} is off screen at {w}x{h} with {status:?}"
+                    );
+                }
+            }
+            for (w, h) in [(1u16, 1u16), (12, 5), (3, 24)] {
+                screen(w, h, &modal, &state);
+            }
+        }
+        let mut text = String::new();
+        for idx in 0..crate::schedules::visible_form_fields(&modal.form).len() {
+            modal.form_field_idx = idx;
+            text += &screen(100, 60, &modal, &state);
+        }
+        for part in [
+            "Issues and PRs",
+            "[ ] Merge when checks pass",
+            "not a GitHub remote",
+            "[ Use c/d ]",
+            "Extra instructions (optional)",
+        ] {
+            assert!(text.contains(part), "missing {part}");
+        }
+    }
+
+    #[test]
+    fn history_lists_held_issues_read_only() {
+        let (mut state, defaults) = sample_state();
+        state.held_by_job.insert(
+            "job-123456".into(),
+            vec![HeldIssue {
+                issue_number: 5,
+                issue_title: Some("Stuck\u{1b} one".into()),
+                reason: "unpublished_work".into(),
+                run_status: "cancelled".into(),
+                ..Default::default()
+            }],
+        );
+        let mut modal = SchedulesModalState::new_list(&defaults);
+        modal.view = ScheduleModalView::History {
+            job_id: "job-123456".into(),
+            selected_run: 0,
+            output_scroll: 0,
+        };
+        let text = screen(100, 32, &modal, &state);
+        assert!(text.contains("Issue #5 · Stuck one"));
+        assert!(text.contains("Cancelled run"));
     }
 }

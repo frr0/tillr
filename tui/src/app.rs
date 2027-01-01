@@ -4427,6 +4427,51 @@ impl App {
         }
         self.modal = Some(Modal::Schedules(state));
         self.run_schedules_effect(effect);
+        self.poll_schedule_repos();
+    }
+
+    fn poll_schedule_repos(&mut self) {
+        let Some(Modal::Schedules(m)) = self.modal.as_mut() else {
+            return;
+        };
+        let Some((generation, cwd)) = m.poll_repo_lookup(&mut self.schedules) else {
+            return;
+        };
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let result = client
+                .schedule_github_repos(&cwd)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::Schedule(ScheduleAppAction::ReposLoaded {
+                generation,
+                result,
+            }));
+        });
+    }
+
+    fn fetch_schedule_held_issues(&self, job_id: String) {
+        // Only issue workers hold issues.
+        if !self
+            .schedules
+            .job_by_id(&job_id)
+            .is_some_and(schedules::ScheduleJob::has_issue_worker)
+        {
+            return;
+        }
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let result = client
+                .list_schedule_held_issues(&job_id)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::Schedule(ScheduleAppAction::HeldLoaded {
+                job_id,
+                result,
+            }));
+        });
     }
 
     fn run_schedules_effect(&mut self, effect: schedules::Effect) {
@@ -4437,7 +4482,10 @@ impl App {
             Effect::None => {}
             Effect::Close => self.modal = None,
             Effect::RefreshList => self.fetch_schedules(),
-            Effect::FetchRuns(job_id) => self.fetch_schedule_runs(job_id),
+            Effect::FetchRuns(job_id) => {
+                self.fetch_schedule_held_issues(job_id.clone());
+                self.fetch_schedule_runs(job_id);
+            }
             Effect::SubmitCreate { req_id, req } => {
                 tokio::spawn(async move {
                     let result = client
@@ -6956,6 +7004,8 @@ impl App {
                     }
                     _ => schedules::apply_schedule_action(&mut self.schedules, None, ev),
                 };
+                // A saved job can come back with another folder.
+                self.poll_schedule_repos();
                 if let Some(m) = msg {
                     self.status_banner = m;
                 }
