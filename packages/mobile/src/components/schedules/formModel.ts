@@ -240,7 +240,7 @@ export function actionSnapshotsEqual(a: ActionSnapshot, b: ActionSnapshot): bool
     a.model.trim() === b.model.trim() &&
     a.effort === b.effort &&
     a.permissionMode === b.permissionMode &&
-    a.worktree === b.worktree &&
+    Boolean(a.worktree) === Boolean(b.worktree) &&
     a.requireApprovalForExternalGithub === b.requireApprovalForExternalGithub &&
     a.prompt.trim() === b.prompt.trim() &&
     a.followUpSessionId.trim() === b.followUpSessionId.trim() &&

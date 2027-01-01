@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { ScheduleGithubReposResponse, ScheduleJob } from '@tillr/shared';
 import { ScheduleFormSheet, type ScheduleFormSheetProps } from '../src/components/ScheduleFormSheet';
+import { dismissTopLayer } from '../src/components/schedules/layers';
 
 const projects = [
   { name: 'one', path: '/one' },
@@ -213,5 +214,47 @@ describe('values the form does not edit', () => {
     expect(onCreate.mock.calls[0]).toMatchObject([
       { action: { issueWorker: (action as { issueWorker: object }).issueWorker } },
     ]);
+  });
+});
+
+describe('closing the create form', () => {
+  const confirm = () => screen.queryByRole('alertdialog', { name: 'Discard changes?' });
+  const escape = () => fireEvent.keyDown(window, { key: 'Escape' });
+
+  it.each([
+    ['Close', () => press('Close')],
+    ['Cancel', () => press('Cancel')],
+    ['Escape', escape],
+    ['Android back', () => act(() => void dismissTopLayer())],
+  ])('asks before %s discards typed values', (_name, leave) => {
+    const { onClose } = renderForm();
+    type('Name', 'x');
+    leave();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(confirm()).toBeInTheDocument();
+    press('Keep editing');
+    expect(screen.getByLabelText('Name')).toHaveValue('x');
+    leave();
+    press('Discard');
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(confirm()).not.toBeInTheDocument();
+  });
+
+  it('closes an untouched prefilled form at once', () => {
+    const { trigger, action } = workerJob('o/r');
+    const { onClose } = renderForm({ initial: { name: 'Copy', trigger, action } });
+    press('Cancel');
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(confirm()).not.toBeInTheDocument();
+  });
+
+  it('is not dirty after the worktree is toggled on and off', () => {
+    const { onClose } = renderForm();
+    press(/^5 Advanced/);
+    const worktree = screen.getByRole('switch', { name: 'Use isolated git worktree' });
+    fireEvent.click(worktree);
+    fireEvent.click(worktree);
+    press('Cancel');
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

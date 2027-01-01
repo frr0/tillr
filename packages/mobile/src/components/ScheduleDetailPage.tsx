@@ -16,6 +16,7 @@ import { SECONDARY_BUTTON, SOLID_BUTTON } from './browseShared';
 import { ActionsMenu } from './schedules/ActionsMenu';
 import { ExternalApprovalSection } from './schedules/ExternalApprovalSection';
 import { Collapsible } from './schedules/fields';
+import { DiscardDialog } from './schedules/DiscardDialog';
 import { FeedbackBanner } from './schedules/FeedbackBanner';
 import { FullPage } from './schedules/FullPage';
 import { HeldIssuesSection } from './schedules/HeldIssuesSection';
@@ -138,31 +139,6 @@ function SkippedItems({ items }: { items: ScheduleSkippedIssue[] }) {
         ))}
       </ul>
     </section>
-  );
-}
-
-function DiscardDialog({ onKeep, onDiscard }: { onKeep: () => void; onDiscard: () => void }) {
-  useDismissLayer(true, onKeep);
-  return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-5">
-      <div
-        role="alertdialog"
-        aria-modal="true"
-        aria-label="Discard changes?"
-        className={`w-full max-w-sm ${CARD_RADIUS} border border-strong bg-surface p-4 space-y-3 shadow-2xl`}
-      >
-        <h2 className="text-base font-semibold text-primary">Discard changes?</h2>
-        <p className="text-xs text-muted">Your edits to this schedule are not saved.</p>
-        <div className="flex flex-wrap justify-end gap-2">
-          <button type="button" autoFocus onClick={onKeep} className={SECONDARY_BUTTON}>
-            Keep editing
-          </button>
-          <button type="button" onClick={onDiscard} className={`${SECONDARY_BUTTON} text-danger`}>
-            Discard
-          </button>
-        </div>
-      </div>
-    </div>
   );
 }
 

@@ -86,6 +86,7 @@ export function AdvancedSection({ form }: { form: ScheduleForm }) {
           value={form.missedPolicy}
           onChange={(e) => form.setMissedPolicy(e.target.value as ScheduleMissedPolicy)}
           className={INPUT_CLASS}
+          {...invalidProps('schedule-missed-policy', missedError)}
         >
           <option value="skip">Skip missed</option>
           <option value="run_now">Run immediately on startup</option>

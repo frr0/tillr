@@ -66,6 +66,7 @@ function QuotaReadyFields({ form }: { form: ScheduleForm }) {
           value={t.bucket}
           onChange={(e) => patchTrigger({ bucket: e.target.value as QuotaBucketId })}
           className={INPUT_CLASS}
+          {...invalidProps('schedule-bucket', form.errorFor('bucket'))}
         >
           {QUOTA_BUCKET_OPTIONS.map((opt) => (
             <option key={opt.value} value={opt.value}>
@@ -218,6 +219,7 @@ function RecurringFields({ form }: { form: ScheduleForm }) {
               onChange={(e) => patchTrigger({ cronTimezone: e.target.value })}
               placeholder="Europe/Rome"
               className={INPUT_CLASS}
+              {...invalidProps('schedule-timezone', form.errorFor('timezone'))}
             />
           </Field>
         </>
@@ -363,6 +365,7 @@ function WindowFields({ form }: { form: ScheduleForm }) {
           onChange={(e) => patchTrigger({ pacedTimezone: e.target.value })}
           placeholder="UTC"
           className={INPUT_CLASS}
+          {...invalidProps('paced-timezone', form.errorFor('timezone'))}
         />
       </Field>
 

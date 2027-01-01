@@ -215,10 +215,10 @@ export function ProjectFolderField({
               type="button"
               aria-pressed={value === p.path}
               onClick={() => onChange(p.path)}
-              className={`${tabClass(value === p.path)} inline-flex items-center gap-1.5`}
+              className={`${tabClass(value === p.path)} inline-flex max-w-full shrink! items-center gap-1.5`}
             >
-              <Folder className="w-3.5 h-3.5 text-muted" />
-              <span>{p.name}</span>
+              <Folder className="w-3.5 h-3.5 shrink-0 text-muted" />
+              <span className="min-w-0 truncate">{p.name}</span>
             </button>
           ))}
         </div>

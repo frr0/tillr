@@ -84,7 +84,8 @@ function OrchFields({ form }: { form: ScheduleForm }) {
           </button>
         </div>
         <p className={HINT_CLASS}>
-          {`Runs \`orch run --max ${maxIssues}\` using .agents/orchestrator.toml from origin's default branch.`}
+          Runs <code className="font-mono">orch run --max {maxIssues}</code> using{' '}
+          <code className="font-mono">.agents/orchestrator.toml</code> from origin&apos;s default branch.
         </p>
         <FieldError id="schedule-max-issues" error={form.errorFor('maxIssues')} />
       </div>

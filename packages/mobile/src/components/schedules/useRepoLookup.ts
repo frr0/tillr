@@ -21,7 +21,10 @@ export function useRepoLookup(
   const [result, setResult] = useState<{ cwd: string; lookup: RepoLookup } | null>(null);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) {
+      setResult(null);
+      return;
+    }
     let stale = false;
     setResult(null);
     const timer = setTimeout(() => {
