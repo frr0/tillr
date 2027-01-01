@@ -1128,7 +1128,12 @@ export class SchedulerService {
         { code: 'in_progress' },
       );
     }
-    const hasUnpublished = matching.some((r) => r.hasUnpublishedWork);
+    // Without a repo of its own, a job must not release other jobs' runs of two different repos.
+    const mixed = !repoKey && new Set(matching.flatMap((r) => r.repo ?? [])).size > 1;
+    const kept = mixed ? matching.filter((r) => r.repo && r.jobId !== jobId) : [];
+
+    const toRelease = matching.filter((r) => !kept.includes(r));
+    const hasUnpublished = toRelease.some((r) => r.hasUnpublishedWork);
     if (hasUnpublished && !opts?.confirmUnpublished) {
       throw new ScheduleBusyError(
         jobId,
@@ -1137,14 +1142,9 @@ export class SchedulerService {
       );
     }
 
-    // Without a repo of its own, a job must not release other jobs' runs of two different repos.
-    const mixed = !repoKey && new Set(matching.flatMap((r) => r.repo ?? [])).size > 1;
-    const kept = mixed ? matching.filter((r) => r.repo && r.jobId !== jobId) : [];
-
     const releasedAt = this.now();
     const modifiedRuns: ScheduleRun[] = [];
-    for (const rec of matching) {
-      if (kept.includes(rec)) continue;
+    for (const rec of toRelease) {
       const run = rec.runRef;
       if (!run || run.status === 'running' || run.releasedAt != null) continue;
       if (!this.findJob(rec.jobId) || !this.state.runs[rec.jobId]?.includes(run)) continue;
@@ -2554,16 +2554,14 @@ export class SchedulerService {
 
     // Old runs have no recorded repo: use their job's. Resolved up front so the scan stays atomic.
     const jobRepos = new Map<string, string | null>();
-    if (repoKey) {
-      await Promise.all(
-        this.state.jobs.map(async (job) => {
-          if (job.action.kind !== 'new_session' || !job.action.cwd) return;
-          if (normalizeCwdKey(job.action.cwd) !== cwdKey) return;
-          if (!this.state.runs[job.id]?.some((r) => r.issueNumber !== undefined && !r.issueRepo)) return;
-          jobRepos.set(job.id, await this.resolveIssueRepoKey(job.action));
-        }),
-      );
-    }
+    await Promise.all(
+      this.state.jobs.map(async (job) => {
+        if (job.action.kind !== 'new_session' || !job.action.cwd) return;
+        if (normalizeCwdKey(job.action.cwd) !== cwdKey) return;
+        if (!this.state.runs[job.id]?.some((r) => r.issueNumber !== undefined && !r.issueRepo)) return;
+        jobRepos.set(job.id, await this.resolveIssueRepoKey(job.action));
+      }),
+    );
 
     const activeRunIds = new Set<string>();
     for (const active of this.activeQuotaPacedRuns.values()) {

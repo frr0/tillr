@@ -69,7 +69,7 @@ function remotes(map: Record<string, string>): void {
 
 const runGh = vi.fn<GhRunner>(async (args) => JSON.stringify(args[0] === 'issue' ? issues : openPrs));
 
-function create(): SchedulerService {
+function create({ dirty = false } = {}): SchedulerService {
   const svc = new SchedulerService({
     storePath,
     now: () => nowMs,
@@ -89,7 +89,7 @@ function create(): SchedulerService {
       getSessionCwd: () => null,
     } as never,
     preflight: createIssueWorkerPreflight({ runGh }),
-    hasUnpublishedWork: async () => false,
+    hasUnpublishedWork: async () => dirty,
   });
   svc.start();
   services.push(svc);
@@ -166,6 +166,33 @@ describe('held issues are scoped by repository', () => {
     const svc = create();
     expect(await svc.getHeldIssues(lib.id)).toEqual({ heldIssues: [] });
     expect((await svc.getHeldIssues(app.id))?.heldIssues.map((h) => h.issueNumber)).toEqual([5]);
+  });
+
+  it.each([
+    ['recorded', false],
+    ['legacy', true],
+  ])('does not release %s runs of two repos from a job whose repo is unknown', async (_name, legacy) => {
+    const first = create();
+    const app = await createJob(first, 'App', 'acme/app');
+    const lib = await createJob(first, 'Lib', 'acme/lib');
+    const any = await createJob(first, 'Any');
+    await runToEnd(first, app.id);
+    await runToEnd(first, lib.id);
+    first.stop();
+    if (legacy) {
+      const saved = JSON.parse(await fs.readFile(storePath, 'utf8'));
+      for (const id of [app.id, lib.id]) delete saved.runs[id][0].issueRepo;
+      await fs.writeFile(storePath, JSON.stringify(saved));
+    }
+
+    // Unpublished work in runs that stay held must not ask for a pointless confirmation.
+    const svc = create({ dirty: true });
+    for (const opts of [undefined, { confirmUnpublished: true }]) {
+      const res = await svc.releaseHeldIssue(any.id, 5, opts);
+      expect(res.released).toBe(false);
+      expect(res.heldIssues.map((h) => h.issueNumber)).toEqual([5]);
+    }
+    for (const id of [app.id, lib.id]) expect(svc.getRuns(id)[0].releasedAt).toBeUndefined();
   });
 
   it('keeps blocking by folder when the repo of a job cannot be told apart', async () => {
