@@ -1584,6 +1584,24 @@ pub struct EnergyMetrics {
     pub projected_month_cost_eur: f64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeepAwakeStatus {
+    pub enabled: bool,
+    pub active: bool,
+    pub supported: bool,
+    #[serde(default)]
+    pub backend: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateKeepAwakeRequest {
+    pub enabled: bool,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemMetricsResponse {
@@ -1597,6 +1615,8 @@ pub struct SystemMetricsResponse {
     pub battery: BatteryMetrics,
     pub power: PowerMetrics,
     pub energy: EnergyMetrics,
+    #[serde(default, rename = "keepAwake")]
+    pub keep_awake: Option<KeepAwakeStatus>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -2568,5 +2588,64 @@ mod default_model_tests {
             equivalent_value: None,
         };
         assert_eq!(default_model_description(Some(&info)), "Currently X");
+    }
+}
+
+#[cfg(test)]
+mod keep_awake_tests {
+    use super::*;
+
+    fn base_system_json() -> serde_json::Value {
+        serde_json::json!({
+            "timestamp": "t",
+            "hostname": "host",
+            "uptimeSeconds": 100,
+            "cpu": {"usagePercent": 5.0, "cores": 4, "loadAvg": [0.1, 0.2, 0.3]},
+            "memory": {"usedBytes": 1000, "totalBytes": 4000, "usedPercent": 25.0},
+            "temperatures": {"cpuC": 40.0, "gpuC": null, "nvmeC": null},
+            "fanRpm": null,
+            "battery": {"present": false, "acOnline": true, "status": "Unknown", "capacityPercent": null, "powerWatts": null},
+            "power": {"currentWatts": 10.0, "apuWatts": 4.0, "overheadWatts": 6.0, "source": "est"},
+            "energy": {
+                "pricePerKwh": 0.25, "todayKey": "d", "todayKwh": 0.1, "todayCostEur": 0.025,
+                "todaySeconds": 60, "monthKey": "m", "monthKwh": 1.0, "monthCostEur": 0.25,
+                "monthSeconds": 600, "projectedDayCostEur": 0.1, "projectedMonthCostEur": 3.0
+            }
+        })
+    }
+
+    #[test]
+    fn system_metrics_deserializes_without_keep_awake() {
+        let s: SystemMetricsResponse = serde_json::from_value(base_system_json()).unwrap();
+        assert_eq!(s.keep_awake, None);
+    }
+
+    #[test]
+    fn system_metrics_deserializes_with_keep_awake() {
+        let mut val = base_system_json();
+        val["keepAwake"] = serde_json::json!({
+            "enabled": true,
+            "active": true,
+            "supported": true,
+            "backend": "systemd-inhibit",
+            "error": null
+        });
+        let s: SystemMetricsResponse = serde_json::from_value(val).unwrap();
+        assert_eq!(
+            s.keep_awake,
+            Some(KeepAwakeStatus {
+                enabled: true,
+                active: true,
+                supported: true,
+                backend: Some("systemd-inhibit".into()),
+                error: None,
+            })
+        );
+    }
+
+    #[test]
+    fn update_keep_awake_request_serializes() {
+        let json = serde_json::to_value(UpdateKeepAwakeRequest { enabled: true }).unwrap();
+        assert_eq!(json, serde_json::json!({ "enabled": true }));
     }
 }

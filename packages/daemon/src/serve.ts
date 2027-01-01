@@ -41,6 +41,7 @@ import { claudeQuotaFile } from './platformDirs.js';
 import { DelegationManager } from './delegation/delegationManager.js';
 import { SideAgentManager } from './delegation/sideAgentManager.js';
 import { SystemMonitor } from './systemMonitor.js';
+import { KeepAwakeController } from './keepAwake.js';
 import { HandoffManager } from './handoff.js';
 import { buildServer } from './server.js';
 import { syncTunnel } from './remoteAccess.js';
@@ -175,11 +176,12 @@ export async function serve(options: ServeOptions): Promise<void> {
 
   const systemMonitor = new SystemMonitor();
   systemMonitor.start();
+  const keepAwake = new KeepAwakeController();
 
   let shutdown: () => Promise<void> = async () => {};
   const localOnly = options.localOnly || config.remoteAccess === false;
   const tunnel = new TunnelManager();
-  const server = buildServer({ tunnel, config, worktreeProjects, configPath, sessionManager, systemMonitor, modelService, harnessLog, tillrMcp, browserBridge: tillrMcp?.browser, quotaService, delegationManager, sideAgentManager, handoffManager, githubIdentity, externalDecisions, localOnly, onExit: () => void shutdown() });
+  const server = buildServer({ tunnel, config, worktreeProjects, configPath, sessionManager, systemMonitor, keepAwake, modelService, harnessLog, tillrMcp, browserBridge: tillrMcp?.browser, quotaService, delegationManager, sideAgentManager, handoffManager, githubIdentity, externalDecisions, localOnly, onExit: () => void shutdown() });
   const bind = selectBindHosts(bindHostFor(config), localOnly);
   await server.listen({ host: bind.primary, port: config.port });
   const extra = bind.extra ? listenExtraWithRetry(server.server, bind.extra, config.port) : undefined;

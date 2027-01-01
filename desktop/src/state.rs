@@ -647,6 +647,8 @@ pub struct SettingsSidebarState {
     pub overhead_input: String,
     pub saving: bool,
     pub error: Option<String>,
+    pub keep_awake_saving: bool,
+    pub keep_awake_error: Option<String>,
     pub testing_connection: bool,
     pub connection_status: Option<(bool, String)>,
     pub notif_status: Option<(bool, String)>,
@@ -727,6 +729,8 @@ impl Default for SettingsSidebarState {
             overhead_input: "6".to_string(),
             saving: false,
             error: None,
+            keep_awake_saving: false,
+            keep_awake_error: None,
             testing_connection: false,
             connection_status: None,
             notif_status: None,
@@ -795,6 +799,7 @@ pub enum AppAction {
     ConversationsLoaded(Result<Vec<ConversationSummary>, String>),
     QuotaLoaded(Result<QuotaResponse, String>),
     SystemLoaded(Result<SystemMetricsResponse, String>),
+    KeepAwakeUpdated(Result<SystemMetricsResponse, String>),
     ExtensionsLoaded {
         agent: AgentType,
         result: Result<ExtensionsResponse, String>,
@@ -2169,6 +2174,21 @@ impl TillrApp {
                 .await
                 .map_err(|e| e.to_string());
             Self::send_action(&tx, &repaint, AppAction::SystemLoaded(res));
+        });
+    }
+
+    pub fn update_keep_awake(&mut self, enabled: bool) {
+        self.right_sidebar.keep_awake_saving = true;
+        self.right_sidebar.keep_awake_error = None;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client
+                .update_keep_awake(enabled)
+                .await
+                .map_err(|e| e.to_string());
+            Self::send_action(&tx, &repaint, AppAction::KeepAwakeUpdated(res));
         });
     }
 
@@ -5403,7 +5423,7 @@ impl TillrApp {
                 self.quota = Some(q);
             }
             AppAction::QuotaLoaded(Err(_)) => {}
-            AppAction::SystemLoaded(Ok(sys)) => {
+            AppAction::SystemLoaded(Ok(mut sys)) => {
                 if self.right_sidebar.saving {
                     self.right_sidebar.saving = false;
                     self.right_sidebar.show_tariff = false;
@@ -5413,6 +5433,9 @@ impl TillrApp {
                     self.right_sidebar.price_input = format!("{}", sys.energy.price_per_kwh);
                     self.right_sidebar.overhead_input = format!("{}", sys.power.overhead_watts);
                 }
+                if self.right_sidebar.keep_awake_saving {
+                    sys.keep_awake = self.system.as_ref().and_then(|cur| cur.keep_awake.clone());
+                }
                 self.system = Some(sys);
             }
             AppAction::SystemLoaded(Err(err)) => {
@@ -5420,6 +5443,19 @@ impl TillrApp {
                     self.right_sidebar.saving = false;
                     self.right_sidebar.error = Some(err);
                 }
+            }
+            AppAction::KeepAwakeUpdated(Ok(sys)) => {
+                self.right_sidebar.keep_awake_saving = false;
+                self.right_sidebar.keep_awake_error = None;
+                if !self.right_sidebar.show_tariff {
+                    self.right_sidebar.price_input = format!("{}", sys.energy.price_per_kwh);
+                    self.right_sidebar.overhead_input = format!("{}", sys.power.overhead_watts);
+                }
+                self.system = Some(sys);
+            }
+            AppAction::KeepAwakeUpdated(Err(err)) => {
+                self.right_sidebar.keep_awake_saving = false;
+                self.right_sidebar.keep_awake_error = Some(err);
             }
             AppAction::ExtensionsLoaded { agent, result } => {
                 self.set_extensions_loading(agent, false);

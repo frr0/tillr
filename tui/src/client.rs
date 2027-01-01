@@ -678,6 +678,16 @@ impl DaemonClient {
         Self::parse_response(resp).await
     }
 
+    pub async fn update_keep_awake(&self, enabled: bool) -> Result<SystemMetricsResponse> {
+        let resp = self
+            .http
+            .patch(self.url("/api/system/keep-awake"))
+            .json(&UpdateKeepAwakeRequest { enabled })
+            .send()
+            .await?;
+        Self::parse_response(resp).await
+    }
+
     pub async fn get_provider_keys(&self) -> Result<ProviderKeysResponse> {
         let resp = self
             .http

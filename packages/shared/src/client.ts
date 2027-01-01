@@ -81,6 +81,7 @@ import type {
   CreateSharedSkillRequest,
   SharedExtensionsResponse,
   UpdateEnergySettingsRequest,
+  UpdateKeepAwakeRequest,
   SessionSettingsResponse,
   UpdateSessionRequest,
 } from './protocol.js';
@@ -283,6 +284,13 @@ export class TillrClient {
 
   updateEnergySettings(req: UpdateEnergySettingsRequest): Promise<SystemMetricsResponse> {
     return this.request<SystemMetricsResponse>('/api/system/energy', {
+      method: 'PATCH',
+      body: JSON.stringify(req),
+    });
+  }
+
+  updateKeepAwake(req: UpdateKeepAwakeRequest): Promise<SystemMetricsResponse> {
+    return this.request<SystemMetricsResponse>('/api/system/keep-awake', {
       method: 'PATCH',
       body: JSON.stringify(req),
     });

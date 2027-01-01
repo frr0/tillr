@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SystemMetricsResponse } from '@tillr/shared';
 import { RefreshCw, RotateCcw } from 'lucide-react';
 import { TillrClient, type ConnectionConfig } from '../api/client';
 import { COMPACT_BUTTON, FIELD } from './shapes';
+import { ToggleSwitch } from './ToggleSwitch';
 
 interface SystemStatusCardProps {
   config: ConnectionConfig;
@@ -47,20 +48,37 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
   const [priceInput, setPriceInput] = useState('0.25');
   const [overheadInput, setOverheadInput] = useState('6');
   const [saving, setSaving] = useState(false);
+  const [keepAwakeSaving, setKeepAwakeSaving] = useState(false);
+  const [keepAwakeError, setKeepAwakeError] = useState<string | null>(null);
+  const pollGenRef = useRef(0);
+  const keepAwakePendingRef = useRef(false);
+  const activeFetchesRef = useRef(0);
 
-  const fetchMetrics = useCallback(async () => {
+  const fetchMetrics = useCallback(async (silent = false) => {
+    const gen = ++pollGenRef.current;
+    activeFetchesRef.current += 1;
     setLoading(true);
     try {
       const client = new TillrClient(config);
       const data = await client.getSystemMetrics();
-      setMetrics(data);
-      setError(null);
-      setPriceInput((prev) => (showSettings ? prev : String(data.energy.pricePerKwh)));
-      setOverheadInput((prev) => (showSettings ? prev : String(data.power.overheadWatts)));
+      if (gen === pollGenRef.current && !keepAwakePendingRef.current) {
+        setMetrics(data);
+        setError(null);
+        if (!silent) {
+          setKeepAwakeError(null);
+        }
+        setPriceInput((prev) => (showSettings ? prev : String(data.energy.pricePerKwh)));
+        setOverheadInput((prev) => (showSettings ? prev : String(data.power.overheadWatts)));
+      }
     } catch (err) {
-      setError((err as Error).message || 'Unable to read PC data');
+      if (gen === pollGenRef.current) {
+        setError((err as Error).message || 'Unable to read PC data');
+      }
     } finally {
-      setLoading(false);
+      activeFetchesRef.current -= 1;
+      if (activeFetchesRef.current === 0) {
+        setLoading(false);
+      }
     }
   }, [config, showSettings]);
 
@@ -68,11 +86,11 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
     let cancelled = false;
     const run = async () => {
       if (cancelled) return;
-      await fetchMetrics();
+      await fetchMetrics(true);
     };
     void run();
     const id = setInterval(() => {
-      if (!cancelled) void fetchMetrics();
+      if (!cancelled) void fetchMetrics(true);
     }, 5000);
     return () => {
       cancelled = true;
@@ -119,6 +137,27 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
     }
   };
 
+  const handleToggleKeepAwake = async () => {
+    const current = metrics?.keepAwake;
+    if (!current || !current.supported || keepAwakeSaving) return;
+    keepAwakePendingRef.current = true;
+    setKeepAwakeSaving(true);
+    setKeepAwakeError(null);
+    try {
+      const client = new TillrClient(config);
+      const updated = await client.updateKeepAwake({ enabled: !current.enabled });
+      pollGenRef.current += 1;
+      setMetrics(updated);
+      setError(null);
+    } catch (err) {
+      pollGenRef.current += 1;
+      setKeepAwakeError((err as Error).message || 'Failed to update keep awake');
+    } finally {
+      keepAwakePendingRef.current = false;
+      setKeepAwakeSaving(false);
+    }
+  };
+
   const powerSourceLabel =
     metrics?.power.source === 'battery-discharge'
       ? 'Battery'
@@ -150,7 +189,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
         </div>
         <button
           type="button"
-          onClick={() => void fetchMetrics()}
+          onClick={() => void fetchMetrics(false)}
           disabled={loading}
           aria-label="Refresh PC status"
           className={`${COMPACT_BUTTON} shrink-0 border-default hover:bg-elevated font-medium text-body`}
@@ -167,6 +206,42 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
 
       {metrics && (
         <>
+          {metrics.keepAwake && (
+            <div className="border-t border-default pt-4 pb-4 border-b">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-medium text-primary">Keep awake</span>
+                    {metrics.keepAwake.active && (
+                      <span className="inline-flex items-center gap-1 text-[11px] text-muted">
+                        <span
+                          aria-hidden="true"
+                          className="inline-block h-1.5 w-1.5 rounded-full bg-success"
+                        />
+                        Active
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-dim">Prevent sleep and hibernation</p>
+                  {!metrics.keepAwake.supported && (
+                    <p className="text-[11px] text-dim">Unsupported on this host</p>
+                  )}
+                  {(keepAwakeError ?? metrics.keepAwake.error) && (
+                    <p role="alert" className="text-[11px] text-danger">
+                      {keepAwakeError ?? metrics.keepAwake.error}
+                    </p>
+                  )}
+                </div>
+                <ToggleSwitch
+                  checked={metrics.keepAwake.enabled}
+                  label="Keep awake"
+                  disabled={!metrics.keepAwake.supported || keepAwakeSaving}
+                  onClick={() => void handleToggleKeepAwake()}
+                />
+              </div>
+            </div>
+          )}
+
           <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-3 text-xs">
               <span className="text-muted shrink-0">Power</span>
