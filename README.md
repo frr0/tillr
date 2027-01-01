@@ -40,11 +40,6 @@ Providers decide what a plan covers, especially for automated use, and their rul
 
 ## Quota-aware scheduling
 
-<p align="center">
-  <img src="docs/images/schedule.png" alt="A quota-paced schedule waiting because the 5-hour quota is below the reserve for work hours" width="760">
-</p>
-<p align="center"><em>A schedule holding back during work hours, with the reason and the next wake-up.</em></p>
-
 | Trigger | Runs |
 | --- | --- |
 | One-shot | Once, at a date and time |
