@@ -22,8 +22,9 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/desktop.png" alt="tillr desktop client with the chat list and a Claude Code conversation" width="860">
+  <img src="docs/images/overview.gif" alt="One chat on three clients: a fix is requested on the desktop, its command is approved on the phone, and a follow-up is sent from the terminal" width="860">
 </p>
+<p align="center"><em>One chat, three clients: ask on the desktop, approve from your phone, continue in the terminal.</em></p>
 
 tillr runs the official agent CLIs on your own computer and gives them one chat interface on desktop, terminal, Android and Chrome. It also schedules their work around your plan's 5-hour and weekly limits, so quota you have already paid for is used instead of expiring.
 
@@ -102,11 +103,11 @@ Turn on the **GitHub issue worker** and each run picks the next eligible item in
 <p align="center"><em>Settings in the mobile app: remaining quota, handoff, dictation and keep awake.</em></p>
 
 <p align="center">
-  <img src="docs/images/terminal.gif" alt="lazytillr terminal client: sending a prompt, approving a command, expanding the diff and switching chat" width="760">
+  <img src="docs/images/terminal.gif" alt="lazytillr terminal client: an agent investigates an unreliable test while a parallel agent answers a separate question" width="760">
 </p>
-<p align="center"><em><code>lazytillr</code>, the terminal client: send a prompt, approve a command, expand the details and switch chat.</em></p>
+<p align="center"><em><code>lazytillr</code>, the terminal client: while one agent tracks down an unreliable test, a parallel one answers another question.</em></p>
 
-<p align="center"><sub>The animated clips use a demo project with scripted agent replies.</sub></p>
+<p align="center"><sub>The animated clips use demo projects with scripted agent replies.</sub></p>
 
 | Client | Command or location |
 | --- | --- |
