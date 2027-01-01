@@ -369,3 +369,50 @@ pub(super) fn toggle_row(ui: &mut Ui, label: &str, value: &mut bool) {
         });
     });
 }
+
+/// Collapsible title with a one-line summary of what it hides; true when clicked.
+pub(super) fn section_toggle(ui: &mut Ui, title: &str, summary: &str, open: bool) -> bool {
+    let resp = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            crate::icons::draw_icon(
+                ui,
+                12.0,
+                theme::TEXT_MUTED,
+                if open {
+                    crate::icons::paint_chevron_down
+                } else {
+                    crate::icons::paint_chevron_right
+                },
+            );
+            let title = RichText::new(title)
+                .size(11.0)
+                .strong()
+                .color(theme::TEXT_MUTED);
+            ui.add(egui::Label::new(title).selectable(false));
+            if !open && !summary.is_empty() {
+                let summary = RichText::new(summary).size(11.0).color(theme::TEXT_DIM);
+                ui.add(egui::Label::new(summary).truncate().selectable(false));
+            }
+            ui.allocate_space(vec2(ui.available_width(), 0.0));
+        })
+        .response
+        .interact(Sense::click());
+    pointer_on_hover(ui, resp).clicked()
+}
+
+/// Checkbox with square corners, so that it does not read as a radio button.
+pub(super) fn check_box(ui: &mut Ui, value: &mut bool, label: &str) {
+    // Not in a `scope`: a child `Ui` would stop the surrounding row from wrapping.
+    let saved = ui.visuals().widgets.clone();
+    let widgets = &mut ui.visuals_mut().widgets;
+    for state in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+    ] {
+        state.corner_radius = CornerRadius::same(theme::RADIUS_CHECK);
+    }
+    ui.checkbox(value, RichText::new(label).size(INPUT_FONT));
+    ui.visuals_mut().widgets = saved;
+}

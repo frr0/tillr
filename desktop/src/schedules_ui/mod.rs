@@ -11,9 +11,8 @@ mod trigger;
 mod widgets;
 
 use crate::schedules::{
-    DetailTab, FormPage, ScheduleJob, ScheduleJobStatus, ScheduleLeave, ScheduleModalView,
-    ScheduleRunStatus, format_action_summary, format_clock_time, format_schedule_subtitle,
-    format_trigger_summary,
+    DetailTab, ScheduleJob, ScheduleJobStatus, ScheduleLeave, ScheduleModalView, ScheduleRunStatus,
+    format_action_summary, format_clock_time, format_schedule_subtitle, format_trigger_summary,
 };
 use crate::state::TillrApp;
 use crate::{icons, theme};
@@ -290,8 +289,6 @@ pub(crate) fn draw_depleted_quota_chip(app: &mut TillrApp, ui: &mut Ui) {
     }
 }
 
-/// Height of the form footer: separator, padding, and one row of buttons.
-const FOOTER_HEIGHT: f32 = 52.0;
 const LIST_WIDTH: f32 = 260.0;
 /// Below this page width only one column is shown at a time.
 const TWO_COLUMN_WIDTH: f32 = 760.0;
@@ -313,7 +310,7 @@ fn cancel_form(app: &mut TillrApp) {
     }
 }
 
-/// One Esc step: open menu, confirmation, sub-page, form, job (narrow) and finally the page.
+/// One Esc step: open menu, confirmation, form, job (narrow) and finally the page.
 fn handle_escape(app: &mut TillrApp, ctx: &egui::Context, narrow: bool) {
     if ctx.memory(|m| m.any_popup_open()) {
         // Dropdowns close themselves; the actions menu is closed here.
@@ -335,9 +332,7 @@ fn handle_escape(app: &mut TillrApp, ctx: &egui::Context, narrow: bool) {
         ScheduleModalView::Create => true,
         ScheduleModalView::Detail { .. } => app.schedules.detail_tab == DetailTab::Settings,
     };
-    if in_form && app.schedules.nav.page != FormPage::Root {
-        app.schedules.nav.page = FormPage::Root;
-    } else if app.schedules.view == ScheduleModalView::Create {
+    if app.schedules.view == ScheduleModalView::Create {
         app.show_schedule_list();
     } else if in_form {
         app.set_detail_tab(DetailTab::Status);
@@ -475,7 +470,15 @@ pub(crate) fn draw_page(app: &mut TillrApp, ui: &mut Ui) {
 }
 
 fn draw_pane(app: &mut TillrApp, ui: &mut Ui, narrow: bool) {
-    ui.set_max_width(ui.available_width().min(CONTENT_MAX_WIDTH));
+    // A child of limited width: `set_max_width` does not constrain nested panels.
+    let mut rect = ui.available_rect_before_wrap();
+    rect.set_width(rect.width().min(CONTENT_MAX_WIDTH));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        draw_pane_content(app, ui, narrow);
+    });
+}
+
+fn draw_pane_content(app: &mut TillrApp, ui: &mut Ui, narrow: bool) {
     match app.schedules.view.clone() {
         ScheduleModalView::Create => form::draw_form_view(app, ui, None),
         ScheduleModalView::Detail { job_id } => {

@@ -1271,10 +1271,12 @@ pub enum ActionKind {
 }
 
 impl ActionKind {
+    #[cfg(test)]
     pub const ALL: [Self; 4] = [Self::NewSession, Self::FollowUp, Self::Shell, Self::Orch];
     /// Actions selectable with the quota paced trigger.
     pub const PACED: [Self; 2] = [Self::NewSession, Self::Orch];
 
+    #[cfg(test)]
     pub fn label(self) -> &'static str {
         match self {
             Self::NewSession => "New session",
@@ -1307,21 +1309,106 @@ pub enum ScheduleModalView {
     Detail { job_id: String },
 }
 
-/// Page of the create/edit form.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum FormPage {
+/// What a scheduled job does, as offered by the form. A view of `action_kind` plus the
+/// issue worker switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkChoice {
+    Issues,
+    Prompt,
+    FollowUp,
+    Shell,
+    Orch,
+}
+
+impl WorkChoice {
+    pub const ALL: [Self; 5] = [
+        Self::Issues,
+        Self::Prompt,
+        Self::FollowUp,
+        Self::Shell,
+        Self::Orch,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Issues => "Issues and PRs",
+            Self::Prompt => "Prompt",
+            Self::FollowUp => "Follow-up",
+            Self::Shell => "Shell",
+            Self::Orch => "Orch",
+        }
+    }
+}
+
+/// How long the folder must stay unchanged before its repositories are looked up.
+pub const REPO_LOOKUP_DEBOUNCE_SECS: f64 = 0.4;
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum RepoStatus {
+    /// No folder to look up.
     #[default]
-    Root,
-    Trigger,
-    Action,
-    Options,
+    Idle,
+    /// Waiting for the folder to stop changing, since the given UI time.
+    Debouncing(f64),
+    Loading,
+    Known(Vec<String>),
+    /// The daemon predates the lookup.
+    Unsupported,
+    Failed,
+}
+
+/// GitHub repositories of the folder in the form.
+#[derive(Debug, Clone, Default)]
+pub struct RepoLookup {
+    pub cwd: String,
+    pub status: RepoStatus,
+    /// Replies to a request of an older generation are stale.
+    pub generation: u64,
+}
+
+impl RepoLookup {
+    pub fn reset(&mut self) {
+        self.cwd.clear();
+        self.status = RepoStatus::Idle;
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// Follows the folder of the form; true when a request has to be sent now.
+    pub fn poll(&mut self, cwd: &str, now: f64) -> bool {
+        let cwd = cwd.trim();
+        if cwd != self.cwd {
+            self.reset();
+            self.cwd = cwd.to_string();
+            if !cwd.is_empty() {
+                self.status = RepoStatus::Debouncing(now);
+            }
+        }
+        match self.status {
+            RepoStatus::Debouncing(since) if now - since >= REPO_LOOKUP_DEBOUNCE_SECS => {
+                self.status = RepoStatus::Loading;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn apply(&mut self, generation: u64, result: Result<Option<Vec<String>>, String>) {
+        if generation != self.generation {
+            return;
+        }
+        self.status = match result {
+            Ok(Some(repos)) => RepoStatus::Known(repos),
+            Ok(None) => RepoStatus::Unsupported,
+            Err(_) => RepoStatus::Failed,
+        };
+    }
 }
 
 /// Modal navigation state, reset whenever a form or a detail is opened.
 #[derive(Debug, Clone, Default)]
 pub struct ScheduleNav {
-    pub page: FormPage,
-    pub limits_open: bool,
+    pub advanced_open: bool,
+    pub windows_open: bool,
     pub filters_open: bool,
     pub why_open: bool,
     /// Row id of the time window being edited.
@@ -1330,6 +1417,10 @@ pub struct ScheduleNav {
     pub menu: Option<String>,
     /// Form error that already moved the form to its field.
     pub routed_error: Option<String>,
+    /// The field of the routed error still has to be scrolled into view.
+    pub scroll_to_error: bool,
+    /// Last trigger that was not quota paced, restored by actions pacing cannot run.
+    pub unpaced_trigger: Option<TriggerKind>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2082,6 +2173,57 @@ impl ScheduleForm {
         }
     }
 
+    pub fn work(&self) -> WorkChoice {
+        match self.action_kind {
+            ActionKind::NewSession
+                if self.trigger_kind == TriggerKind::QuotaPaced && self.issue_worker_enabled =>
+            {
+                WorkChoice::Issues
+            }
+            ActionKind::NewSession => WorkChoice::Prompt,
+            ActionKind::FollowUp => WorkChoice::FollowUp,
+            ActionKind::Shell => WorkChoice::Shell,
+            ActionKind::Orch => WorkChoice::Orch,
+        }
+    }
+
+    /// Switches the kind of work without dropping anything typed for the others.
+    /// `unpaced` replaces the quota paced trigger for actions it cannot run.
+    pub fn set_work(&mut self, work: WorkChoice, unpaced: TriggerKind) {
+        self.action_kind = match work {
+            WorkChoice::Issues | WorkChoice::Prompt => ActionKind::NewSession,
+            WorkChoice::FollowUp => ActionKind::FollowUp,
+            WorkChoice::Shell => ActionKind::Shell,
+            WorkChoice::Orch => ActionKind::Orch,
+        };
+        self.issue_worker_enabled = work == WorkChoice::Issues;
+        if work == WorkChoice::Issues {
+            self.set_trigger_kind(TriggerKind::QuotaPaced);
+        } else if self.trigger_kind == TriggerKind::QuotaPaced
+            && !ActionKind::PACED.contains(&self.action_kind)
+        {
+            self.set_trigger_kind(unpaced);
+        }
+    }
+
+    /// Why the saved issue worker repo cannot be used in the folder, when that is known.
+    pub fn repo_mismatch(&self, lookup: &RepoLookup) -> Option<String> {
+        let repo = self.issue_worker_repo.trim();
+        if self.work() != WorkChoice::Issues || repo.is_empty() || lookup.cwd != self.cwd.trim() {
+            return None;
+        }
+        let RepoStatus::Known(repos) = &lookup.status else {
+            return None;
+        };
+        if repos.is_empty() || repos.iter().any(|r| r.eq_ignore_ascii_case(repo)) {
+            return None;
+        }
+        Some(format!(
+            "Repository {repo} is not a GitHub remote of this folder ({}).",
+            repos.join(", ")
+        ))
+    }
+
     pub fn apply_day_night_preset(&mut self) {
         self.paced_windows = default_day_night_window_rows();
     }
@@ -2682,6 +2824,10 @@ pub enum ScheduleAppAction {
         req_id: u64,
         path: String,
     },
+    ReposLoaded {
+        generation: u64,
+        result: Result<Option<Vec<String>>, String>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -2717,6 +2863,7 @@ pub struct SchedulesState {
     pub detail_tab: DetailTab,
     pub form: ScheduleForm,
     pub nav: ScheduleNav,
+    pub repos: RepoLookup,
     pub form_warning: Option<String>,
     pub form_error: Option<String>,
     pub submit_req_id: u64,
@@ -2757,6 +2904,7 @@ impl Default for SchedulesState {
             detail_tab: DetailTab::Status,
             form,
             nav: ScheduleNav::default(),
+            repos: RepoLookup::default(),
             form_warning: None,
             form_error: None,
             submit_req_id: 0,
@@ -2783,6 +2931,7 @@ impl SchedulesState {
     /// Replaces the form with a freshly loaded one, which has no unsaved edits.
     pub fn load_form(&mut self, form: ScheduleForm) {
         self.form = form;
+        self.repos.reset();
         self.mark_form_clean();
     }
 
@@ -2795,6 +2944,7 @@ impl SchedulesState {
         self.pending_leave = None;
         self.view = ScheduleModalView::Manager;
         self.nav = ScheduleNav::default();
+        self.repos.reset();
         self.jobs.clear();
         self.runs_by_job.clear();
         self.runs_loading.clear();
@@ -3307,6 +3457,14 @@ impl TillrApp {
         }
         self.schedules.form_error = None;
         self.schedules.notice = None;
+        if self
+            .schedules
+            .form
+            .repo_mismatch(&self.schedules.repos)
+            .is_some()
+        {
+            return;
+        }
         match self.schedules.view.clone() {
             ScheduleModalView::Create => {
                 let req = match self.schedules.form.build_create_request() {
@@ -3392,7 +3550,31 @@ impl TillrApp {
         });
     }
 
-    /// Opens the native folder picker for the schedule form's repository field.
+    /// Looks up the GitHub repos of the form's folder once it has stopped changing.
+    pub fn poll_schedule_repos(&mut self, now: f64) {
+        let cwd = self.schedules.form.cwd.clone();
+        if !self.schedules.repos.poll(&cwd, now) {
+            return;
+        }
+        let generation = self.schedules.repos.generation;
+        let cwd = self.schedules.repos.cwd.clone();
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let result = client
+                .schedule_github_repos(&cwd)
+                .await
+                .map_err(|e| friendly_api_error(&e.to_string()));
+            Self::send_action(
+                &tx,
+                &repaint,
+                AppAction::Schedule(ScheduleAppAction::ReposLoaded { generation, result }),
+            );
+        });
+    }
+
+    /// Opens the native folder picker for the schedule form's folder.
     pub fn pick_schedule_repo(&mut self) {
         static DIALOG_OPEN: AtomicBool = AtomicBool::new(false);
         if DIALOG_OPEN.swap(true, Ordering::SeqCst) {
@@ -3696,6 +3878,9 @@ impl TillrApp {
                         self.schedules.approval_error = Some((job_id, friendly_api_error(&msg)));
                     }
                 }
+            }
+            ScheduleAppAction::ReposLoaded { generation, result } => {
+                self.schedules.repos.apply(generation, result);
             }
             ScheduleAppAction::Created { req_id, result } => {
                 let is_current = req_id == self.schedules.submit_req_id;
@@ -4545,10 +4730,10 @@ mod tests {
         app.schedules.upsert_job(job_b.clone());
         app.open_schedule_detail("b", DetailTab::Status);
         app.set_detail_tab(DetailTab::Settings);
-        app.schedules.nav.page = FormPage::Trigger;
+        app.schedules.nav.advanced_open = true;
         app.handle_schedule_action(ScheduleAppAction::ListLoaded(Ok(vec![])));
         assert_eq!(app.schedules.view, ScheduleModalView::Manager);
-        assert_eq!(app.schedules.nav.page, FormPage::Root);
+        assert!(!app.schedules.nav.advanced_open);
     }
 
     #[tokio::test]

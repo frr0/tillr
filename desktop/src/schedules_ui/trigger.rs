@@ -1,100 +1,84 @@
-//! Trigger sub-page of the schedule form.
+//! The "When" section of the schedule form.
 
+use super::form::{Field, FieldError};
 use super::widgets::{
-    INPUT_FONT, bucket_brand_color, combo, field, form_label, group, muted_hint, notice_banner,
-    pointer_on_hover, row, secondary_button, text_row, toggle_row,
+    bucket_brand_color, combo, field, form_label, group, muted_hint, notice_banner,
+    pointer_on_hover, row, secondary_button, section_toggle, text_row, toggle_row,
 };
 use crate::schedules::{
     ActionKind, CRON_PRESETS, INTERVAL_PRESETS, IntervalUnit, KNOWN_QUOTA_BUCKETS,
     QUOTA_PACED_EFFORT_OPTIONS, QuotaPacedBucketRow, QuotaPacedWindowRow, ScheduleForm,
-    ScheduleNav, TriggerKind, add_minutes_local_input, is_agy_bucket, quota_bucket_label,
-    tomorrow_at_local_input,
+    ScheduleNav, TriggerKind, WorkChoice, add_minutes_local_input, default_day_night_window_rows,
+    is_agy_bucket, quota_bucket_label, tomorrow_at_local_input,
 };
-use crate::ui::{SETTINGS_CONTROL_HEIGHT, draw_collapsible_header, draw_toggle_switch};
-use crate::{icons, theme};
+use crate::theme;
+use crate::ui::{draw_collapsible_header, draw_toggle_switch};
 use chrono::Local;
 use egui::{Align, ComboBox, Layout, RichText, Sense, TextEdit, Ui, vec2};
 
 const ORCH_PACED_NOTE: &str = "Orch uses the worker configured in the repository; quota pacing only decides when to start it.";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TriggerType {
-    QuotaReset,
-    OneShot,
-    Recurring,
-    QuotaPaced,
+fn when_label(kind: TriggerKind) -> &'static str {
+    match kind {
+        TriggerKind::At => "One-shot",
+        TriggerKind::Interval | TriggerKind::Cron => "Recurring",
+        TriggerKind::QuotaReady => "Quota reset",
+        TriggerKind::QuotaPaced => "When quota is available",
+    }
 }
 
-/// Full-width list row with a check on the selected entry.
-fn check_row(ui: &mut Ui, label: &str, selected: bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(
-        vec2(ui.available_width(), SETTINGS_CONTROL_HEIGHT + 4.0),
-        Sense::click(),
-    );
-    if selected || resp.hovered() {
-        ui.painter().rect_filled(
-            rect,
-            egui::CornerRadius::same(theme::RADIUS_FIELD),
-            theme::row_fill(selected, resp.hovered()),
-        );
-    }
-    ui.painter().text(
-        rect.left_center() + vec2(8.0, 0.0),
-        egui::Align2::LEFT_CENTER,
-        label,
-        egui::FontId::proportional(INPUT_FONT),
-        theme::TEXT_PRIMARY,
-    );
-    if selected {
-        let icon =
-            egui::Rect::from_center_size(rect.right_center() - vec2(14.0, 0.0), vec2(12.0, 12.0));
-        icons::paint_check(ui.painter(), icon, theme::ACCENT);
-    }
-    resp.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, label)
-    });
-    pointer_on_hover(ui, resp).clicked()
-}
-
-pub(super) fn draw_trigger_page(
+/// The "3 When" section.
+pub(super) fn draw_when(
     ui: &mut Ui,
     f: &mut ScheduleForm,
     nav: &mut ScheduleNav,
-    error: Option<&str>,
+    error: &mut FieldError,
 ) {
-    let current = match f.trigger_kind {
-        TriggerKind::QuotaReady => TriggerType::QuotaReset,
-        TriggerKind::At => TriggerType::OneShot,
-        TriggerKind::Interval | TriggerKind::Cron => TriggerType::Recurring,
-        TriggerKind::QuotaPaced => TriggerType::QuotaPaced,
+    group(ui, "3 When", false);
+    // The issue worker only exists with quota pacing.
+    let choices: &[TriggerKind] = if f.work() == WorkChoice::Issues {
+        &[TriggerKind::QuotaPaced]
+    } else {
+        &[
+            TriggerKind::At,
+            TriggerKind::Interval,
+            TriggerKind::QuotaReady,
+            TriggerKind::QuotaPaced,
+        ]
     };
-    group(ui, "Trigger type", true);
-    for (value, label) in [
-        (TriggerType::QuotaReset, "Quota reset"),
-        (TriggerType::OneShot, "One-shot"),
-        (TriggerType::Recurring, "Recurring"),
-        (TriggerType::QuotaPaced, "Quota paced"),
-    ] {
-        if check_row(ui, label, current == value) && current != value {
-            f.set_trigger_kind(match value {
-                TriggerType::QuotaReset => TriggerKind::QuotaReady,
-                TriggerType::OneShot => TriggerKind::At,
-                TriggerType::Recurring => TriggerKind::Interval,
-                TriggerType::QuotaPaced => TriggerKind::QuotaPaced,
-            });
-        }
-    }
+    row(ui, "When", |ui| {
+        let current = when_label(f.trigger_kind);
+        combo(
+            ui,
+            // egui keeps the size of a popup: the id follows the number of entries.
+            ComboBox::from_id_salt(("schedule_when", choices.len()))
+                .selected_text(current)
+                .width(200.0),
+            |ui| {
+                for &kind in choices {
+                    let label = when_label(kind);
+                    if ui.selectable_label(current == label, label).clicked() && current != label {
+                        if kind == TriggerKind::QuotaPaced
+                            && !ActionKind::PACED.contains(&f.action_kind)
+                        {
+                            f.issue_worker_enabled = false;
+                        }
+                        f.set_trigger_kind(kind);
+                    }
+                }
+            },
+        );
+    });
 
     match f.trigger_kind {
-        TriggerKind::QuotaReady => draw_quota_reset(ui, f),
-        TriggerKind::At => draw_one_shot(ui, f),
-        TriggerKind::Interval | TriggerKind::Cron => draw_recurring(ui, f),
+        TriggerKind::QuotaReady => draw_quota_reset(ui, f, error),
+        TriggerKind::At => draw_one_shot(ui, f, error),
+        TriggerKind::Interval | TriggerKind::Cron => draw_recurring(ui, f, error),
         TriggerKind::QuotaPaced => draw_quota_paced(ui, f, nav, error),
     }
 }
 
-fn draw_quota_reset(ui: &mut Ui, f: &mut ScheduleForm) {
-    group(ui, "Quota", false);
+fn draw_quota_reset(ui: &mut Ui, f: &mut ScheduleForm, error: &mut FieldError) {
     row(ui, "Quota bucket", |ui| {
         combo(
             ui,
@@ -112,11 +96,13 @@ fn draw_quota_reset(ui: &mut Ui, f: &mut ScheduleForm) {
             },
         );
     });
+    error.show(ui, Field::QuotaBucket);
     row(ui, "Minimum 5h quota remaining (%)", |ui| {
         ui.add(theme::Field(
             field(TextEdit::singleline(&mut f.min_five_hour_pct)).desired_width(64.0),
         ));
     });
+    error.show(ui, Field::MinPct);
     toggle_row(
         ui,
         "Require weekly quota available",
@@ -125,8 +111,7 @@ fn draw_quota_reset(ui: &mut Ui, f: &mut ScheduleForm) {
     toggle_row(ui, "Wait for reset", &mut f.wait_for_reset);
 }
 
-fn draw_one_shot(ui: &mut Ui, f: &mut ScheduleForm) {
-    group(ui, "When", false);
+fn draw_one_shot(ui: &mut Ui, f: &mut ScheduleForm, error: &mut FieldError) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         if secondary_button(ui, "+30m", theme::TEXT_BODY, true).clicked() {
@@ -146,10 +131,10 @@ fn draw_one_shot(ui: &mut Ui, f: &mut ScheduleForm) {
         &mut f.at_input,
         "YYYY-MM-DDTHH:MM (local) or RFC 3339",
     );
+    error.show(ui, Field::At);
 }
 
-fn draw_recurring(ui: &mut Ui, f: &mut ScheduleForm) {
-    group(ui, "Repeat", false);
+fn draw_recurring(ui: &mut Ui, f: &mut ScheduleForm, error: &mut FieldError) {
     let mut cron = f.trigger_kind == TriggerKind::Cron;
     toggle_row(ui, "Cron expression", &mut cron);
     let kind = if cron {
@@ -192,6 +177,7 @@ fn draw_recurring(ui: &mut Ui, f: &mut ScheduleForm) {
                 field(TextEdit::singleline(&mut f.interval_value)).desired_width(72.0),
             ));
         });
+        error.show(ui, Field::Interval);
     } else {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -208,6 +194,7 @@ fn draw_recurring(ui: &mut Ui, f: &mut ScheduleForm) {
             &mut f.cron_expression,
             "0 9 * * 1-5",
         );
+        error.show(ui, Field::Cron);
         text_row(
             ui,
             "Timezone (IANA, optional)",
@@ -217,22 +204,34 @@ fn draw_recurring(ui: &mut Ui, f: &mut ScheduleForm) {
     }
 }
 
-fn draw_quota_paced(ui: &mut Ui, f: &mut ScheduleForm, nav: &mut ScheduleNav, error: Option<&str>) {
-    group(ui, "Buckets", false);
+fn draw_quota_paced(
+    ui: &mut Ui,
+    f: &mut ScheduleForm,
+    nav: &mut ScheduleNav,
+    error: &mut FieldError,
+) {
+    ui.add_space(4.0);
+    form_label(ui, "Models and priority");
     if f.action_kind == ActionKind::Orch {
         notice_banner(ui, ORCH_PACED_NOTE, theme::TEXT_MUTED);
     } else {
         for bucket in &mut f.paced_buckets {
             // An invalid value must stay reachable even on a disabled bucket.
-            let invalid = error.is_some_and(|e| {
-                e.contains(&format!("for {}", bucket.bucket))
-                    || e.contains(&format!("\"{}\"", bucket.bucket))
-            });
+            let invalid = error.message.contains(&format!("for {}", bucket.bucket))
+                || error.message.contains(&format!("\"{}\"", bucket.bucket));
             draw_bucket(ui, bucket, invalid);
         }
+        error.show(ui, Field::Models);
     }
 
-    group(ui, "Time windows", false);
+    ui.add_space(4.0);
+    if section_toggle(ui, "Time windows", &windows_summary(f), nav.windows_open) {
+        nav.windows_open = !nav.windows_open;
+    }
+    if !nav.windows_open {
+        return;
+    }
+    ui.add_space(4.0);
     text_row(
         ui,
         "Timezone (IANA, optional)",
@@ -257,6 +256,7 @@ fn draw_quota_paced(ui: &mut Ui, f: &mut ScheduleForm, nav: &mut ScheduleNav, er
                 remove = Some(idx);
             }
         });
+        error.show(ui, Field::Window(idx));
     }
     if let Some(idx) = remove {
         f.paced_windows.remove(idx);
@@ -273,28 +273,36 @@ fn draw_quota_paced(ui: &mut Ui, f: &mut ScheduleForm, nav: &mut ScheduleNav, er
             f.apply_day_night_preset();
         }
     });
+}
 
-    ui.add_space(10.0);
-    crate::ui::ext_separator(ui);
-    ui.add_space(8.0);
-    if draw_collapsible_header(ui, "Limits", nav.limits_open) {
-        nav.limits_open = !nav.limits_open;
+/// Non-default values hidden by the collapsed time windows.
+pub(super) fn windows_summary(f: &ScheduleForm) -> String {
+    let preset = default_day_night_window_rows();
+    let windows = &f.paced_windows;
+    let same_names =
+        windows.len() == preset.len() && windows.iter().zip(&preset).all(|(w, p)| w.name == p.name);
+    // Row ids differ between otherwise equal rows.
+    let unchanged = same_names
+        && windows.iter().zip(&preset).all(|(w, p)| {
+            let mut p = p.clone();
+            p.id = w.id;
+            *w == p
+        });
+    let mut parts = Vec::new();
+    if !unchanged {
+        parts.push(match windows.as_slice() {
+            [] => "no windows".to_string(),
+            _ if same_names => "Day/Night (edited)".to_string(),
+            [only] if !only.name.trim().is_empty() => only.name.trim().to_string(),
+            [_] => "1 window".to_string(),
+            _ => format!("{} windows", windows.len()),
+        });
     }
-    if nav.limits_open {
-        ui.add_space(4.0);
-        for (label, value) in [
-            ("Min duration (min)", &mut f.paced_min_duration_min),
-            ("Max duration (min)", &mut f.paced_max_duration_min),
-            ("Grace period (min)", &mut f.paced_grace_period_min),
-            ("Max concurrent", &mut f.paced_max_concurrent_global),
-        ] {
-            row(ui, label, |ui| {
-                ui.add(theme::Field(
-                    field(TextEdit::singleline(value)).desired_width(64.0),
-                ));
-            });
-        }
+    let tz = f.paced_timezone.trim();
+    if !tz.is_empty() {
+        parts.push(tz.to_string());
     }
+    parts.join(" · ")
 }
 
 /// Bucket row with its switch; the settings show up while the bucket is enabled.
