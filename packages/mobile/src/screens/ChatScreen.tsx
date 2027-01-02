@@ -158,6 +158,8 @@ interface ChatScreenProps {
   onHandoffCompleted?: (info: HandoffCompletedInfo) => void;
   /** One-off notice shown on mount (e.g. where the handoff note was saved). */
   initialNotice?: string;
+  /** Called when the notice is dismissed so remounts do not show it again. */
+  onInitialNoticeDismissed?: () => void;
   /** Opens the schedule form pre-populated as a follow-up to this session. */
   onScheduleFollowUp?: (
     draft: string,
@@ -317,6 +319,7 @@ export function ChatScreen({
   onHandoff,
   onHandoffCompleted,
   initialNotice,
+  onInitialNoticeDismissed,
   onScheduleFollowUp,
 }: ChatScreenProps) {
   const [currentModel, setCurrentModel] = useState(initialModel);
@@ -1752,7 +1755,10 @@ export function ChatScreen({
           <span className="flex-1 text-xs text-body dot before:bg-success break-all">{notice}</span>
           <button
             type="button"
-            onClick={() => setNotice(null)}
+            onClick={() => {
+              setNotice(null);
+              onInitialNoticeDismissed?.();
+            }}
             className="shrink-0 text-xs text-muted hover:text-primary"
           >
             Dismiss
