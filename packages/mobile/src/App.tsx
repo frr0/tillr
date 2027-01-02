@@ -812,6 +812,12 @@ export function App() {
     );
   }, []);
 
+  const handleInitialNoticeDismissed = useCallback(() => {
+    setActiveChat((prev) =>
+      prev && prev.initialNotice !== undefined ? { ...prev, initialNotice: undefined } : prev,
+    );
+  }, []);
+
   if (showSetup || !client) {
     return (
       <SetupScreen
@@ -960,6 +966,7 @@ export function App() {
           onHandoff={handleHandoff}
           onHandoffCompleted={handleHandoffCompleted}
           initialNotice={activeChat.initialNotice}
+          onInitialNoticeDismissed={handleInitialNoticeDismissed}
           onOpenDrawer={openDrawer}
           onNewChat={() => {
             setShowSchedules(false);
