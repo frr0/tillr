@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import os from 'node:os';
 import path from 'node:path';
 import type { ChatMessage, ConversationSummary, MessagePart, ToolCallBlock } from '@tillr/shared';
+import { truncateTitle } from './title.js';
 
 const LIST_LIMIT = 200;
 
@@ -36,11 +37,6 @@ function withDb<T>(dbPath: string, fallback: T, fn: (db: DatabaseSync) => T): T 
       // Ignore close errors.
     }
   }
-}
-
-function truncateTitle(text: string): string {
-  const clean = text.replace(/\s+/g, ' ').trim();
-  return clean.length > 80 ? clean.slice(0, 77) + '...' : clean;
 }
 
 export async function listOpencodeConversations(

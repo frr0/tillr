@@ -3,14 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ChatMessage, ConversationSummary, MessagePart, ToolCallBlock } from '@tillr/shared';
 import { classifyAutomated, isReviewerPrompt, type AutomationContext, type AutomationSignals } from './automation.js';
+import { truncateTitle } from './title.js';
 
 export function defaultAgyBrainDir(): string {
   return path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain');
-}
-
-function truncateTitle(text: string): string {
-  const clean = text.replace(/\s+/g, ' ').trim();
-  return clean.length > 80 ? clean.slice(0, 77) + '...' : clean;
 }
 
 export function cleanAgyUserContent(raw: string): string {
