@@ -22,9 +22,9 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/overview.gif" alt="One chat on three clients: a fix is requested on the desktop, its command is approved on the phone, and a follow-up is sent from the terminal" width="860">
+  <img src="docs/images/overview.webp" alt="One project on three clients: a fix is requested in the terminal, the desktop shows the agent finishing it and the settings of a quota-paced schedule, and the phone hands the chat off to another agent and dictates the next prompt" width="860">
 </p>
-<p align="center"><em>One chat, three clients: ask on the desktop, approve from your phone, continue in the terminal.</em></p>
+<p align="center"><em>Ask in the terminal, follow along on the desktop, hand off to another agent from your phone.</em></p>
 
 tillr runs the official agent CLIs on your own computer and gives them one chat interface on desktop, terminal, Android and Chrome. It also schedules their work around your plan's 5-hour and weekly limits, so quota you have already paid for is used instead of expiring.
 
