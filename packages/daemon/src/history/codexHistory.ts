@@ -3,17 +3,13 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ChatMessage, ConversationSummary, MessagePart, ToolCallBlock } from '@tillr/shared';
 import { isValidConversationId } from './agyHistory.js';
+import { truncateTitle } from './title.js';
 
 const LIST_LIMIT = 200;
 
 export function defaultCodexSessionsDir(): string {
   const codexHome = process.env.CODEX_HOME?.trim() || path.join(os.homedir(), '.codex');
   return path.join(codexHome, 'sessions');
-}
-
-function truncateTitle(text: string): string {
-  const clean = text.replace(/\s+/g, ' ').trim();
-  return clean.length > 80 ? clean.slice(0, 77) + '...' : clean;
 }
 
 function toIso(value: unknown, fallbackMs: number): string {

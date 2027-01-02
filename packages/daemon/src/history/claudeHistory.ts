@@ -6,14 +6,10 @@ import type { ChatMessage, ConversationSummary, MessagePart, ToolCallBlock } fro
 import { parseStopHookUsage } from '../usageLine.js';
 import { claudeContextTokens } from '../adapters/streamJsonProcess.js';
 import { classifyAutomated, isReviewerPrompt, type AutomationContext, type AutomationSignals } from './automation.js';
+import { truncateTitle } from './title.js';
 
 export function defaultClaudeProjectsDir(): string {
   return path.join(os.homedir(), '.claude', 'projects');
-}
-
-function truncateTitle(text: string): string {
-  const clean = text.replace(/\s+/g, ' ').trim();
-  return clean.length > 80 ? clean.slice(0, 77) + '...' : clean;
 }
 
 function parseJsonLines(raw: string): Record<string, unknown>[] {
